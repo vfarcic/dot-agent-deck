@@ -260,12 +260,12 @@ name = "release"
 command = "devbox run oc-release"
 agent = "opencode"
 
-# What a dispatcher in this repository puts in its fleet view (issue #2616);
-# `dot-agent-deck fleet catalog` prints it. Keep this table last: a top-level key
+# What an agent in this repository puts in its Brief (issue #2616);
+# `dot-agent-deck brief catalog` prints it. Keep this table last: a top-level key
 # written below its header would silently stop applying.
 [fleet_view]
 guidance = """
-For each issue or PRD the view shows, say:
+For each issue or PRD the page shows, say:
 
 - the shape you would dispatch it in, one agent or a team, chosen as `/dispatch-shape` chooses it, with its one-line reason;
 - whether it is available to start, by `/issue-claim`'s rules: an `in-progress` label, an open pull request for it, or a unit already running it each mean it is not, so say which;

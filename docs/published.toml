@@ -83,9 +83,9 @@ title = "Dispatcher Mode"
 description = "Start background units of AI agents (one agent or a team) from a DOT Deck dispatcher pane, check they started, and clean up afterwards."
 
 [[page]]
-slug = "fleet-view"
-title = "Fleet View"
-description = "The desktop Dashboard's experimental Fleet view: your dispatcher agent's picture of its work and what needs you, the deck's own checks, acting on it in place, what it costs, the commands a dispatcher composes it with, and the TUI gap."
+slug = "brief"
+title = "Brief"
+description = "The Brief tab in an agent's pane in the desktop app: the page any agent composes about its work and what needs you, its buttons and how a press reaches the agent, which agents show Needs you, the deck's own checks, what it costs, the dot-agent-deck brief commands (fleet is an alias), and the TUI gap."
 
 [[page]]
 slug = "closing-agents"

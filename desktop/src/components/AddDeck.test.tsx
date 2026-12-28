@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DeckShell } from "../App";
 import { createFixtureFleet, FIXTURE_DAEMON_ID, fixtureAgentRegistry } from "../data/fixture";
-import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, type DesktopSettingsDto } from "../lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, type DesktopSettingsDto } from "../lib/bridge";
 import type { DeckDirectoryListing, DeckFleet, DeckRuntimeState, NewAgentOptions } from "../types";
 import { fixtureClusterSetupApi } from "../lib/clusterSetup";
 import { ADD_DECK_AGENT_NAME, AddDeckDialog } from "./AddDeck";
@@ -35,7 +35,7 @@ function runtime(options: Partial<Options> = {}, count = 3): DeckRuntimeState {
     { id: "remote-two", host: "deploy.example", port: 22 },
   ] } };
   return {
-    mode: "live", desktopFeatures: fixtureDesktopFeatures(""),
+    mode: "live",
     // A remote snapshot is selected while the local deck is in the fleet:
     // setup must still run on this machine.
     snapshot: fleet.at(-1)!, fleet, terminalData: {},

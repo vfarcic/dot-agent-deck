@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureFleet, createFixtureSnapshot, createFixtureStartedAgent, FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID } from "./data/fixture";
-import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, LOCAL_ENDPOINT_SELECTION, type DesktopSettingsDto } from "./lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, LOCAL_ENDPOINT_SELECTION, type DesktopSettingsDto } from "./lib/bridge";
 import { announceNewAgentStart, NOTICE_KEYS_ARM_MS } from "./lib/antigravityNotice";
 import { type ProjectTrust, type ProjectTrustTarget } from "./lib/projectTrust";
 import { STAR_KEYS_ARM_MS } from "./lib/starPrompt";
@@ -48,7 +48,6 @@ function runtimeOf(extra: Partial<DeckRuntimeState> & Record<string, unknown>): 
   const settings: DesktopSettingsDto = { ...structuredClone(DEFAULT_DESKTOP_SETTINGS), endpoints: { remote: [], selection: LOCAL_ENDPOINT_SELECTION } };
   return {
     mode: "live",
-    desktopFeatures: fixtureDesktopFeatures("?experimental=1"),
     terminalData: {},
     clearError: vi.fn(),
     runAction: vi.fn(async () => ({ ok: true })),

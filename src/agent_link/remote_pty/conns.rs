@@ -54,9 +54,9 @@ pub const CONN_LIFETIME: Duration = crate::agent_host::conns::CONN_LIFETIME;
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 
 /// The hook messages an agent on an agent host may send the deck: the
-/// orchestration commands, its report and its card, and [`MAIL_COMMANDS`]. The rest —
-/// acknowledgements, the stream waiters, the input mode, the composer, the
-/// seed, the fleet view — are refused for now.
+/// orchestration commands, its report, its card and its Brief (PRD #3014), and
+/// [`MAIL_COMMANDS`]. The rest — acknowledgements, the stream waiters, the
+/// input mode, the composer, the seed — are refused for now.
 pub const COMMANDS: &[&str] = &[
     "delegate",
     "delegate_addendum",
@@ -69,6 +69,7 @@ pub const COMMANDS: &[&str] = &[
     "spawn_role",
     "instance",
     "card_publish",
+    "fleet_view_send",
 ];
 
 /// PRD #2662 M3: the inbox's one-shot receiver verbs, which an agent on an
@@ -1098,15 +1099,16 @@ mod tests {
         );
     }
 
-    /// Scenario: An orchestrator in Substrate gives a worker an addendum, and
-    /// lists and closes its on-demand instances. Each message goes to the
-    /// deck bound to the orchestrator's own pane.
+    /// Scenario: An orchestrator in Substrate gives a worker an addendum,
+    /// lists and closes its on-demand instances, and sends its Brief. Each
+    /// message goes to the deck bound to the orchestrator's own pane.
     #[test]
     fn an_orchestrators_addendum_and_instance_commands_go_to_the_deck() {
         for message in [
             serde_json::json!({"message_type": "delegate_addendum", "task": "more", "to": ["worker"]}),
             serde_json::json!({"message_type": "instance", "action": "list"}),
             serde_json::json!({"message_type": "instance", "action": "close", "name": "worker-1", "agent_id": "a"}),
+            serde_json::json!({"message_type": "fleet_view_send", "fleet_view": "[]"}),
         ] {
             let mut message = message;
             message["timestamp"] = serde_json::json!("2026-12-08T00:00:00Z");

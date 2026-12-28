@@ -19,7 +19,7 @@ The DOT Deck desktop app lives in `desktop/`: a Tauri 2 window over a React, xte
 | Checking by hand what no automated tier reaches | [desktop-gui-manual-checks.md](desktop-gui-manual-checks.md) |
 | Bundling the app, or changing the release jobs that publish it | [desktop-gui-packaging.md](desktop-gui-packaging.md) |
 
-The Fleet mode of the Dashboard is in [fleet-view.md](fleet-view.md), and what the two clients must share is in [tui-desktop-parity.md](tui-desktop-parity.md).
+The **Brief** tab of an agent's pane is in [fleet-view.md](fleet-view.md), and what the two clients must share is in [tui-desktop-parity.md](tui-desktop-parity.md).
 
 ## Prerequisites
 
@@ -76,7 +76,7 @@ Open `http://localhost:1420/`. A plain browser gets fixture data, and `?fixture=
 | `state=<name>` | The scenario. `FIXTURE_STATES` in `desktop/src/lib/bridge.ts` lists the accepted names, and an unknown one plays `connected`. The ones for the Dashboard's states are in [desktop-gui-fleet.md](desktop-gui-fleet.md#the-connection-states). |
 | `older=1`, or `older=<deck id>,…` | Plays each deck, or the named ones, as a daemon too old for the New agent dialog. |
 | `nonunix=1`, or `nonunix=<deck id>,…` | Plays each deck, or the named ones, as a Windows daemon from before PRD #2828, which refuses an orchestration launch. |
-| `experimental=1` | Shows the surfaces behind the `experimental` flag. The live app reads the flag from its own environment ([experimental-flag.md](experimental-flag.md#the-desktop-app)). |
+| `experimental=1` | Nothing today, because the app has no surface behind the `experimental` flag. The live app reads the flag from its own environment ([experimental-flag.md](experimental-flag.md#the-desktop-app)). |
 
 For example, `http://localhost:1420/?fixture=1&state=fleet&older=dev%40build-box` plays a fleet whose remote deck is old.
 

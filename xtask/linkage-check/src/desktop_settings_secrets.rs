@@ -496,11 +496,8 @@ const PINNED_STORAGE_KEYS: [(&str, &str, bool); 7] = [
         "dot-agent-deck.desktop.dashboard-filter.v1",
         true,
     ),
-    // PRD #2374 — the agent dashboard's Table | Fleet choice, remembered per
-    // window as the column choice is: it describes this display, holds one of
-    // two fixed words, and no credential or project content. Unscoped because
-    // the PRD names the key exactly; a fixture preview sharing it with a live
-    // window shares a view choice and nothing else.
+    // PRD #2374 — what the Dashboard's Table | Fleet switch stored, which PRD
+    // #3014 removed. The app only deletes it.
     (
         "OVERVIEW_MODE_STORAGE_KEY",
         "dot-agent-deck.overview.mode",

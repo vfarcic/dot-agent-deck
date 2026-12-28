@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DeckShell } from "../App";
 import { createFixtureFleet } from "../data/fixture";
-import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures } from "../lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS } from "../lib/bridge";
 import type { DeckRuntimeState, DeckSnapshot } from "../types";
 import { countersWords } from "./DashboardCounters";
 
@@ -18,7 +18,7 @@ vi.mock("./TerminalViewport", () => ({
 
 function runtime(fleet: DeckSnapshot[]) {
   return {
-    mode: "fixture", desktopFeatures: fixtureDesktopFeatures(), snapshot: fleet[0], fleet,
+    mode: "fixture", snapshot: fleet[0], fleet,
     terminalData: {}, clearError: vi.fn(), runAction: vi.fn(async () => ({ ok: true })),
     sendTerminalInput: vi.fn(async () => undefined), resizeTerminal: vi.fn(async () => undefined),
     setShownTerminals: vi.fn(async () => undefined), reconnect: vi.fn(async () => undefined),

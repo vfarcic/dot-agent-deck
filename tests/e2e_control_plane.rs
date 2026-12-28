@@ -515,6 +515,8 @@ fn refused_requests(plane: &Plane, target: &Value) -> Vec<Value> {
         json!({"op":"agent-opened", "pane_id":pane,"agent_id":id}),
         json!({"op":"list-fleet-views"}),
         json!({"op":"request-fleet-view", "dispatcher_pane_id":pane}),
+        json!({"op":"request-brief", "pane_id":pane,"agent_id":id,"catalog_version":3,"force":false}),
+        json!({"op":"get-brief", "pane_id":pane,"agent_id":id}),
         json!({"op":"send-fleet-view-message", "dispatcher_pane_id":pane,"expected_agent_id":id,"text":"forbidden","request_id":"refuse-message"}),
         json!({"op":"typed-press", "request_id":"refuse-press","press":{"kind":"fleet_message","dispatcher_pane_id":pane,"expected_agent_id":id,"text":"forbidden"}}),
         json!({"op":"cancel-typed-press", "delivery_id":"absent"}),
@@ -529,7 +531,7 @@ fn refused_requests(plane: &Plane, target: &Value) -> Vec<Value> {
     ]
 }
 
-/// Scenario: A stand-in agent sends every client-only request to its own daemon's client socket, both directly and after Hello. Each request must show the shared refusal, while client reads still work and the target pane remains running without typed input, a screen disclosure, a new agent or a schedule fire. The removed deck-answer and turn-reply requests are refused as unknown even from the person's own client socket.
+/// Scenario: A stand-in agent sends every client-only request, including Brief request and read, to its own daemon's client socket, both directly and after Hello. Each request must show the shared refusal, while client reads still work and the target pane remains running without typed input, a screen disclosure, a new agent or a schedule fire. The removed deck-answer and turn-reply requests are refused as unknown even from the person's own client socket.
 #[spec("control-plane/refuse/001")]
 #[test]
 fn control_plane_refuse_001_client_only_requests_are_refused_from_real_agent_ancestry() {
@@ -2418,6 +2420,67 @@ fn commands_004_actor_schedule_reads_are_refused_or_bounded() {
         failures.is_empty(),
         "an actor's schedule run-now and reload must fail within a bounded wait when the deck cannot answer:\n{}",
         failures.join("\n")
+    );
+}
+
+/// Scenario: A person opens the Brief of an agent in Substrate that has sent none. The request arrives in the agent's messages; the agent runs `brief send` in its sandbox with a page that has one button, and `brief get` there prints the page back. The person then reads the page, presses its button, and the button's text arrives in the agent's messages.
+#[spec("substrate/commands/005")]
+#[test]
+fn commands_005_an_actor_sends_its_brief_and_gets_the_press() {
+    const PRESS: &str = "Hold the checkout retry until Monday";
+    let plane = direct_plane();
+    let actor = plane.placed("composer", None);
+    let id = actor["agent"].as_str().expect("agent id");
+    let asked = plane.person(json!({"op":"request-brief","pane_id":"composer","agent_id":id,"force":false,"catalog_version":3}));
+    assert_eq!(asked["brief_request"]["asked"], true, "{asked}");
+    assert!(
+        common::wait_until(substrate::LIMIT, || pane_messages(&plane, "composer")
+            .iter()
+            .any(|m| m.to_string().contains("brief send"))),
+        "the request reaches the actor: {:?}",
+        pane_messages(&plane, "composer")
+    );
+
+    let page = plane.root.path().join("brief.json");
+    std::fs::write(
+        &page,
+        json!([
+            {"version":"1.0","createSurface":{"surfaceId":"fleet","catalogId":"https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json"}},
+            {"version":"1.0","updateComponents":{"surfaceId":"fleet","components":[
+                {"id":"root","component":"Column","children":["hold"]},
+                {"id":"hold","component":"PromptButton","agent":"composer","text":PRESS}
+            ]}},
+            {"version":"1.0","updateDataModel":{"surfaceId":"fleet","path":"/composedAt","value":chrono::Utc::now().to_rfc3339()}}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let sent = plane.cli(
+        "composer",
+        &["brief", "send", "--file", page.to_str().unwrap()],
+        false,
+        false,
+    );
+    assert_eq!(sent["code"], 0, "{sent}");
+    assert!(
+        sent.to_string().contains("Brief accepted (revision 1)"),
+        "{sent}"
+    );
+    let got = plane.cli("composer", &["brief", "get"], false, false);
+    assert_eq!(got["code"], 0, "{got}");
+    assert!(got.to_string().contains(PRESS), "{got}");
+
+    let held = plane.person(json!({"op":"get-brief","pane_id":"composer","agent_id":id}));
+    let view = &held["brief"]["view"];
+    assert!(view.to_string().contains(PRESS), "{held}");
+    let pressed = plane.person(json!({"op":"fleet-control","dispatcher_pane_id":"composer","revision":view["revision"],"view_id":view["view_id"],"source_component_id":"hold","text":PRESS,"request_id":"press-2662"}));
+    assert_eq!(pressed["ok"], true, "{pressed}");
+    assert!(
+        common::wait_until(substrate::LIMIT, || pane_messages(&plane, "composer")
+            .iter()
+            .any(|m| m["text"].as_str().is_some_and(|text| text.contains(PRESS)))),
+        "the press reaches the actor: {:?}",
+        pane_messages(&plane, "composer")
     );
 }
 

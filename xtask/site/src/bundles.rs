@@ -46,7 +46,6 @@ pub const AREAS: &[Area] = &[
             "project-trust",
             "idle-workers-and-notifications",
             "dispatcher-mode*",
-            "fleet-view",
             "closing-agents",
             "interrupted-work*",
             "scheduled-tasks*",
@@ -55,7 +54,7 @@ pub const AREAS: &[Area] = &[
     Area {
         id: "desktop",
         title: "The desktop app",
-        slugs: &["desktop/*"],
+        slugs: &["desktop/*", "brief"],
     },
     Area {
         id: "remote",

@@ -1,6 +1,6 @@
 # The desktop app: the Dashboard, and several daemons at once
 
-Read this before you change the Dashboard (`desktop/src/components/AgentOverview.tsx`) or anything that must stay right when the app watches several daemons. The Dashboard is the app's only base screen: an agent's pane opens over it ([desktop-gui-agent-pane.md](desktop-gui-agent-pane.md)). Its Fleet mode is in [fleet-view.md](fleet-view.md), and the host load it shows in [host-metrics.md](host-metrics.md).
+Read this before you change the Dashboard (`desktop/src/components/AgentOverview.tsx`) or anything that must stay right when the app watches several daemons. The Dashboard is the app's only base screen: an agent's pane opens over it ([desktop-gui-agent-pane.md](desktop-gui-agent-pane.md)). The host load it shows is in [host-metrics.md](host-metrics.md).
 
 ## All daemons: the fleet
 

@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { AgentOverview } from "./AgentOverview";
+import { BriefOverview as AgentOverview } from "../test/briefView";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { COMPOSED_AT, DECK, PANE, SENT_AT, fleetRuntime, fleetViews, messagesWith, type FleetViews } from "../test/fleetView";
 
@@ -30,7 +30,7 @@ function draw(views: FleetViews) {
   const runtime = fleetRuntime(views);
   const tree = (current: FleetViews) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } }} onNavigate={() => undefined} />;
   const drawn = render(tree(views));
-  fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
   return { runtime, update: (current: FleetViews) => drawn.rerender(tree(current)) };
 }
 
@@ -40,7 +40,7 @@ function withRoot(messages: unknown[], children: string[]) {
 }
 
 describe("desktop/fleet-view — a badge reference shows its checked title (issue #2616, review R5)", () => {
-  /// Scenario: open Fleet with a badge-style issue or pull request reference whose composition supplies its own title. The deck-checked title is drawn next to the badge, cut to one short line, and the whole title is in the opener's accessible name and its tooltip; the view's title is not shown.
+  /// Scenario: open Brief in the agent pane with a badge-style issue or pull request reference whose composition supplies its own title. The deck-checked title is drawn next to the badge, cut to one short line, and the whole title is in the opener's accessible name and its tooltip; the view's title is not shown.
   it.each(["issue", "pull_request"] as const)("a badge %s shows the deck-checked title compactly", (kind) => {
     const views = fleetViews(messagesWith([{ id: "reference", component: "DeckRef", kind, repo: REPO, number: 7, detail: "badge", title: "DISPATCHER-FAKE-TITLE" }]));
     views.dispatchers[0].checkedRefs = {
@@ -61,7 +61,7 @@ describe("desktop/fleet-view — a badge reference shows its checked title (issu
     expect(within(reference).getByRole("button")).toHaveAccessibleName(new RegExp(escaped(CHECKED_TITLE)));
   });
 
-  /// Scenario: open Fleet with a full-detail reference. Its checked title is drawn whole, not in the compact badge style.
+  /// Scenario: open Brief in the agent pane with a full-detail reference. Its checked title is drawn whole, not in the compact badge style.
   it("a full reference keeps its whole title unclipped", () => {
     const views = fleetViews(messagesWith([{ id: "reference", component: "DeckRef", kind: "issue", repo: REPO, number: 7 }]));
     views.dispatchers[0].checkedRefs = {

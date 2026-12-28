@@ -54045,35 +54045,39 @@ mod tests {
     }
 
     /// PRD #2557 decision 6 (2026-11-28): the seed carries exactly one line
-    /// about the fleet view, saying the deck may ask for one and that its
+    /// about the Brief, saying the deck may ask for one and that its
     /// request says how. The catalog is NOT given here, nor are the commands
     /// that print it and send a view: a compacted or cleared session loses
     /// whatever the seed taught and the deck cannot tell, so every request
     /// names them afresh. Checked against the catalog itself, so a component
     /// added to it later is covered without editing this test.
     #[test]
-    fn dispatcher_seed_says_the_deck_may_ask_for_a_fleet_view_and_nothing_more() {
+    fn dispatcher_seed_says_the_deck_may_ask_for_a_brief_and_nothing_more() {
         let seed = dispatcher_seed_prompt();
-        let fleet_lines: Vec<&str> = seed
-            .lines()
-            .filter(|line| line.to_lowercase().contains("fleet"))
-            .collect();
-        assert_eq!(
-            fleet_lines.len(),
-            1,
-            "the seed must carry exactly one line about the fleet view, got {fleet_lines:#?}"
+        assert!(
+            !seed.to_lowercase().contains("fleet"),
+            "the seed names the page by its current name only"
         );
-        let line = fleet_lines[0];
+        // Capitalised: a handoff "brief" is another thing in this seed.
+        let brief_lines: Vec<&str> = seed.lines().filter(|line| line.contains("Brief")).collect();
+        assert_eq!(
+            brief_lines.len(),
+            1,
+            "the seed must carry exactly one line about the Brief, got {brief_lines:#?}"
+        );
+        let line = brief_lines[0];
         for required in [
-            "The deck may ask you for a fleet view",
+            "The deck may ask you for your Brief",
             "its request says how",
             // Issue #2953: no turn is spent on a view nobody has open.
             "send one only when it asks",
             "do not keep it current while nobody has it open",
+            // PRD #3014: the page can't be answered on; the terminal can.
+            "ask here for anything that needs the user's answer or approval",
         ] {
             assert!(
                 line.contains(required),
-                "the fleet-view line must say {required:?}, got {line:?}"
+                "the Brief line must say {required:?}, got {line:?}"
             );
         }
         let words: std::collections::HashSet<&str> = seed
@@ -54083,7 +54087,7 @@ mod tests {
         for component in crate::fleet_view::COMPONENTS {
             assert!(
                 !words.contains(component.name),
-                "the seed must not carry the fleet-view catalog, found component {:?}",
+                "the seed must not carry the Brief catalog, found component {:?}",
                 component.name
             );
         }
@@ -54091,12 +54095,12 @@ mod tests {
             crate::fleet_view::CATALOG_ID,
             "A2UI",
             "createSurface",
-            "fleet catalog",
-            "fleet send",
+            "brief catalog",
+            "brief send",
         ] {
             assert!(
                 !seed.contains(banned),
-                "the seed must leave the fleet view's format to the request, found {banned:?}"
+                "the seed must leave the Brief's format to the request, found {banned:?}"
             );
         }
     }

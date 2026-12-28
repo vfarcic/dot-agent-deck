@@ -142,6 +142,11 @@ export class Session {
     await this.request("POST", `/element/${element.id}/click`, {});
   }
 
+  /** Enter the real page iframe for pointer interaction, or return to the app with null. */
+  async switchFrame(element: Element | null): Promise<void> {
+    await this.request("POST", "/frame", { id: element === null ? null : { [ELEMENT_KEY]: element.id } });
+  }
+
   /** Real key events into `element`, which is what a React-controlled input and xterm's textarea both need. */
   async type(element: Element, text: string): Promise<void> {
     await this.request("POST", `/element/${element.id}/value`, { text });

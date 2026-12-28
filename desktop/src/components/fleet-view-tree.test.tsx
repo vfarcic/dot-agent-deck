@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { AgentOverview } from "./AgentOverview";
+import { BriefOverview as AgentOverview } from "../test/briefView";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { PANE, fleetRuntime, fleetViews } from "../test/fleetView";
 
@@ -27,7 +27,7 @@ describe("desktop/fleet-view — the renderer draws a view as a tree", () => {
       { id: "leaf", component: "Text", text: "The deepest leaf" },
     ] } }];
     render(<AgentOverview runtime={fleetRuntime(fleetViews(messages))} onNavigate={() => undefined} />);
-    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
     const view = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
     expect(within(view).getAllByText("Drawn once")).toHaveLength(1);
     expect(within(view).getAllByText("The deepest leaf")).toHaveLength(1);

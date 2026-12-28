@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { useEffect, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { AgentOverview } from "./AgentOverview";
+import { BriefOverview as AgentOverview } from "../test/briefView";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { FLEET_PAGE_MAX_BYTES, FLEET_PAGE_MAX_DECISION } from "../lib/fleetPage";
 import { DECK, PANE, VIEW_ID, fleetRuntime, fleetViews, livePage, messagesWith, type FleetViews } from "../test/fleetView";
@@ -52,7 +52,7 @@ function draw(views: FleetViews) {
   const runtime = fleetRuntime(views);
   const tree = (current: FleetViews) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } } as never} onNavigate={() => undefined} />;
   const drawn = render(tree(views));
-  fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+  fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
   return {
     runtime, tree,
     sent: () => runtime.sendFleetControl.mock.calls.map(([request]) => request.text),
@@ -107,7 +107,7 @@ function laidOut(live: Live, room = Infinity, visibility = true): Live {
 }
 
 const early = (text: string) => `Nothing was sent: the page changed just before your press of “${text}”. Read the page, then choose again.`;
-const closed = (text: string) => `Nothing was sent: the dispatcher updated its view while you were checking “${text}”. Read the page, then choose again.`;
+const closed = (text: string) => `Nothing was sent: the agent updated its view while you were checking “${text}”. Read the page, then choose again.`;
 
 describe("desktop/fleet-view — a press of a button the user had no time to read (PRD #2737)", () => {
   /// Scenario: the user aims at Hold as the dispatcher's next page comes in, with Merge in its place. A press of Merge before that page is on the screen, or up to half a second after, sends nothing, holds nothing, and the dock says that the page just changed. Half a second after it was on the screen, Merge sends.
@@ -395,12 +395,14 @@ describe("desktop/fleet-view — a press of a button the user had no time to rea
     expect(fleet.sent()).toEqual(["Merge"]);
   });
 
-  /// Scenario: the user opened a `<details>`, typed in a field and has the keyboard focus on the page's second button when the app's theme changes, with no new page. The page takes the new theme's class, colours and colour scheme in the same document: the focus, the open part and the typed text stay. The page's own rules for the theme may have moved any button, so a press sends nothing for half a second, and then sends.
+  /// Scenario: after saved appearance has loaded, the user opens a `<details>`, types in a field and focuses the page's second button when the app's theme changes, with no new page. The page takes the new theme's class, colours and colour scheme in the same document: the focus, the open part and the typed text stay. The page's own rules for the theme may have moved any button, so a press sends nothing for half a second, and then sends.
   it("desktop/fleet-view/048: a theme change keeps the page's document, with the user's focus in it", async () => {
     const root = document.documentElement;
     root.style.setProperty("--paper", "rgb(1, 1, 1)"); // theme-invariant: a stand-in token value, never drawn.
     onTestFinished(() => { root.style.removeProperty("--paper"); });
     const fleet = draw(listing(page(`<details id="d"><summary>More</summary><p>Detail</p></details><input id="field">${one("a", "Merge")}${one("b", "Hold")}`)));
+    // The real shell applies its asynchronous settings load before the user's later theme change.
+    await act(async () => { await vi.mocked(fleet.runtime.getSettings).mock.results[0].value; });
     const live = held();
     const before = iframe();
     const srcdoc = before.getAttribute("srcdoc");
@@ -446,7 +448,7 @@ describe("desktop/fleet-view — a press of a button the user had no time to rea
     expect(document.activeElement, "after a new theme").toBe(dismiss);
   });
 
-  /// Scenario: open Fleet on a page. Its buttons send at once: the user came to this page.
+  /// Scenario: open Brief in the agent pane on a page. Its buttons send at once: the user came to this page.
   it("desktop/fleet-view/056: the page shown when the user opens Fleet sends at once", async () => {
     const fleet = draw(listing(page(one("a", "Merge"))));
     await press(held(), "#a");
@@ -476,8 +478,8 @@ describe("desktop/fleet-view — what the dock says when a new page undoes a pre
     ["the same button", "merged in", page(REVIEWED), closed("Merge")],
     ["no such button", "merged in", page("<p>Merged</p>"), closed("Merge")],
     ["the same button in a new theme", "merged in, in a new theme", page(REVIEWED), closed("Merge")],
-    ["a page too large to draw", "merged in", page(TOO_LARGE), "Nothing was sent: the dispatcher updated its view while you were checking “Merge”, and the new page is too large to draw."],
-    ["no page", "merged in", STRUCTURED, "Nothing was sent: the dispatcher updated its view while you were checking “Merge”, and the new view has no page."],
+    ["a page too large to draw", "merged in", page(TOO_LARGE), "Nothing was sent: the agent updated its view while you were checking “Merge”, and the new page is too large to draw."],
+    ["no page", "merged in", STRUCTURED, "Nothing was sent: the agent updated its view while you were checking “Merge”, and the new view has no page."],
   ] as const)("desktop/fleet-view/052: a new view with %s closes an open confirm step and says so", async (_name, how, next, words) => {
     const fleet = draw(listing(page(REVIEWED)));
     await press(held(), "#m");
@@ -531,7 +533,7 @@ describe("desktop/fleet-view — what the dock says when a new page undoes a pre
     const live = held();
     await press(live, "#b");
     expect(fleet.sent()).toEqual([]);
-    expect(refusals()).toEqual([`Nothing was sent: the name of this button's decision is longer than ${FLEET_PAGE_MAX_DECISION} characters. Ask the dispatcher for a shorter one.`]);
+    expect(refusals()).toEqual([`Nothing was sent: the name of this button's decision is longer than ${FLEET_PAGE_MAX_DECISION} characters. Ask the agent for a shorter one.`]);
     await press(live, "#a");
     expect(fleet.sent()).toEqual(["Yes"]);
   });
@@ -594,7 +596,7 @@ describe("desktop/fleet-view — words set as the new page is drawn (PRD #2737)"
     const settled = new Promise<void>((resolve) => { done = resolve; });
     const tree = (current: FleetViews, at: number) => <><AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } } as never} onNavigate={() => undefined} /><AfterCommit at={at} then={click} done={done} /></>;
     root.render(tree(views, 7));
-    fireEvent.click(await screen.findByRole("radio", { name: "Fleet" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Brief" }));
     await waitFor(() => expect(iframe()).not.toBeNull());
     livePage(iframe());
     win = iframe().contentWindow;

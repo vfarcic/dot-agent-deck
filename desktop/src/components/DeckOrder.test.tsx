@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesktopSnapshotDto, ObservedDeckDto } from "../lib/bridge";
-import { DEFAULT_DESKTOP_FEATURES, type DeckFleet, type DeckRuntimeState } from "../types";
+import { type DeckFleet, type DeckRuntimeState } from "../types";
 
 /*
  * Issue #2801 — the order of the decks on the dashboard.
@@ -82,7 +82,6 @@ function runtime(fleet: DeckFleet): DeckRuntimeState {
     saveSettings: vi.fn(),
     testEndpoint: vi.fn(),
     setZoom: vi.fn(async (level: number) => level),
-    desktopFeatures: { ...DEFAULT_DESKTOP_FEATURES },
   } as DeckRuntimeState;
 }
 

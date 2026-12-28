@@ -1,6 +1,6 @@
 # Checked references
 
-The deck checks the pull requests, issues and default-branch CI that a [fleet view](fleet-view.md) names against GitHub itself, and shows what GitHub says rather than what an agent wrote. This page holds what a maintainer needs to know about that check: which spellings are read, how the lookups are budgeted, how an answer is validated, and what a client is told. It was built for the agent cards (issue #2418), which issue #3013 removed; the fleet view (PRD #2557) uses the same machinery.
+The deck checks the pull requests, issues and default-branch CI that an agent's [Brief](fleet-view.md) names against GitHub itself, and shows what GitHub says rather than what an agent wrote. This page holds what a maintainer needs to know about that check: which spellings are read, how the lookups are budgeted, how an answer is validated, and what a client is told. It was built for the agent cards (issue #2418), which issue #3013 removed; the Brief (PRDs #2557 and #3014) uses the same machinery.
 
 Per CLAUDE.md rule 18 the **daemon** does the checking and the desktop draws what it receives.
 
@@ -21,7 +21,7 @@ Per CLAUDE.md rule 18 the **daemon** does the checking and the desktop draws wha
 - Accepted spellings are `#123`, `owner/repo#123`, and `https://github.com/<owner>/<repo>/pull/<n>` or `…/issues/<n>` with at most a trailing `/`. No other host, port, userinfo, extra segment, query or fragment; owner and repository in GitHub's characters; the number positive decimal without a leading zero. Anything else is `unrecognised`: not looked up and not linked.
 - **A URL decides its own kind.** For `#123` and `owner/repo#123` the kind is the one the view gave; a URL names `/pull/` or `/issues/`, and that wins, so a pull request URL given as an issue is checked as a pull request.
 
-**`#123` resolves against the dispatcher's current folder.** `src/fleet_view_store.rs` takes the live session's reported directory (`AppState::live_session_cwd_for`, matched by pane and generation), else the folder the deck started the agent in, and the monitor resolves that folder's GitHub `origin` the way the branch badge does. A folder with no GitHub `origin` makes a bare `#N` `unrecognised`.
+**`#123` resolves against the composing agent's current folder.** `src/fleet_view_store.rs` takes the live session's reported directory (`AppState::live_session_cwd_for`, matched by pane and generation), else the folder the deck started the agent in, and the monitor resolves that folder's GitHub `origin` the way the branch badge does. A folder with no GitHub `origin` makes a bare `#N` `unrecognised`.
 
 ## The lookups, and their budget
 
@@ -71,4 +71,4 @@ The `detail` sent to clients is **one fixed sentence per reason** (`unavailable_
 
 ## Tests
 
-Reference reading in `src/github_refs.rs`; scheduling, budget, cooldown, label bounding and answer validation in `src/reference_check.rs`; the desktop's reading in `desktop/src/lib/checkedReferences.test.ts`. The fleet view's own entries are under `fleet-view/` in `tests/CATALOG.md`.
+Reference reading in `src/github_refs.rs`; scheduling, budget, cooldown, label bounding and answer validation in `src/reference_check.rs`; the desktop's reading in `desktop/src/lib/checkedReferences.test.ts`. The Brief's own entries are under `fleet-view/` in `tests/CATALOG.md`.

@@ -306,7 +306,7 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // names no FORBIDDEN_SYMBOL or project-state literal, and contains no
     // `std::env::current_dir` — all zero for it.
     "fleet_view",
-    // PRD #2557, argued rather than added quietly. The desktop's Fleet view
+    // PRD #2557, argued rather than added quietly. The desktop's Brief tab
     // reads the shapes the shared client answers `list-fleet-views`,
     // `request-fleet-view` and `fleet-control` with (`FleetViewList`,
     // `FleetDispatcher`, `FleetCheckedRef`, …) and calls `doorbell_dispatcher`

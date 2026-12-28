@@ -4,7 +4,7 @@ import { createFixtureFleet, createFixtureStartedAgent, FIXTURE_DAEMON_ID, FIXTU
 import { OVERVIEW_MODE_STORAGE_KEY, readOverviewMode } from "../lib/overviewMode";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { deckName, domIdentity } from "../lib/displayText";
-import { DEFAULT_DESKTOP_FEATURES, type AgentSession, type DeckRuntimeState } from "../types";
+import { type AgentSession, type DeckRuntimeState } from "../types";
 import { AgentOverview } from "./AgentOverview";
 import { dashboardMore, needsYouOnlyChecked, pressNeedsYouOnly } from "../test/needsYouMenu";
 
@@ -27,7 +27,7 @@ function runtime({ local = LOCAL, remote, remoteAnswers = true }: { local?: List
     sendTerminalInput: vi.fn(async () => undefined), resizeTerminal: vi.fn(async () => undefined), setShownTerminals: vi.fn(async () => undefined),
     reconnect: vi.fn(async () => undefined),
     getSettings: vi.fn(), saveSettings: vi.fn(), testEndpoint: vi.fn(),
-    setZoom: vi.fn(async (level: number) => level), desktopFeatures: { ...DEFAULT_DESKTOP_FEATURES },
+    setZoom: vi.fn(async (level: number) => level),
   } as unknown as DeckRuntimeState;
 }
 

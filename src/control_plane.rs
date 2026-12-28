@@ -405,6 +405,8 @@ pub fn agent_access(request: &AttachRequest) -> AgentAccess {
         | AttachRequest::AgentOpened { .. }
         | AttachRequest::ListFleetViews
         | AttachRequest::RequestFleetView { .. }
+        | AttachRequest::RequestBrief { .. }
+        | AttachRequest::GetBrief { .. }
         | AttachRequest::SendFleetViewMessage { .. }
         | AttachRequest::TypedPress { .. }
         | AttachRequest::CancelTypedPress { .. }

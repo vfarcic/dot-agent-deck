@@ -1,5 +1,4 @@
 import type { BlockedHostTarget, DeckView, SavedTaskTarget } from "../types";
-import type { OverviewMode } from "./overviewMode";
 import type { AgentStep } from "../hooks/useOverviewView";
 import type { DeckMove } from "./deckOrder";
 
@@ -138,8 +137,6 @@ export type AppControls = {
    * How the dashboard is looked at, served by the OVERVIEW. Each answers
    * `undefined` when it happened, or the sentence saying why not.
    */
-  /** Show the dashboard as its table or as Fleet (remembered per window). */
-  setOverviewMode: (mode: OverviewMode) => string | undefined;
   /** Open the pane of the next or previous agent in the dashboard's order, or of the next one that needs the user. */
   stepAgent: (step: AgentStep) => string | undefined;
   /** Show only the agents that need the user, or every agent. */

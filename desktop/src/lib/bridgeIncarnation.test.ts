@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesktopSnapshotDto } from "./bridge";
 import type { AgentTarget } from "../types";
+import type { BriefMethods } from "../test/briefView";
 
 /*
  * PRD #1666 part 2 (G-fix6) — the bridge's terminal caches are keyed by the
@@ -49,8 +50,42 @@ const as = (incarnation: string): AgentTarget => ({ deckId: DECK, agentId: "agen
 const A = as("process-a");
 const B = as("process-b");
 
+describe("desktop/fleet-view/061: Brief carries the listed daemon process (F1)", () => {
+  beforeEach(() => { invoke.mockReset(); });
+
+  /// Scenario: a card listed process A, while bootstrap now lists the same pane and agent on process B. Reading, opening and forcing that card's Brief all send A's captured incarnation through native IPC, never the freshly observed B.
+  it("keeps the expected incarnation last on Brief reads, opening requests and Refresh", async () => {
+    invoke.mockImplementation(async (command: string) => command === "desktop_bootstrap" ? snapshot : command === "get_brief" ? {
+      dispatcherPaneId: "pane-1", agentId: "agent-1", name: "Builder", status: "idle", incarnation: "process-a", view: null, checkedRefs: {}, askedAt: null, notAnswering: false, deliveries: [],
+    } : { asked: true, askedAt: "2026-12-26T10:00:00Z" });
+    const { TauriDeckBridge } = await import("./bridge");
+    const bridge = new TauriDeckBridge();
+    await bridge.connect();
+    const brief = bridge as unknown as BriefMethods;
+    await brief.getBrief("pane-1", "agent-1", DECK, "process-a");
+    await brief.requestBrief("pane-1", "agent-1", false, DECK, "process-a");
+    await brief.requestBrief("pane-1", "agent-1", true, DECK, "process-a");
+    expect(calls("get_brief")).toEqual([["get_brief", { deckId: DECK, paneId: "pane-1", agentId: "agent-1", incarnation: "process-a" }]]);
+    expect(calls("request_brief")).toEqual([false, true].map((force) => ["request_brief", { deckId: DECK, paneId: "pane-1", agentId: "agent-1", force, incarnation: "process-a" }]));
+    await bridge.dispose();
+  });
+
+  /// Scenario: the selected card has no daemon identity. Its read and compose request carry an explicit unknown incarnation to native admission and surface the same refusal as other agent-directed actions; the backend receives no guessed successor identity.
+  it("does not invent an incarnation for an unidentified Brief target", async () => {
+    const { TauriDeckBridge, AGENT_IDENTITY_UNKNOWN } = await import("./bridge");
+    invoke.mockRejectedValue(new Error(AGENT_IDENTITY_UNKNOWN));
+    const bridge = new TauriDeckBridge();
+    const brief = bridge as unknown as BriefMethods;
+    await expect(brief.getBrief("pane-1", "agent-1", DECK, undefined)).rejects.toThrow(AGENT_IDENTITY_UNKNOWN);
+    await expect(brief.requestBrief("pane-1", "agent-1", false, DECK, undefined)).rejects.toThrow(AGENT_IDENTITY_UNKNOWN);
+    expect(calls("get_brief")).toEqual([["get_brief", { deckId: DECK, paneId: "pane-1", agentId: "agent-1", incarnation: null }]]);
+    expect(calls("request_brief")).toEqual([["request_brief", { deckId: DECK, paneId: "pane-1", agentId: "agent-1", force: false, incarnation: null }]]);
+    await bridge.dispose();
+  });
+});
+
 describe("desktop/config-gen/001: the config-generation bridge", () => {
-  beforeEach(() => invoke.mockReset());
+  beforeEach(() => { invoke.mockReset(); });
   /** Scenario: Generate config for an agent on a named deck. The bridge invokes the dedicated command with that deck, pane, agent and captured incarnation and returns each daemon outcome verbatim. */
   it.each(["sent", "unsupported", "failed"])("keeps the agent binding and the %s outcome", async (outcome) => {
     const { TauriDeckBridge } = await import("./bridge");

@@ -14,6 +14,7 @@ import {
   accessSync,
   closeSync,
   constants,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -26,9 +27,10 @@ import {
 import { readFile } from "node:fs/promises";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Element, Session, serverReady, WAIT_MS } from "./webdriver.ts";
+import { CredentialEvidence } from "./credential-evidence.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -355,6 +357,10 @@ export type DeckOptions = {
    * the window with All Decks selected.
    */
   farDeck?: boolean;
+  /** Opt in before importing a login: redact its values and remove authentication at teardown. */
+  privateEvidence?: readonly unknown[];
+  /** A credentialed scenario's cancellation signal, such as node:test's timeout signal. */
+  signal?: AbortSignal;
 };
 
 export class Deck {
@@ -371,6 +377,12 @@ export class Deck {
   private driver?: ChildProcess;
   /** Issue #1457 — the app window whose focus this page follows, once `setWindowFocus` has found it. */
   private appWindow?: string;
+  private credentials?: CredentialEvidence;
+  /** Set only after this run creates its evidence, before any capture can fail. */
+  private preservedEvidence?: string;
+  private closing?: Promise<void>;
+  private interrupted = false;
+  private interruptHandlers: [NodeJS.Signals, () => void][] = [];
 
   private constructor(sandbox: string, options: DeckOptions) {
     this.sandbox = sandbox;
@@ -420,6 +432,19 @@ export class Deck {
       DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS: "900",
       ...options.env,
     };
+    if (options.privateEvidence !== undefined) {
+      this.credentials = new CredentialEvidence(sandbox, home, options.privateEvidence);
+      for (const signal of ["SIGINT", "SIGTERM"] as const) {
+        const handler = () => {
+          if (this.interrupted) return;
+          this.interrupted = true;
+          const exit = () => process.exit(signal === "SIGINT" ? 130 : 143);
+          void this.close(new Error(`credentialed driver interrupted by ${signal}`), `credentialed-driver-interrupted-${basename(this.sandbox)}`).then(exit, exit);
+        };
+        this.interruptHandlers.push([signal, handler]);
+        process.on(signal, handler);
+      }
+    }
     for (const [file, content] of Object.entries(options.appData ?? {})) {
       const path = join(this.appDataDir, file);
       mkdirSync(dirname(path), { recursive: true });
@@ -432,12 +457,17 @@ export class Deck {
     return join(this.env.XDG_DATA_HOME as string, "ai.devopstoolkit.agentdeck.desktop");
   }
 
+  /** Create only the private filesystem; no process or window is started. */
+  static createSandbox(options: DeckOptions): Deck {
+    return new Deck(realpathSync(mkdtempSync(join(tmpdir(), "dad-driver-"))), options);
+  }
+
   /** Build the sandbox, start what `options` asks for, and open the real window on it. */
   static async open(options: DeckOptions, name: string): Promise<Deck> {
     if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
       throw new Error("no display: run the driver tier under `xvfb-run -a` (see docs/develop/desktop-gui-driver-tier.md)");
     }
-    const deck = new Deck(realpathSync(mkdtempSync(join(tmpdir(), "dad-driver-"))), options);
+    const deck = Deck.createSandbox(options);
     try {
       if (options.daemonFirst) await deck.startDaemon();
       if (options.farDeck) {
@@ -446,14 +476,16 @@ export class Deck {
       }
       await deck.startWindow();
     } catch (error) {
-      await deck.close(error, name);
-      throw error;
+      const safe = deck.safeFailure(error);
+      await deck.close(safe, name);
+      throw safe;
     }
     return deck;
   }
 
   /** Start `daemon serve` under the sandbox and wait until it answers a Hello. */
   async startDaemon(): Promise<void> {
+    if (this.credentials && this.closing) throw new Error("the credentialed driver is already closing");
     this.daemon = launch(paths.daemon, ["daemon", "serve"], this.env, join(this.sandbox, "daemon.out"));
     // `daemon endpoint` prints only after a bounded attach-protocol Hello has
     // succeeded against the socket, so a zero exit is the daemon being ready,
@@ -466,6 +498,7 @@ export class Deck {
 
   private async startWindow(): Promise<void> {
     const [port, nativePort] = await freePorts(2);
+    if (this.credentials && this.closing) throw new Error("the credentialed driver is already closing");
     const driverLog = join(this.sandbox, "driver.log");
     // The app is launched by the native driver, which tauri-driver launches,
     // so this environment is the one the window runs under.
@@ -913,8 +946,13 @@ export class Deck {
   /**
    * Tear everything down. On failure, first keep what explains it: a
    * screenshot, the page's text and every log, under `driver-results/`.
+   * Credentialed scenarios withhold the screenshot and sanitize retained text.
    */
-  async close(failure?: unknown, name = "unnamed"): Promise<void> {
+  async close(failure?: unknown, name = "unnamed", captureWindow = true): Promise<void> {
+    if (this.credentials) {
+      this.closing ??= this.closePrivate(failure, name, captureWindow);
+      return this.closing;
+    }
     if (failure !== undefined) await this.preserve(name, failure);
     try {
       await this.session?.close();
@@ -931,6 +969,50 @@ export class Deck {
     await this.far?.close();
     await this.reapSandboxProcesses();
     if (failure === undefined) rmSync(this.sandbox, { recursive: true, force: true });
+  }
+
+  /** Other driver scenarios retain their existing error objects and diagnostics. */
+  safeFailure(error: unknown): unknown {
+    return this.credentials?.failure(error) ?? error;
+  }
+
+  private async closePrivate(failure: unknown, name: string, captureWindow: boolean): Promise<void> {
+    let problem: unknown;
+    const attempt = async (action: () => Promise<unknown>) => {
+      try { await action(); } catch (error) { problem ??= error; }
+    };
+    try {
+      try {
+        if (failure !== undefined) await attempt(() => this.preserve(name, failure, captureWindow && !this.interrupted));
+        if (!this.interrupted) await attempt(async () => this.session?.close());
+        await attempt(() => stopChild(this.driver));
+        if (this.daemon) {
+          await attempt(() => run(paths.daemon, ["daemon", "stop", "--force"], this.env));
+          await attempt(() => stopChild(this.daemon));
+        }
+        await attempt(async () => this.far?.close());
+      } finally {
+        try { await this.reapSandboxProcesses(); }
+        finally {
+          // Auth cleanup also runs if preservation or a shutdown step failed.
+          for (const dir of [this.sandbox, ...(this.preservedEvidence ? [this.preservedEvidence] : [])]) {
+            try { this.credentials!.scrub(dir); } catch (error) { problem ??= error; }
+          }
+          if (this.preservedEvidence) {
+            const screenshot = join(this.preservedEvidence, "screenshot.png");
+            if (existsSync(screenshot)) rmSync(screenshot, { force: true });
+          }
+          for (const key of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]) delete this.env[key];
+        }
+      }
+      if (problem !== undefined) throw problem;
+      if (failure === undefined) rmSync(this.sandbox, { recursive: true, force: true });
+    } catch (error) {
+      throw this.safeFailure(error);
+    } finally {
+      for (const [signal, handler] of this.interruptHandlers) process.off(signal, handler);
+      this.interruptHandlers = [];
+    }
   }
 
   /**
@@ -973,29 +1055,49 @@ export class Deck {
     });
   }
 
-  private async preserve(name: string, failure: unknown): Promise<void> {
-    const dir = join(paths.results, name.replace(/[^a-z0-9-]+/gi, "-"));
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "failure.txt"), `${failure instanceof Error ? failure.stack : String(failure)}\n`);
+  private evidenceDirectory(name: string): string {
+    return join(paths.results, (this.credentials?.redact(name) ?? name).replace(/[^a-z0-9-]+/gi, "-"));
+  }
+
+  private async preserve(name: string, failure: unknown, captureWindow = true): Promise<void> {
+    const redact = (text: string) => this.credentials?.redact(text) ?? text;
+    const dir = this.evidenceDirectory(name);
+    if (this.credentials) {
+      mkdirSync(paths.results, { recursive: true });
+      // A collision is not ours to overwrite or scrub. Cleanup still removes
+      // the copied login from our sandbox if this creation fails.
+      mkdirSync(dir);
+      this.preservedEvidence = dir;
+    } else mkdirSync(dir, { recursive: true });
+    const text = (file: string, value: string) => writeFileSync(join(dir, file), redact(value));
+    if (this.credentials) {
+      rmSync(join(dir, "screenshot.png"), { force: true });
+      text("screenshot-withheld.txt", "Screenshot withheld for a credentialed driver scenario.\n");
+    }
+    text("failure.txt", `${failure instanceof Error ? failure.stack : String(failure)}\n`);
     try {
-      writeFileSync(join(dir, "screenshot.png"), Buffer.from(await this.session.screenshot(), "base64"));
-      writeFileSync(join(dir, "page.txt"), await this.session.execute<string>("return document.body.innerText"));
-      writeFileSync(join(dir, "terminals.json"), JSON.stringify(await this.terminalTexts(), null, 2));
-      writeFileSync(join(dir, "terminal-screens.json"), JSON.stringify(await this.terminalScreens(), null, 2));
+      if (captureWindow) {
+        if (!this.credentials) writeFileSync(join(dir, "screenshot.png"), Buffer.from(await this.session.screenshot(), "base64"));
+        text("page.txt", await this.session.execute<string>("return document.body.innerText"));
+        text("terminals.json", JSON.stringify(await this.terminalTexts(), null, 2));
+        text("terminal-screens.json", JSON.stringify(await this.terminalScreens(), null, 2));
+      }
     } catch (error) {
-      writeFileSync(join(dir, "capture-error.txt"), String(error));
+      text("capture-error.txt", String(error));
     }
     // Every scenario's far-deck paths, not only those whose far deck came up:
     // a far deck that failed to start has the logs that say why, and a
     // scenario without one has none of these files to copy.
     for (const log of ["daemon.out", "driver.log", "deck.log", join("state", "daemon.log"), ...FarDeck.LOGS]) {
       try {
-        writeFileSync(join(dir, log.replaceAll("/", "-")), readFileSync(join(this.sandbox, log)));
+        const path = join(this.sandbox, log);
+        if (this.credentials) text(log.replaceAll("/", "-"), this.credentials.sandboxText(path));
+        else writeFileSync(join(dir, log.replaceAll("/", "-")), readFileSync(path));
       } catch {
         // Not every scenario produces every log.
       }
     }
-    writeFileSync(join(dir, "sandbox.txt"), `${this.sandbox}\n`);
+    text("sandbox.txt", `${this.sandbox}\n`);
   }
 }
 
@@ -1347,12 +1449,26 @@ export class FarDeck {
 
 /** Run `body` against a fresh deck, keeping evidence if it throws. */
 export async function withDeck(name: string, options: DeckOptions, body: (deck: Deck) => Promise<void>): Promise<void> {
+  const signal = options.privateEvidence !== undefined ? options.signal : undefined;
+  if (signal?.aborted) throw new Error("credentialed driver cancelled");
   const deck = await Deck.open(options, name);
+  let abort: (() => void) | undefined;
+  const cancelled = signal ? new Promise<never>((_resolve, reject) => {
+    abort = () => reject(new Error("credentialed driver cancelled"));
+    signal.addEventListener("abort", abort, { once: true });
+  }) : undefined;
+  // A body that throws synchronously must not leave a simultaneous abort unhandled.
+  void cancelled?.catch(() => {});
   try {
-    await body(deck);
+    if (signal?.aborted) throw new Error("credentialed driver cancelled");
+    const work = body(deck);
+    await (cancelled ? Promise.race([work, cancelled]) : work);
   } catch (error) {
-    await deck.close(error, name);
-    throw error;
+    const safe = deck.safeFailure(error);
+    await deck.close(safe, name, !signal?.aborted);
+    throw safe;
+  } finally {
+    if (signal && abort) signal.removeEventListener("abort", abort);
   }
   await deck.close();
 }

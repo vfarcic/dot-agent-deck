@@ -66,6 +66,11 @@ export function statusWordLabel(word: StatusWord): string {
   return word.replace("_", " ");
 }
 
+/** Whether an agent waits for an answer in its terminal, by its status alone: what the pane's Terminal tab marks (PRD #3014). */
+export function statusNeedsYou(status: AgentStatus): boolean {
+  return status === "needs_input" || status === "blocked";
+}
+
 /**
  * Whether an agent is waiting on the user: it needs input or is blocked, or
  * it runs in Substrate and did not start, or ended with its sandbox kept. What
@@ -73,7 +78,7 @@ export function statusWordLabel(word: StatusWord): string {
  * none of these: the agent is still there to go on.
  */
 export function agentNeedsYou(agent: { status: AgentStatus; startFailedLine?: string; keptLine?: string }): boolean {
-  return agent.status === "needs_input" || agent.status === "blocked" || Boolean(agent.startFailedLine || agent.keptLine);
+  return statusNeedsYou(agent.status) || Boolean(agent.startFailedLine || agent.keptLine);
 }
 
 /** The same, for a team role whose agent is gone: only one that ran in Substrate, which stays there until a person closes it. */

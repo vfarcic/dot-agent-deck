@@ -7,14 +7,11 @@ dot_agent_deck_test_harness::link!(then = live::native_entry);
 mod inbox;
 #[path = "support/inbox_view.rs"]
 mod inbox_view;
-#[path = "support/fleet_view_lines.rs"]
-mod lines;
 #[path = "support/live_segments.rs"]
 mod live;
 #[path = "support/inbox_route.rs"]
 mod route;
 
-use lines::{MESSAGE_WHOLE_VIEW, PRESS_WHOLE_VIEW};
 use live::{Fixture, WAIT};
 use serde_json::{Value, json};
 use spec::spec;
@@ -189,7 +186,7 @@ fn assert_paste(f: &Fixture, text: &str) {
     );
 }
 
-/// Scenario: Press a multiline PromptButton with a filled text placeholder in an idle dispatcher's Fleet view and retry its request id. Its composer receives exactly one pasted turn including the updated-view line, and Fleet reads delivered.
+/// Scenario: Press a multiline PromptButton with a filled text placeholder in an idle dispatcher's Brief and retry its request id. Its composer receives the exact prompt in one pasted turn without appended instructions, and the press reads delivered.
 #[test]
 #[spec("fleet-view/typed/001")]
 fn typed_001_prompt_button_is_one_exact_user_turn() {
@@ -200,7 +197,7 @@ fn typed_001_prompt_button_is_one_exact_user_turn() {
     let first = accepted(&request(&f, press.clone(), "typed-control-once"));
     let again = accepted(&request(&f, press, "typed-control-once"));
     assert_eq!(again["delivery_id"], first["delivery_id"]);
-    let text = format!("{shown}\n{PRESS_WHOLE_VIEW}");
+    let text = shown.to_owned();
     assert_eq!(first["typed_text"], text);
     assert_turns(&f, std::slice::from_ref(&text));
     assert_paste(&f, &text);
@@ -212,14 +209,14 @@ fn typed_001_prompt_button_is_one_exact_user_turn() {
     );
 }
 
-/// Scenario: Send Unicode multiline text and a slash command through Message the dispatcher, to fresh idle composers. Each arrives verbatim with only the shown updated-view line, without inbox framing, in one turn.
+/// Scenario: Send Unicode multiline text and a slash command through the older desktop message route to fresh idle composers. Each arrives verbatim without appended instructions or inbox framing, in one turn.
 #[test]
 #[spec("fleet-view/typed/002")]
 fn typed_002_user_messages_including_slash_commands_are_verbatim() {
     for shown in ["Please check ✓\nThen tell me", "/prd-next"] {
         let f = fixture();
         let result = accepted(&request(&f, message(&f, shown), "typed-message"));
-        let text = format!("{shown}\n{MESSAGE_WHOLE_VIEW}");
+        let text = shown.to_owned();
         assert_eq!(result["typed_text"], text);
         assert_turns(&f, std::slice::from_ref(&text));
         assert_paste(&f, &text);
@@ -245,7 +242,7 @@ fn typed_023_a_submitted_human_prompt_does_not_strand_a_fleet_message() {
             message(&control, "Untouched box"),
             "typed-human-control",
         ));
-        assert_turns(&control, &[format!("Untouched box\n{MESSAGE_WHOLE_VIEW}")]);
+        assert_turns(&control, &["Untouched box".to_owned()]);
         wait_state(
             &control,
             result["delivery_id"].as_str().unwrap(),
@@ -270,7 +267,7 @@ fn typed_023_a_submitted_human_prompt_does_not_strand_a_fleet_message() {
     assert_eq!(reply["ok"], true, "Fleet message accepted: {reply}");
     assert_eq!(reply["typed_press"]["outcome"], "accepted", "{reply}");
     let id = reply["typed_press"]["delivery_id"].as_str().unwrap();
-    let expected = format!("{shown}\n{MESSAGE_WHOLE_VIEW}");
+    let expected = shown.to_owned();
     let inbox_has_message = || {
         let out = as_agent(&f, &["inbox", "fetch", "--json"]);
         out.status.success() && String::from_utf8_lossy(&out.stdout).contains(shown)
@@ -331,7 +328,7 @@ fn typed_024_a_resize_does_not_strand_a_fleet_message() {
         assert_eq!(reply["ok"], true, "Fleet accepted: {reply}");
         assert_eq!(reply["typed_press"]["outcome"], "accepted", "{reply}");
         let id = reply["typed_press"]["delivery_id"].as_str().unwrap();
-        let expected = format!("{shown}\n{MESSAGE_WHOLE_VIEW}");
+        let expected = shown.to_owned();
         assert!(
             common::wait_until(Duration::from_secs(30), || {
                 if turns(&f).iter().any(|turn| turn == &expected) {
@@ -404,7 +401,7 @@ fn typed_029_a_press_after_the_pane_got_taller_is_typed() {
     assert_eq!(nudges(&f), 0, "nothing waits, so nothing is asked");
     let shown = "Sent after the pane got taller";
     let result = accepted(&request(&f, message(&f, shown), "typed-taller"));
-    let text = format!("{shown}\n{MESSAGE_WHOLE_VIEW}");
+    let text = shown.to_owned();
     assert!(
         common::wait_until(common::load_scaled(Duration::from_secs(15)), || turns(&f)
             == [text.clone()]),
@@ -457,7 +454,7 @@ fn typed_029_a_press_is_not_typed_while_the_redraw_nudge_holds_the_pane_narrower
         }),
         "the nudge puts the width back"
     );
-    let text = format!("{shown}\n{MESSAGE_WHOLE_VIEW}");
+    let text = shown.to_owned();
     assert!(
         common::wait_until(common::load_scaled(Duration::from_secs(15)), || turns(&f)
             == [text.clone()]),
@@ -506,7 +503,7 @@ fn typed_029_each_resize_while_a_press_waits_gets_its_redraw() {
         decisions(&f)
     );
     fs::write(f.path("silent-resize"), "taller").unwrap();
-    let text = format!("{shown}\n{MESSAGE_WHOLE_VIEW}");
+    let text = shown.to_owned();
     assert!(
         common::wait_until(common::load_scaled(Duration::from_secs(15)), || turns(&f)
             == [text.clone()]),
@@ -558,7 +555,7 @@ fn typed_029_a_working_agents_pane_is_not_asked_to_redraw() {
     assert_eq!(nudges(&f), 0, "a working agent's pane is left alone");
     assert_eq!(turns(&f), Vec::<String>::new());
     f.hook_event("idle");
-    let text = format!("{shown}\n{MESSAGE_WHOLE_VIEW}");
+    let text = shown.to_owned();
     assert_turns(&f, &[text]);
     assert_eq!(nudges(&f), 1, "asked once the agent is idle");
 }
@@ -694,6 +691,135 @@ fn typed_025_a_press_the_deck_cannot_check_reaches_the_inbox_after_the_bound() {
     assert!(turns(&f).is_empty(), "nothing was typed: {:?}", turns(&f));
 }
 
+/// How many times the deck took the press up to type it and gave it back.
+fn gave_back(f: &Fixture) -> Vec<String> {
+    f.log_text()
+        .lines()
+        .filter(|l| l.contains("typed press") && l.contains("outcome=NotTyped"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Scenario: Hold an idle dispatcher's input the way a check of its input box does, with the box empty on screen, then send it a message from its Brief. The message waits as cannot_check_input, never as input_not_empty, and the deck does not take it up to type over and over; once the input is let go the message arrives as one exact turn and reads delivered.
+#[test]
+#[spec("fleet-view/typed/033")]
+fn typed_033_a_press_waits_for_the_check_that_holds_an_empty_box() {
+    let f = fixture();
+    f.control("fence");
+    let shown = "Brief message during a check";
+    let result = accepted(&request(&f, message(&f, shown), "typed-during-check"));
+    let id = result["delivery_id"].as_str().unwrap();
+    wait_state(&f, id, "waiting", Some("cannot_check_input"));
+    // Nothing should happen here, so this watches for it.
+    let changed = common::wait_until(Duration::from_secs(2), || {
+        let d = delivery(&f, id);
+        d["typed_state"] != "waiting" || d["wait_reason"] != "cannot_check_input"
+    });
+    assert!(
+        !changed,
+        "the press keeps waiting for the check: {}",
+        delivery(&f, id)
+    );
+    assert!(
+        gave_back(&f).is_empty(),
+        "a press isn't taken up while a check holds the box: {:#?}",
+        gave_back(&f)
+    );
+    assert!(turns(&f).is_empty(), "nothing was typed: {:?}", turns(&f));
+    f.control("release");
+    assert_turns(&f, &[shown.to_owned()]);
+    wait_state(&f, id, "delivered", None);
+    assert_paste(&f, shown);
+}
+
+/// The daemon's log line for a press it posted to the inbox.
+const SENT_TO_INBOX: &str = "typed press: sent to the inbox after the deck could not check the box";
+
+/// When the daemon logged each line about delivery `id` that holds all of
+/// `parts`, by its own clock.
+fn logged_at(f: &Fixture, id: &str, parts: &[&str]) -> Vec<chrono::DateTime<chrono::Utc>> {
+    f.log_text()
+        .lines()
+        .filter(|l| l.contains(id) && parts.iter().all(|part| l.contains(part)))
+        .map(|l| {
+            l.split_whitespace()
+                .next()
+                .and_then(|at| at.parse().ok())
+                .unwrap_or_else(|| panic!("a daemon log line starts with its time: {l}"))
+        })
+        .collect()
+}
+
+/// Scenario: Hold an idle dispatcher's input the way a check that never ends does, with the box empty on screen, and send it a message from its Brief. Once the daemon's shortened bound has passed the message is in the dispatcher's inbox exactly once, instead of waiting for good, and nothing is typed.
+#[test]
+#[spec("fleet-view/typed/033")]
+fn typed_033_a_press_behind_a_check_that_never_ends_reaches_the_inbox() {
+    const BOUND: Duration = Duration::from_secs(2);
+    let bound_ms = BOUND.as_millis().to_string();
+    let env = [
+        ENV[0],
+        (
+            dot_agent_deck::typed_delivery::ENV_CANNOT_CHECK_INBOX_AFTER_MS,
+            bound_ms.as_str(),
+        ),
+    ];
+    let f = Fixture::dispatcher("claude", &env);
+    f.hook_event("session_start");
+    f.hook_event("idle");
+    f.control("fence");
+    let before = f.input();
+    let shown = "Brief message behind an endless check";
+    let result = accepted(&request(&f, message(&f, shown), "typed-endless-check"));
+    let id = result["delivery_id"].as_str().unwrap();
+    assert!(
+        inbox_view::wait_for(
+            &f.daemon.attach_socket,
+            PANE,
+            shown,
+            Duration::from_secs(30)
+        ),
+        "a press behind a check that never ends must reach the inbox; delivery {}; screen {}; admission decisions {:#?}; given back {} times",
+        delivery(&f, id),
+        f.screen(),
+        decisions(&f),
+        gave_back(&f).len()
+    );
+    // The post is logged just after it lands, so poll for its line.
+    assert!(
+        common::wait_until(WAIT, || !logged_at(&f, id, &[SENT_TO_INBOX]).is_empty()),
+        "the daemon logs the inbox post: {}",
+        f.log_text()
+    );
+    // The bound is read from the daemon's own times, so a slow test can't
+    // stretch it. The daemon logs the wait before it starts the clock, and
+    // the end of the wait before it posts.
+    let waited = logged_at(
+        &f,
+        id,
+        &[
+            "typed press: admission decision",
+            "wait=Some(CannotCheckInput)",
+        ],
+    );
+    let gave_up = logged_at(&f, id, &["typed press: the agent's input stayed held"]);
+    let sent = logged_at(&f, id, &[SENT_TO_INBOX]);
+    let (Some(waited), [gave_up], [sent]) = (waited.last(), &gave_up[..], &sent[..]) else {
+        panic!("one wait that ends once, and one post: {waited:?}, {gave_up:?}, {sent:?}");
+    };
+    let held = *gave_up - *waited;
+    assert!(
+        held >= chrono::Duration::from_std(BOUND).unwrap() && sent >= gave_up,
+        "the inbox post waits for the bound: held {held}, gave up {gave_up}, sent {sent}"
+    );
+    // Watched for longer than the bound, so a second post on the same clock
+    // would show.
+    let posts = || inbox_view::count_containing(&f.daemon.attach_socket, PANE, shown);
+    let changed = common::wait_until(BOUND + Duration::from_secs(1), || posts() != 1);
+    assert!(!changed, "posted to the inbox once, not {} times", posts());
+    f.stable(&before);
+    assert!(turns(&f).is_empty(), "nothing was typed: {:?}", turns(&f));
+}
+
 /// Scenario: Press a Fleet button while its dispatcher is thinking. Fleet says it is waiting for the busy agent and nothing reaches the composer until an idle hook releases one turn.
 #[test]
 #[spec("fleet-view/typed/003")]
@@ -711,7 +837,7 @@ fn typed_003_busy_dispatcher_waits_until_idle() {
     f.stable(b"");
     assert!(turns(&f).is_empty());
     f.hook_event("idle");
-    assert_turns(&f, &[format!("Busy press\n{PRESS_WHOLE_VIEW}")]);
+    assert_turns(&f, &["Busy press".to_owned()]);
     wait_state(&f, id, "delivered", None);
 }
 
@@ -733,16 +859,10 @@ fn typed_013_typed_presses_wait_for_separate_agent_turns() {
     f.hook_event("idle");
     wait_state(&f, a, "delivered", None);
     wait_state(&f, b, "waiting", Some("agent_busy"));
-    assert_eq!(turns(&f), [format!("First turn\n{MESSAGE_WHOLE_VIEW}")]);
+    assert_eq!(turns(&f), ["First turn".to_owned()]);
     f.hook_event("thinking");
     f.hook_event("idle");
-    assert_turns(
-        &f,
-        &[
-            format!("First turn\n{MESSAGE_WHOLE_VIEW}"),
-            format!("Second turn\n{MESSAGE_WHOLE_VIEW}"),
-        ],
-    );
+    assert_turns(&f, &["First turn".to_owned(), "Second turn".to_owned()]);
     wait_state(&f, b, "delivered", None);
 }
 
@@ -753,7 +873,7 @@ fn typed_017_idle_submission_without_a_busy_hook_releases_the_next_press() {
     let f = fixture();
     let first = accepted(&request(&f, message(&f, "/cost"), "typed-no-turn-first"));
     let a = first["delivery_id"].as_str().unwrap();
-    let first_text = format!("/cost\n{MESSAGE_WHOLE_VIEW}");
+    let first_text = "/cost".to_owned();
     assert_turns(&f, std::slice::from_ref(&first_text));
     wait_state(&f, a, "delivered", None);
 
@@ -765,10 +885,7 @@ fn typed_017_idle_submission_without_a_busy_hook_releases_the_next_press() {
         "typed-no-turn-second",
     ));
     let b = second["delivery_id"].as_str().unwrap();
-    let expected = [
-        first_text,
-        format!("Message after the local command\n{MESSAGE_WHOLE_VIEW}"),
-    ];
+    let expected = [first_text, "Message after the local command".to_owned()];
     let bound = Duration::from_secs(30);
     assert!(
         common::wait_until(bound, || turns(&f) == expected),
@@ -830,12 +947,7 @@ fn typed_014_busy_after_admission_blocks_the_first_byte() {
     assert!(f.input().is_empty(), "busy agent must receive no paste");
     assert!(turns(&f).is_empty());
     f.hook_event("idle");
-    assert_turns(
-        &f,
-        &[format!(
-            "Wait for the actual idle turn\n{MESSAGE_WHOLE_VIEW}"
-        )],
-    );
+    assert_turns(&f, &["Wait for the actual idle turn".to_owned()]);
     wait_state(&f, &id, "delivered", None);
 }
 
@@ -871,7 +983,7 @@ fn typed_016_human_keys_during_submit_delay_stay_in_their_own_turn() {
         control(&entry, "Merge PR 1", json!({})),
         "typed-human-during-submit",
     ));
-    let text = format!("Merge PR 1\n{PRESS_WHOLE_VIEW}");
+    let text = "Merge PR 1".to_owned();
     let paste = format!("\x1b[200~{text}\x1b[201~");
     // The stand-in's raw-byte log is the ordering witness: no guessed
     // sleep between acceptance and injecting the user's text plus Enter.
@@ -939,7 +1051,7 @@ fn typed_004_a_press_never_merges_into_a_human_draft() {
         "draft remains visible"
     );
     human.write("\x15");
-    assert_turns(&f, &[format!("After the draft\n{PRESS_WHOLE_VIEW}")]);
+    assert_turns(&f, &["After the draft".to_owned()]);
     wait_state(&f, id, "delivered", None);
 }
 
@@ -1000,7 +1112,7 @@ fn typed_007_a_field_value_that_starts_a_button_is_refused_naming_the_field() {
         control(&entry, shown, json!({"/note":"cost"})),
         "typed-field-word",
     ));
-    assert_turns(&f, &[format!("{shown}\n{PRESS_WHOLE_VIEW}")]);
+    assert_turns(&f, &[shown.to_owned()]);
 }
 
 /// Scenario: Queue a Fleet button while the dispatcher is busy, cancel it, and then make the agent idle. The delivery reads cancelled and its text never reaches the composer.
@@ -1059,7 +1171,7 @@ fn press_after_a_human_turn(f: &Fixture, launch: &str) {
         "typed-wrapper-control",
     ));
     let id = result["delivery_id"].as_str().unwrap();
-    let text = format!("{shown}\n{PRESS_WHOLE_VIEW}");
+    let text = shown.to_owned();
     assert!(
         common::wait_until(Duration::from_secs(40), || {
             turns(f) == ["Human seed turn".to_owned(), text.clone()]
@@ -1159,7 +1271,7 @@ fn typed_021_a_suggestion_the_probe_reads_empty_does_not_hold_a_press() {
         "typed-suggestion",
     ));
     let id = result["delivery_id"].as_str().unwrap();
-    let text = format!("{shown}\n{PRESS_WHOLE_VIEW}");
+    let text = shown.to_owned();
     assert_turns(&f, std::slice::from_ref(&text));
     wait_state(&f, id, "delivered", None);
     assert!(
@@ -1222,7 +1334,7 @@ fn typed_021_a_draft_the_probe_reads_holds_a_press() {
     wait_state(&f, id, "waiting", Some("input_not_empty"));
     let mut human = f.connect();
     human.write("\x15");
-    assert_turns(&f, &[format!("{shown}\n{PRESS_WHOLE_VIEW}")]);
+    assert_turns(&f, &[shown.to_owned()]);
     wait_state(&f, id, "delivered", None);
 }
 
@@ -1287,7 +1399,7 @@ fn typed_021_an_earlier_empty_read_does_not_admit_a_press_into_a_restored_draft(
     wait_state(&f, id, "waiting", Some("input_not_empty"));
     let mut human = f.connect();
     human.write("\x15");
-    assert_turns(&f, &[format!("{shown}\n{PRESS_WHOLE_VIEW}")]);
+    assert_turns(&f, &[shown.to_owned()]);
     wait_state(&f, id, "delivered", None);
 }
 
@@ -1352,7 +1464,7 @@ fn typed_021_a_draft_restored_after_an_empty_admission_is_not_joined_by_the_past
     wait_state(&f, id, "waiting", Some("input_not_empty"));
     let mut human = f.connect();
     human.write("\x15");
-    assert_turns(&f, &[format!("{shown}\n{PRESS_WHOLE_VIEW}")]);
+    assert_turns(&f, &[shown.to_owned()]);
     wait_state(&f, id, "delivered", None);
 }
 
@@ -1433,7 +1545,7 @@ fn typed_021_an_empty_read_across_a_cleared_and_restored_draft_does_not_admit_a_
     wait_state(&f, id, "waiting", Some("input_not_empty"));
     let mut human = f.connect();
     human.write("\x15");
-    assert_turns(&f, &[format!("{shown}\n{PRESS_WHOLE_VIEW}")]);
+    assert_turns(&f, &[shown.to_owned()]);
     wait_state(&f, id, "delivered", None);
 }
 
@@ -1469,6 +1581,6 @@ fn typed_021_without_a_probe_text_on_screen_holds_a_press() {
         "the admission decision names the screen: {log:#?}"
     );
     f.remove("suggestion");
-    assert_turns(&f, &[format!("{shown}\n{PRESS_WHOLE_VIEW}")]);
+    assert_turns(&f, &[shown.to_owned()]);
     wait_state(&f, id, "delivered", None);
 }

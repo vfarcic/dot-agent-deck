@@ -2,7 +2,7 @@
  * PRD #2737 (PR #2918, round 3) — what a dispatcher does with a page press it took, read from its deck-checked status on
  * every listing: the first stretch it is busy or waits on the user after the delivery, and the moment that stretch ends,
  * when the press is answered for good. Both are recorded with the rest of what a listing shows (`fleetPageListing`), by
- * the press store on each listing, whether or not Fleet is drawn, and by the frame while it is.
+ * the press store on each listing, whether or not its Brief is open, and by the frame while it is.
  */
 import type { FleetDelivery } from "../types";
 
@@ -11,8 +11,9 @@ const BUSY_STATUSES = new Set(["running", "thinking", "working", "compacting"]);
 
 /** The dispatcher statuses that wait on the user: what a pressed button says, and why in full. */
 const BLOCKED_STATUSES: Record<string, { words: string; reason: string }> = {
-  waiting_for_input: { words: "The dispatcher is asking you something in its pane", reason: "Delivered: the dispatcher is asking you something in its pane. Answer it there." },
-  error: { words: "The dispatcher stopped with an error", reason: "Delivered: the dispatcher stopped with an error. Check its pane." },
+  waiting_for_input: { words: "The agent is asking you something in its terminal", reason: "Delivered: the agent is asking you something in its terminal. Answer it there." },
+  blocked: { words: "The agent is blocked", reason: "Delivered: the agent is blocked. Check its terminal." },
+  error: { words: "The agent stopped with an error", reason: "Delivered: the agent stopped with an error. Check its terminal." },
 };
 
 /** Whether the dispatcher is working now, by its deck-checked status. */
@@ -66,7 +67,7 @@ export function fleetListedMayArrive(listed: FleetDelivery): boolean {
   return fleetListedWaiting(listed) || fleetListedUnconfirmed(listed);
 }
 
-/** What a page press must carry for its answer to be followed: the fields of the Fleet view's `FleetPageButtonPress` this reads and writes. */
+/** What a page press must carry for its answer to be followed: the fields of the Brief tab's `FleetPageButtonPress` this reads and writes. */
 export interface FleetPageAnswerable {
   requestId: string;
   /** The view (`viewId` and revision) the press was made in. */

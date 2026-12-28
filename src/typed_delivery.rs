@@ -7,7 +7,7 @@
 //! This module holds the wire of
 //! [`crate::daemon_protocol::AttachRequest::TypedPress`] and
 //! [`crate::daemon_protocol::AttachRequest::CancelTypedPress`], the pure
-//! policy ([`route_for`], [`admit`], [`typed_text`], the agent-text checks)
+//! policy ([`route_for`], [`admit`], the agent-text checks)
 //! and the in-memory queue ([`TypedDeliveryStore`]). The verbs and the driver
 //! that types are [`crate::typed_delivery_daemon`]; the typing transaction is
 //! [`crate::agent_pty::AgentPtyRegistry::type_press`].
@@ -82,7 +82,10 @@ fn cannot_check_inbox_after_from(raw: Option<String>) -> std::time::Duration {
 pub const CODE_REQUEST_INVALID: &str = "request_invalid";
 /// The text is empty, too long, or holds a refused character.
 pub const CODE_TEXT_INVALID: &str = "text_invalid";
-/// The pane holds no dispatcher, or another agent than the one named.
+/// No agent runs in the pane, or another one than the page or the send was
+/// composed by (PRD #3014).
+pub const CODE_AGENT_GONE: &str = "agent_gone";
+/// A message named a pane that holds no dispatcher.
 pub const CODE_NOT_DISPATCHER: &str = "not_dispatcher";
 /// The dispatcher in the pane is not the one the message was written for.
 pub const CODE_REPLACED: &str = "replaced";
@@ -318,8 +321,8 @@ pub struct TypedPressResult {
     pub wait_reason: Option<WaitReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fail_reason: Option<FailReason>,
-    /// Exactly what is typed: the shown text, and for Fleet the press's or
-    /// the message's own line after one newline ([`typed_text`]).
+    /// Exactly what is typed: the text the pressed control showed, or the
+    /// message as written, with nothing added (PRD #3014).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub typed_text: Option<String>,
     /// A refusal's code, one of the `CODE_*` constants.
@@ -455,20 +458,6 @@ pub fn admit(facts: &AdmissionFacts) -> Admission {
         }
     };
     Admission::Wait(reason)
-}
-
-/// The exact text a press of something on a page types, or a message to a
-/// dispatcher with one, from what its source shows: the text, one newline and
-/// [`crate::fleet_view_store::PRESS_VIEW_LINE`] or
-/// [`crate::fleet_view_store::MESSAGE_VIEW_LINE`]. No marker, no token, nothing the user was not shown. A Fleet press or
-/// message the deck accepts gets the line that fits the view it holds
-/// ([`crate::fleet_view_store::ViewLine::under`]).
-pub fn typed_text(press: &PressSource, shown: &str) -> String {
-    use crate::fleet_view_store::ViewLine;
-    match press {
-        PressSource::FleetControl { .. } => ViewLine::PressPage.under(shown),
-        PressSource::FleetMessage { .. } => ViewLine::MessagePage.under(shown),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2011,7 +2000,6 @@ pub fn accepted_typed(request_id: &str, delivery: &Delivery) -> TypedPressResult
 mod tests {
     use super::*;
     use crate::event::AgentType;
-    use crate::fleet_view_store::{MESSAGE_MARKER, MESSAGE_VIEW_LINE, PRESS_VIEW_LINE};
 
     fn idle_empty() -> AdmissionFacts {
         AdmissionFacts {
@@ -2143,18 +2131,6 @@ mod tests {
                     assert_eq!(admit(&f), expected, "{f:?}");
                 }
             }
-        }
-    }
-
-    #[test]
-    fn fleet_text_gets_its_own_view_line_and_no_marker() {
-        for (press, line) in [
-            (control("Merge #41"), PRESS_VIEW_LINE),
-            (message("Merge #41"), MESSAGE_VIEW_LINE),
-        ] {
-            let typed = typed_text(&press, "Merge #41\nthen tag");
-            assert_eq!(typed, format!("Merge #41\nthen tag\n{line}"));
-            assert!(!typed.contains(MESSAGE_MARKER), "{typed}");
         }
     }
 
@@ -2883,7 +2859,7 @@ mod tests {
     fn post() -> NativePost {
         NativePost {
             reason: "fleet_control",
-            subject: "fleet control: b".into(),
+            subject: "brief control: b".into(),
         }
     }
 

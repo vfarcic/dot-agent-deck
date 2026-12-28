@@ -9953,8 +9953,10 @@ async fn run_hook_loop_with_limits(
                                 }
                                 DaemonMessage::FleetViewSend(request) => {
                                     // PRD #2557: held to the agent it names,
-                                    // as the others are, then to a
-                                    // dispatcher by `fleet_view_store::store`.
+                                    // as the others are, then to that
+                                    // agent still running in the pane, of
+                                    // any role (PRD #3014), by
+                                    // `fleet_view_store`.
                                     let verdict = crate::hook_provenance::classify_event(
                                         Some(&request.pane_id),
                                         request.agent_id.as_deref().filter(|a| !a.is_empty()),
@@ -9967,8 +9969,9 @@ async fn run_hook_loop_with_limits(
                                             ..
                                         } => {
                                             // PRD #2737: a whole view, a
-                                            // section update, a reply or a
-                                            // read of the held view.
+                                            // section update or a read of
+                                            // the held view; a reply is
+                                            // refused (PRD #3014).
                                             crate::fleet_view_store::handle_send(
                                                 &pty_registry,
                                                 &state,
@@ -9992,7 +9995,7 @@ async fn run_hook_loop_with_limits(
                                             };
                                             crate::event::FleetViewSendReply::refused(
                                                 refusal.code(),
-                                                "refused: a fleet view can be sent only from a \
+                                                "refused: a Brief can be sent only from a \
                                                  pane this deck started, with the hook \
                                                  capability token it was given.",
                                                 Vec::new(),
@@ -10004,7 +10007,7 @@ async fn run_hook_loop_with_limits(
                                             verb = "fleet_view_send",
                                             claimed_pane = %escape_id_for_log(&request.pane_id),
                                             reason = reply.code.as_deref().unwrap_or_default(),
-                                            "hook socket: refused a fleet view"
+                                            "hook socket: refused a Brief send"
                                         );
                                     }
                                     if let Ok(json) = serde_json::to_string(&reply) {
@@ -10123,8 +10126,10 @@ async fn run_hook_loop_with_limits(
                                         agent_card: Some(crate::event::AGENT_CARD),
                                         // PRD #2557: fleet views are stored.
                                         fleet_view: Some(crate::event::FLEET_VIEW),
-                                        // PRD #2737: section updates, replies
-                                        // and reading the held view.
+                                        // PRD #2737: section updates and
+                                        // reading the held view. The
+                                        // retired replies are not a reason
+                                        // to withdraw it (PRD #3014).
                                         fleet_view_updates: Some(
                                             crate::event::FLEET_VIEW_UPDATES,
                                         ),

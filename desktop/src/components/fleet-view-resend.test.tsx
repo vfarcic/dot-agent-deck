@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { AgentOverview } from "./AgentOverview";
-import { FLEET_MESSAGE_LABEL, FLEET_MESSAGE_SOURCE_ID, fleetRestartLostWords, type FleetPageButtonPress } from "./FleetView";
+import { BriefOverview as AgentOverview, reopenReplacedBrief } from "../test/briefView";
+import { type FleetPageButtonPress } from "./FleetView";
 import { FleetControlUnanswered } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { FLEET_PAGE_MAX_BYTES, fleetPageButtons } from "../lib/fleetPage";
@@ -64,11 +64,10 @@ type Where = (typeof WHERE)[number];
 function draw(views: FleetViews, others: Record<string, FleetViews> = {}) {
   const runtime = Object.assign(fleetRuntime(views), {
     cancelTypedPress: vi.fn(async (_id: string, _deck: string) => undefined),
-    sendFleetViewMessage: vi.fn(async (_request: { requestId: string; text: string }) => ({ messageId: "t-message" })),
   });
   const all = (current: FleetViews) => ({ [DECK]: current, ...others });
   const tree = (current: FleetViews) => <AgentOverview runtime={{ ...runtime, fleetViews: all(current) } as never} onNavigate={() => undefined} />;
-  const show = (view: "Fleet" | "Table") => fireEvent.click(screen.getByRole("radio", { name: view }));
+  const show = (view: "Fleet" | "Table") => fireEvent.click(screen.getByRole("tab", { name: view === "Fleet" ? "Brief" : /^Terminal/ }));
   let drawn: ReturnType<typeof render> | undefined = render(tree(views));
   let shown = views;
   show("Fleet");
@@ -82,6 +81,7 @@ function draw(views: FleetViews, others: Record<string, FleetViews> = {}) {
         /* What `useDeckRuntime` does with every listing, whether or not the Dashboard is drawn. */
         else runtime.fleetPresses!.reconcile(all(current) as never);
       });
+      if (drawn !== undefined) reopenReplacedBrief(current);
     },
     leave: async (how: Where) => {
       await act(async () => {
@@ -92,6 +92,7 @@ function draw(views: FleetViews, others: Record<string, FleetViews> = {}) {
     back: async () => {
       await act(async () => { drawn ??= render(tree(shown)); });
       await act(async () => { show("Fleet"); });
+      reopenReplacedBrief(shown);
     },
   };
 }
@@ -106,8 +107,8 @@ const drawnPage = () => livePage(dispatcher().querySelector<HTMLIFrameElement>("
 describe("desktop/fleet-view — a held structured button says why (PRD #2737)", () => {
   /// Scenario: press a structured view's button; its answer is lost, or it waits in the dispatcher's inbox, or is still being sent. The dispatcher's next view gives the button another id. It is disabled, its title and a line under it say why, and a button with another text stays enabled.
   it.each([
-    ["whose answer was lost", "Held: your earlier press of “Ship B” was not confirmed, so it may have reached the dispatcher. Once you have checked, “I checked, clear this” under the view lets you press it again."],
-    ["in the inbox", "Held: your earlier press of “Ship B” is still waiting to reach the dispatcher. This button works again once that press is settled."],
+    ["whose answer was lost", "Held: your earlier press of “Ship B” was not confirmed, so it may have reached the agent. Once you have checked, “I checked, clear this” under the view lets you press it again."],
+    ["in the inbox", "Held: your earlier press of “Ship B” is still waiting to reach the agent. This button works again once that press is settled."],
     ["still being sent", "Held: your earlier press of “Ship B” is still waiting for the deck's answer."],
   ] as const)("desktop/fleet-view/049: a structured button held by a press %s is disabled and says why", async (state, why) => {
     const fleet = draw(listing([button("b", "Ship B"), button("c", "Ship C")]));
@@ -233,24 +234,6 @@ describe("desktop/fleet-view — Press again presses the button that was pressed
 describe("desktop/fleet-view — what warns once a dispatcher stopped (PRD #2737)", () => {
   /** `views` with no dispatcher: it was closed. */
   const closed = (views: FleetViews): FleetViews => ({ ...structuredClone(views), dispatchers: [] });
-
-  /// Scenario: a message to the dispatcher waits to be typed, is being typed, or was dropped from the deck's list while it waited, when the dispatcher is closed. Fleet shows one warning naming the message above the deck's views, with no Send again, and Dismiss removes it.
-  it.each(["waiting", "typing", "dropped while it waited"] as const)("desktop/fleet-view/049: a message (%s) whose dispatcher was closed gives the message warning", async (state) => {
-    const components = [button("b", "Ship B")];
-    const fleet = draw(listing(components));
-    await fleet.update(listing(components, 7, [press("message", FLEET_MESSAGE_SOURCE_ID, "Hold the release", { state: "queued", typedState: state === "typing" ? "typing" : "waiting" })]));
-    if (state === "dropped while it waited") await fleet.update(listing(components, 7));
-    expect(warnings()).toHaveLength(0);
-    await fleet.update(closed(listing(components)));
-    expect(warnings()).toHaveLength(1);
-    expect(screen.getByTestId("fleet-view-restart-lost")).toContainElement(warnings()[0]);
-    expect(warnings()[0]).toHaveTextContent(fleetRestartLostWords(true));
-    expect(warnings()[0]).toHaveTextContent("Hold the release");
-    expect(within(warnings()[0]).queryByRole("button", { name: /again/i })).toBeNull();
-    await click(within(warnings()[0]).getByRole("button", { name: "Dismiss" }));
-    expect(warnings()).toHaveLength(0);
-    expect(fleet.runtime.sendFleetViewMessage).not.toHaveBeenCalled();
-  });
 
   /// Scenario: a page button's press is dropped from the deck's list while it waits, and the user clears it with "I checked, clear this"; then the dispatcher is closed. The user already checked it, so no warning is shown.
   it("desktop/fleet-view/049: a press the user cleared after the deck dropped it gives no warning later", async () => {
@@ -554,11 +537,11 @@ describe("desktop/fleet-view — what a held button says is true where it says i
   const CLEARABLE = "Once you have checked, “I checked, clear this” under the page lets you press it again.";
   /// Scenario: press a page button, leave the press waiting to be typed, queued in the inbox, being typed, listed as not confirmed, or lost with a Check again that could not say, and press the button again. The refusal reads exactly as here: Cancel only for the press that has one, and "I checked, clear this" for one nothing can confirm.
   it.each([
-    ["waiting to be typed", "Nothing was sent: your first press of “Ship B” is still waiting to reach the dispatcher. Cancel it under the page if you no longer want it."],
-    ["queued in the inbox", "Nothing was sent: your first press of “Ship B” is still waiting to reach the dispatcher. This button works again once that press is settled."],
-    ["being typed", "Nothing was sent: your first press of “Ship B” is still waiting to reach the dispatcher. This button works again once that press is settled."],
-    ["typed, not confirmed", `Nothing was sent: the deck could not confirm your first press of “Ship B”, so it may have reached the dispatcher. ${CLEARABLE}`],
-    ["whose lost answer Check again could not settle", `Nothing was sent: the deck's answer to your first press of “Ship B” was lost, so it may have reached the dispatcher. ${CLEARABLE}`],
+    ["waiting to be typed", "Nothing was sent: your first press of “Ship B” is still waiting to reach the agent. Cancel it under the page if you no longer want it."],
+    ["queued in the inbox", "Nothing was sent: your first press of “Ship B” is still waiting to reach the agent. This button works again once that press is settled."],
+    ["being typed", "Nothing was sent: your first press of “Ship B” is still waiting to reach the agent. This button works again once that press is settled."],
+    ["typed, not confirmed", `Nothing was sent: the deck could not confirm your first press of “Ship B”, so it may have reached the agent. ${CLEARABLE}`],
+    ["whose lost answer Check again could not settle", `Nothing was sent: the deck's answer to your first press of “Ship B” was lost, so it may have reached the agent. ${CLEARABLE}`],
   ] as const)("desktop/fleet-view/049: the refusal of a page button held by a press %s", async (hold, words) => {
     await held("the same page button", hold, false);
     expect(await heldWords()).toBe(words);
@@ -629,7 +612,8 @@ describe("desktop/fleet-view — a listed delivery on its way holds its text wit
     const after = [...DRAWN[shape].after];
     const waiting = shipB("not-this-app", source(shape), "waiting to be typed");
     const own = how in LISTED ? [shipB("not-this-app", source(shape), how as Listed)]
-      : how.includes("message") ? [shipB("a-message", FLEET_MESSAGE_SOURCE_ID, how.startsWith("a waiting") ? "waiting to be typed" : how.includes("inbox") ? "queued in the inbox" : "typed, not confirmed")] : [];
+      // A historical conversation entry must never hold a page button with the same text.
+      : how.includes("message") ? [shipB("a-message", "fleet-view-message", how.startsWith("a waiting") ? "waiting to be typed" : how.includes("inbox") ? "queued in the inbox" : "typed, not confirmed")] : [];
     const views = listing(after, 8, own);
     if (how === "of another dispatcher") views.dispatchers.push({ ...structuredClone(listing(after, 8, [waiting]).dispatchers[0]), dispatcherPaneId: "pane-other", agentId: "other-dispatcher" });
     const fleet = draw(views, how === "of another deck" ? { "another-deck": listing(after, 8, [waiting]) } : {});
@@ -719,20 +703,26 @@ describe("desktop/fleet-view — warnings once the dispatcher stopped, for what 
     return next;
   }
 
-  const CANCELLED = ["a page button's press", "a structured button's press", "another window's press", "a message"] as const;
-  /// Scenario: a press or a message waits to be typed; the user cancels it and the deck agrees, and the next listing has no such dispatcher: the deck restarted, another agent has its pane, or it was closed. Nothing was sent, so no warning is shown. When the deck could not cancel it, one is.
+  const CANCELLED = ["a page button's press", "a structured button's press", "another window's press"] as const;
+  /// Scenario: a press waits to be typed, and the deck accepts or refuses the user's cancellation before its agent restarts, is replaced in the same pane or loses its pane. A cancelled press gives no warning; otherwise its warning stays in that pane's Brief, or on the Dashboard when the pane is gone.
   it.each(CANCELLED.flatMap((what) => STOPS.flatMap((stop) => ([["cancelled", 0], ["not cancelled", 1]] as const).map(([end, count]) => [what, end, stop, count] as const))))("desktop/fleet-view/049: %s, %s when %s, leaves this many warnings: %s", async (what, _end, stop, count) => {
     const components = what === "a structured button's press" ? [button("b", "Ship B")] : pageOf("b");
     const fleet = draw(listing(components));
     if (what.includes("button")) await pressText();
     const entry = what.includes("button") ? shipB(fleet.sent()[0].requestId, what.startsWith("a page") ? "page" : "b", "waiting to be typed")
-      : shipB("not-this-app", what === "a message" ? FLEET_MESSAGE_SOURCE_ID : "page", "waiting to be typed");
+      : shipB("not-this-app", "page", "waiting to be typed");
     await fleet.update(listing(components, 7, [entry]));
     if (count === 1) fleet.runtime.cancelTypedPress.mockRejectedValueOnce(new Error("it is already being typed"));
     await click(within(dispatcher()).getByRole("button", { name: "Cancel" }));
     expect(fleet.runtime.cancelTypedPress).toHaveBeenCalledTimes(1);
     await fleet.update(stopped(stop, components));
-    expect(warnings()).toHaveLength(count);
+    if (stop === "it is closed") {
+      fireEvent.click(screen.getByRole("button", { name: "Dashboard" }));
+      expect(screen.getByRole("table")).toBeVisible();
+      const notices = screen.queryAllByRole("status").filter((notice) => notice.textContent?.includes("Ship B"));
+      expect(notices, "only the uncancelled press warns on the Dashboard").toHaveLength(count);
+      for (const notice of notices) expect(within(notice).queryByRole("button", { name: /^Press again/ })).toBeNull();
+    } else expect(warnings()).toHaveLength(count);
   });
 
   const REVIEWED = '<button id="b" data-fleet-review data-fleet-prompt="Ship B">B</button>';
@@ -760,115 +750,13 @@ describe("desktop/fleet-view — warnings once the dispatcher stopped, for what 
     expect(warnings(), "Cancel settles nothing").toHaveLength(1);
     await click(again());
     if (end === "lost") fleet.runtime.sendFleetControl.mockRejectedValueOnce(LOST());
-    if (end === "refused") fleet.runtime.sendFleetControl.mockRejectedValueOnce(new Error("the dispatcher's pane is gone"));
+    if (end === "refused") fleet.runtime.sendFleetControl.mockRejectedValueOnce(new Error("the agent's terminal is gone"));
     await click(within(review()!).getByRole("button", { name: /^Send/ }));
     expect(fleet.sent()).toHaveLength(2);
     expect(fleet.sent()[1]).toMatchObject({ text: "Ship B", viewId: `${VIEW_ID}-after` });
     expect(review()).toBeNull();
     expect(warnings()).toHaveLength(end === "refused" ? 1 : 0);
-    if (end === "refused") expect(dispatcher()).toHaveTextContent(/the dispatcher's pane is gone/);
-  });
-
-  const HOLD = "Hold the release";
-  /** The user types `text` in the message field and sends it. */
-  async function message(text = HOLD) {
-    fireEvent.change(within(dispatcher()).getByRole("textbox", { name: FLEET_MESSAGE_LABEL }), { target: { value: text } });
-    await click(within(dispatcher()).getByRole("button", { name: "Send" }));
-  }
-  const MESSAGE_LOST = ["whose answer was lost", "whose answer was lost on the inbox route", "still being sent", "still being sent, its answer lost afterwards"] as const;
-
-  /// Scenario: send the dispatcher a message whose answer is lost, or still awaited, when the deck restarts, another agent takes the pane or the dispatcher is closed, with the user on Fleet, on Table or with the Dashboard closed. Fleet shows one message warning with its text, also after another listing and after the answer is lost too; with a dispatcher in the pane Send again sends it once and the warning goes, else Dismiss removes it for good.
-  it.each(WHERE.flatMap((how) => STOPS.flatMap((stop) => (how === WHERE[0] ? MESSAGE_LOST : [MESSAGE_LOST[0], MESSAGE_LOST[3]]).map((state) => [state, stop, how] as const))))("desktop/fleet-view/049: a message %s when %s gives one message warning (%s)", async (state, stop, how) => {
-    const components = [button("b", "Ship B")];
-    const fleet = draw(listing(components));
-    let lose: ((error: Error) => void) | undefined;
-    if (state.startsWith("still")) fleet.runtime.sendFleetViewMessage.mockImplementationOnce(() => new Promise((_resolve, reject) => { lose = reject; }));
-    else fleet.runtime.sendFleetViewMessage.mockRejectedValueOnce(new FleetControlUnanswered("its answer was not read", state === "whose answer was lost"));
-    await message();
-    expect(warnings()).toHaveLength(0);
-    await fleet.leave(how);
-    await fleet.update(stopped(stop, components));
-    if (state.endsWith("afterwards")) await act(async () => { lose!(LOST()); });
-    await fleet.update(structuredClone(stopped(stop, components)));
-    if (how !== "with Fleet open") await fleet.back();
-    expect(warnings(), "the message may have arrived").toHaveLength(1);
-    const [entry] = warnings();
-    expect(entry).toHaveTextContent(fleetRestartLostWords(true));
-    expect(entry).toHaveTextContent(HOLD);
-    expect(fleet.runtime.sendFleetViewMessage).toHaveBeenCalledTimes(1);
-    if (stop === "it is closed") {
-      await click(within(entry).getByRole("button", { name: "Dismiss" }));
-      await fleet.update(stopped(stop, components));
-    } else {
-      expect(structured("Ship B"), "a message holds no button").toBeEnabled();
-      await click(within(entry).getByRole("button", { name: "Send again" }));
-      expect(fleet.runtime.sendFleetViewMessage).toHaveBeenCalledTimes(2);
-      expect(fleet.runtime.sendFleetViewMessage.mock.calls[1][0].text).toBe(HOLD);
-    }
-    expect(warnings()).toHaveLength(0);
-  });
-
-  const MESSAGE_SETTLED = ["the user cleared", "listed as delivered", "listed as failed", "refused", "refused only after the dispatcher stopped", "dismissed, its answer lost afterwards"] as const;
-  /// Scenario: send a message that is settled, or whose warning the user dismissed, before its dispatcher is gone: cleared with "I checked, clear this", listed as delivered or failed, or refused, then or only afterwards. No message warning is left.
-  it.each(MESSAGE_SETTLED.flatMap((state) => STOPS.map((stop) => [state, stop] as const)))("desktop/fleet-view/049: a message %s gives no message warning when %s", async (state, stop) => {
-    const components = [button("b", "Ship B")];
-    const fleet = draw(listing(components));
-    const later = state.endsWith("stopped") || state.endsWith("afterwards");
-    let answer: ((error: Error) => void) | undefined;
-    if (later) fleet.runtime.sendFleetViewMessage.mockImplementationOnce(() => new Promise((_resolve, reject) => { answer = reject; }));
-    else fleet.runtime.sendFleetViewMessage.mockRejectedValueOnce(state === "refused" ? new Error("the dispatcher's pane is gone") : new FleetControlUnanswered("its answer was not read", false));
-    await message();
-    const { requestId } = fleet.runtime.sendFleetViewMessage.mock.calls[0][0];
-    if (state === "the user cleared") await click(clears()[0]);
-    if (state.startsWith("listed")) await fleet.update(listing(components, 7, [press(requestId, FLEET_MESSAGE_SOURCE_ID, HOLD, LISTED[state === "listed as failed" ? "failed" : "delivered"])]));
-    await fleet.update(stopped(stop, components));
-    if (later) {
-      expect(warnings(), "its answer is still awaited").toHaveLength(1);
-      if (state.startsWith("dismissed")) await click(within(warnings()[0]).getByRole("button", { name: "Dismiss" }));
-      await act(async () => { answer!(state.startsWith("refused") ? new Error("the dispatcher's pane is gone") : LOST()); });
-      await fleet.update(structuredClone(stopped(stop, components)));
-    }
-    expect(warnings()).toHaveLength(0);
-  });
-
-  const MESSAGE_TAKEN = ["not listed yet", ...ON_ITS_WAY, ...NOT_CONFIRMED] as const;
-  /// Scenario: send a message the deck takes; the deck has not listed it yet, or lists it as waiting, being typed, queued in the inbox or not confirmed, when the deck restarts, another agent takes the pane or the dispatcher is closed. Fleet shows one message warning with its text, also after another listing, and Dismiss removes it for good.
-  it.each(MESSAGE_TAKEN.flatMap((state) => STOPS.map((stop) => [state, stop] as const)))("desktop/fleet-view/049: a message the deck took (%s) when %s gives one message warning", async (state, stop) => {
-    const components = [button("b", "Ship B")];
-    const fleet = draw(listing(components));
-    await message();
-    const { requestId } = fleet.runtime.sendFleetViewMessage.mock.calls[0][0];
-    if (state !== "not listed yet") await fleet.update(listing(components, 7, [press(requestId, FLEET_MESSAGE_SOURCE_ID, HOLD, LISTED[state])]));
-    expect(warnings()).toHaveLength(0);
-    await fleet.update(stopped(stop, components));
-    expect(warnings(), "the message may have arrived").toHaveLength(1);
-    expect(warnings()[0]).toHaveTextContent(fleetRestartLostWords(true));
-    expect(warnings()[0]).toHaveTextContent(HOLD);
-    await fleet.update(structuredClone(stopped(stop, components)));
-    expect(warnings(), "one warning, however many listings follow").toHaveLength(1);
-    await click(within(warnings()[0]).getByRole("button", { name: "Dismiss" }));
-    await fleet.update(structuredClone(stopped(stop, components)));
-    expect(warnings()).toHaveLength(0);
-    expect(fleet.runtime.sendFleetViewMessage).toHaveBeenCalledTimes(1);
-  });
-
-  /// Scenario: a message's answer is lost; Check again says the deck refused it, or cannot say and the user uses Send again, whose message is then delivered; or a message the deck took is listed as delivered. The dispatcher then stops: nothing is left to check, so no message warning is shown.
-  it.each((["Check again says refused", "sent again and delivered", "taken and delivered"] as const).flatMap((state) => STOPS.map((stop) => [state, stop] as const)))("desktop/fleet-view/049: a message settled by the user or the deck (%s) gives no message warning when %s", async (state, stop) => {
-    const components = [button("b", "Ship B")];
-    const fleet = draw(listing(components));
-    if (state !== "taken and delivered") fleet.runtime.sendFleetViewMessage.mockRejectedValueOnce(LOST());
-    await message();
-    if (state !== "taken and delivered") {
-      fleet.runtime.typedPressStatus.mockResolvedValueOnce(state === "Check again says refused" ? { outcome: "refused", message: "the dispatcher's pane is gone" } : { outcome: "unknown" });
-      await click(within(dispatcher()).getByRole("button", { name: "Check again" }));
-      if (state === "sent again and delivered") await click(within(dispatcher()).getByRole("button", { name: "Send again" }));
-    }
-    if (state !== "Check again says refused") {
-      const { requestId } = fleet.runtime.sendFleetViewMessage.mock.calls.at(-1)![0];
-      await fleet.update(listing(components, 7, [press(requestId, FLEET_MESSAGE_SOURCE_ID, HOLD, LISTED.delivered)]));
-    }
-    await fleet.update(stopped(stop, components));
-    expect(warnings()).toHaveLength(0);
+    if (end === "refused") expect(dispatcher()).toHaveTextContent(/the agent's terminal is gone/);
   });
 
   /// Scenario: lose the answer to a press of a page button marked for review, and Check again cannot say whether it arrived. Press again sends nothing yet: it opens the confirm step with the exact text. Cancel sends nothing and the press stays Not confirmed with its Press again; Send sends the text once, and the first press's warning goes.
@@ -900,17 +788,6 @@ describe("desktop/fleet-view — warnings once the dispatcher stopped, for what 
     expect(fleet.sent()).toHaveLength(2);
   });
 
-  /// Scenario: a message with the text of a button loses its answer, with the same dispatcher still there, also when the deck's next listing failed. Fleet shows no stopped-dispatcher warning, and the button sends.
-  it.each(["the next listing arrives", "the next listing failed"] as const)("desktop/fleet-view/049: a message whose answer was lost holds no button and warns only once its dispatcher stopped (%s)", async (next) => {
-    const components = [button("b", "Ship B")];
-    const fleet = draw(listing(components));
-    fleet.runtime.sendFleetViewMessage.mockRejectedValueOnce(LOST());
-    await message("Ship B");
-    await fleet.update(next === "the next listing failed" ? Object.assign(listing(components), { stale: "the deck did not answer within 15s" }) : listing(components, 8));
-    expect(warnings()).toHaveLength(0);
-    await pressText();
-    expect(fleet.sent().map(({ text }) => text)).toEqual(["Ship B"]);
-  });
 });
 
 /*
@@ -1081,7 +958,7 @@ describe("desktop/fleet-view — the second review's holds and words (PRD #2737)
     const words = await heldWords();
     expect(fleet.sent(), "nothing is sent twice").toHaveLength(1);
     expect(words).toContain("“I checked, clear this”");
-    expect(words).not.toMatch(/waiting for the deck's answer|when the dispatcher sends an updated view/);
+    expect(words).not.toMatch(/waiting for the deck's answer|when the agent sends an updated view/);
     expectNamesShown(words);
     expect(clears(), "one press, one way to clear it").toHaveLength(1);
     await click(clears()[0]);
@@ -1131,26 +1008,6 @@ describe("desktop/fleet-view — the second review's holds and words (PRD #2737)
     expect(fleet.sent().map(({ text }) => text)).toEqual(["Ship B", "Ship C"]);
   });
 
-  /// Scenario: a message loses its answer, and Check again hears that the deck took it and that it was delivered, failed or was cancelled. When the dispatcher then stops, no warning says it may or may not have arrived; a message that was not sent says so, and its text is back in the box. When the deck does not say how it ended, the warning comes.
-  it.each([["delivered", 0], ["failed", 0], ["cancelled", 0], [undefined, 1]] as const)("desktop/fleet-view/049: a message Check again says was taken and %s leaves this many warnings: %s", async (typedState, count) => {
-    const components = [button("c", "Ship C")];
-    const fleet = draw(listing(components));
-    const box = () => within(dispatcher()).getByRole<HTMLTextAreaElement>("textbox", { name: FLEET_MESSAGE_LABEL });
-    fleet.runtime.sendFleetViewMessage.mockRejectedValueOnce(LOST());
-    fleet.runtime.typedPressStatus.mockResolvedValueOnce({ outcome: "accepted", ...(typedState !== undefined ? { typedState } : {}) });
-    fireEvent.change(box(), { target: { value: "Hold the release" } });
-    await click(within(dispatcher()).getByRole("button", { name: "Send" }));
-    fireEvent.change(box(), { target: { value: "" } });
-    await click(within(dispatcher()).getByRole("button", { name: /^Check again/ }));
-    await fleet.update(listing(components, 7));
-    if (typedState === "failed" || typedState === "cancelled") {
-      expect(dispatcher()).toHaveTextContent(/Not sent/);
-      expect(box().value).toBe("Hold the release");
-    } else expect(dispatcher()).not.toHaveTextContent(/Not sent/);
-    await fleet.update(replaced(listing(components, 8)));
-    expect(warnings()).toHaveLength(count);
-  });
-
   /// Scenario: two presses whose texts are the same for their first 50 characters and end in #41 and #42 read not confirmed, under a page and under a structured view that no longer has their buttons. Each line shows its own number beside its own clear control, and clearing the first frees that text only.
   it.each(["under a page", "under the view"] as const)("desktop/fleet-view/049: two long presses not confirmed are told apart %s", async (where) => {
     const texts = ["41", "42"].map((n) => `Start a new dispatched unit to work on pull request #${n}`);
@@ -1169,28 +1026,6 @@ describe("desktop/fleet-view — the second review's holds and words (PRD #2737)
       else await click(structured(texts[at]));
     }
     expect(fleet.sent().map(({ text }) => text)).toEqual([texts[0]]);
-  });
-
-  /// Scenario: a message is listed as not confirmed, in the view it was sent in, in a later view, or followed by a newer message. Its receipt under the message box offers "I checked, clear this"; clearing it sends nothing and removes the receipt, and when the dispatcher later stops no warning comes of it. Without clearing, one does.
-  it.each((["in its own view", "in a later view", "followed by a newer message"] as const).flatMap((where) => ([["cleared", 0], ["not cleared", 1]] as const).map(([end, count]) => [where, end, count] as const))
-  )("desktop/fleet-view/049: a message listed as not confirmed, %s and %s, leaves this many warnings: %s", async (where, _end, count) => {
-    const components = [button("c", "Ship C")];
-    const entry = press("a-message", FLEET_MESSAGE_SOURCE_ID, "Hold the release", LISTED["typed, not confirmed"]);
-    const newer = press("a-newer", FLEET_MESSAGE_SOURCE_ID, "Go on", LISTED.delivered);
-    const fleet = draw(listing(components, where === "in a later view" ? 8 : 7, where === "followed by a newer message" ? [entry, newer] : [entry]));
-    const receipt = () => screen.queryByTestId(/^fleet-view-message-receipt-/);
-    expect(receipt()).toHaveTextContent("Hold the release");
-    expect(clears(), "one message, one way to clear it").toHaveLength(1);
-    if (count === 0) {
-      await click(clears()[0]);
-      expect(clears()).toHaveLength(0);
-      expect(receipt()?.textContent ?? "").not.toContain("Hold the release");
-      await fleet.update(listing(components, 8, [entry]));
-      expect(clears(), "the deck still lists it").toHaveLength(0);
-    }
-    expect(fleet.runtime.sendFleetViewMessage).not.toHaveBeenCalled();
-    await fleet.update(replaced(listing(components, 8)));
-    expect(warnings()).toHaveLength(count);
   });
 
   /// Scenario: deliver 300 listings to the press store, each with 16 new presses nobody here made, not confirmed and with texts of their own. The store keeps at most 100 of them for that dispatcher, always every one the last listing has, drops the oldest first, and keeps the press this app made and another dispatcher's.
@@ -1218,6 +1053,19 @@ describe("desktop/fleet-view — the second review's holds and words (PRD #2737)
     expect(kept, "the latest that left the list stay").toContain("295-0");
     expect(kept).not.toContain("0-0");
     expect(ids("pane-other", "other-dispatcher")).toEqual(["other"]);
+  });
+
+  /// Scenario: the deck lists a press nobody here made as delivered while its agent works, and the agent then ends. The store followed the press, and warns of nothing: it had arrived.
+  it("desktop/fleet-view/049: a press followed from the deck's list leaves no warning when its agent ends", () => {
+    const store = createFleetPressStore();
+    const agent = listing([]).dispatchers[0].agentId;
+    const working = listing(pageOf("b"), 7, [press("elsewhere", "page", "Ship B", LISTED.delivered)]);
+    working.dispatchers[0].status = "working";
+    store.reconcile({ [DECK]: working } as never);
+    expect(store.keptOf(DECK, PANE, agent, "daemon-1").map(({ press: one }) => [one.requestId, one.worked])).toEqual([["elsewhere", true]]);
+    store.reconcile({ [DECK]: { ...working, dispatchers: [] } } as never);
+    expect(store.keptOf(DECK, PANE, agent, "daemon-1")).toHaveLength(0);
+    expect(store.lost()).toHaveLength(0);
   });
 
   const GUARDED = `<button id="b" data-fleet-prompt="Ship B">B</button><button id="r" data-fleet-review data-fleet-decision="pr-41" data-fleet-prompt="Merge">M</button><button id="h" data-fleet-decision="pr-41" data-fleet-prompt="Hold">H</button>`;

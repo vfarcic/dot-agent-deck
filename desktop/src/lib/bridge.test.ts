@@ -763,25 +763,6 @@ describe("TauriDeckBridge", () => {
     expect(mapDesktopSnapshot(withRemovedKey).worktree).toBe("No active project");
   });
 
-  /**
-   * Scenario (issue #1198): the live bridge asks the crate's `desktop_features`
-   * command which experimental surfaces to show and passes its answer through;
-   * a field the reply leaves out, or carries as anything but `true`, reads as
-   * hidden rather than shown.
-   */
-  it("reads the experimental surfaces from desktop_features, hiding what the reply does not show", async () => {
-    const { TauriDeckBridge } = await import("./bridge");
-    const bridge = new TauriDeckBridge();
-
-    invoke.mockResolvedValueOnce({ showFleetView: false });
-    await expect(bridge.desktopFeatures()).resolves.toEqual({ showFleetView: false });
-    expect(invoke).toHaveBeenLastCalledWith("desktop_features");
-
-    invoke.mockResolvedValueOnce({ showFleetView: 1 });
-    await expect(bridge.desktopFeatures()).resolves.toEqual({ showFleetView: false });
-    await bridge.dispose();
-  });
-
   /// Scenario: Stop a daemon, then send Stop and orchestration close from a listed card through the live bridge. Agent-directed IPC retains the incarnation that the snapshot row carried.
   it("sends stop_daemon and preserves the listed incarnation on card actions through the live bridge", async () => {
     const { TauriDeckBridge, mapDesktopSnapshot } = await import("./bridge");
@@ -1904,26 +1885,6 @@ describe("FixtureDeckBridge scenarios", () => {
     // owns no PTYs. Nothing in the UI may have to know which bridge it holds.
     await expect(bridge.setShownTerminals(view.agents.map((agent) => on(agent.id)))).resolves.toBeUndefined();
     await expect(bridge.setShownTerminals([])).resolves.toBeUndefined();
-  });
-
-  /**
-   * Scenario (issue #1198): the browser preview hides every experimental
-   * surface by default, as a shipped build does, and `?experimental=1` shows
-   * them all — read per call, so rewriting the URL changes the answer without
-   * a new bridge.
-   */
-  it("hides the experimental surfaces unless ?experimental=1", async () => {
-    window.history.replaceState({}, "", "/?fixture=1");
-    const { createDeckBridge } = await import("./bridge");
-    const bridge = createDeckBridge("fixture");
-
-    await expect(bridge.desktopFeatures()).resolves.toEqual({ showFleetView: false });
-
-    window.history.replaceState({}, "", "/?fixture=1&experimental=1");
-    await expect(bridge.desktopFeatures()).resolves.toEqual({ showFleetView: true });
-
-    window.history.replaceState({}, "", "/?fixture=1&experimental=0");
-    await expect(bridge.desktopFeatures()).resolves.toEqual({ showFleetView: false });
   });
 
   it("treats ?state=empty as a healthy daemon owning nothing, not as a disconnected one", async () => {
@@ -3397,7 +3358,6 @@ describe("TauriDeckBridge demand-driven attach (PRD 745 M7)", () => {
     await expect(bridge.sendTerminalInput(on("agent-1"), "x")).resolves.toBeUndefined();
     await bridge.dispose();
   });
-
 
   /**
    * Scenario: show one agent, then show another so the first goes warm — left

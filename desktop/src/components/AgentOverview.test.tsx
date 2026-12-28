@@ -18,7 +18,7 @@ import "../styles.css";
 import stylesheetSource from "../styles.css?raw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureFleet, createFixtureSnapshot, FIXTURE_DAEMON_ID, FIXTURE_PENDING_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID, FIXTURE_UNREACHABLE_DAEMON_ID } from "../data/fixture";
-import { DEFAULT_DESKTOP_SETTINGS, type DesktopSettingsDto, type DesktopSnapshotDto, mapDesktopSnapshot, PENDING_DECK_MESSAGE, fixtureDesktopFeatures, pendingDeckSnapshot, statusFromDaemon, unconfiguredDeckSnapshot } from "../lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, type DesktopSettingsDto, type DesktopSnapshotDto, mapDesktopSnapshot, PENDING_DECK_MESSAGE, pendingDeckSnapshot, statusFromDaemon, unconfiguredDeckSnapshot } from "../lib/bridge";
 import { tuiStatusWords } from "../test/tuiStatusWords";
 import statusWords from "../../../tests/fixtures/agent-status-words.json";
 import { DISPLAY_LIMITS } from "../lib/displayText";
@@ -115,7 +115,6 @@ function runtime(overrides: Partial<DeckRuntimeState> = {}): DeckRuntimeState {
     // overview itself reads no setting; these only have to resolve.
     getSettings: vi.fn(async () => ({ settings: structuredClone(DEFAULT_DESKTOP_SETTINGS) })),
     saveSettings: vi.fn(async (settings: DesktopSettingsDto) => structuredClone(settings)),
-    ...{ desktopFeatures: fixtureDesktopFeatures() },
     ...overrides,
     /*
       PRD #742 M4: the fleet, derived from whatever `snapshot` this test asked
@@ -145,7 +144,7 @@ describe("disconnected daemon actions (issue #1490)", () => {
       ...snapshot.connection, deckKind,
       disconnectedReason: { kind, action: kind === "not-running" ? "start-daemon" : "reconnect", message, host },
     };
-    render(<AgentOverview runtime={runtime({ mode: "live", snapshot, desktopFeatures: fixtureDesktopFeatures("") })} onNavigate={vi.fn()} />);
+    render(<AgentOverview runtime={runtime({ mode: "live", snapshot })} onNavigate={vi.fn()} />);
     const note = screen.getByTestId("overview-disconnected");
     const buttons = within(note).getAllByRole("button");
     expect(buttons).toHaveLength(1);
@@ -197,7 +196,7 @@ describe("failed starts and connection errors per deck (PR #1623 review)", () =>
       throw new StartDaemonError(`Could not start the daemon on ${deckId}.`, "start-failed", `ssh said no to ${deckId}`);
     });
     const reconnect = vi.fn(async () => undefined);
-    const live = (fleet: DeckSnapshot[]) => runtime({ mode: "live", snapshot: fleet[0], fleet, runAction, reconnect, desktopFeatures: fixtureDesktopFeatures("") });
+    const live = (fleet: DeckSnapshot[]) => runtime({ mode: "live", snapshot: fleet[0], fleet, runAction, reconnect });
     window.history.replaceState({}, "", "/");
     const { rerender } = render(<AgentOverview runtime={live([first, second])} onNavigate={vi.fn()} />);
 
@@ -243,7 +242,7 @@ describe("failed starts and connection errors per deck (PR #1623 review)", () =>
       detail: "handshake refused: untrusted socket owner",
       disconnectedReason: { ...deck.connection.disconnectedReason!, detail: "daemon probe: nothing at /run/deck.sock" },
     };
-    render(<AgentOverview runtime={runtime({ mode: "live", snapshot: deck, desktopFeatures: fixtureDesktopFeatures("") })} onNavigate={vi.fn()} />);
+    render(<AgentOverview runtime={runtime({ mode: "live", snapshot: deck })} onNavigate={vi.fn()} />);
     const group = card("deck-00000000000000c3");
     expect(within(group).getByTestId("overview-disconnected")).toHaveTextContent("No daemon is running on deploy@gamma.");
     expect(within(group).getByTestId("daemon-state")).toHaveTextContent("ssh tunnel to deploy@gamma failed: Connection refused");
@@ -2482,7 +2481,7 @@ describe("DeckShell", () => {
    */
   it("keeps the shipped rail when the feature answer is missing", async () => {
     window.history.replaceState({}, "", "/?fixture=1&experimental=1");
-    const state = runtime({ snapshot: createFixtureSnapshot("connected"), ...{ desktopFeatures: undefined } });
+    const state = runtime({ snapshot: createFixtureSnapshot("connected") });
     render(<DeckShell runtime={state} />);
 
     await waitFor(() => expect(railEntries()).toEqual(["Dashboard", "Settings"]));

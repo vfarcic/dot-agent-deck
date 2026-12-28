@@ -521,12 +521,12 @@ pub struct DesktopConnection {
     /// the wire, like [`Self::build_stamp_mismatch_only`]: the dialog branches
     /// on it to decide whether a control EXISTS.
     pub listing_options: bool,
-    /// PRD #2557: whether the deck's daemon advertises `fleet-view`, so the
-    /// dashboard may offer its Fleet mode (behind the experimental flag) and
-    /// the webview may list, request and act on fleet views. `false` for an
-    /// older daemon and a deck that is not answering. Always on the wire, like
+    /// PRD #3014: whether the deck's daemon advertises `brief`, so the webview
+    /// may read and request an agent's Brief. `false` for an older daemon,
+    /// whose agents' Brief tab says the deck needs updating, and for a deck
+    /// that is not answering. Always on the wire, like
     /// [`Self::listing_options`].
-    pub fleet_view: bool,
+    pub brief: bool,
     /// PRD #2662: whether the deck is installed in a cluster and runs its
     /// agents in Substrate (its daemon advertises `cluster-deck`), so Settings
     /// has a Substrate section for it. Always on the wire, like
@@ -2346,37 +2346,6 @@ pub(crate) fn desktop_agent_registry() -> Vec<DesktopAgentOption> {
         .collect()
 }
 
-/// Which of the app's experimental surfaces this desktop process shows (issue
-/// #1198), for the webview to gate its render and navigation seams on.
-///
-/// Each field is ONE wrapper in the root crate's `features` module (CLAUDE.md
-/// #9), called in this process — so the flag is the desktop's own, read from
-/// this process's environment (`DOT_AGENT_DECK_EXPERIMENTAL`, or the file
-/// `DOT_AGENT_DECK_FEATURES_CONFIG` names) with no project walk; see
-/// [`crate::init_features`]. It is deliberately NOT the per-deck
-/// `experimental` a deck reports in [`DesktopNewAgentOptions`]: these surfaces
-/// belong to the app, not to any one deck, and the app observes several.
-///
-/// All `false` is the shipped default. The overview, the agent overlay and
-/// Settings have no field because they are never gated.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DesktopFeatures {
-    /// PRD #2557 — the overview's Fleet mode, the dispatcher's composed view.
-    pub show_fleet_view: bool,
-}
-
-impl DesktopFeatures {
-    /// The surfaces the process-global flag shows. Read through the wrappers
-    /// on each call; the flag behind them is resolved once at startup.
-    pub(crate) fn current() -> Self {
-        use dot_agent_deck::features;
-        Self {
-            show_fleet_view: features::show_desktop_fleet_view(),
-        }
-    }
-}
-
 /// The STRING-SHAPE check the desktop may make on a path the **user** typed,
 /// before spending a daemon round trip on it.
 ///
@@ -2925,42 +2894,48 @@ impl Default for AppliedSelection {
 static APPLIED_SELECTION: std::sync::RwLock<Option<AppliedSelection>> =
     std::sync::RwLock::new(None);
 
-/// PRD #2557: one deck's fleet views, as the webview reads them
-/// (`fleet_views_list` and the `desktop://fleet-views` push). Everything is
-/// the daemon's: the dispatchers it lists, each one's latest view exactly as
-/// the dispatcher sent it, the deck's own facts for the references the view
-/// names, and the controls the user pressed. The desktop decides nothing
-/// about any of it (CLAUDE.md rule 18), but it admits only what the deck's
-/// own rules allow ([`FleetViewsDto::admit`]): a daemon that is buggy, older
-/// or hostile cannot hand the webview what the daemon itself would refuse.
+/// PRD #3014: one agent's Brief, as the webview reads it (`get_brief`).
+/// Everything is the daemon's: the agent's latest page exactly as the agent
+/// sent it, the deck's own facts for the references the page names, and the
+/// buttons the user pressed. The desktop decides nothing about any of it
+/// (CLAUDE.md rule 18), but it admits only what the deck's own rules allow
+/// ([`Self::admit`]): a daemon that is buggy, older or hostile cannot hand
+/// the webview what the daemon itself would refuse.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FleetViewsDto {
-    pub deck_id: String,
-    pub dispatchers: Vec<FleetDispatcherDto>,
-    /// The panes of the live agents that belong to no dispatcher.
-    pub unowned_agents: Vec<String>,
+pub struct BriefDto {
+    #[serde(flatten)]
+    pub row: FleetDispatcherDto,
     /// Issue #2616 (audit round 2, N1): the daemon process whose `Hello`
-    /// answered on this listing's own connection, as [`DesktopAgent::incarnation`]
-    /// is for an agent listing. The webview keys each dispatcher's message
-    /// field by it and sends the message bound to it, so a restarted daemon
-    /// that numbers another dispatcher with the same pane and agent id
-    /// inherits no draft and is sent nothing. Absent from a daemon that names
-    /// no process, whose messages are then refused.
+    /// answered on this read's own connection, as [`DesktopAgent::incarnation`]
+    /// is for an agent listing. The webview keeps each agent's page and
+    /// presses under it, so a restarted daemon that numbers another agent
+    /// with the same pane and agent id inherits neither. Absent from a daemon
+    /// that names no process.
     #[serde(skip_serializing_if = "Incarnation::is_unnamed")]
     pub incarnation: Incarnation,
     /// Issue #2620 (PR #2639 review): whether this deck's daemon advertises
-    /// `typed-presses`, so a PromptButton press is typed into the
-    /// dispatcher's input box (or handed to its integration) rather than
-    /// posted to its inbox. Only then does the webview refuse a button whose
-    /// text would start with `/`, `!` or `#`; against an older daemon the
-    /// press goes the inbox way, framed as a message, as it did before.
-    /// Absent (false) from an older daemon.
+    /// `typed-presses`, so a press is typed into the agent's input box (or
+    /// handed to its integration) rather than posted to its inbox. Only then
+    /// does the webview refuse a button whose text would start with `/`, `!`
+    /// or `#`. Absent when it does not.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub typed_presses: bool,
 }
 
-/// PRD #2557: one dispatcher's row of a [`FleetViewsDto`].
+/// PRD #3014: whose Brief on one deck changed (`desktop://brief`): the agents
+/// in `panes`, or any of the deck's agents when it is absent, since the
+/// watcher heard no doorbell for a while.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BriefChangedDto {
+    pub deck_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub panes: Option<Vec<String>>,
+}
+
+/// PRD #2557: one agent's page and its presses. The names say `dispatcher`
+/// because only dispatchers had one before PRD #3014.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FleetDispatcherDto {
@@ -2981,51 +2956,19 @@ pub struct FleetDispatcherDto {
     pub asked_at: Option<String>,
     pub not_answering: bool,
     pub deliveries: Vec<FleetDeliveryDto>,
-    /// PRD #2737: what the dispatcher answered the user with
-    /// `fleet send --reply`, oldest first (newest last), at most
-    /// [`dot_agent_deck::fleet_view_store::MAX_REPLIES`]. Absent when it has
-    /// posted none, or from a daemon that keeps none.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub replies: Vec<FleetReplyDto>,
 }
 
+/// The longest line a daemon from before PRD #3014 adds after what it typed
+/// (its `PRESS_VIEW_LINE`), with room to spare. This build's daemon adds none.
+const FLEET_OLDER_DECK_LINE_BYTES: usize = 1024;
+
 /// Issue #2620: the longest typed text passed on: the longest text a press
-/// or a message sends, the message marker before it and the line the deck
-/// adds after it, the longest of the four (PRD #2737).
+/// or a message sends, the message marker before it, and the line an older
+/// daemon adds after it.
 const FLEET_MAX_TYPED_TEXT_CHARS: usize = dot_agent_deck::fleet_view::MAX_SENT_TEXT_CHARS
     + dot_agent_deck::fleet_view_store::MESSAGE_MARKER.len()
     + 1
-    + {
-        use dot_agent_deck::fleet_view_store as store;
-        let lines = [
-            store::PRESS_VIEW_LINE,
-            store::PRESS_WHOLE_VIEW_LINE,
-            store::MESSAGE_VIEW_LINE,
-            store::MESSAGE_WHOLE_VIEW_LINE,
-        ];
-        let (mut longest, mut at) = (0, 0);
-        while at < lines.len() {
-            if lines[at].len() > longest {
-                longest = lines[at].len();
-            }
-            at += 1;
-        }
-        longest
-    };
-
-/// PRD #2737: one reply a dispatcher posted beside its view.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FleetReplyDto {
-    /// Exactly the text the dispatcher sent, clamped.
-    pub text: String,
-    /// When the deck accepted it, RFC 3339.
-    pub at: String,
-    /// The request id of the press or message it answers, when the
-    /// dispatcher named one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub answers: Option<String>,
-}
+    + FLEET_OLDER_DECK_LINE_BYTES;
 
 /// PRD #2557: a stored view: its revision, when the deck accepted it, and the
 /// A2UI messages exactly as the dispatcher sent them.
@@ -3174,7 +3117,7 @@ impl TypedPressStatusDto {
     }
 }
 
-/// PRD #2557: the daemon's answer to `request_fleet_view`.
+/// PRD #3014: the daemon's answer to `request_brief`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FleetViewRequestDto {
@@ -3191,12 +3134,6 @@ fn rfc3339<T: Serialize>(at: &T) -> String {
         .unwrap_or_default()
 }
 
-/// PRD #2557 (review of 2026-11-28, round 6, B1/S1): the most dispatchers
-/// one listing passes to the webview (`FLEET_LIMITS.dispatchers`).
-const FLEET_MAX_DISPATCHERS: usize = 64;
-/// The most agents with no dispatcher one listing names
-/// (`FLEET_LIMITS.unownedAgents`).
-const FLEET_MAX_UNOWNED_AGENTS: usize = 1000;
 /// A view id's length: the daemon mints `<agent id>-<revision>-<16 hex>`.
 const FLEET_MAX_VIEW_ID_CHARS: usize = 128;
 /// A dispatcher's name, as the webview's `DISPLAY_LIMITS.name` draws it.
@@ -3235,7 +3172,7 @@ fn fleet_token(id: &str, max: usize) -> bool {
 
 /// The inbox message id a daemon answers a Fleet control press with, as the
 /// webview receives it: the same rule a delivery's `message_id` meets in
-/// [`FleetViewsDto::admit`], and empty otherwise, so a reply from a daemon
+/// [`FleetDispatcherDto::admit`], and empty otherwise, so a reply from a daemon
 /// that let a 2 MiB id through costs the webview nothing (round 9 of the
 /// 2026-11-28 review, N2).
 pub(crate) fn fleet_reply_message_id(id: String) -> String {
@@ -3514,54 +3451,35 @@ fn fleet_view_refusal(messages: &serde_json::Value) -> Option<String> {
     }
 }
 
-impl FleetViewsDto {
-    pub(crate) fn new(
-        endpoint: &Endpoint,
-        list: dot_agent_deck::fleet_view_store::FleetViewList,
+impl BriefDto {
+    /// `row` as [`FleetDispatcherDto::admit`] passes it on, with the process
+    /// that answered; `None` when its identity is not one the deck mints.
+    pub(crate) fn admit(
+        row: dot_agent_deck::fleet_view_store::FleetDispatcher,
         incarnation: Incarnation,
         typed_presses: bool,
-    ) -> Self {
-        Self {
+    ) -> Option<Self> {
+        Some(Self {
+            row: FleetDispatcherDto::admit(row)?,
             incarnation,
             typed_presses,
-            ..Self::admit(deck_wire_id(endpoint), list)
-        }
+        })
     }
 
-    /// PRD #2557 (review of 2026-11-28, round 6, B1/S1): the one boundary a
-    /// listing crosses into the webview. Each view is checked again by the
-    /// daemon's own validator and passed on only when it passes; every other
-    /// string is held to the bound the daemon mints or stores it within, or
-    /// mapped to a known word. A dispatcher or delivery whose identity is
-    /// not one the deck mints is left out, since the webview keys and sends
-    /// by it.
-    pub(crate) fn admit(
-        deck_id: String,
-        list: dot_agent_deck::fleet_view_store::FleetViewList,
-    ) -> Self {
-        Self {
-            deck_id,
-            dispatchers: list
-                .dispatchers
-                .into_iter()
-                .filter_map(FleetDispatcherDto::admit)
-                .take(FLEET_MAX_DISPATCHERS)
-                .collect(),
-            unowned_agents: list
-                .unowned_agents
-                .into_iter()
-                .filter(|pane| dot_agent_deck::agent_pty::is_valid_pane_id_env(pane))
-                .take(FLEET_MAX_UNOWNED_AGENTS)
-                .collect(),
-            incarnation: Incarnation::UNNAMED,
-            typed_presses: false,
-        }
+    /// Whether this is the Brief of agent `agent_id` in `pane_id`.
+    pub(crate) fn is_of(&self, pane_id: &str, agent_id: &str) -> bool {
+        self.row.dispatcher_pane_id == pane_id && self.row.agent_id == agent_id
     }
 }
 
 impl FleetDispatcherDto {
-    /// One dispatcher's row as [`FleetViewsDto::admit`] passes it on, or
-    /// `None` when its pane or agent id is not one the deck mints.
+    /// PRD #2557 (review of 2026-11-28, round 6, B1/S1): the one boundary an
+    /// agent's page crosses into the webview, or `None` when its pane or agent
+    /// id is not one the deck mints. The view is checked again by the
+    /// daemon's own validator and passed on only when it passes; every other
+    /// string is held to the bound the daemon mints or stores it within, or
+    /// mapped to a known word. A delivery whose identity is not one the deck
+    /// mints is left out, since the webview keys and sends by it.
     fn admit(row: dot_agent_deck::fleet_view_store::FleetDispatcher) -> Option<Self> {
         use dot_agent_deck::fleet_view::{MAX_COMPONENTS, MAX_SENT_TEXT_CHARS, valid_id};
         use dot_agent_deck::fleet_view_store::{MAX_DELIVERIES, MAX_REQUEST_ID_BYTES};
@@ -3606,22 +3524,6 @@ impl FleetDispatcherDto {
             std::collections::BTreeMap::new()
         };
         let skip = row.deliveries.len().saturating_sub(MAX_DELIVERIES);
-        let skip_replies = row
-            .replies
-            .len()
-            .saturating_sub(dot_agent_deck::fleet_view_store::MAX_REPLIES);
-        let replies = row
-            .replies
-            .into_iter()
-            .skip(skip_replies)
-            .map(|reply| FleetReplyDto {
-                text: fleet_clamp(&reply.text, MAX_SENT_TEXT_CHARS),
-                at: rfc3339(&reply.at),
-                answers: reply
-                    .answers
-                    .filter(|id| fleet_token(id, MAX_REQUEST_ID_BYTES)),
-            })
-            .collect();
         Some(Self {
             dispatcher_pane_id: row.dispatcher_pane_id,
             agent_id: row.agent_id,
@@ -3675,7 +3577,6 @@ impl FleetDispatcherDto {
                         .map(|text| fleet_clamp(text, FLEET_MAX_TYPED_TEXT_CHARS)),
                 })
                 .collect(),
-            replies,
         })
     }
 }
@@ -4458,7 +4359,7 @@ pub(crate) fn disconnected_snapshot(
             project_actions_reason: None,
             new_agent_reason: None,
             listing_options: false,
-            fleet_view: false,
+            brief: false,
             cluster_deck: false,
             cluster_entry: matches!(endpoint, Endpoint::Cluster(_)),
             upgrade_offer: dot_agent_deck::daemon_upgrade::UpgradeOffer::Unknown,
@@ -7028,57 +6929,6 @@ mod tests {
         apply_settings_selection(&crate::settings::DesktopSettings::default());
     }
 
-    // -----------------------------------------------------------------------
-    // Issue #1198 — the app-level experimental surfaces
-    // -----------------------------------------------------------------------
-
-    // The tests that write the process-global `Features` share one lock and
-    // one restoring guard, `crate::features_lock`: under a plain `cargo test`
-    // they run in one process, and this module is not the only one that
-    // writes the flag (`lib.rs`'s card-request test does too).
-
-    /// Every gated surface follows the one flag through its own wrapper: all
-    /// hidden while it is off — the shipped default — and all shown once it is
-    /// on, with no surface left behind in either direction.
-    #[test]
-    fn desktop_features_follow_the_experimental_flag() {
-        use dot_agent_deck::features::{self, Features};
-        let _lock = crate::features_lock::lock_features();
-        let _restore = crate::features_lock::RestoreFeatures::current();
-
-        features::set_for_test(Features::test_with(false));
-        assert_eq!(
-            DesktopFeatures::current(),
-            DesktopFeatures {
-                show_fleet_view: false,
-            }
-        );
-
-        features::set_for_test(Features::test_with(true));
-        assert_eq!(
-            DesktopFeatures::current(),
-            DesktopFeatures {
-                show_fleet_view: true,
-            }
-        );
-    }
-
-    /// The wire shape the webview's `DesktopFeaturesDto` reads: camelCase keys,
-    /// one per gated surface, and nothing else.
-    #[test]
-    fn desktop_features_serialise_in_camel_case() {
-        let value = serde_json::to_value(DesktopFeatures {
-            show_fleet_view: true,
-        })
-        .expect("serialises");
-        assert_eq!(
-            value,
-            serde_json::json!({
-                "showFleetView": true,
-            })
-        );
-    }
-
     /// PR #1623 review: a failed start rejects with its failure kind and its
     /// technical detail beside the sentence, every string scrubbed; any other
     /// rejection stays the bare string every `catch` already reads.
@@ -7264,54 +7114,75 @@ mod fleet_view_dto_tests {
         );
     }
 
-    /// PRD #2557: a listing serialises in camelCase with each view's
-    /// messages exactly as the dispatcher sent them.
+    /// PRD #3014: a Brief serialises in camelCase as one flat row, with the
+    /// page's messages exactly as the agent sent them and the process that
+    /// answered; a changed Brief names its deck and panes.
     #[test]
-    fn a_fleet_views_listing_serialises_for_the_webview() {
-        let list: dot_agent_deck::fleet_view_store::FleetViewList = serde_json::from_value(json!({
-            "dispatchers": [{
-                "dispatcher_pane_id": "p1",
-                "agent_id": "a1",
-                "name": "dispatcher",
-                "status": "idle",
-                "view": {"revision": 3, "view_id": "a1-3-00ff", "composed_at": "2026-11-28T13:17:00Z", "messages": example_view()},
-                "asked_at": "2026-11-28T13:19:00Z",
-                "not_answering": true,
-                "deliveries": [{
-                    "request_id": "r1", "source_component_id": "go", "text": "Hold #1",
-                    "sent_at": "2026-11-28T13:20:00Z", "state": "queued", "message_id": "m1", "revision": 3
-                }]
-            }],
-            "unowned_agents": ["p9"]
-        }))
-        .expect("a daemon listing");
-        let dto = FleetViewsDto::admit("deck".into(), list);
-        let wire = serde_json::to_value(&dto).unwrap();
-        let row = &wire["dispatchers"][0];
-        assert_eq!(row["dispatcherPaneId"], "p1");
-        assert_eq!(row["view"]["revision"], 3);
-        assert_eq!(row["view"]["viewId"], "a1-3-00ff");
-        assert_eq!(row["view"]["composedAt"], "2026-11-28T13:17:00Z");
-        assert_eq!(row["view"]["messages"], example_view());
-        assert_eq!(row["refused"], serde_json::Value::Null);
-        assert_eq!(row["askedAt"], "2026-11-28T13:19:00Z");
-        assert_eq!(row["notAnswering"], true);
-        assert_eq!(row["deliveries"][0]["sourceComponentId"], "go");
-        assert_eq!(row["deliveries"][0]["sentAt"], "2026-11-28T13:20:00Z");
-        assert_eq!(wire["unownedAgents"], json!(["p9"]));
+    fn a_brief_serialises_for_the_webview() {
+        let mut row = agent_row(
+            json!({"revision": 3, "view_id": "a1-3-00ff", "composed_at": "2026-11-28T13:17:00Z", "messages": example_view()}),
+            json!([{
+                "request_id": "r1", "source_component_id": "go", "text": "Hold #1",
+                "sent_at": "2026-11-28T13:20:00Z", "state": "queued", "message_id": "m1", "revision": 3
+            }]),
+        );
+        row.not_answering = true;
+        let brief = BriefDto::admit(row, Incarnation::from(Some("boot-1".to_string())), false)
+            .expect("an agent the deck names");
+        assert!(brief.is_of("p1", "1"));
+        assert!(!brief.is_of("p1", "2"), "another agent in the pane");
+        assert!(!brief.is_of("p2", "1"));
+        let wire = serde_json::to_value(&brief).unwrap();
+        assert_eq!(wire["dispatcherPaneId"], "p1");
+        assert_eq!(wire["agentId"], "1");
+        assert_eq!(wire["incarnation"], "boot-1");
+        assert_eq!(wire["view"]["revision"], 3);
+        assert_eq!(wire["view"]["viewId"], "a1-3-00ff");
+        assert_eq!(wire["view"]["composedAt"], "2026-11-28T13:17:00Z");
+        assert_eq!(wire["view"]["messages"], example_view());
+        assert_eq!(wire["refused"], serde_json::Value::Null);
+        assert_eq!(wire["notAnswering"], true);
+        assert_eq!(wire["deliveries"][0]["sourceComponentId"], "go");
+        assert_eq!(wire["deliveries"][0]["sentAt"], "2026-11-28T13:20:00Z");
         assert!(
             wire.get("typedPresses").is_none(),
             "a deck not known to advertise typed-presses names nothing"
         );
-        let typed = FleetViewsDto {
+        let typed = BriefDto {
             typed_presses: true,
-            ..dto
+            ..brief
         };
         assert_eq!(
             serde_json::to_value(&typed).unwrap()["typedPresses"],
             true,
             "issue #2620: the webview refuses a leading /, ! or # only for such a deck"
         );
+        let changed = |panes| {
+            serde_json::to_value(BriefChangedDto {
+                deck_id: "deck".into(),
+                panes,
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            changed(Some(vec!["p1".to_string()])),
+            json!({"deckId": "deck", "panes": ["p1"]})
+        );
+        assert_eq!(changed(None), json!({"deckId": "deck"}));
+    }
+
+    /// A row whose pane or agent id is not one the deck mints reaches nobody.
+    #[test]
+    fn a_brief_of_an_agent_the_deck_does_not_name_is_refused() {
+        for (pane, agent) in [("p 1<b>", "1"), ("p1", ""), ("p1", "a b")] {
+            let mut row = agent_row(serde_json::Value::Null, json!([]));
+            row.dispatcher_pane_id = pane.into();
+            row.agent_id = agent.into();
+            assert!(
+                BriefDto::admit(row, Incarnation::UNNAMED, true).is_none(),
+                "{pane:?} {agent:?}"
+            );
+        }
     }
 
     /// A view with `components` and the data-model values `data`, as a
@@ -7334,11 +7205,11 @@ mod fleet_view_dto_tests {
 
     /// The admitted row for a dispatcher whose stored view is `messages`.
     fn admitted_row(messages: serde_json::Value) -> serde_json::Value {
-        let (wire, _) = admitted(listing(
+        let (wire, _) = admitted(agent_row(
             json!({"revision": 1, "view_id": "a1-1-00ff", "composed_at": "2026-11-30T10:00:00Z", "messages": messages}),
             json!([]),
         ));
-        wire["dispatchers"][0].clone()
+        wire
     }
 
     /// The components the webview gets for `row`, by id.
@@ -7498,7 +7369,7 @@ mod fleet_view_dto_tests {
     /// inbox verb carries none of them.
     #[test]
     fn a_typed_press_carries_its_route_and_state_to_the_webview() {
-        let list = listing(
+        let row = agent_row(
             serde_json::Value::Null,
             json!([
                 {"request_id": "r1", "source_component_id": "go", "text": "Merge it",
@@ -7515,8 +7386,8 @@ mod fleet_view_dto_tests {
                  "route": "inbox", "inbox_reason": "integration_outdated"}
             ]),
         );
-        let (wire, _) = admitted(list);
-        let deliveries = wire["dispatchers"][0]["deliveries"].as_array().unwrap();
+        let (wire, _) = admitted(row);
+        let deliveries = wire["deliveries"].as_array().unwrap();
         assert_eq!(deliveries[3]["route"], "inbox");
         assert_eq!(deliveries[3]["inboxReason"], "integration_outdated");
         assert!(deliveries[0].get("inboxReason").is_none());
@@ -7541,32 +7412,29 @@ mod fleet_view_dto_tests {
         }
     }
 
-    /// One dispatcher's listing, with `view` and `deliveries` as given.
-    fn listing(
+    /// One agent's row, with `view` and `deliveries` as given.
+    fn agent_row(
         view: serde_json::Value,
         deliveries: serde_json::Value,
-    ) -> dot_agent_deck::fleet_view_store::FleetViewList {
+    ) -> dot_agent_deck::fleet_view_store::FleetDispatcher {
         serde_json::from_value(json!({
-            "dispatchers": [{
-                "dispatcher_pane_id": "p1",
-                "agent_id": "1",
-                "name": "dispatcher",
-                "status": "idle",
-                "view": view,
-                "asked_at": null,
-                "deliveries": deliveries
-            }],
-            "unowned_agents": []
+            "dispatcher_pane_id": "p1",
+            "agent_id": "1",
+            "name": "dispatcher",
+            "status": "idle",
+            "view": view,
+            "asked_at": null,
+            "deliveries": deliveries
         }))
-        .expect("a daemon listing")
+        .expect("a daemon row")
     }
 
-    /// The webview's payload for `list`, and its length in bytes.
+    /// The webview's payload for `row`, and its length in bytes.
     fn admitted(
-        list: dot_agent_deck::fleet_view_store::FleetViewList,
+        row: dot_agent_deck::fleet_view_store::FleetDispatcher,
     ) -> (serde_json::Value, usize) {
-        let dto = FleetViewsDto::admit("deck".into(), list);
-        let text = serde_json::to_string(&dto).unwrap();
+        let brief = BriefDto::admit(row, Incarnation::UNNAMED, false).expect("an admitted row");
+        let text = serde_json::to_string(&brief).unwrap();
         (serde_json::from_str(&text).unwrap(), text.len())
     }
 
@@ -7576,11 +7444,11 @@ mod fleet_view_dto_tests {
     #[test]
     fn a_two_mebibyte_view_id_is_refused_before_the_webview() {
         let huge = "a".repeat(2 * 1024 * 1024);
-        let (wire, len) = admitted(listing(
+        let (wire, len) = admitted(agent_row(
             json!({"revision": 1, "view_id": huge, "composed_at": "2026-11-28T13:17:00Z", "messages": example_view()}),
             json!([]),
         ));
-        let row = &wire["dispatchers"][0];
+        let row = &wire;
         assert_eq!(row["view"], serde_json::Value::Null);
         assert!(row["refused"].as_str().unwrap().contains("identity"));
         assert!(len < 4096, "the payload is {len} bytes");
@@ -7592,7 +7460,7 @@ mod fleet_view_dto_tests {
     #[test]
     fn a_giant_delivery_state_is_admitted_as_unknown_and_its_text_bounded() {
         let huge = "x".repeat(2 * 1024 * 1024);
-        let mut list = listing(
+        let mut row = agent_row(
             serde_json::Value::Null,
             json!([
                 {"request_id": "r1", "source_component_id": "go", "text": huge, "detail": huge,
@@ -7601,11 +7469,10 @@ mod fleet_view_dto_tests {
                  "sent_at": "2026-11-28T13:20:00Z", "state": "queued", "message_id": "m2", "revision": 1}
             ]),
         );
-        list.dispatchers[0].name = huge.clone();
-        list.dispatchers[0].status = huge.clone();
-        list.unowned_agents = vec![huge.clone(), "p9".into()];
-        let (wire, len) = admitted(list);
-        let row = &wire["dispatchers"][0];
+        row.name = huge.clone();
+        row.status = huge.clone();
+        let (wire, len) = admitted(row);
+        let row = &wire;
         assert_eq!(row["status"], "unknown");
         assert_eq!(
             row["name"].as_str().unwrap().chars().count(),
@@ -7627,7 +7494,6 @@ mod fleet_view_dto_tests {
         );
         assert!(text.ends_with('…'));
         assert!(delivery["detail"].as_str().unwrap().chars().count() <= FLEET_MAX_FACT_TEXT_CHARS);
-        assert_eq!(wire["unownedAgents"], json!(["p9"]));
         assert!(len < 16 * 1024, "the payload is {len} bytes");
     }
 
@@ -7647,11 +7513,11 @@ mod fleet_view_dto_tests {
             {"version": "1.0", "updateDataModel": {"surfaceId": "fleet", "path": "/x", "value": "a".repeat(2 * 1024 * 1024)}},
             {"version": "1.0", "updateDataModel": {"surfaceId": "fleet", "path": "/composedAt", "value": "2026-11-28T10:00:00Z"}}
         ]);
-        let (wire, len) = admitted(listing(
+        let (wire, len) = admitted(agent_row(
             json!({"revision": 1, "view_id": "1-1-00ff", "composed_at": "2026-11-28T13:17:00Z", "messages": messages}),
             json!([]),
         ));
-        let row = &wire["dispatchers"][0];
+        let row = &wire;
         assert_eq!(row["view"], serde_json::Value::Null);
         assert!(
             row["refused"]
@@ -7668,14 +7534,11 @@ mod fleet_view_dto_tests {
         // by the expansion rule, naming the button.
         let mut messages = messages;
         messages[2]["updateDataModel"]["value"] = json!("a".repeat(2000));
-        let (wire, _) = admitted(listing(
+        let (wire, _) = admitted(agent_row(
             json!({"revision": 1, "view_id": "1-1-00ff", "composed_at": "2026-11-28T13:17:00Z", "messages": messages}),
             json!([]),
         ));
-        let refused = wire["dispatchers"][0]["refused"]
-            .as_str()
-            .unwrap()
-            .to_string();
+        let refused = wire["refused"].as_str().unwrap().to_string();
         assert!(
             refused.contains("`go`") && refused.contains("could be 1000000 characters"),
             "{refused}"
@@ -7699,11 +7562,11 @@ mod fleet_view_dto_tests {
             .as_array_mut()
             .unwrap()
             .push(json!("odd"));
-        let (wire, _) = admitted(listing(
+        let (wire, _) = admitted(agent_row(
             json!({"revision": 1, "view_id": "1-1-00ff", "composed_at": "2026-11-28T13:17:00Z", "messages": messages.clone()}),
             json!([]),
         ));
-        let row = &wire["dispatchers"][0];
+        let row = &wire;
         assert_eq!(row["refused"], serde_json::Value::Null, "{row}");
         assert_eq!(
             shown_components(row)["odd"],
@@ -7719,11 +7582,11 @@ mod fleet_view_dto_tests {
             .as_array_mut()
             .unwrap()
             .push(json!("bare"));
-        let (wire, _) = admitted(listing(
+        let (wire, _) = admitted(agent_row(
             json!({"revision": 1, "view_id": "1-1-00ff", "composed_at": "2026-11-28T13:17:00Z", "messages": messages}),
             json!([]),
         ));
-        let row = &wire["dispatchers"][0];
+        let row = &wire;
         assert_eq!(row["view"], serde_json::Value::Null);
         assert!(
             row["refused"].as_str().unwrap().contains("needs `text`"),

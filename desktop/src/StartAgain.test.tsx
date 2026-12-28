@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createFixtureSnapshot, createFixtureStartedAgent } from "./data/fixture";
-import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, LOCAL_ENDPOINT_SELECTION, type DesktopSettingsDto } from "./lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, LOCAL_ENDPOINT_SELECTION, type DesktopSettingsDto } from "./lib/bridge";
 import { fixtureRepositoryStartApi, REPLACES_AGENT, REPLACES_TEAM, type FailedStart, type RepositoryStartApi, type ReviewedRepository } from "./lib/repositoryStart";
 import { fixtureSubstrateApi } from "./lib/substrate";
 import type { DeckRuntimeState, DeckSnapshot, EndedRole } from "./types";
@@ -50,7 +50,6 @@ function runtimeOf(api: RepositoryStartApi, lists: { startAgain?: boolean; ended
   const settings: DesktopSettingsDto = { ...structuredClone(DEFAULT_DESKTOP_SETTINGS), endpoints: { remote: [], selection: LOCAL_ENDPOINT_SELECTION } };
   return {
     mode: "live",
-    desktopFeatures: fixtureDesktopFeatures("?experimental=1"),
     terminalData: {},
     clearError: vi.fn(),
     runAction: vi.fn(async () => ({ ok: true })),
