@@ -15,7 +15,7 @@
 # Layers, each assuming the one before:
 #   1. apt: docker (Docker's repo), auditd, build-essential, nodejs/npm (runtime for npm-distributed agents);
 #      with --use-vals google-cloud-cli (Google's repo), with --desktop xvfb and the driver tier's runtime packages
-#   2. system: sysctl tuning, 8 GB swap, linger, the mem-sampler timer, the dad-box-cleanup user timer
+#   2. system: sysctl tuning (memory, and inotify limits for KinD), 8 GB swap, linger, the mem-sampler timer, the dad-box-cleanup user timer
 #   3. nix + devbox, then `devbox global` from devbox-global.json
 #   4. PATH (and, with --use-vals, USE_VALS; with --relay, OTEL_EXPORTER_OTLP_ENDPOINT)
 #      for non-interactive shells and systemd --user,
@@ -257,7 +257,9 @@ sudo systemctl enable --now docker auditd >/dev/null 2>&1
 step "system settings"
 if put_root_file /etc/sysctl.d/90-dad-box.conf "$(printf '%s\n' \
     '# dot-agent-deck dev box (PRD #1279): the dev box'"'"'s values.' \
-    'vm.swappiness = 10' 'vm.dirty_ratio = 10' 'vm.dirty_background_ratio = 5')"; then
+    'vm.swappiness = 10' 'vm.dirty_ratio = 10' 'vm.dirty_background_ratio = 5' \
+    '# KinD: more than one cluster at once runs out of inotify instances at the default 128.' \
+    'fs.inotify.max_user_instances = 512' 'fs.inotify.max_user_watches = 524288')"; then
   sudo sysctl --system >/dev/null
 fi
 if ! swapon --show=NAME --noheadings | grep -qx /swap.img; then
