@@ -199,7 +199,9 @@ export function AgentTile({
   // Issue #1042: one derivation for the terminal's state, its read-only gate
   // and the sentence beside it, so the three cannot disagree the way the tile's
   // inline status condition and the composer's own copy of it could.
-  const input = terminalInputState(agent);
+  const startAgain = useContext(StartAgainContext);
+  const offered = startAgain !== undefined && agent.startAgain === true && recordFreshness !== "held";
+  const input = terminalInputState(agent, offered);
   const fixture = mode === "fixture";
   /* Issue #1143 — read once, so the header's two live-colour cues and its
      wording cannot disagree about the same record. */
@@ -362,8 +364,6 @@ export function AgentTile({
    * its tile, or from its open pane with nothing focused. Never while text is
    * typed.
    */
-  const startAgain = useContext(StartAgainContext);
-  const offered = startAgain !== undefined && agent.startAgain === true && !held;
   const again = offered ? () => startAgain({ deckId: agent.daemonId, agentId: agent.id }) : undefined;
   const pressAgain = useRef(again);
   pressAgain.current = again;

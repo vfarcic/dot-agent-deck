@@ -4,7 +4,7 @@ import words from "../../../tests/fixtures/inbox-display.json";
 import type { AgentSession, SendResult } from "../types";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { agentStatusInputReason, SANDBOX_KEPT_NOTICE, START_FAILED_NOTICE, terminalInputState, unreachableDeckTerminalState } from "./terminalInput";
+import { agentStatusInputReason, SANDBOX_KEPT_NOTICE, START_AGAIN_NOTICE, START_FAILED_NOTICE, terminalInputState, unreachableDeckTerminalState } from "./terminalInput";
 import { displayActivity } from "./displayText";
 
 /** A real fixture agent with only the two fields this derivation reads moved. */
@@ -24,6 +24,18 @@ describe("terminalInputState", () => {
     expect(terminalInputState(agent)).toEqual({ state: undefined, readOnly: true, tone: "blocked", notice: START_FAILED_NOTICE });
     const tui = readFileSync(resolve("../src/embedded_pane.rs"), "utf8");
     expect(tui.replace(/\s+/g, " ")).toContain(`pub const START_FAILED_MESSAGE: &str = ${JSON.stringify(START_FAILED_NOTICE)};`);
+  });
+
+  /**
+   * Scenario: the same agent, where the window offers to start it again (PRD
+   * #2662 M9h). Its terminal names Start again and its key, in the TUI pane's
+   * own words, instead of closing it to start over.
+   */
+  it("names Start again and its key where it is offered, in the TUI's words", () => {
+    const agent = { ...pane("write"), startFailedLine: "Did not start: the cluster has no room for the agent" };
+    expect(terminalInputState(agent, true)).toEqual({ state: undefined, readOnly: true, tone: "blocked", notice: START_AGAIN_NOTICE });
+    const words = /pub const START_AGAIN_MESSAGE: &str = "([^"]+)";/.exec(readFileSync(resolve("../src/embedded_pane.rs"), "utf8").replace(/\s+/g, " "));
+    expect(words?.[1].replace("{key}", "t")).toBe(START_AGAIN_NOTICE);
   });
 
   /**

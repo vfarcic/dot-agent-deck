@@ -8779,7 +8779,12 @@ fn word_bounds_at(screen: &vt100::Screen, row: u16, col: u16, shown: (u16, u16))
 /// [`Action::ForwardToPane`]: write a keystroke's bytes to the focused pane.
 /// Out of `dispatch_action` so the L1 selection seam ([`PaneSelectionSeam`])
 /// types through the code the live loop runs.
-fn forward_to_focused_pane(ui: &mut UiState, embedded: &EmbeddedPaneController, bytes: &[u8]) {
+fn forward_to_focused_pane(
+    ui: &mut UiState,
+    snapshot: &AppState,
+    embedded: &EmbeddedPaneController,
+    bytes: &[u8],
+) {
     let Some(pane_id) = embedded.focused_pane_id() else {
         return;
     };
@@ -8805,10 +8810,24 @@ fn forward_to_focused_pane(ui: &mut UiState, embedded: &EmbeddedPaneController, 
         // sentence per pane. The submit debounce above can hold an
         // Enter typed during the disconnect until after the reattach
         // found the restarted deck.
-        if embedded.pane_lost_reason(&pane_id)
-            != Some(crate::embedded_pane::PaneLostReason::DeckRestarted)
-        {
-            ui.status_message = Some((e.to_string(), std::time::Instant::now()));
+        use crate::embedded_pane::{PaneLostReason, START_AGAIN_MESSAGE};
+        let said = match embedded.pane_lost_reason(&pane_id) {
+            Some(PaneLostReason::DeckRestarted) => None,
+            // PRD #2662 M9h: as its card offers it. A key that is unbound
+            // offers nothing.
+            Some(PaneLostReason::StartFailed)
+                if snapshot.failed_start_to_repeat(&pane_id).is_some()
+                    && !ui.keybindings.notation(KbAction::StartAgain).is_empty() =>
+            {
+                let key = ui.keybindings.notation(KbAction::StartAgain);
+                Some(PaneError::CommandFailed(
+                    START_AGAIN_MESSAGE.replace("{key}", &key),
+                ))
+            }
+            _ => Some(e),
+        };
+        if let Some(said) = said {
+            ui.status_message = Some((said.to_string(), std::time::Instant::now()));
         }
     }
     ui.last_pane_keystroke_at = Some(std::time::Instant::now());
@@ -16000,7 +16019,7 @@ fn dispatch_action(
         }
         Action::ForwardToPane(bytes) => {
             if let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>() {
-                forward_to_focused_pane(ui, embedded, &bytes);
+                forward_to_focused_pane(ui, snapshot, embedded, &bytes);
             }
         }
         // PRD #127 finding #4: open the manager dialog. Shared by the dashboard
@@ -36544,7 +36563,7 @@ impl PaneSelectionSeam {
     /// A key typed while the focused pane takes input.
     pub fn key(&mut self, key: KeyEvent) {
         if let Action::ForwardToPane(bytes) = handle_pane_input_key(key, false) {
-            forward_to_focused_pane(&mut self.ui, &self.ctrl, &bytes);
+            forward_to_focused_pane(&mut self.ui, &AppState::default(), &self.ctrl, &bytes);
         }
     }
 

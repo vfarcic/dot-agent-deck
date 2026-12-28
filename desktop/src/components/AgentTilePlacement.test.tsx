@@ -1,8 +1,9 @@
 import { render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { createFixtureStartedAgent } from "../data/fixture";
+import { StartAgainContext } from "../lib/startAgain";
 import { AgentTile } from "./AgentTile";
-import { SANDBOX_KEPT_NOTICE, START_FAILED_NOTICE } from "../lib/terminalInput";
+import { SANDBOX_KEPT_NOTICE, START_AGAIN_NOTICE, START_FAILED_NOTICE } from "../lib/terminalInput";
 import { statusFromDaemon } from "../lib/bridge";
 import { statusWord } from "../lib/statusWords";
 
@@ -33,6 +34,22 @@ it("substrate/pane: an agent whose start failed reads start failed, with its rea
   expect(screen.getByTestId("start-failed-line-9")).toHaveTextContent(line);
   expect(screen.getByText(START_FAILED_NOTICE)).toBeInTheDocument();
   expect(document.body.textContent).not.toContain("link lost");
+});
+
+/// Scenario: The same agent, which the deck says may be started again: where the window can do that, its terminal names Start again and its key; where it cannot, or while the record is the deck's last answer and not its current one, closing it starts over (PRD #2662 M9h).
+it("substrate/pane: a terminal names Start again only where the tile offers it", () => {
+  const original = createFixtureStartedAgent({ id: "9", daemonId: "deck-2662", displayName: "In the cluster", command: "claude", cwd: "/project" });
+  const agent = { ...original, placement: "Substrate · start failed", startFailedLine: "Did not start: no room", startAgain: true };
+  const tile = (can: boolean, held: boolean) => <StartAgainContext.Provider value={can ? vi.fn() : undefined}>
+    <AgentTile agent={agent} mode="live" recordFreshness={held ? "held" : undefined}
+      onTerminalInput={vi.fn(async () => {})} onTerminalResize={vi.fn(async () => {})} />
+  </StartAgainContext.Provider>;
+  const { rerender } = render(tile(true, false));
+  expect(screen.getByTestId("terminal-input-status-9")).toHaveTextContent(START_AGAIN_NOTICE);
+  for (const [can, held] of [[false, false], [true, true]]) {
+    rerender(tile(can, held));
+    expect(screen.getByTestId("terminal-input-status-9")).toHaveTextContent(START_FAILED_NOTICE);
+  }
 });
 
 /// Scenario: An agent on a cluster deck that ended by itself, whose sandbox was kept, is shown as the TUI's card shows it: the badge reads `Substrate · ended`, the tile carries `Ended:` with why and that closing the agent deletes the sandbox, its status reads error, and its terminal takes no input and says the sandbox was kept (PRD #2662 M9b, CLAUDE.md rule 22).

@@ -493,6 +493,11 @@ impl PaneLostReason {
 pub const START_FAILED_MESSAGE: &str =
     "The agent did not start — pane is disconnected. Close it to start over.";
 
+/// PRD #2662 M9h: the same where a person may start the agent again, with
+/// `{key}` the key that does; the desktop's terminal says the same
+/// (`START_AGAIN_NOTICE` in its `terminalInput.ts`, CLAUDE.md rule 22).
+pub const START_AGAIN_MESSAGE: &str = "The agent did not start — pane is disconnected. Press {key} on the dashboard to Start again, or close it.";
+
 /// PRD #2662 M9b: what a start says when its pane could not attach to an
 /// agent in Substrate, which is then not stopped.
 pub const KEPT_AFTER_FAILED_ATTACH: &str = "The agent was left running in Substrate with its sandbox: open it from the dashboard, or close it to delete the sandbox";

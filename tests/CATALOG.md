@@ -23742,6 +23742,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the desktop (`desktop/start-again/001`).
 - **Platform coverage:** linux.
 
+##### substrate/start/027 — A key typed into the pane of an agent that did not start names Start again.
+- **Layer:** L1 (`src/ui_restart_keystroke_tests.rs`); the desktop's half is Vitest (`desktop/src/lib/terminalInput.test.ts`, which compares the two clients' words, and `desktop/src/components/AgentTilePlacement.test.tsx`).
+- **Agent:** none.
+- **Asserts:** where the agent may be started again, the line names Start again and its key as configured; where it may not, or the key is unbound, it says only to close the pane.
+- **Does not assert:** the press itself (`start/026`).
+- **Platform coverage:** Unix.
+
 ##### substrate/start/009 — An agent whose start failed reads Error, not working, in either client.
 - **Layer:** desktop Rust unit (`desktop/src-tauri/src/dto.rs`, `start_009_a_failed_start_maps_to_error_not_running`); Vitest (`desktop/src/components/AgentOverview.test.tsx`, `substrate/start/009: the Dashboard row of a failed start reads error, not working` and `substrate/start/009: the pane header of a failed start reads error, not working`); L2, lane 1 (`tests/e2e_substrate_failed_start.rs`, `start_009_a_failed_start_reads_error_not_working_in_the_tui`) for the TUI half, on the direct host stand-in with its start refused.
 - **Agent:** none.

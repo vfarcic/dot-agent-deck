@@ -13048,6 +13048,13 @@ mod hook_ingestion_tests {
         const NOTICE: &'static str = "delegated worker blocked by a provider usage limit";
 
         async fn new(worker_pane: &'static str, orch_pane: &'static str) -> Self {
+            let fx = Self::undelegated(worker_pane, orch_pane).await;
+            fx.arm_delegation();
+            fx
+        }
+
+        /// The worker and its orchestrator, with nothing delegated.
+        async fn undelegated(worker_pane: &'static str, orch_pane: &'static str) -> Self {
             let registry = Arc::new(AgentPtyRegistry::new());
             let spawn = |pane: &str, agent_type: AgentType| {
                 registry
@@ -13074,7 +13081,7 @@ mod hook_ingestion_tests {
                 st.register_pane(orch_pane.to_string());
             }
             let (event_tx, _) = broadcast::channel(EVENT_BROADCAST_CAPACITY);
-            let fx = Self {
+            Self {
                 registry,
                 state,
                 event_tx,
@@ -13082,9 +13089,7 @@ mod hook_ingestion_tests {
                 worker_id,
                 orch_pane,
                 orch_id,
-            };
-            fx.arm_delegation();
-            fx
+            }
         }
 
         fn arm_delegation(&self) {
@@ -13298,6 +13303,76 @@ mod hook_ingestion_tests {
         fx.report_block().await;
         assert_eq!(fx.notices().await, delivered, "the delegation re-notified");
         fx.registry.shutdown_all();
+    }
+
+    /// PRD #2662 M9h: a worker of a cluster deck is blocked, and its
+    /// orchestrator was told, when the deck restarts. The next daemon takes over
+    /// the worker's open task and shows its card Blocked again from what the
+    /// deck kept, and its orchestrator is not told a second time; a task
+    /// delegated to it after the restart is reported, once.
+    #[tokio::test]
+    async fn a_block_shown_again_after_a_deck_restart_is_not_reported_again() {
+        use crate::inbox::Recipient;
+        const TASK: &str = "m-oj4hazfz-2662000000000001";
+        let (worker, orch) = ("quota-kept-worker", "quota-kept-orch");
+        let volume = crate::test_temp::tempdir().unwrap();
+        let take_over = |fx: &QuotaNoticeFixture| {
+            let registry = fx.registry.clone();
+            fx.registry.inbox().restore_team_work(
+                volume.path(),
+                &[Recipient::bound(orch, &fx.orch_id)],
+                &|pane, agent| registry.agent_is_live_on_pane(agent, pane),
+                &std::collections::HashMap::new(),
+            );
+        };
+        let before = QuotaNoticeFixture::new(worker, orch).await;
+        take_over(&before);
+        let binding = crate::report_recovery::TaskBinding {
+            worker_pane: worker.into(),
+            worker_agent: before.worker_id.clone(),
+            instance: None,
+            role: "coder".into(),
+            orchestrator: Some(Recipient::bound(orch, &before.orch_id)),
+            arm_id: None,
+            seq: None,
+        };
+        let inbox = before.registry.inbox();
+        assert!(inbox.carry_over_task(TASK, binding, &|| true));
+        before.report_block().await;
+        assert_eq!(before.settled_notices().await, 1);
+        inbox.keep_team_work();
+        let saved = {
+            let state = before.state.read().await;
+            let card = state.sessions.values().find(|s| s.blocked.is_some());
+            let card = card.expect("the blocked card");
+            crate::substrate::cluster_state::SavedStatus::of_card(
+                &card.session_id,
+                &card.agent_type,
+                &card.status,
+                card.blocked.as_ref(),
+                chrono::Utc::now(),
+            )
+            .expect("what the deck keeps of it")
+        };
+
+        let after = QuotaNoticeFixture::undelegated(worker, orch).await;
+        assert_eq!(after.worker_id, before.worker_id, "it kept its id");
+        // In the order the daemon starts in.
+        let again = saved.event(worker, &after.worker_id).expect("the event");
+        ingest_event(&after.state, &after.event_tx, &after.registry, again).await;
+        take_over(&after);
+        assert!(after.registry.inbox().knows_task(TASK), "the task goes on");
+        assert_eq!(after.blocked_cards().await, 1);
+        assert_eq!(after.notices().await, 0, "the orchestrator was told twice");
+
+        after.arm_delegation();
+        let seq = after.registry.outstanding_delegation_seq(worker).unwrap();
+        after
+            .registry
+            .report_published_block_to_new_delegation(worker, seq, &after.worker_id);
+        assert_eq!(after.settled_notices().await, 1);
+        before.registry.shutdown_all();
+        after.registry.shutdown_all();
     }
 
     /// Issue #714 (review): every pane's hooks pass through `ingest_event`, so
