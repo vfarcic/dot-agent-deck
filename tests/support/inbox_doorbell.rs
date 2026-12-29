@@ -140,14 +140,65 @@ fn refresh_timeout(set: std::io::Result<()>) -> std::io::Result<()> {
     }
 }
 
+/// How long a read has waited, against a [`wait_budget`] measured again as it
+/// waits. The budget follows the disk's and the processors' recent load, so one
+/// taken only at the start is the idle one when the machine stalls a moment
+/// later, and the read then gives up on a daemon that is waiting for the disk
+/// itself. The widest budget seen counts: the load just before an answer says
+/// nothing about how long it took to come.
+struct Waited {
+    since: Instant,
+    budget: Duration,
+}
+
+impl Waited {
+    fn new() -> Self {
+        Self {
+            since: Instant::now(),
+            budget: Duration::ZERO,
+        }
+    }
+
+    /// What is left to wait, or `None` once the budget is spent.
+    fn left(&mut self) -> Option<Duration> {
+        let now = wait_budget();
+        if INTERLEAVE_DEADLINE.with(|cell| cell.get().is_some()) {
+            // Already what is left of the interleave's shared deadline.
+            return Some(now);
+        }
+        self.budget = self.budget.max(now);
+        self.budget
+            .checked_sub(self.since.elapsed())
+            .filter(|left| !left.is_zero())
+    }
+}
+
+/// How often a waiting read measures its budget again.
+const REMEASURE: Duration = Duration::from_millis(500);
+
 fn read_exact_budgeted(socket: &mut UnixStream, mut bytes: &mut [u8]) -> std::io::Result<()> {
+    let mut waited = Waited::new();
     while !bytes.is_empty() {
-        refresh_timeout(socket.set_read_timeout(Some(wait_budget())))?;
-        let read = socket.read(bytes)?;
+        let Some(left) = waited.left() else {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        };
+        refresh_timeout(socket.set_read_timeout(Some(left.min(REMEASURE))))?;
+        let read = match socket.read(bytes) {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                continue;
+            }
+            read => read?,
+        };
         if read == 0 {
             return Err(std::io::ErrorKind::UnexpectedEof.into());
         }
         bytes = &mut bytes[read..];
+        waited = Waited::new();
     }
     Ok(())
 }

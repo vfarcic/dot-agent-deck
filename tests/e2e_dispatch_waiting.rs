@@ -21,3 +21,28 @@ fn dispatch_waiting_001_single_unit_waiting_for_the_user_tells_its_dispatcher_on
 fn dispatch_waiting_002_orchestration_unit_waiting_for_the_user_tells_its_dispatcher_once() {
     route::dispatch_waiting(2);
 }
+
+/// The capture check these tests share takes a ring line the deck deleted
+/// again, and still refuses typed prose and deletes that match no ring line.
+#[test]
+fn only_a_ring_line_the_deck_took_back_whole_is_let_through() {
+    let line = format!("(abcdef) {} m-1 waiting", inbox::PREFIX.trim());
+    let back = "\u{7f}".repeat(line.chars().count());
+    let half = &back[1..];
+    for fine in [
+        format!("{line}\r"),
+        format!("{line}{back}{line}\r"),
+        format!("{line}\r{back}{line}\r"),
+    ] {
+        assert!(route::only_ring_lines(&fine), "{fine:?}");
+    }
+    assert!(!route::without_lines_taken_back(&format!("{line}\r")).1);
+    for wrong in [
+        "do this task\r".to_string(),
+        format!("{line}\r{half}{line}\r"),
+        format!("do this task{}\r", "\u{7f}".repeat(12)),
+        format!("{line}{back}do this task\r"),
+    ] {
+        assert!(!route::only_ring_lines(&wrong), "{wrong:?}");
+    }
+}

@@ -21,6 +21,9 @@ pub const UNDELIVERED_MS: &str = "DOT_AGENT_DECK_INBOX_UNDELIVERED_NOTICE_AFTER_
 /// (PRD #1666 part 3, round 5: such a report is a note and completes nothing).
 pub const NOTE_LABEL: &str = "names no task, so the deck marked no task complete";
 const CLIENT_LOG: &str = "client-seed.log";
+/// When the deck rings again for a message whose line it took back: the ring
+/// schedule the daemons here run with.
+const RINGS_AGAIN: Duration = Duration::from_secs(30);
 
 fn client_log_tail(endpoint: &impl Endpoint) -> String {
     let path = endpoint.cwd().join(CLIENT_LOG);
@@ -374,6 +377,45 @@ pub fn only_doorbells(pane: &Pane, messages: &[Value]) {
     }
 }
 
+/// `captured` without the lines the deck took back, and whether there were any.
+/// It does that on a machine that stalls: a ring line that was not submitted in
+/// time is deleted with exactly one delete per character, before its Enter or
+/// after it, and rung again later. Deletes that match no ring line stay.
+pub fn without_lines_taken_back(captured: &str) -> (String, bool) {
+    let mut kept = String::new();
+    let mut rest = captured;
+    let mut any = false;
+    while let Some(at) = rest.find('\u{7f}') {
+        let deletes = rest[at..].chars().take_while(|c| *c == '\u{7f}').count();
+        kept.push_str(&rest[..at]);
+        rest = &rest[at + deletes..];
+        let submitted = kept.ends_with('\r');
+        let start = kept
+            .trim_end_matches('\r')
+            .rfind('\r')
+            .map_or(0, |cr| cr + 1);
+        let line = kept[start..].trim_end_matches('\r');
+        if inbox::token_led(line).is_some() && line.chars().count() == deletes {
+            any = true;
+            if !submitted {
+                kept.truncate(start);
+            }
+        } else {
+            kept.extend(std::iter::repeat_n('\u{7f}', deletes));
+        }
+    }
+    kept.push_str(rest);
+    (kept, any)
+}
+
+/// Whether everything the deck typed is doorbell lines and their Enter.
+pub fn only_ring_lines(captured: &str) -> bool {
+    without_lines_taken_back(captured)
+        .0
+        .split('\r')
+        .all(|line| line.is_empty() || inbox::token_led(line).is_some())
+}
+
 pub fn fetched(
     endpoint: &impl Endpoint,
     pane: &Pane,
@@ -384,9 +426,14 @@ pub fn fetched(
     fetch_enable(pane);
     inbox::status(endpoint, pane, "idle", "codex");
     let path = pane.capture.with_extension("fetches");
+    let arrived = || std::fs::read_to_string(&path).is_ok_and(|text| text.contains(id));
+    let taken_back = || {
+        let captured = String::from_utf8_lossy(&inbox::bytes(pane)).into_owned();
+        without_lines_taken_back(&captured).1
+    };
     assert!(
-        common::wait_until(WAIT, || std::fs::read_to_string(&path)
-            .is_ok_and(|text| text.contains(id))),
+        common::wait_until(WAIT, arrived)
+            || (taken_back() && common::wait_until(RINGS_AGAIN, arrived)),
         "doorbell must make the in-pane CLI fetch {id}; bytes={:?}, screen={}",
         inbox::bytes(pane),
         inbox::screen(endpoint, pane)
@@ -431,9 +478,7 @@ pub fn fetched(
     let captured = String::from_utf8(inbox::bytes(pane)).expect("fixture input is UTF-8");
     let automated = captured.replace("human-draft-route\u{15}", "");
     assert!(
-        automated
-            .split('\r')
-            .all(|line| line.is_empty() || inbox::token_led(line).is_some()),
+        only_ring_lines(&automated),
         "automated input must contain only doorbell lines and their Enter: {captured:?}"
     );
     block.into()
@@ -455,10 +500,7 @@ pub fn notice(endpoint: &impl Endpoint, orch: &Pane, needle: &str) -> Value {
         "notice sender label: {reply}"
     );
     assert!(
-        inbox::bytes(orch)
-            .split(|byte| *byte == b'\r')
-            .all(|line| line.is_empty()
-                || inbox::token_led(&String::from_utf8_lossy(line)).is_some()),
+        only_ring_lines(&String::from_utf8_lossy(&inbox::bytes(orch))),
         "notice prose typed into orchestrator: {:?}",
         inbox::bytes(orch)
     );
