@@ -29,10 +29,9 @@
 //!   opens instead, which [`opens_harness_turn`] reads (issue #2542).
 //! - Pi starts its own runs from `custom` messages, which carry no prompt the
 //!   deck's extension could report.
-//! - Codex (`<subagent_notification>`) and Devin
-//!   (`<subagent_completion_notification>`) have notification wrappers of their
-//!   own, but nothing has shown either one arriving through `UserPromptSubmit`,
-//!   so neither is listed.
+//! - Codex has a notification wrapper of its own (`<subagent_notification>`),
+//!   but nothing has shown it arriving through `UserPromptSubmit`, so it is not
+//!   listed.
 
 /// The openings of the turns a harness submits through the prompt hook.
 ///

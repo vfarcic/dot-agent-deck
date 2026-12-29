@@ -141,6 +141,10 @@ impl Plane {
             ),
             ("DOT_AGENT_DECK_AUTO_RESTORE", auto_restore),
             (
+                dot_agent_deck::agent_registry::without_resume_for_test::ENV,
+                "pi",
+            ),
+            (
                 "DOT_AGENT_DECK_STATE_DIR",
                 self.root.path().join("state").to_str().unwrap(),
             ),
@@ -1648,11 +1652,17 @@ fn assert_interrupted_endpoint_stays_restricted(op: &str) {
     const HOUSEKEEPING_REFUSED: &str = "Refused: this request came from an agent in a deck pane, and reclaiming or dismissing interrupted work is left to the person. Do it from the deck or from a terminal.";
     const RESTORE_REFUSED: &str = "Refused: this request came from an agent in a deck pane, and restoring agents is left to the person. Do it from the deck or from a terminal.";
 
-    let mut plane = Plane::new();
+    let mut plane = Plane::with_client(
+        |_| "client.sock".to_string(),
+        &[(
+            dot_agent_deck::agent_registry::without_resume_for_test::ENV,
+            "pi",
+        )],
+    );
     // A named agent executable lets the real restore command builder append
     // its normal arguments. Both names run only our credential-free Python.
     let agent = if op == "send-saved-task" {
-        "devin"
+        "pi"
     } else {
         "claude"
     };

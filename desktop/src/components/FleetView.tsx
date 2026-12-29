@@ -1187,7 +1187,7 @@ function PromptButton({ node, ctx, bare = false }: { node: Component; ctx: DrawC
         aria-label={exactTextString(shown).replace(/\s+/g, " ").trim()}
         title={problem !== undefined ? problem : unsure !== undefined ? unsure : holding !== undefined ? holding : pressed ? "Pressed. It works again when the agent sends an updated view." : held && decision?.waiting === true ? "Another choice of this decision is waiting to be confirmed. It works again if that press turns out not sent, or once you clear its warning." : held ? "Another choice of this decision was pressed. It works again when the agent sends an updated view." : text === undefined ? "Choose or type what this needs first; the button then shows exactly the text it sends." : `Sends exactly this text to ${displayText(ctx.dispatcher.name, DISPLAY_LIMITS.name) || "the agent"}, the agent that composed this view`}
         onClick={() => { if (text) void press(); }}
-      >{pressed && <Check className="fleet-prompt-pressed-mark" size={13} strokeWidth={3} aria-hidden="true" />}<span className="fleet-prompt-text"><ExactText text={shown} /></span></button>
+      >{pressed && <Check className="fleet-prompt-pressed-mark" size={13} aria-hidden="true" />}<span className="fleet-prompt-text"><ExactText text={shown} /></span></button>
       <ExactTextNote text={shown} />
       {!bare && <PromptReceipts node={node} ctx={ctx} />}
     </div>

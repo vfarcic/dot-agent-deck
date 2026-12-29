@@ -160,7 +160,7 @@ fn doorbell_053_permission_needs_the_header_a_verified_record_and_the_root() {
         Inert(NoEditorRecord)
     );
     // An agent with no facts.
-    for agent in [AgentType::OpenCode, AgentType::Pi, AgentType::Devin] {
+    for agent in [AgentType::OpenCode, AgentType::Pi] {
         assert_eq!(
             permission(&records, &[], &agent, known("2.1.310").as_ref(), Bound),
             Inert(UnsupportedAgent),
@@ -216,11 +216,49 @@ fn doorbell_053_only_the_activated_release_is_armable() {
     }
 }
 
-/// Scenario: Run this test again in separate subprocesses of a build without the e2e feature, with valid and malformed editor-probe assumption variables set. The production reader ignores both values: every Claude Code and every Codex release can arm on its agent's verified editor-probe fact. On Linux, the actual production daemon also starts synthetic commands: a direct Claude Code gets the installation the Claude activation rolled out (the deck's helper as its editor and a tool environment file), a direct Codex the one the Codex activation rolled out (the helper as its editor, no environment file, and its shell tool's editor settings as arguments after its own for the set values), every other command keeps its original editor environment and its complete argv, whatever the variable names.
+/// Scenario: Run this test again in a subprocess of a build without the e2e feature, with the editor-probe assumption variable naming a Claude Code release. The production reader ignores the value: every Claude Code and every Codex release can arm on its agent's verified editor-probe fact. On Linux, the actual production daemon also starts synthetic commands: a direct Claude Code gets the installation the Claude activation rolled out (the deck's helper as its editor and a tool environment file), a direct Codex the one the Codex activation rolled out (the helper as its editor, no environment file, and its shell tool's editor settings as arguments after its own for the set values), every other command keeps its original editor environment and its complete argv, whatever the variable names.
 #[spec("inbox/probe/012")]
 #[test]
 #[cfg(not(feature = "e2e"))]
-fn probe_012_production_reader_ignores_set_editor_assumption() {
+fn probe_012_production_reader_ignores_a_claude_assumption() {
+    production_reader_ignores(
+        "probe_012_production_reader_ignores_a_claude_assumption",
+        "claude@2.1.310",
+    );
+}
+
+/// Scenario: As the Claude Code case, with the variable naming a Codex release: the production reader ignores it, and the production daemon starts every synthetic command as it does without it.
+#[spec("inbox/probe/012")]
+#[test]
+#[cfg(not(feature = "e2e"))]
+fn probe_012_production_reader_ignores_a_codex_assumption() {
+    production_reader_ignores(
+        "probe_012_production_reader_ignores_a_codex_assumption",
+        "codex@0.164.0",
+    );
+}
+
+/// Scenario: As the Claude Code case, with a value that is no assumption at all: the production reader ignores it rather than refusing it, and the production daemon starts every synthetic command as it does without it.
+#[spec("inbox/probe/012")]
+#[test]
+#[cfg(not(feature = "e2e"))]
+fn probe_012_production_reader_ignores_a_malformed_assumption() {
+    production_reader_ignores(
+        "probe_012_production_reader_ignores_a_malformed_assumption",
+        "broken",
+    );
+}
+
+/// `inbox/probe/012`'s production control for one `value` of the assumption
+/// variable; `test` is the calling test, which this runs again in a subprocess
+/// with the variable set.
+///
+/// One value per test, because each starts a daemon and fifteen agents, and one
+/// test for all three was killed at the 180 second limit with nothing to say
+/// where it was (issue #3077). The subprocess writes to this test's own output,
+/// so a run that is killed names the agent it was starting.
+#[cfg(not(feature = "e2e"))]
+fn production_reader_ignores(test: &str, value: &str) {
     const ASSUME: &str = "DOT_AGENT_DECK_E2E_ASSUME_EDITOR_PROBE";
     const CHILD: &str = "DOT_AGENT_DECK_PRODUCTION_READER_CHILD";
     if let Some(expected) = std::env::var_os(CHILD) {
@@ -283,6 +321,7 @@ fn probe_012_production_reader_ignores_set_editor_assumption() {
                     ("set", Some("user-editor --literal")),
                 ] {
                     let name = format!("production-{kind}-{state}");
+                    eprintln!("probe_012: starting {name}");
                     let release = if kind == "codex" {
                         "0.164.0"
                     } else {
@@ -338,24 +377,16 @@ fn probe_012_production_reader_ignores_set_editor_assumption() {
         }
         return;
     }
-    for value in ["claude@2.1.310", "codex@0.164.0", "broken"] {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "probe_012_production_reader_ignores_set_editor_assumption",
-                "--nocapture",
-            ])
-            .env(ASSUME, value)
-            .env(CHILD, value)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "production reader with {value:?}: {}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env(ASSUME, value)
+        .env(CHILD, value)
+        .status()
+        .unwrap();
+    assert!(
+        status.success(),
+        "production reader with {value:?}: {status}"
+    );
 }
 
 /// The cargo features of the deck binary this process actually runs: the

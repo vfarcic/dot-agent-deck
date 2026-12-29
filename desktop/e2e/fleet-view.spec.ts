@@ -770,6 +770,8 @@ for (const width of [375, 1440]) {
     const before = await position();
     await hold.click();
     await expect(hold).toHaveAttribute("aria-pressed", "true");
+    // Issue #3065: the check is drawn bolder than the other icons, whose width a shared rule sets.
+    await expect(hold.locator(".fleet-prompt-pressed-mark")).toHaveCSS("stroke-width", "3px");
     await expect(sibling).toBeDisabled();
     const after = await position();
     expect(after.x, `the sibling keeps its x after a press at ${width}px`).toBeCloseTo(before.x, 1);

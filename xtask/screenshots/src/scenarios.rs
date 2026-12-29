@@ -192,6 +192,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "dashboard-filter-menu",
+        description: "The desktop Dashboard's Filter menu, open and scrolled to the agent types it can filter by.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "dashboard-more-menu",
         description: "The desktop Dashboard's ⋯ menu, right of Refresh, open on Needs you only, with the count of agents that need you on the ⋯ (PR #2491 decision 2026-11-25).",
         clients: &[Client::Desktop],

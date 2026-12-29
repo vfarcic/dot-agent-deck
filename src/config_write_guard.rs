@@ -2,7 +2,7 @@
 //!
 //! The deck writes into configuration files that belong to other programs:
 //! Codex's `hooks.json` and `config.toml`, Claude Code's `settings.json`,
-//! Devin's `config.json`, the OpenCode plugin and the Pi extension. In
+//! the OpenCode plugin and the Pi extension. In
 //! production those live under the user's real home, which is the point. In a
 //! test they must not: on 2026-10-03 fast-tier fixtures that spawned Codex
 //! stand-ins without isolating `HOME` let the wrapper's automatic install

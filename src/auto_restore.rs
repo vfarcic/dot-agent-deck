@@ -3876,15 +3876,12 @@ mod tests {
             );
         }
         // A type the registry has no resume for is started over.
-        if let Some(agent) = crate::agent_registry::ALL
-            .iter()
-            .find(|spec| spec.resume.is_none() && spec.agent_type != AgentType::None)
-        {
-            assert_eq!(
-                automatic_action(cannot, Some(&agent.agent_type)),
-                Some(false)
-            );
-        }
+        let _cannot_resume =
+            crate::agent_registry::without_resume_for_test::stand_in(AgentType::OpenCode);
+        assert_eq!(
+            automatic_action(cannot, Some(&AgentType::OpenCode)),
+            Some(false)
+        );
     }
 
     #[test]
@@ -5160,8 +5157,10 @@ mod tests {
     #[test]
     fn a_start_over_without_the_old_process_is_not_forecast() {
         let mut launches = launches_of(1..=1).records;
-        launches[0].agent_type = Some(AgentType::Devin);
-        launches[0].command = Some("devin".into());
+        let _cannot_resume =
+            crate::agent_registry::without_resume_for_test::stand_in(AgentType::OpenCode);
+        launches[0].agent_type = Some(AgentType::OpenCode);
+        launches[0].command = Some("opencode".into());
         assert_eq!(
             forecast(&JournalRead::default(), &launches, &attempt(1), true),
             ComesBack::start_over(RestoreReason::AgentCannotResume)

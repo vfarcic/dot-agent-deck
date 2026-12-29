@@ -128,7 +128,6 @@ The deck also switches on each supported agent's own telemetry for each signal t
 | Claude Code | Yes: metrics and events. | Yes. | `CLAUDE_CODE_ENABLE_TELEMETRY=0` |
 | OpenCode | Yes, whenever `OTEL_EXPORTER_OTLP_ENDPOINT` is set: logs and traces. | Yes. | Use `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` instead of the general endpoint. |
 | Codex | Yes: traces and metrics; logs stay off. | Yes. | Name an exporter in Codex's own configuration. |
-| Devin | Yes: events and metrics. | Expected; not yet confirmed against a signed-in Devin. | `"enabled": false` in the `otel` block of Devin's configuration. |
 | Pi | Yes: usage, through the deck's Pi extension. | Yes. | `DOT_AGENT_DECK_PI_TELEMETRY=0` |
 | Antigravity | Nothing turned on; not checked. | Not checked. | Not checked. |
 
@@ -152,12 +151,6 @@ When the deck starts Codex, it adds `-c otel.trace_exporter=…` and `-c otel.me
 - It is not switched on when started by its full path (such as `/usr/local/bin/codex`), with `PATH` replaced or a directory holding the real Codex put first. Only a standard install is switched on: Codex's own program, the npm launcher, or the Nix or devbox one.
 - The deck adds nothing when your Codex `config.toml` (in `CODEX_HOME`, default `~/.codex`) already names an exporter in `[otel]`, when Codex's arguments set `otel` with `-c` or `--config`, when `OTEL_SDK_DISABLED=true`, or with `grpc`. `OTEL_METRICS_EXPORTER=none` keeps its metrics off and still turns on traces. To keep it off entirely, put `trace_exporter = "none"` and `metrics_exporter = "none"` in `[otel]`.
 - **Keep credentials out of the endpoint URL.** The endpoint goes on Codex's command line, which other processes can read, so the deck adds nothing for an endpoint with `user:password@` or a query string. Put credentials in `OTEL_EXPORTER_OTLP_HEADERS`.
-
-### Devin
-
-For each Devin run, the deck starts Devin with `--config` pointing at a private copy of your Devin configuration with an `otel` block added (your endpoint, the run's attributes, prompt and tool logging off), removed when the run ends. Devin then sends events and metrics, no traces; `OTEL_LOGS_EXPORTER=none` or `OTEL_METRICS_EXPORTER=none` drops one. It is reached like [Codex](#codex), with the same limits.
-
-An `otel` block already in your Devin configuration is kept; the deck adds only missing resource attributes. **To keep Devin's telemetry off, put `"enabled": false` in that block.** Nothing is added when Devin's arguments pass `--config`, with `OTEL_SDK_DISABLED=true`, or with `grpc`.
 
 ### Pi
 

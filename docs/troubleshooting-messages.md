@@ -8,7 +8,7 @@ How delivery works is in [Message delivery](orchestration-delivery.md). Hooks an
 
 ### Shift+Enter or Ctrl+Enter Sends the Message
 
-In an agent's pane, in the [desktop app](desktop/index.md) or the TUI, **Shift+Enter** and **Ctrl+J** insert a new line and **Enter** sends, as when you run the agent directly (checked for Claude Code, OpenCode, Codex, Pi and Devin, not Antigravity). **Ctrl+Enter** reaches the agent as itself: Claude Code sends the message, OpenCode inserts a new line, and Codex, Pi and Devin do nothing. For a new line, use Shift+Enter or Ctrl+J.
+In an agent's pane, in the [desktop app](desktop/index.md) or the TUI, **Shift+Enter** and **Ctrl+J** insert a new line and **Enter** sends, as when you run the agent directly (checked for Claude Code, OpenCode, Codex and Pi, not Antigravity). **Ctrl+Enter** reaches the agent as itself: Claude Code sends the message, OpenCode inserts a new line, and Codex and Pi do nothing. For a new line, use Shift+Enter or Ctrl+J.
 
 The desktop app needs no setup. The TUI asks the terminal for the enhanced ("kitty") keyboard protocol, so a terminal that supports it needs no setup either. If Shift+Enter still sends the message in the TUI:
 
@@ -155,7 +155,7 @@ The cause is in the [deck log](troubleshooting.md#enabling-debug-logs)'s latest 
 | Cause | What to do |
 | --- | --- |
 | `turned_off` | You turned the doorbell off ([below](#the-doorbell-misbehaves-after-an-agent-update)); set the key back to `true` and restart the agent. If you didn't, `config.toml` is broken (next paragraph). |
-| `agent_not_supported` (OpenCode, Pi, Devin) | They take messages through their own integration; ask Devin to run `dot-agent-deck inbox fetch`. |
+| `agent_not_supported` (OpenCode, Pi) | They take messages through their own integration. |
 | `unknown_agent` | Send the agent a prompt. |
 | `unknown_release`, `pane release` says `closed at first prompt` | The agent was resumed or started outside the deck. Start it afresh from the deck; if it persists, update the deck. (`unknown_release` at start, followed by a `pane release` line naming a version, is normal.) |
 | `unknown_release`, `pane release` says `closed at byte limit` | The launcher printed a lot first (Devbox or Nix installing). Restart the agent once installed. |

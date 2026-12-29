@@ -3979,7 +3979,7 @@ fn auto_install_to_reporting_for(
         // install --agent opencode` is how a user picks a different one.
         //
         // PRD #1487 re-check R3: kept only on POSITIVE liveness — the rule the
-        // Claude, Codex and Devin automatic installs follow. Anything that is
+        // Claude and Codex automatic installs follow. Anything that is
         // not established to be a live, durable install (bare or relative,
         // missing, a path whose existence cannot be read, not executable, cargo
         // build output) is replaced by the installing binary. This path used to
@@ -4040,7 +4040,7 @@ fn auto_install_to_reporting_for(
             failed.push(format!("{}: {e}", plugin_file(root).display()));
         }
         // Reported only once it is what the plugin holds, as the Claude and
-        // Devin installers do: a failed write leaves the old pin in place.
+        // Codex installers do: a failed write leaves the old pin in place.
         if written.is_ok() {
             pins.push((root.clone(), pinned.clone()));
         }
@@ -6153,7 +6153,7 @@ pub(crate) mod tests {
     /// the deck cannot search, so whether that install exists cannot be read.
     /// The startup auto-install does not keep a pin it cannot establish is
     /// live: it repoints the plugin at the installing binary, as the Claude,
-    /// Codex and Devin automatic installs do (PRD #1487 re-check R3). Skipped
+    /// Codex automatic installs do (PRD #1487 re-check R3). Skipped
     /// where permissions do not bind, e.g. as root.
     #[cfg(unix)]
     #[test]

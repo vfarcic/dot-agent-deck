@@ -753,7 +753,7 @@ pub fn pi_on_path() -> bool {
 }
 
 /// Scan a `PATH`-shaped value for a program named `name`, the way the host
-/// would run it ([`crate::platform::exe_lookup`], shared with Codex, Devin and
+/// would run it ([`crate::platform::exe_lookup`], shared with Codex and
 /// Antigravity). Pure over its `path` argument (no `PATH` read) so it is
 /// testable without mutating the process-global `PATH` — see the note on
 /// global-state races under CI's shared `cargo test` process. Follows symlinks

@@ -2,8 +2,8 @@
 //! (PRD #164, correction C8).
 //!
 //! The presence checks that guard an agent's startup hook install (Codex, Pi,
-//! Devin, Antigravity) used to look for a file named exactly `codex`, `pi`,
-//! `devin` or `agy` in each `PATH` directory. On Windows a program is found by
+//! Antigravity) used to look for a file named exactly `codex`, `pi`,
+//! or `agy` in each `PATH` directory. On Windows a program is found by
 //! its name plus one of the `PATHEXT` extensions (`codex.exe`, `codex.cmd`), so
 //! those checks reported every Windows install as absent. This module is the
 //! one lookup all four use:
@@ -321,14 +321,14 @@ mod tests {
             std::fs::create_dir_all(dir).unwrap();
         }
         std::fs::write(exe_dir.join("codex.exe"), b"MZ").unwrap();
-        std::fs::write(cmd_dir.join("devin.cmd"), b"@echo off\r\n").unwrap();
+        std::fs::write(cmd_dir.join("opencode.cmd"), b"@echo off\r\n").unwrap();
         std::fs::write(bare_dir.join("agy"), b"#!/bin/sh\n").unwrap();
         std::fs::create_dir_all(bare_dir.join("pi.exe")).unwrap();
         let path = std::env::join_paths([&bare_dir, &exe_dir, &cmd_dir]).unwrap();
         let style = windows(Some(".COM;.EXE;.BAT;.CMD"));
 
         assert!(executable_on_path_as(&path, "codex", &style));
-        assert!(executable_on_path_as(&path, "devin", &style));
+        assert!(executable_on_path_as(&path, "opencode", &style));
         assert!(
             !executable_on_path_as(&path, "agy", &style),
             "an extension-less file is not a Windows program"
@@ -340,7 +340,7 @@ mod tests {
         // An extension the host's PATHEXT does not list is not tried.
         assert!(!executable_on_path_as(
             &path,
-            "devin",
+            "opencode",
             &windows(Some(".EXE"))
         ));
     }
@@ -359,12 +359,16 @@ mod tests {
         };
         set_mode("codex", 0o755);
         set_mode("pi", 0o644);
-        set_mode("devin.exe", 0o755);
+        set_mode("opencode.exe", 0o755);
         let path = std::env::join_paths([dir]).unwrap();
 
         assert!(executable_on_path_as(&path, "codex", &LookupStyle::Unix));
         assert!(!executable_on_path_as(&path, "pi", &LookupStyle::Unix));
-        assert!(!executable_on_path_as(&path, "devin", &LookupStyle::Unix));
+        assert!(!executable_on_path_as(
+            &path,
+            "opencode",
+            &LookupStyle::Unix
+        ));
         assert_eq!(LookupStyle::host(), LookupStyle::Unix);
     }
 

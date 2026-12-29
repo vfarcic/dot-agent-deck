@@ -52,8 +52,8 @@ const MAX_ANCESTORS: usize = 32;
 
 /// The input field naming the skill when `tool_name` is `agent`'s skill tool:
 /// Claude Code's `Skill` takes `skill`, OpenCode's `skill` takes `name`. Codex
-/// and Pi load a skill by reading its file with their ordinary tools, and
-/// Devin reports no skill tool, so for them there is none.
+/// and Pi load a skill by reading its file with their ordinary tools, so for
+/// them there is none.
 pub fn skill_tool_field(agent: &AgentType, tool_name: Option<&str>) -> Option<&'static str> {
     match (agent, tool_name?) {
         (AgentType::ClaudeCode, "Skill") => Some("skill"),

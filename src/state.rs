@@ -2799,8 +2799,8 @@ pub struct AppState {
     /// of refusing intermittently. A newer daemon accepts a write the older one
     /// refused only when an ordinary frame under another session id arrived
     /// with no `SessionStart` for it — a second producer, or a producer that
-    /// rolls its session id without announcing the new one. Claude Code, Codex,
-    /// Devin and OpenCode each map a native session-start hook to
+    /// rolls its session id without announcing the new one. Claude Code, Codex
+    /// and OpenCode each map a native session-start hook to
     /// `SessionStart`, and Pi reports under one pane-derived id for its whole
     /// life. The reconnect half, [`SessionSnapshot::hook_generation`], is an
     /// additive optional: an older TUI ignores it, and a newer TUI against an
@@ -17252,7 +17252,7 @@ impl AppState {
                         //
                         // What it gives up: a producer whose session id rolls
                         // over WITHOUT a `SessionStart` keeps the pane on its
-                        // first generation. Claude Code, Codex, Devin and
+                        // first generation. Claude Code, Codex and
                         // OpenCode each map a native session-start hook to
                         // `SessionStart`, Pi reports under one pane-derived id
                         // for its whole life, and such a producer was already

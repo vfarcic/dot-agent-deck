@@ -23,7 +23,7 @@ compile_error!(
 );
 
 // Shared by the per-agent hook-config adapters (`codex_hooks_manage`,
-// `devin_hooks_manage`, `antigravity_hooks_manage`); nothing outside the
+// `antigravity_hooks_manage`) and `retired_devin`; nothing outside the
 // crate calls it.
 mod agent_hook_config;
 pub mod agent_notice;
@@ -89,7 +89,6 @@ pub mod deck_list;
 pub mod e2e_controls;
 // PRD #1666: the deck's persistent id, carried in inbox addresses and message ids.
 pub mod deck_identity;
-pub mod devin_hooks_manage;
 // PRD #1223 M1: the daemon's one-level, bounded directory listing that backs
 // the desktop's new-agent directory step.
 pub mod directory_listing;
@@ -260,6 +259,8 @@ pub mod request_origin;
 // Issue #2492: a restore confirmed from the agent's own conversation store.
 pub(crate) mod resume_witness;
 pub mod retained_store;
+// Issue #2641: taking an earlier deck's hooks back out of Devin's config.
+pub mod retired_devin;
 // Issue #2110: spacing between orchestration workers' agent starts.
 pub mod role_start_pacing;
 pub mod roles_cli;

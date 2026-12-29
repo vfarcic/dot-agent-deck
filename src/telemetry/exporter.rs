@@ -763,23 +763,13 @@ pub struct Telemetry {
     launch_env: EnvMap,
     host: Option<String>,
     exporting: Option<Exporting>,
-    /// Where per-run agent configuration files are written.
+    /// The deck's own telemetry directory: its usage files and the shim's.
     config_dir: Option<PathBuf>,
     /// The `PATH` shim's directory, first on every agent's `PATH` when set
     /// ([`super::shim`]).
     shim_dir: Option<PathBuf>,
-    /// The committed runs whose per-run agent configuration files the shim
-    /// may write, removed as each run's agent ends ([`super::launch`]).
-    run_files: Mutex<Vec<RunFiles>>,
     /// This daemon's lease on its usage files, taken with the first one.
     usage_lease: LeaseSlot,
-}
-
-/// A committed run whose agent may have per-run configuration files.
-struct RunFiles {
-    pane_id: String,
-    agent_id: Option<String>,
-    run_id: String,
 }
 
 /// A run minted for a spawn that has not started its agent yet — see
@@ -800,13 +790,6 @@ impl PreparedRun {
     /// The agent started: open its run.
     pub fn commit(mut self) {
         self.committed = true;
-        if self.telemetry.shim_dir.is_some() {
-            self.telemetry.lock_run_files().push(RunFiles {
-                pane_id: self.pane_id.clone(),
-                agent_id: self.agent_id.clone(),
-                run_id: self.run_id.clone(),
-            });
-        }
         self.telemetry.commit(&self);
     }
 }
@@ -899,7 +882,6 @@ impl Telemetry {
             exporting: None,
             config_dir: None,
             shim_dir: None,
-            run_files: Mutex::new(Vec::new()),
             usage_lease: LeaseSlot::default(),
         }
     }
@@ -988,7 +970,6 @@ impl Telemetry {
             exporting,
             config_dir: Some(config_dir),
             shim_dir: None,
-            run_files: Mutex::new(Vec::new()),
             usage_lease: LeaseSlot::default(),
         }
     }
@@ -1330,9 +1311,6 @@ impl Telemetry {
         reason: EndReason,
         exit_code: Option<i32>,
     ) {
-        self.remove_run_files(|run| {
-            run.pane_id == pane_id && (agent_id.is_none() || run.agent_id.as_deref() == agent_id)
-        });
         let Some(exporting) = &self.exporting else {
             return;
         };
@@ -1462,7 +1440,6 @@ impl Telemetry {
     /// still being read then is dropped, and logged. Returns as soon as that
     /// is done, at once when nothing is pending.
     pub async fn shutdown(&self, budget: Duration) {
-        self.remove_run_files(|_| true);
         let Some(exporting) = &self.exporting else {
             return;
         };
@@ -1570,36 +1547,6 @@ impl Telemetry {
         {
             ingest.abort();
         }
-    }
-
-    fn lock_run_files(&self) -> std::sync::MutexGuard<'_, Vec<RunFiles>> {
-        self.run_files.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    /// Remove the per-run configuration files of the runs `which` selects.
-    fn remove_run_files(&self, which: impl Fn(&RunFiles) -> bool) {
-        let removed: Vec<RunFiles> = {
-            let mut runs = self.lock_run_files();
-            let (removed, kept) = std::mem::take(&mut *runs).into_iter().partition(&which);
-            *runs = kept;
-            removed
-        };
-        let Some(dir) = self.config_dir.as_deref() else {
-            return;
-        };
-        for run in removed {
-            super::launch::remove_run_config_files(dir, &run.run_id);
-        }
-    }
-
-    /// The committed runs whose configuration files are removed with them.
-    #[cfg(test)]
-    #[cfg(unix)]
-    pub(crate) fn run_file_ids(&self) -> Vec<String> {
-        self.lock_run_files()
-            .iter()
-            .map(|run| run.run_id.clone())
-            .collect()
     }
 
     /// The descriptor holding this daemon's usage lease, once it has one:
@@ -3738,63 +3685,6 @@ mod tests {
         );
     }
 
-    /// The Devin configurations the shim writes for a run go when that run's
-    /// agent ends, and only that run's; a stopping daemon removes the rest.
-    /// Without the shim no run is tracked.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_runs_configurations_go_with_its_agent() {
-        let home = tempfile::tempdir().unwrap();
-        let dir = home.path().join("state");
-        let mut telemetry = Telemetry::start_with(
-            &env(&ON),
-            Settings {
-                config_dir: Some(dir.clone()),
-                ..Settings::default()
-            },
-        );
-        telemetry.set_shim_dir(dir.join("bin"));
-        let telemetry = Arc::new(telemetry);
-        std::fs::create_dir_all(dir.join("bin")).unwrap();
-        let write = |run: &PreparedRun, pid: u32| {
-            let path = dir.join(format!("devin-{}-{pid}.json", run.run_id));
-            std::fs::write(&path, "{}").unwrap();
-            path
-        };
-        let start = |pane: &str, agent: &str| {
-            telemetry
-                .prepare_run(generation(pane, agent), &[], None)
-                .unwrap()
-        };
-        let first = start("p1", "a1");
-        let first_files = [write(&first, 1), write(&first, 2)];
-        first.commit();
-        let second = start("p2", "a2");
-        let second_file = write(&second, 1);
-        second.commit();
-        assert_eq!(telemetry.run_file_ids().len(), 2);
-        telemetry.end_run("p1", Some("a-other"), EndReason::Exited, None);
-        assert!(
-            first_files.iter().all(|p| p.exists()),
-            "another generation's end"
-        );
-        telemetry.end_run("p1", Some("a1"), EndReason::Exited, None);
-        assert!(first_files.iter().all(|p| !p.exists()), "p1's went");
-        assert!(second_file.exists(), "p2's stays");
-        assert_eq!(telemetry.run_file_ids().len(), 1);
-
-        telemetry.shutdown(Duration::from_secs(1)).await;
-        assert!(!second_file.exists(), "shutdown removes the rest");
-        assert!(dir.join("bin").is_dir(), "the shim directory stays");
-
-        let plain = Arc::new(Telemetry::start(&env(&ON)));
-        plain
-            .prepare_run(run_start("p1"), &[], None)
-            .unwrap()
-            .commit();
-        assert!(plain.run_file_ids().is_empty());
-    }
-
     #[tokio::test]
     async fn grpc_propagates_but_exports_nothing() {
         let telemetry = Arc::new(Telemetry::start(&env(&[
@@ -5195,7 +5085,7 @@ mod tests {
     }
 
     /// PRD #1858: a run the deck has no usage channel for — an arbitrary
-    /// command, Devin — is completed as it ends, on no blocking thread. With
+    /// command — is completed as it ends, on no blocking thread. With
     /// the runtime's only one taken, two command runs end, the second after
     /// its pull request's checks went pending, failing, pending and passing,
     /// and both spans reach the sink with their unavailable usage, how they
@@ -6344,17 +6234,16 @@ mod tests {
     /// another, in the tracker's arbitrary order, would leave some behind it.
     const OTHERS: usize = 20;
 
-    /// The spans the backend was sent by a shutdown of these runs, as their
-    /// name, pane and status or end reason: `earlier`, ended just before it,
-    /// and `working` and the [`OTHERS`], open when it begins. The usage reads
-    /// of the run on `slow`, if any, do not return until the shutdown has.
+    /// The spans flushed by a shutdown of these runs, as their name, pane and
+    /// status or end reason: `earlier`, ended just before it, and `working` and
+    /// the [`OTHERS`], open when it begins. The usage reads of the run on
+    /// `slow`, if any, do not return until the shutdown has. A span counts only
+    /// once a flush after it is asked for in time, which is what the exporter
+    /// sends. The exporter itself is stood in for: over HTTP a loaded machine
+    /// could spend the last second of the budget, which production fixes, on
+    /// the request.
     async fn sent_at_shutdown(slow: Option<&str>) -> Vec<(String, String, String)> {
-        let (addr, mut requests) = receiver(vec![OK.into()]).await;
-        let telemetry = Arc::new(Telemetry::start(&env(&[
-            ("OTEL_EXPORTER_OTLP_ENDPOINT", &format!("http://{addr}")),
-            ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json"),
-        ])));
-        assert!(telemetry.is_exporting());
+        let (telemetry, mut rx) = capturing(ProbeSettings::default());
         let (tx, events) = broadcast::channel(64);
         telemetry.subscribe(events);
         for pane in ["earlier", "working"] {
@@ -6379,36 +6268,41 @@ mod tests {
         }
         let budget = Duration::from_secs(3);
         let started = std::time::Instant::now();
-        telemetry.shutdown(budget).await;
+        let (mut queued, mut flushed) = (Vec::new(), Vec::new());
+        {
+            let shutdown = telemetry.shutdown(budget);
+            tokio::pin!(shutdown);
+            loop {
+                tokio::select! {
+                    biased;
+                    msg = rx.recv() => match msg.expect("the telemetry handle is alive") {
+                        ExportMsg::Span(span) => queued.push(*span),
+                        ExportMsg::Flush { ack, .. } => {
+                            flushed.append(&mut queued);
+                            let _ = ack.send(());
+                        }
+                    },
+                    () = &mut shutdown => break,
+                }
+            }
+        }
         let took = started.elapsed();
         drop(held);
         assert!(took < budget + Duration::from_secs(2), "{took:?}");
 
-        let mut sent = Vec::new();
-        while let Ok(request) = requests.try_recv() {
-            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
-            let spans = body["resourceSpans"][0]["scopeSpans"][0]["spans"].clone();
-            for span in spans.as_array().unwrap() {
-                let value = |key: AttrKey| {
-                    span["attributes"]
-                        .as_array()?
-                        .iter()
-                        .find(|a| a["key"] == key.as_str())?["value"]["stringValue"]
-                        .as_str()
-                        .map(str::to_string)
-                };
-                let Some(what) = value(AttrKey::Status).or_else(|| value(AttrKey::EndReason))
-                else {
-                    continue;
-                };
-                sent.push((
-                    span["name"].as_str().unwrap().to_string(),
-                    value(AttrKey::PaneId).unwrap_or_default(),
-                    what,
-                ));
-            }
-        }
-        sent
+        let text = |span: &SpanRecord, key| match attr(span, key) {
+            Some(AttrValue::Str(value)) => Some(value.to_string()),
+            _ => None,
+        };
+        flushed
+            .iter()
+            .filter_map(|span| {
+                let what =
+                    text(span, AttrKey::Status).or_else(|| text(span, AttrKey::EndReason))?;
+                let pane = text(span, AttrKey::PaneId).unwrap_or_default();
+                Some((span.name.to_string(), pane, what))
+            })
+            .collect()
     }
 
     /// Issue #2933: a usage read still going at shutdown costs the span of the

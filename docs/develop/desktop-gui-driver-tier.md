@@ -41,6 +41,7 @@ The comments beside each scenario record what it was measured against.
 | `terminal_005` | Shrinking the window, and one zoom step and back, change `stty size` inside the PTY, and the zoom key reaches the shell as nothing. |
 | `fleet_001` | Two real daemons, one of them reached through the app's own `ssh` tunnel, stay apart although their agents share an id. Stopping one degrades that deck alone. |
 | `add_deck_012_1` to `add_deck_012_5` | **Add a deck** starts an agent and opens its pane, or says why it could not. |
+| `icons_001` | Zooming to 250% with the zoom keys enlarges the line icons without thickening their strokes. |
 | `ports_001` | The two ports given to `tauri-driver` always differ. It opens no window. |
 | `pull_request_001` | A real pull request badge opens the system browser. |
 | `brief_016` | A real Haiku agent composes its Brief, acts on a press in the page, and marks **Terminal** when it needs a permission. |
@@ -70,7 +71,7 @@ These traps read as bugs in the app until you know them:
 
 - **macOS.** `tauri-driver` does not support it, because an embedded WKWebView has no WebDriver, so WKWebView is reached only [by hand](desktop-gui-manual-checks.md). `tauri-driver` supports Windows, which is not wired here.
 - **A real agent in CI.** Except in `brief_016`, the agent is a shell or a stand-in, and no agent credential belongs in this job (CLAUDE.md rule 5).
-- **Most of resize and zoom**: growing the window, a zoom past 110% or with the pane closed, opening or closing a pane while watching the PTY, and a real TUI's own view of a resize.
+- **Most of resize and zoom**: growing the window, what a zoom past 110% does to the PTY, a zoom with the pane closed, opening or closing a pane while watching the PTY, and a real TUI's own view of a resize.
 - **Most of a fleet**: three or more decks, a deck that waits or is not configured, one that comes back after a stop, and a pane on the far deck. The far deck shares this machine's filesystem, so nothing here shows a window drawing a far host's paths.
 - **The sidecar and Replace daemon**: a debug binary carries no sidecar. Settings and orchestration launches are not reached either.
 - **A release build.** It drives a `--debug` build with the seam.

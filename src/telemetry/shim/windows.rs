@@ -26,7 +26,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use super::command_line::{Line, for_batch_file, npms_target, quoted, with_added};
-use super::{DIR_NAME, Decided, PROGRAMS, file_name, not_started};
+use super::{
+    DIR_NAME, Decided, PROGRAMS, RETIRED_PROGRAMS, file_name, not_started, shimmed_programs,
+};
 use crate::platform::exe_lookup::{LookupStyle, find_program, is_batch_file, system_program};
 use crate::platform::{fsperm, held_dir, paths, proc};
 
@@ -86,7 +88,20 @@ pub fn install(config_dir: &Path, deck: &str) -> io::Result<PathBuf> {
         }
         source = shim;
     }
+    for name in RETIRED_PROGRAMS {
+        retire(&dir.join(file_name(name)));
+    }
     Ok(dir)
+}
+
+/// Take away `shim`, an earlier deck's for a program this one stands in front
+/// of no longer. Windows deletes no program that runs, but it does rename one,
+/// and [`remove_leftovers`] deletes that later.
+fn retire(shim: &Path) {
+    if std::fs::remove_file(shim).is_err() && shim.exists() {
+        let aside = shim.with_extension(format!("{:016x}{OLD_SUFFIX}", std::process::id()));
+        let _ = std::fs::rename(shim, aside);
+    }
 }
 
 /// Whether `shim` is `source`, or a copy of it. Copying keeps the time a file
@@ -158,9 +173,7 @@ fn staged_name(name: &str, pid: u32) -> String {
 pub(super) fn invoked_as() -> Option<(&'static str, PathBuf)> {
     let program = std::env::current_exe().ok()?;
     let stem = program.file_stem()?.to_str()?;
-    let name = PROGRAMS
-        .into_iter()
-        .find(|name| stem.eq_ignore_ascii_case(name))?;
+    let name = shimmed_programs().find(|name| stem.eq_ignore_ascii_case(name))?;
     is_shim(&program).then(|| Some((name, program.parent()?.to_path_buf())))?
 }
 

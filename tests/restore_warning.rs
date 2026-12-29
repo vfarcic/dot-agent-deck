@@ -1,5 +1,6 @@
 //! Synthetic launch-boundary reports, using the same public reducer as the daemon.
 
+use dot_agent_deck::agent_registry::without_resume_for_test;
 use dot_agent_deck::event::{
     AgentEvent, AgentType, EventType, SESSION_START_ORIGIN_METADATA_KEY,
     WRAPPER_FORK_SESSION_START_ORIGIN, WRAPPER_INTERFACE_READY_SESSION_START_ORIGIN,
@@ -19,6 +20,7 @@ fn report(agent: &str, session: &str, event_type: &str) -> AgentEvent {
 }
 
 fn successive_pi_launches(first_shimmed: bool) {
+    let _cannot_resume = without_resume_for_test::stand_in(AgentType::OpenCode);
     let mut check = LaunchCheck::Awaiting;
     // piEventReport maps session_start, agent_settled and session_shutdown
     // to `agent-event --type finished`, which is an Idle AgentEvent. None
@@ -65,37 +67,38 @@ fn successive_pi_launches(first_shimmed: bool) {
                 (!shimmed).then_some(OUTSIDE_LAUNCHER_REASON),
                 "Pi's shutdown report does not end its warning"
             );
-            // Devin reports no resumable conversation. This is the next
+            // This agent has no resumable conversation. It is the next
             // agent in the same untyped launcher pane, not a Pi SessionEnd.
-            let devin = report("devin", "launcher-pane", "idle");
-            check.observe(None, &AgentType::Devin, None, LaunchBoundary::of(&devin));
+            let other = report("open_code", "launcher-pane", "idle");
+            check.observe(None, &AgentType::OpenCode, None, LaunchBoundary::of(&other));
             assert_eq!(
-                card_warning(Some(&AgentType::Devin), check.warning()),
+                card_warning(Some(&AgentType::OpenCode), check.warning()),
                 None,
-                "Devin cannot resume, so Pi's previous-launch warning must leave its card"
+                "the agent cannot resume, so Pi's previous-launch warning must leave its card"
             );
         }
     }
 }
 
-/// Scenario: A shell runs Pi by name, Pi reports its start and shutdown as finished/Idle, then Devin reports in that pane before Pi runs by absolute path with a new session. Devin's card shows no warning, and the final Pi launch must show its own launcher warning.
+/// Scenario: A shell runs Pi by name, Pi reports its start and shutdown as finished/Idle, then an agent the deck cannot resume reports in that pane before Pi runs by absolute path with a new session. That agent's card shows no warning, and the final Pi launch must show its own launcher warning.
 #[spec("journal/restore/138")]
 #[test]
 fn journal_restore_138_pi_by_name_then_absolute_path_warns() {
     successive_pi_launches(true);
 }
 
-/// Scenario: A shell runs Pi by absolute path, Pi reports its start and shutdown as finished/Idle, then Devin reports in that pane before Pi runs by name with a new session. Devin's card must not show the previous launch's warning, and the final Pi stays unwarned.
+/// Scenario: A shell runs Pi by absolute path, Pi reports its start and shutdown as finished/Idle, then an agent the deck cannot resume reports in that pane before Pi runs by name with a new session. That agent's card must not show the previous launch's warning, and the final Pi stays unwarned.
 #[spec("journal/restore/138")]
 #[test]
 fn journal_restore_138_pi_absolute_path_then_by_name_clears_the_warning() {
     successive_pi_launches(false);
 }
 
-/// Scenario: An untyped launcher runs Pi or Claude by absolute path, and that still-running parent invokes Devin as a child in the same pane. Devin's ordinary report or subagent-marked start must leave the parent's launcher warning visible.
+/// Scenario: An untyped launcher runs Pi or Claude by absolute path, and that still-running parent invokes an agent the deck cannot resume as a child in the same pane. That agent's ordinary report or subagent-marked start must leave the parent's launcher warning visible.
 #[spec("journal/restore/166")]
 #[test]
-fn journal_restore_166_nested_devin_keeps_the_running_parents_warning() {
+fn journal_restore_166_a_nested_agent_keeps_the_running_parents_warning() {
+    let _cannot_resume = without_resume_for_test::stand_in(AgentType::OpenCode);
     let mut outcomes = Vec::new();
     let mut expected = Vec::new();
     for (parent, agent_type, event_type) in [
@@ -117,7 +120,7 @@ fn journal_restore_166_nested_devin_keeps_the_running_parents_warning() {
                 "control: the absolute-path parent is warned"
             );
             let mut child = report(
-                "devin",
+                "open_code",
                 "launcher-pane",
                 if marked_subagent {
                     "session_start"
@@ -128,16 +131,16 @@ fn journal_restore_166_nested_devin_keeps_the_running_parents_warning() {
             if marked_subagent {
                 child.metadata.insert(
                     dot_agent_deck::event::SUBAGENT_ID_METADATA_KEY.into(),
-                    "nested-devin".into(),
+                    "nested-agent".into(),
                 );
             }
             // Both the unmarked native Idle and marked SessionStart reach
             // observe as Within. These are also exactly test 138's sequential
-            // Devin inputs: no parent end/top-level ownership survives here.
+            // inputs: no parent end/top-level ownership survives here.
             // This regression deliberately exposes that missing distinction;
             // changing the expected boundary would invent evidence we lack.
             assert_eq!(LaunchBoundary::of(&child), LaunchBoundary::Within);
-            check.observe(None, &AgentType::Devin, None, LaunchBoundary::of(&child));
+            check.observe(None, &AgentType::OpenCode, None, LaunchBoundary::of(&child));
             let case = format!("parent={parent}, marked_subagent={marked_subagent}");
             outcomes.push((case.clone(), check.warning().map(str::to_string)));
             expected.push((case, Some(OUTSIDE_LAUNCHER_REASON.to_string())));
@@ -145,7 +148,7 @@ fn journal_restore_166_nested_devin_keeps_the_running_parents_warning() {
     }
     assert_eq!(
         outcomes, expected,
-        "a nested Devin report must not erase its still-running parent's launcher warning"
+        "a nested agent's report must not erase its still-running parent's launcher warning"
     );
 }
 

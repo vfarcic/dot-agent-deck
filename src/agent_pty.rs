@@ -16678,7 +16678,7 @@ impl AgentPtyRegistry {
         } else {
             None
         };
-        // Issue #1973: a Claude Code, Codex, Devin or Antigravity generation's
+        // Issue #1973: a Claude Code, Codex or Antigravity generation's
         // hooks are repaired before its child starts when they name no deck
         // (the agent was set up after this daemon's startup install ran) or a
         // deck copy that is gone, so the agent reports its status from its
@@ -24462,7 +24462,7 @@ mod tests {
             AgentType::ClaudeCode,
             AgentType::OpenCode,
             AgentType::Pi,
-            AgentType::Devin,
+            AgentType::Antigravity,
             AgentType::None,
         ] {
             assert_eq!(command_wrapper_of(Some(&other)), None, "{other:?}");
@@ -30453,7 +30453,7 @@ mod spawn_tests {
         );
         assert_eq!(cli_of(Some(AgentType::Pi)).as_deref(), Some("pi"));
         assert_eq!(cli_of(Some(AgentType::Codex)).as_deref(), Some("codex"));
-        assert_eq!(cli_of(Some(AgentType::Devin)).as_deref(), Some("devin"));
+        assert_eq!(cli_of(Some(AgentType::Antigravity)).as_deref(), Some("agy"));
         // `None` is both "no recognized agent" and the `#[serde(other)]` landing
         // spot for a type this build has never heard of. Neither has a binary to
         // name, and a daemon that cannot name one says nothing rather than
@@ -32998,6 +32998,8 @@ mod spawn_tests {
         let refused =
             |clause| RingOutcome::Txn(Outcome::NothingWritten(NotTyped::CannotType(clause)));
         let registry = Arc::new(AgentPtyRegistry::new());
+        // The replay echoes nothing, and this asks only what was typed.
+        registry.set_late_echo_for_test(Duration::ZERO);
         let (id, typed, dir) = codex_empty_composer(&registry, PANE);
         let config = dir.path().join("config.toml");
         assert_eq!(registry.doorbell_ring_refusal(PANE, &id, MESSAGE), None);
@@ -35166,7 +35168,7 @@ mod spawn_tests {
     }
 
     async fn until(what: &str, mut done: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + crate::test_budget::load_scaled(Duration::from_secs(10));
         while !done() {
             assert!(Instant::now() < deadline, "never: {what}");
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -35864,7 +35866,11 @@ mod spawn_tests {
     async fn doorbell_033_a_dialog_mid_attempt_gets_no_enter_and_suspends_the_doorbell() {
         use crate::doorbell_txn::{Latch, Outcome};
         let registry = Arc::new(AgentPtyRegistry::new());
-        let editor = ModelEditor::spawn(&registry, "pane-ring-dialog", OnEnter::Submit);
+        // The dialog takes the user's Enter, not the composer behind it. An
+        // editor that submitted would report the ring's token for that Enter,
+        // and the report can resolve the cell before the write is recorded as
+        // the user's.
+        let editor = ModelEditor::spawn(&registry, "pane-ring-dialog", OnEnter::Drop);
         editor.control.lock().unwrap().dialog_at = Some(10);
         let report = editor.ring().await;
         let RingOutcome::Txn(Outcome::Unresolved(cause)) = report.outcome else {
@@ -40606,12 +40612,12 @@ mod spawn_tests {
     }
 
     /// Issue #1973: a spawn that starts Claude Code or Antigravity, declared or
-    /// found by its command's basename (`claude`, `agy`), or Devin, asks for
-    /// that agent's hooks to be repaired before its child starts; a command
+    /// found by its command's basename (`claude`, `agy`), asks for that
+    /// agent's hooks to be repaired before its child starts; a command
     /// that is no known agent asks for nothing.
     #[cfg(unix)]
     #[test]
-    fn a_claude_code_devin_or_antigravity_spawn_asks_for_its_hooks_to_be_repaired() {
+    fn a_claude_code_or_antigravity_spawn_asks_for_its_hooks_to_be_repaired() {
         use std::os::unix::fs::PermissionsExt;
         let registry = Arc::new(AgentPtyRegistry::new());
         let bin = tempfile::tempdir().unwrap();
@@ -40638,7 +40644,6 @@ mod spawn_tests {
 
         spawn("cat", Some(AgentType::ClaudeCode));
         spawn(&claude, None);
-        spawn("cat", Some(AgentType::Devin));
         spawn("cat", Some(AgentType::Antigravity));
         spawn(&agy, None);
         assert_eq!(
@@ -40646,7 +40651,6 @@ mod spawn_tests {
             vec![
                 AgentType::ClaudeCode,
                 AgentType::ClaudeCode,
-                AgentType::Devin,
                 AgentType::Antigravity,
                 AgentType::Antigravity
             ]

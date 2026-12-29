@@ -2949,7 +2949,6 @@ mod tests {
             ("opencode", AgentType::OpenCode),
             ("pi", AgentType::Pi),
             ("codex", AgentType::Codex),
-            ("devin", AgentType::Devin),
         ] {
             let expected = crate::agent_registry::spec(&agent_type)
                 .default_command

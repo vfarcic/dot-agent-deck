@@ -837,7 +837,7 @@ pub struct DesktopAgent {
     pub cols: u16,
     pub agent_type: String,
     /// The BINARY this agent runs — `claude`, `opencode`, `pi`, `codex`,
-    /// `devin` — **as the daemon reported it** ([`AgentRecord::cli_name`],
+    /// `agy` — **as the daemon reported it** ([`AgentRecord::cli_name`],
     /// issue #856). Copied through; never computed here.
     ///
     /// `agent_type` above is the wire IDENTITY and stays snake_case for the
@@ -2211,7 +2211,6 @@ fn agent_type_name(agent_type: &AgentType) -> &'static str {
         AgentType::OpenCode => "open_code",
         AgentType::Pi => "pi",
         AgentType::Codex => "codex",
-        AgentType::Devin => "devin",
         AgentType::Antigravity => "antigravity",
         AgentType::None => "none",
     }

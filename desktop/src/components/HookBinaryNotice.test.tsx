@@ -149,9 +149,9 @@ describe("HookBinaryNotices (issue #1637)", () => {
   it("shows a long command whole rather than a bare Run:", async () => {
     writeClipboardText.mockClear();
     const exe = "'/Applications/Agent Deck.app/Contents/MacOS/dot-agent-deck'";
-    const command = ["claude-code", "opencode", "codex", "devin"].map((agent) => `${exe} hooks install --agent ${agent}`).join(" && ");
+    const command = ["claude-code", "opencode", "codex", "antigravity"].map((agent) => `${exe} hooks install --agent ${agent}`).join(" && ");
     expect(command.length).toBeGreaterThan(240);
-    const long: HookBinaryNotice = { ...OLDER, agents: ["Claude Code", "OpenCode", "Codex", "Devin"], remedy: "Run:", command };
+    const long: HookBinaryNotice = { ...OLDER, agents: ["Claude Code", "OpenCode", "Codex", "Antigravity"], remedy: "Run:", command };
     render(<HookBinaryNotices notices={[long]} />);
     expect(screen.getByTestId("hook-binary-notice-command").textContent).toBe(command);
     expect(screen.getByTestId("hook-binary-notice-remedy").textContent).toBe(`Run: ${command}`);

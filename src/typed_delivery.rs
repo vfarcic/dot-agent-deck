@@ -169,7 +169,7 @@ pub enum Route {
     Native,
     /// Posted to the agent's inbox, as the inbox verbs do: the agent is one
     /// the deck has neither a way to type into nor an integration that
-    /// submits a user message (Devin, or an agent the deck cannot identify).
+    /// submits a user message (an agent the deck cannot identify).
     Inbox,
     /// A route a newer deck names.
     #[serde(other)]
@@ -271,7 +271,7 @@ pub enum FailReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InboxReason {
-    /// The agent (Devin, or one the deck cannot identify) has no signal the
+    /// The agent (one the deck cannot identify) has no signal the
     /// deck can read to prove its input box empty, and no integration that
     /// submits a message as the user's.
     NoInputSignal,
@@ -411,7 +411,7 @@ pub enum Admission {
 /// - [`Route::Native`] for OpenCode and Pi, whose integration submits a
 ///   user message through the agent's own API (OpenCode's
 ///   `session.prompt`/`promptAsync`, Pi's `sendUserMessage`);
-/// - [`Route::Inbox`] for every other agent (Devin, unidentified).
+/// - [`Route::Inbox`] for an agent the deck cannot identify.
 pub fn route_for(agent: Option<crate::event::AgentType>) -> Route {
     use crate::event::AgentType;
     let Some(agent) = agent else {
@@ -2042,7 +2042,6 @@ mod tests {
         for agent in [AgentType::OpenCode, AgentType::Pi] {
             assert_eq!(route_for(Some(agent.clone())), Route::Native, "{agent:?}");
         }
-        assert_eq!(route_for(Some(AgentType::Devin)), Route::Inbox);
         assert_eq!(route_for(Some(AgentType::None)), Route::Inbox);
         assert_eq!(route_for(None), Route::Inbox);
     }

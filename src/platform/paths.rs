@@ -723,7 +723,7 @@ pub fn binary_name() -> String {
 
 /// The absolute path this build should write into **another program's
 /// persistent configuration** — a hook command in `~/.claude/settings.json` or
-/// `~/.codex/hooks.json`, Devin's `config.json`, or the OpenCode plugin's
+/// `~/.codex/hooks.json`, or the OpenCode plugin's
 /// `BINARY_PATH` (PRD #381).
 ///
 /// This is deliberately **not** [`binary_name`] and deliberately not built on
@@ -1671,7 +1671,7 @@ pub const DOT_AGENT_DECK_EXE: &str = "DOT_AGENT_DECK_EXE";
 ///
 /// Unlike [`DOT_AGENT_DECK_EXE`], the deck never sets it: it is an operator's
 /// override, read by [`HOOK_BIN_OVERRIDE_PREFIX`] in the Claude
-/// Code, Codex and Devin hook commands, by the OpenCode plugin and by the Pi
+/// Code and Codex hook commands, by the OpenCode plugin and by the Pi
 /// extension, which all apply the same absolute-only rule. On Windows no hook
 /// command carries that prefix, and the installed binary applies the rule when
 /// a hook starts it ([`crate::hook_override`]).
@@ -2532,8 +2532,8 @@ fn resolved_install_is_not_build_output(canonical: std::io::Result<PathBuf>) -> 
 
 /// Single-quote `path` for a POSIX shell only when it contains a character
 /// outside a conservative safe set; otherwise return it unchanged. Canonical
-/// copy of the identical helper duplicated in `codex_hooks_manage.rs` and
-/// `devin_hooks_manage.rs`, which both reach it through
+/// copy of the helper once duplicated in the hook adapters, which reach it
+/// through
 /// [`native_shell_command_word`] rather than defining their own (issue
 /// prageethw/dot-agent-deck#253: [`binary_name`]'s absolute-path fallback needed the
 /// same quoting, so the third call site is what pushed the helper here rather
@@ -2642,15 +2642,6 @@ fn cmd_quote_if_needed(path: &str) -> String {
 ///   quoting: the deck's entries there name the program and its `args` apart
 ///   ([`crate::hooks_manage::EXEC_FORM_MIN_CLAUDE_VERSION`]). A release older
 ///   than that gets `hooks_manage`'s own `#[cfg(windows)]` spelling.
-/// - **Devin** never sees this selector: `devin_hooks_manage::install_to` asks
-///   `agent_hook_config::build_command` for `HookShell::Posix` outright, so
-///   `windows_host` is not consulted for that writer and its output is
-///   byte-identical to what it has always been on every host. That is a
-///   *deliberate* pin rather than a consequence of
-///   `devin_hooks_manage::devin_config_dir` returning `None` off Unix — the
-///   gate is real, but `install_to` is reachable without passing through it,
-///   so relying on it left the Windows arm live for a writer that should never
-///   take it, and `build-windows` said so.
 ///
 /// So the reachable user-visible change is Codex's, and narrowly: `codex_home`
 /// honours `$CODEX_HOME` on every platform, so a Windows user who sets it got a
@@ -3477,7 +3468,7 @@ pub fn xdg_config_home() -> Option<PathBuf> {
 ///
 /// Pure, so the rule is testable without mutating the process environment,
 /// and shared by every resolver of a config root the deck writes into (its
-/// own `$XDG_CONFIG_HOME` above, OpenCode's, Devin's).
+/// own `$XDG_CONFIG_HOME` above, OpenCode's).
 pub fn absolute_dir_from_env(value: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
     let path = Path::new(value?);
     path.is_absolute().then(|| path.to_path_buf())
@@ -4781,10 +4772,9 @@ mod tests {
     /// single-quoted POSIX run takes no escapes so every backslash survives
     /// literally rather than being consumed as one. That is *correct* POSIX
     /// quoting and the other call site depends on it:
-    /// `agent_hook_config::build_command` writes the Codex and Devin hook
-    /// command lines. Devin's installer is `#[cfg(unix)]` and can only ever see
-    /// a POSIX path; Codex's is NOT — `codex_home` honours `$CODEX_HOME` on
-    /// every platform — so that one can be reached on Windows. Whether a Codex
+    /// `agent_hook_config::build_command` writes the Codex hook
+    /// command lines, and `codex_home` honours `$CODEX_HOME` on every platform,
+    /// so that one can be reached on Windows. Whether a Codex
     /// hook command needs a different dialect there was left out of scope for
     /// #561, which is about `binary_name`'s fallback; **#734 answered it: it
     /// does.** Codex runs the line through `cmd.exe /C` on Windows, so

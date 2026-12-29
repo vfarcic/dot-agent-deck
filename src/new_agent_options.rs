@@ -527,7 +527,7 @@ mod tests {
         }
         assert_eq!(
             agents.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
-            vec!["claude", "opencode", "pi", "codex", "devin", "agy"]
+            vec!["claude", "opencode", "pi", "codex", "agy"]
         );
         // Issue #2663: a client prints these on buttons, so they are the
         // products' names as written, not the compact card labels.
@@ -536,14 +536,7 @@ mod tests {
                 .iter()
                 .map(|a| a.display_name.as_str())
                 .collect::<Vec<_>>(),
-            vec![
-                "Claude Code",
-                "OpenCode",
-                "Pi",
-                "Codex",
-                "Devin",
-                "Antigravity"
-            ]
+            vec!["Claude Code", "OpenCode", "Pi", "Codex", "Antigravity"]
         );
     }
 

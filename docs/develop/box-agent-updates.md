@@ -11,7 +11,7 @@ The maintainer's dev box runs the real-agent tests (lane 2, [`e2e-lanes.md`](e2e
 | Pi (`@earendil-works/pi-coding-agent`) | `dad-agent-update`, after a release. |
 | OpenCode 2.x (`@opencode/cli`) | `dad-agent-update`, after a release, within major 2. |
 | OpenCode 1.x (`opencode-ai`) | Stays pinned at `OPENCODE_1_VERSION`, off `PATH`: it exists only to keep the deck's 1.x support testable. |
-| Devin, `agy` | Not covered: bootstrap installs them when they are missing, as before. |
+| `agy` | Not covered: bootstrap installs it when it is missing, as before. |
 
 **Why a script of ours and not the agents' own commands.** None of the three updates itself unattended on the box. Codex's `codex update` runs `npm install -g @openai/codex` with the first `npm` on `PATH` (the command is in its binary), and on the box that is the devbox `npm`, whose global prefix is read-only in `/nix/store`, while Codex lives in its own Node install at `~/.local/lib/nodejs`. Pi's `pi update --self` infers its prefix from its own path (its `dist/config.js`), which is right, but that prefix is root's `/usr/local`, because bootstrap installs Pi with `sudo npm install -g`. OpenCode's `opencode upgrade` installs by one of the methods it lists (curl, a global npm, pnpm, bun and others), and none of them is the non-global npm prefix at `~/.local/share/dot-agent-deck/opencode-2` the box runs it from. Both of the first two are manual commands besides. So `dad-agent-update` runs the `npm install` each agent's updater would, with `--prefix` set to where the agent's binary actually resolves, and no agent's own updater runs unattended, where a prompt would have nobody to answer it.
 

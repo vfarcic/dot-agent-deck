@@ -128,7 +128,7 @@ You acted on an agent from before the restart (for example through an open confi
 
 *Applies to the TUI.*
 
-In the title row, `dot-agent-deck — 7 agent(s)  (↓2)` means two cards are below the window (move with `j`/`k` or enlarge it), and `dot-agent-deck — 3/7 agent(s)` means a filter hides four (clear it with `Esc`). Otherwise compare with `dot-agent-deck daemon status`: a role in neither never started ([a bare command fails to spawn](troubleshooting-agents.md#a-bare-command-like-claude-opencode-pi-codex-devin-or-agy-fails-to-spawn)); a role only `daemon status` lists needs the TUI restarted with **Detach**.
+In the title row, `dot-agent-deck — 7 agent(s)  (↓2)` means two cards are below the window (move with `j`/`k` or enlarge it), and `dot-agent-deck — 3/7 agent(s)` means a filter hides four (clear it with `Esc`). Otherwise compare with `dot-agent-deck daemon status`: a role in neither never started ([a bare command fails to spawn](troubleshooting-agents.md#a-bare-command-like-claude-opencode-pi-codex-or-agy-fails-to-spawn)); a role only `daemon status` lists needs the TUI restarted with **Detach**.
 
 ### Keys set in `keybindings.toml` have no effect
 
@@ -329,7 +329,7 @@ Moved to [Troubleshooting agents, hooks and status](troubleshooting-agents.md#ma
 
 ### A bare command like `claude`, `opencode`, `pi`, `codex`, `devin` or `agy` fails to spawn
 
-Moved to [Troubleshooting agents, hooks and status](troubleshooting-agents.md#a-bare-command-like-claude-opencode-pi-codex-devin-or-agy-fails-to-spawn).
+Moved to [Troubleshooting agents, hooks and status](troubleshooting-agents.md#a-bare-command-like-claude-opencode-pi-codex-or-agy-fails-to-spawn).
 
 ### Orchestration and delegation
 

@@ -186,7 +186,6 @@
         <li><a href="https://opencode.ai">OpenCode</a></li>
         <li><a href="https://github.com/earendil-works/pi">Pi</a></li>
         <li><a href="https://github.com/openai/codex">Codex</a></li>
-        <li><a href="https://devin.ai">Devin</a></li>
         <li><a href="https://antigravity.google/docs/getting-started?tab=cli">Antigravity CLI</a></li>
       </ul>
       <p class="agentStripNote">Any other command still runs in a pane — it just gets no live status tracking.</p>
@@ -318,13 +317,14 @@
         <!--
           The desktop frame is a capture by hand, not from a cargo
           docs-screenshots scenario: the desktop fixture has no dispatcher
-          transcript. Its arrows are the maintainer's, kept on purpose
-          (issue #1995).
+          transcript. It is the real app with a real Claude Code dispatcher in
+          a throwaway /home/dev. The arrows are drawn on afterwards, and the
+          maintainer wants them kept (issue #1995).
         -->
         <div class="storyFigures">
           <figure class="storyFigure">
             <span class="storyFigureLabel">Desktop app</span>
-            <img src="/img/dispatch-desktop.png" loading="lazy" alt="The desktop app’s view of a dispatcher, a Claude Code agent, with its terminal open: the dispatcher offers to run each unit in its own worktree and asks what to work on, and the request below asks for up to 15 issues and up to 3 PRDs, letting it choose which ones and whether each gets a single agent or an orchestration, with three yellow arrows pointing at the request">
+            <img src="/img/dispatch-desktop.png" loading="lazy" alt="The desktop app’s view of a dispatcher, a Claude Code agent, with its Terminal tab open beside its Brief tab: the dispatcher asks what to work on and offers to dispatch separate work into its own git worktree, and the request below asks for up to 15 issues and up to 3 PRDs, letting it choose which ones and whether each gets a single agent or an orchestration, with three yellow arrows pointing at the request">
             <figcaption>In the desktop app a dispatcher is an agent like any other: you talk to it in its terminal, here asking for up to fifteen issues and three PRDs, and the units it starts appear on the dashboard.</figcaption>
           </figure>
           <figure class="storyFigure">
@@ -408,7 +408,7 @@
         <article class="principleCard">
           <span class="principleNum">02</span>
           <h3>Uses your agent client</h3>
-          <p>Claude Code, OpenCode, Pi, Codex, Devin or Antigravity CLI — keep the shortcuts, skills, and configs you already dialed in. No new agent client to learn.</p>
+          <p>Claude Code, OpenCode, Pi, Codex or Antigravity CLI — keep the shortcuts, skills, and configs you already dialed in. No new agent client to learn.</p>
         </article>
         <article class="principleCard">
           <span class="principleNum">03</span>

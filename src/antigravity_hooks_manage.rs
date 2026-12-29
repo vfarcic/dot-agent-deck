@@ -16,7 +16,7 @@
 //!   written, nothing is written;
 //! - uninstall removes the deck key and nothing else.
 //!
-//! The write discipline is [`crate::devin_hooks_manage`]'s: only a missing file
+//! The write discipline: only a missing file
 //! counts as empty; content that is not JSON is backed up beside the file and
 //! the install errors without writing; a shape the deck does not understand
 //! errors without writing; the read-modify-write holds an in-process lock and

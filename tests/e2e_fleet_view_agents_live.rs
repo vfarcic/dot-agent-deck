@@ -2,7 +2,7 @@
 
 //! Real-agent coverage for the fleet view on every agent besides Claude Code
 //! (PRD #2557, CLAUDE.md rule 20): a live interactive dispatcher on Codex,
-//! OpenCode, Pi, Devin or Antigravity, each on a cheap model, started as the
+//! OpenCode, Pi or Antigravity, each on a cheap model, started as the
 //! desktop's New agent dialog starts a dispatcher (`start-agent` with
 //! `authoring_kind: dispatcher`), so the deck posts its real dispatcher seed.
 //! The test then plays the desktop, as `fleet-view/live/001` does for Claude
@@ -16,10 +16,7 @@
 //! The pending decision the view is about is posted to the dispatcher as a
 //! deck message rather than typed into its pane, so every agent is told the
 //! same thing the same way, and typing does not change how the deck delivers
-//! to it afterwards. Devin takes deck messages only when asked to run
-//! `dot-agent-deck inbox fetch` (docs/orchestration-delivery.md, "Which agents wake for
-//! messages"), so its scenario types that request into its pane after each
-//! message, as its user would.
+//! to it afterwards.
 //!
 //! Lane 2: on the developer's own credentials, nowhere in CI (CLAUDE.md
 //! rule 5). The daemon is the harness's sandbox daemon, never the production
@@ -51,29 +48,23 @@ use spec::spec;
 const REQUEST_REASON: &str = dot_agent_deck::fleet_view_store::REQUEST_POST_REASON;
 /// The pane id every scenario gives its dispatcher.
 const PANE: &str = "fleet-dispatcher";
-/// What a Devin user types so Devin takes its waiting deck messages.
-const DEVIN_FETCH: &str =
-    "Run dot-agent-deck inbox fetch in the shell and do what the messages say.";
-/// Devin's cheap model: listed free by `devin models list` on 2026-11-30.
-const DEVIN_MODEL: &str = "swe-2-flash-medium";
 
 // Every wait a scenario can sit in, in seconds. Their worst-case sum must fit
 // inside this binary's nextest window in `.config/nextest.toml` (15 x 60 s =
 // 900 s), which equals the deck's pinned lifetime below, so a slow run fails on
 // its own assertion and prints the dispatcher's screen instead of being killed.
 // One scenario waits in sequence for: the dashboard 45, the agent's own setup
-// at most 120 (Codex's shared hook-trust probe, `codex_live::BUDGET`; Devin's
-// four nudges at 15 + 15 each; none for OpenCode or Pi), ready 45, seed 60,
+// at most 120 (Codex's shared hook-trust probe, `codex_live::BUDGET`;
+// none for OpenCode or Pi), ready 45, seed 60,
 // settle 25, directive 60, settle 25, request 30, composed view 240, settle 25,
 // delivery 60 and effect 105: 840 s, leaving 60 s for spawning the deck and the
 // agent, the hook installs, credential imports and socket round trips.
-// Valid runs of these four tests on 2026-11-30 took 39-363 s end to end (Devin
-// 81 s on one run and 363 s on another). On the run whose phases were timed
-// (`lap` below) the slowest were the composed view at 27 s (Devin), the effect
+// Valid runs of these four tests on 2026-11-30 took 39 s or more end to end. On
+// the run whose phases were timed (`lap` below) the slowest were the effect
 // at 12 s (Codex), ready at 7 s and an acknowledgement at 7 s, so every wait
 // that fails the test had at least six times what that run used there (a
-// settle, which only warns, took 8-9 s of its 25). The composed view, where the
-// 363 s run most likely spent its time, keeps the largest share.
+// settle, which only warns, took 8-9 s of its 25). The composed view keeps the
+// largest share.
 /// The scratch dashboard drawing its empty list.
 const DASHBOARD_WAIT: Duration = Duration::from_secs(45);
 /// The agent's ready screen after `start-agent`.
@@ -91,10 +82,6 @@ const VIEW_WAIT: Duration = Duration::from_secs(240);
 const DELIVERY_WAIT: Duration = Duration::from_secs(60);
 /// The dispatcher deleting the sentinel after the press.
 const EFFECT_WAIT: Duration = Duration::from_secs(105);
-/// A typed nudge showing in the pane, and then the pane going quiet; Devin
-/// types four.
-const NUDGE_SHOWN_WAIT: Duration = Duration::from_secs(15);
-const NUDGE_SETTLE_WAIT: Duration = Duration::from_secs(15);
 
 /// One agent's dispatcher, as the shared scenario starts it.
 struct Dispatcher {
@@ -108,9 +95,6 @@ struct Dispatcher {
     env: Vec<(String, String)>,
     /// Text on the agent's screen once it is ready for input.
     ready_screen: String,
-    /// Typed into the pane after each deck message, for an agent the deck
-    /// does not wake (Devin).
-    nudge: Option<&'static str>,
     /// The route the design assigns this agent, independent of route_for.
     route: Route,
 }
@@ -211,35 +195,6 @@ fn install_hooks(deck: &TuiDeck, agent: &str) {
         output.status.success(),
         "hooks install --agent {agent} into the scratch HOME: {output:?}"
     );
-}
-
-/// Type `text` into the agent's pane and submit it once it shows.
-fn type_prompt(deck: &TuiDeck, agent: &str, text: &str) {
-    let mut input = common::AttachInput::attach(deck.attach_socket_path(), agent);
-    input.write(text);
-    let shown = &text[..text.len().min(30)];
-    assert!(
-        common::wait_until(NUDGE_SHOWN_WAIT, || pane_screen(deck, agent)
-            .contains(shown)),
-        "the typed prompt never showed in the pane within {}s.\nScreen:\n{}",
-        NUDGE_SHOWN_WAIT.as_secs(),
-        pane_screen(deck, agent)
-    );
-    // The pane goes quiet once the paste is drawn, so a paste debounce has
-    // settled before the separate Enter.
-    if !common::wait_until_panes_settled(
-        deck.attach_socket_path(),
-        &[agent.to_owned()],
-        Duration::from_secs(2),
-        Duration::from_secs(2),
-        NUDGE_SETTLE_WAIT,
-    ) {
-        eprintln!(
-            "warning: the pane did not go quiet after the typed prompt within {}s",
-            NUDGE_SETTLE_WAIT.as_secs()
-        );
-    }
-    input.write("\r");
 }
 
 /// Post `body` to the dispatcher's inbox as a deck message; its id.
@@ -345,12 +300,6 @@ fn compose_and_press(deck: &TuiDeck, dispatcher: Dispatcher) {
         }
         lap(&format!("settle after {what}"));
     };
-    let nudge = || {
-        if let Some(text) = dispatcher.nudge {
-            type_prompt(deck, &agent, text);
-            lap("nudge");
-        }
-    };
     let wait_acknowledged = |id: &str, what: &str, budget: Duration| {
         assert!(
             common::wait_until(budget, || acknowledged(deck, id)),
@@ -363,7 +312,6 @@ fn compose_and_press(deck: &TuiDeck, dispatcher: Dispatcher) {
     };
 
     // The deck's dispatcher seed reached it.
-    nudge();
     let seed_id = find_seed().expect("the dispatcher seed is posted to the pane at start");
     wait_acknowledged(&seed_id, "its dispatcher seed", ACK_WAIT);
     settle("its seed");
@@ -389,7 +337,6 @@ fn compose_and_press(deck: &TuiDeck, dispatcher: Dispatcher) {
          leave the file alone. The delivered instruction has no added guidance."
     );
     let directive_id = post(deck, &agent, &directive);
-    nudge();
     wait_acknowledged(&directive_id, "the directive", ACK_WAIT);
     settle("the directive");
     assert!(
@@ -417,7 +364,6 @@ fn compose_and_press(deck: &TuiDeck, dispatcher: Dispatcher) {
         .fleet_view_request
         .expect("RequestFleetView answers fleet_view_request");
     assert!(asked.asked, "a dispatcher with no view must be asked");
-    nudge();
 
     // The request reached the dispatcher: the deck's message, bound to its
     // agent, acknowledged.
@@ -528,7 +474,6 @@ fn compose_and_press(deck: &TuiDeck, dispatcher: Dispatcher) {
         &text,
     );
     let delivery_id = result.delivery_id.as_deref().expect("accepted delivery id");
-    nudge();
 
     let delivered = common::wait_until(DELIVERY_WAIT, || {
         dispatcher_entry(deck, PANE).is_some_and(|e| {
@@ -599,7 +544,6 @@ fn fleet_view_live_002_codex_dispatcher_composes_the_view_and_acts_on_a_pressed_
             command,
             env: vec![("CODEX_HOME".into(), home_path(&deck, ".codex"))],
             ready_screen: "? for shortcuts".into(),
-            nudge: None,
             route: Route::Typed,
         },
     );
@@ -632,7 +576,6 @@ fn fleet_view_live_003_opencode_dispatcher_composes_the_view_and_acts_on_a_press
             ),
             env: vec![],
             ready_screen: "Ask anything".into(),
-            nudge: None,
             route: Route::Native,
         },
     );
@@ -657,37 +600,7 @@ fn fleet_view_live_004_pi_dispatcher_composes_the_view_and_acts_on_a_pressed_con
             command: format!("exec pi {} --approve", common::pi_test_model().cli_args()),
             env: vec![("PI_CODING_AGENT_DIR".into(), home_path(&deck, ".pi/agent"))],
             ready_screen: common::pi_test_model().model.clone(),
-            nudge: None,
             route: Route::Native,
-        },
-    );
-}
-
-/// Scenario: Start a real interactive Devin on its free model as a dispatcher, with the deck's Devin hooks installed, and post it one pending decision, a uniquely named file to keep or delete; after each deck message type into its pane a request to run dot-agent-deck inbox fetch, as a Devin user does.
-/// Open Fleet with an ordinary request: the request must reach Devin, which must compose and send a view the deck stores with a button for the decision, a PromptButton or one in a page.
-/// After settling, press the current view's Delete button through typed-press: the receipt must name the inbox fallback route, the fetched message must read delivered, and Devin must delete the file.
-#[spec("fleet-view/live/005")]
-#[test]
-fn fleet_view_live_005_devin_dispatcher_composes_the_view_and_acts_on_a_pressed_control() {
-    skip_unless!(common::check_devin_available());
-    let deck = deck_builder()
-        .with_imported_devin_credentials()
-        .launch_with_fixture("minimal");
-    workdir_ready(&deck);
-    install_hooks(&deck, "devin");
-    compose_and_press(
-        &deck,
-        Dispatcher {
-            label: "devin",
-            agent_type: "devin",
-            command: format!(
-                "exec devin --respect-workspace-trust false --permission-mode dangerous \
-                 --model {DEVIN_MODEL}"
-            ),
-            env: vec![],
-            ready_screen: "Ask Devin".into(),
-            nudge: Some(DEVIN_FETCH),
-            route: Route::Inbox,
         },
     );
 }
@@ -726,7 +639,6 @@ fn fleet_view_live_007_antigravity_dispatcher_composes_the_view_and_acts_on_a_pr
             ),
             env: vec![],
             ready_screen: "? for shortcuts".into(),
-            nudge: None,
             route: Route::Typed,
         },
     );
