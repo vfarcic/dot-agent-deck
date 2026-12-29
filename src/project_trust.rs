@@ -59,7 +59,7 @@
 //! this user — agents included — can still write the file. Closing that is
 //! control-plane scoping's (#1886), not this module's.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
 
@@ -92,6 +92,10 @@ pub const UNUSED_APPROVAL_DAYS: i64 = 7;
 /// of a daemon that ended without saying so.
 pub const TEAM_USE_FRESH_MINUTES: i64 = 15;
 
+/// How many expired versions of one orchestration are kept, the last used
+/// first. A review needs one to say that its text expired, and a daemon whose
+/// machine slept finds its team's version here.
+const KEPT_EXPIRED: usize = 20;
 /// How many characters of a version's digest `trust list` shows.
 const VERSION_CHARS: usize = 12;
 /// The fewest characters of a version `trust revoke --version` takes.
@@ -232,6 +236,11 @@ pub struct RunningTeam {
     /// The project, approval name and role texts its config reads now; `None`
     /// when the config cannot be read or no longer names the orchestration.
     pub reads: Option<(PathBuf, String, Vec<ApprovedRole>)>,
+    /// The [`digest`] of the version this process last knew the team to use,
+    /// or else the one its start was checked against
+    /// ([`crate::trust_usage::checked`]): for a file that was edited before the
+    /// store first recorded the team.
+    pub last: Option<String>,
 }
 
 /// What [`ApprovalStore::revoke_version`] could not do.
@@ -437,21 +446,25 @@ impl ApprovalStore {
     }
 
     /// Issue #3058: record that `teams` are all the teams running under the
-    /// daemon at `deck` now, and drop the expired versions that no message
-    /// needs. `in_use` holds the digests this process recorded last time.
-    /// Answers whether anything changed that is worth writing, and the digests
-    /// `teams` use.
+    /// daemon at `deck` now, and drop the oldest expired versions past
+    /// [`KEPT_EXPIRED`]. `in_use` holds the digests that count whatever the
+    /// clock says: those this process recorded last time, and those a start was
+    /// just checked against. Answers whether anything changed that is worth
+    /// writing, and the digest each of `teams` uses, by team id.
     ///
     /// A team uses the version its config reads now. When that text is not
     /// approved (an edit nobody answered yet) or cannot be read, it still uses
     /// the version it used before. It never brings an expired version back.
+    ///
+    /// Another daemon's version is not dropped for having expired: after a
+    /// sleep its teams may still run, and that daemon has yet to say so.
     pub fn record_use(
         &mut self,
         deck: &str,
         teams: &[RunningTeam],
         now: DateTime<Utc>,
         in_use: &BTreeSet<String>,
-    ) -> (bool, BTreeSet<String>) {
+    ) -> (bool, BTreeMap<String, String>) {
         let counts: Vec<bool> = self
             .approvals
             .iter()
@@ -469,7 +482,11 @@ impl ApprovalStore {
                 find(&|a| a.is_of(project, name) && a.roles == *roles)
             });
             let at = reads
-                .or_else(|| find(&|a| a.teams.iter().any(|t| t.deck == deck && t.id == team.id)));
+                .or_else(|| find(&|a| a.teams.iter().any(|t| t.deck == deck && t.id == team.id)))
+                .or_else(|| {
+                    let last = team.last.as_ref()?;
+                    find(&|a| a.digest() == *last)
+                });
             if let Some(at) = at {
                 used_by[at].push(TeamUse {
                     id: team.id.clone(),
@@ -482,7 +499,7 @@ impl ApprovalStore {
         }
 
         let mut changed = false;
-        let mut now_used = BTreeSet::new();
+        let mut now_used = BTreeMap::new();
         for (approval, mut ours) in self.approvals.iter_mut().zip(used_by) {
             let (before, others): (Vec<TeamUse>, Vec<TeamUse>) = approval
                 .teams
@@ -511,6 +528,9 @@ impl ApprovalStore {
             let stopped = ours.is_empty()
                 && !before.is_empty()
                 && digest.as_ref().is_some_and(|d| in_use.contains(d));
+            if let Some(digest) = &digest {
+                now_used.extend(ours.iter().map(|t| (t.id.clone(), digest.clone())));
+            }
             if who(&before) != who(&ours)
                 || fresh.len() != others.len()
                 || due
@@ -520,36 +540,36 @@ impl ApprovalStore {
                 if !ours.is_empty() || stopped || approval.last_used_at.is_none() {
                     approval.last_used_at = Some(now);
                 }
-                if !ours.is_empty() {
-                    now_used.extend(digest);
-                }
                 ours.extend(fresh);
                 approval.teams = ours;
-            } else if !ours.is_empty() {
-                now_used.extend(digest);
             }
         }
 
-        // One expired version of an orchestration is kept while none counts,
-        // so a review can still say what it was and what changed since.
-        let mut kept: Vec<Approval> = Vec::with_capacity(self.approvals.len());
-        let all = std::mem::take(&mut self.approvals);
-        let counting: BTreeSet<(PathBuf, String)> = all
-            .iter()
-            .filter(|a| a.counts(now, &now_used))
-            .map(|a| (a.project.clone(), a.orchestration.clone()))
+        let used: BTreeSet<String> = now_used.values().cloned().collect();
+        let mut expired: Vec<usize> = (0..self.approvals.len())
+            .filter(|&at| !self.approvals[at].counts(now, &used))
             .collect();
-        for approval in all {
-            let key = (approval.project.clone(), approval.orchestration.clone());
-            if approval.counts(now, &now_used)
-                || (!counting.contains(&key) && !kept.iter().any(|k| k.is_of(&key.0, &key.1)))
-            {
-                kept.push(approval);
-            } else {
-                changed = true;
+        expired.sort_by_key(|&at| std::cmp::Reverse(self.approvals[at].last_used_at));
+        let mut kept: BTreeMap<(&Path, &str), usize> = BTreeMap::new();
+        let mut dropped = BTreeSet::new();
+        for at in expired {
+            let approval = &self.approvals[at];
+            let of = kept
+                .entry((approval.project.as_path(), approval.orchestration.as_str()))
+                .or_default();
+            *of += 1;
+            if *of > KEPT_EXPIRED {
+                dropped.insert(at);
             }
         }
-        self.approvals = kept;
+        if !dropped.is_empty() {
+            changed = true;
+            let mut at = 0;
+            self.approvals.retain(|_| {
+                at += 1;
+                !dropped.contains(&(at - 1))
+            });
+        }
         (changed, now_used)
     }
 
@@ -944,14 +964,18 @@ impl TrustCheck {
             Utc::now(),
             &crate::trust_usage::in_use(),
         );
-        TrustCheck {
+        let check = TrustCheck {
             project,
             config_dir: config_dir.to_path_buf(),
             orchestration: name,
             roles,
             verdict,
             approved_roles,
+        };
+        if check.verdict.is_approved() {
+            crate::trust_usage::checked(&check);
         }
+        check
     }
 
     /// [`digest`] of this check's text.
@@ -1185,9 +1209,8 @@ pub fn request_answer_notice(
             "approval request closed",
             format!(
                 "The deck's request to approve orchestration '{orchestration}' of project \
-                 {project} closed without an answer: its .dot-agent-deck.toml now reads \
-                 differently, here or in another worktree of the project, or no longer names \
-                 it. Retry your {verbs} if you still need it; if that is refused too, the deck \
+                 {project} closed without an answer: the .dot-agent-deck.toml it was read from \
+                 now reads differently or no longer names it. Retry your {verbs} if you still need it; if that is refused too, the deck \
                  asks the user again."
             ),
         ),
@@ -2391,7 +2414,12 @@ prompt_template = "Be brief."
             name: format!("run {id}"),
             dir: dir.into(),
             reads: Some(("/p".into(), "team".into(), text(command))),
+            last: None,
         }
+    }
+
+    fn digests(used: BTreeMap<String, String>) -> BTreeSet<String> {
+        used.into_values().collect()
     }
 
     fn judge(store: &ApprovalStore, command: &str, now: DateTime<Utc>) -> TrustVerdict {
@@ -2442,12 +2470,13 @@ prompt_template = "Be brief."
             let (changed, now_used) =
                 store.record_use("deck", &[running("1", "/wt", "a")], day(n), &used);
             assert!(changed);
-            used = now_used;
+            used = digests(now_used);
         }
         assert_eq!(judge(&store, "a", day(20)), TrustVerdict::Approved);
-        assert!(
-            matches!(judge(&store, "b", day(20)), TrustVerdict::Changed { .. }),
-            "nobody used it, so it is gone while another version counts"
+        assert_eq!(
+            judge(&store, "b", day(20)),
+            TrustVerdict::Expired,
+            "nobody used it, and its text is still known while another version counts"
         );
 
         let (_, used) = store.record_use("deck", &[], day(21), &used);
@@ -2459,7 +2488,7 @@ prompt_template = "Be brief."
             TrustVerdict::Expired.word() == "never_approved",
             "the word an older client asks on"
         );
-        let (_, used) = store.record_use("deck", &[running("2", "/wt", "a")], late, &used);
+        let (_, used) = store.record_use("deck", &[running("2", "/wt", "a")], late, &digests(used));
         assert!(used.is_empty());
         assert_eq!(judge(&store, "a", late), TrustVerdict::Expired);
         store.approve(Path::new("/p"), "team", text("a"), late);
@@ -2495,6 +2524,66 @@ prompt_template = "Be brief."
         assert_eq!(store.approvals[0].last_used_at, Some(start));
     }
 
+    /// PR #3082 review: two daemons share a store, their teams on different
+    /// versions, and the machine sleeps past the limit. Whichever looks first
+    /// leaves the other's version for it to find.
+    #[test]
+    fn a_long_sleep_costs_neither_daemon_its_version() {
+        let mut store = ApprovalStore::default();
+        let start = Utc::now();
+        store.approve(Path::new("/p"), "team", text("a"), start);
+        store.approve(Path::new("/p"), "team", text("b"), start);
+        let none = BTreeSet::new();
+        let one = [running("1", "/p", "a")];
+        let two = [running("2", "/wt", "b")];
+        let used_by_one = digests(store.record_use("one", &one, start, &none).1);
+        let used_by_two = digests(store.record_use("two", &two, start, &none).1);
+
+        let awake = start + chrono::Duration::days(8);
+        store.record_use("one", &one, awake, &used_by_one);
+        store.record_use("two", &two, awake, &used_by_two);
+        assert_eq!(judge(&store, "a", awake), TrustVerdict::Approved);
+        assert_eq!(judge(&store, "b", awake), TrustVerdict::Approved);
+    }
+
+    /// PR #3082 review: a team whose file was edited before the first look is
+    /// on the version its start was checked against, also when that version's
+    /// seven days ended in between.
+    #[test]
+    fn a_team_edited_before_the_first_look_is_on_the_version_it_started_on() {
+        let mut store = ApprovalStore::default();
+        let start = Utc::now();
+        store.approve(Path::new("/p"), "team", text("a"), start);
+        let started = store.approvals[0].digest();
+        let mut team = running("1", "/p", "never approved");
+        team.last = Some(started.clone());
+        let late = start + chrono::Duration::days(8);
+        let just_checked = BTreeSet::from([started.clone()]);
+        let (_, used) = store.record_use("deck", &[team], late, &just_checked);
+        assert_eq!(used, BTreeMap::from([("1".to_string(), started)]));
+        assert_eq!(judge(&store, "a", late), TrustVerdict::Approved);
+    }
+
+    /// Expired versions do not pile up: the last used are kept.
+    #[test]
+    fn only_so_many_expired_versions_are_kept() {
+        let mut store = ApprovalStore::default();
+        let start = Utc::now();
+        for n in 0..KEPT_EXPIRED + 5 {
+            let at = start + chrono::Duration::minutes(n as i64);
+            store.approve(Path::new("/p"), "team", text(&n.to_string()), at);
+        }
+        let late = start + chrono::Duration::days(30);
+        store.record_use("deck", &[], late, &BTreeSet::new());
+        assert_eq!(store.approvals.len(), KEPT_EXPIRED);
+        let newest = (KEPT_EXPIRED + 4).to_string();
+        assert_eq!(judge(&store, &newest, late), TrustVerdict::Expired);
+        assert!(matches!(
+            judge(&store, "4", late),
+            TrustVerdict::Changed { .. }
+        ));
+    }
+
     /// Issue #3058: a look that finds the same teams writes nothing until the
     /// stamp is due.
     #[test]
@@ -2506,8 +2595,9 @@ prompt_template = "Be brief."
         let (changed, used) = store.record_use("deck", &teams, start, &BTreeSet::new());
         assert!(changed);
         let soon = start + chrono::Duration::seconds(30);
-        let (changed, used) = store.record_use("deck", &teams, soon, &used);
+        let (changed, used) = store.record_use("deck", &teams, soon, &digests(used));
         assert!(!changed && used.len() == 1);
+        let used = digests(used);
         let due = start + chrono::Duration::minutes(crate::trust_usage::STAMP_EVERY_MINUTES);
         assert!(store.record_use("deck", &teams, due, &used).0);
     }

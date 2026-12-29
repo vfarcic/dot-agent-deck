@@ -136,7 +136,7 @@ fn an_approval_is_given_and_taken_back_by_pasted_commands() {
             let listed = paste(shell, "dot-agent-deck trust list", &state);
             let path = listed
                 .lines()
-                .filter_map(|l| l.split_once(&format!("  {orchestration}  approved ")))
+                .filter_map(|l| l.split_once(&format!("  {orchestration}  version ")))
                 .filter_map(|(path, _)| path.rsplit('>').next())
                 .map(str::to_string)
                 .find(|path| path.ends_with(&format!(r"\{folder}")))

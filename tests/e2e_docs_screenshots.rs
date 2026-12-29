@@ -3102,7 +3102,7 @@ enum TrustScene {
 
 fn capture_project_trust(scene: &str, what: TrustScene) {
     let full_text = what == TrustScene::FullText;
-    let state = tempfile::tempdir().expect("create the scene's state folder");
+    let state = common::harness_tempdir().expect("create the scene's state folder");
     let state_dir = state.path().to_str().expect("UTF-8 path").to_string();
     html_dir();
     // The prompt prints the project's whole path. A `/tmp` folder whose path is

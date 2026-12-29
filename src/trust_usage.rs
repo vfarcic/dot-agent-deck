@@ -14,10 +14,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::agent_pty::{AgentPtyRegistry, AgentRecord, TabMembership};
-use crate::project_trust::{self, RunningTeam, TrustStore};
+use crate::project_config::{CONFIG_FILE_NAME, ProjectConfig};
+use crate::project_resolve::{MAX_PROJECT_CONFIG_BYTES, parse_project_config};
+use crate::project_trust::{self, RunningTeam, TrustCheck, TrustStore};
 
 /// How often the daemon looks at its running teams.
 pub const LOOK_EVERY: Duration = Duration::from_secs(10);
@@ -25,16 +27,47 @@ pub const LOOK_EVERY: Duration = Duration::from_secs(10);
 /// How often the use of a version by a team that keeps running is written.
 pub const STAMP_EVERY_MINUTES: i64 = 5;
 
-/// The digests of the versions this daemon's running teams use. Empty in every
-/// other process.
-static IN_USE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// How long an approved check stands for the start that made it, until a look
+/// finds the team. Generous, since a start can wait for a busy machine.
+const CHECK_STANDS: Duration = Duration::from_secs(10 * 60);
+
+/// The digest of the version each of this daemon's running teams uses, by team
+/// id. Empty in every other process.
+static IN_USE: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+/// The version last found approved for a directory and approval name, and when.
+type Checked = BTreeMap<(PathBuf, String), (String, Instant)>;
+static CHECKED: Mutex<Checked> = Mutex::new(BTreeMap::new());
+
+fn lock<T>(of: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
+    of.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Remember that `check` found its text approved. Every start is checked, so
+/// this names the version a new team runs on even when its file is edited, or
+/// the version's days end, before the first look at it.
+pub fn checked(check: &TrustCheck) {
+    let now = Instant::now();
+    let dir = canonical(&check.config_dir);
+    let mut checked = lock(&CHECKED);
+    checked.retain(|_, (_, at)| now.duration_since(*at) < CHECK_STANDS);
+    checked.insert((dir, check.orchestration.clone()), (check.digest(), now));
+}
+
+fn recently_checked() -> Checked {
+    let now = Instant::now();
+    let mut checked = lock(&CHECKED).clone();
+    checked.retain(|_, (_, at)| now.duration_since(*at) < CHECK_STANDS);
+    checked
+}
+
+fn canonical(dir: &Path) -> PathBuf {
+    std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
+}
 
 /// The digests of the versions this process's running teams use.
 pub fn in_use() -> BTreeSet<String> {
-    IN_USE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
+    lock(&IN_USE).values().cloned().collect()
 }
 
 /// A running team as the registry describes it: no file is read for it.
@@ -82,18 +115,38 @@ fn teams_of(records: &[AgentRecord]) -> Vec<Team> {
     teams.into_values().map(|(_, team)| team).collect()
 }
 
-/// `team` with the text its config reads now. `projects` remembers each
-/// directory's project, which `git` answers. Blocking.
-fn read_team(team: Team, projects: &mut HashMap<PathBuf, PathBuf>) -> RunningTeam {
+/// The config in `dir`. A team's agents can write it, so it is read bounded and
+/// without waiting for a pipe's writer: one file must not stop the record of
+/// every other team.
+fn read_config(dir: &Path) -> Option<ProjectConfig> {
+    let path = dir.join(CONFIG_FILE_NAME);
+    let contents =
+        crate::bounded_read::read_config_file(&path, MAX_PROJECT_CONFIG_BYTES).ok()??;
+    parse_project_config(dir, &contents).ok()
+}
+
+/// `team` with the text its config reads now and the version it was last known
+/// on. `projects` remembers each directory's project, which `git` answers.
+/// Blocking.
+fn read_team(
+    team: Team,
+    projects: &mut HashMap<PathBuf, PathBuf>,
+    known: &BTreeMap<String, String>,
+    checked: &Checked,
+) -> RunningTeam {
     let given = Path::new(&team.dir);
-    let dir = std::fs::canonicalize(given).unwrap_or_else(|_| given.to_path_buf());
+    let dir = canonical(given);
     let project = projects.get(&dir).cloned().or_else(|| {
         let project = project_trust::project_identity(&dir).ok()?;
         projects.insert(dir.clone(), project.clone());
         Some(project)
     });
+    let last = known.get(&team.id).cloned().or_else(|| {
+        let name = project_trust::approval_name(project.as_ref()?, given, &team.orchestration);
+        Some(checked.get(&(dir.clone(), name))?.0.clone())
+    });
     let reads = project.and_then(|project| {
-        let config = project_trust::read_config(given).ok()?;
+        let config = read_config(given)?;
         let orchestration = config
             .orchestrations
             .iter()
@@ -106,6 +159,7 @@ fn read_team(team: Team, projects: &mut HashMap<PathBuf, PathBuf>) -> RunningTea
         name: team.title,
         dir,
         reads,
+        last,
     }
 }
 
@@ -118,15 +172,20 @@ fn record(
 ) -> std::io::Result<()> {
     let mut approvals = store.load()?;
     if approvals.approvals.is_empty() {
-        set_in_use(BTreeSet::new());
+        set_in_use(BTreeMap::new());
         return Ok(());
     }
+    let known = lock(&IN_USE).clone();
+    let checked = recently_checked();
     let teams: Vec<RunningTeam> = teams
         .into_iter()
-        .map(|team| read_team(team, projects))
+        .map(|team| read_team(team, projects, &known, &checked))
         .collect();
     projects.retain(|dir, _| teams.iter().any(|team| team.dir == *dir));
-    let before = in_use();
+    let before: BTreeSet<String> = known
+        .into_values()
+        .chain(checked.into_values().map(|(digest, _)| digest))
+        .collect();
     let now = chrono::Utc::now();
     // Looked at without the lock first: most looks change nothing.
     let (changed, mut used) = approvals.record_use(deck, &teams, now, &before);
@@ -140,10 +199,8 @@ fn record(
     Ok(())
 }
 
-fn set_in_use(used: BTreeSet<String>) {
-    *IN_USE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = used;
+fn set_in_use(used: BTreeMap<String, String>) {
+    *lock(&IN_USE) = used;
 }
 
 /// `daemon serve`: keep the record of which versions this daemon's teams use,
@@ -271,11 +328,45 @@ mod tests {
         };
         assert_eq!(verdict(), TrustVerdict::Approved);
         record(&store, "deck", vec![team("a", &dir)], &mut projects).unwrap();
-        set_in_use(BTreeSet::new());
+        set_in_use(BTreeMap::new());
         assert_eq!(
             verdict(),
             TrustVerdict::Approved,
             "the use was recorded again"
         );
+    }
+
+    /// PR #3082 review: a file edited between a team's start and the first look
+    /// at it leaves the team on the version its start was checked against.
+    #[test]
+    fn a_team_is_recorded_though_its_file_changed_before_the_first_look() {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let config = scratch.path().join(CONFIG_FILE_NAME);
+        std::fs::write(&config, TEAM).unwrap();
+        let store = TrustStore::at(scratch.path().join("state"));
+        project_trust::approve_all(&store, scratch.path()).unwrap();
+        let start = project_trust::inspect(&store, scratch.path(), "team").unwrap();
+        assert_eq!(start.verdict, TrustVerdict::Approved);
+
+        std::fs::write(&config, TEAM.replace("claude", "claude --edited")).unwrap();
+        let teams = vec![team("a", scratch.path())];
+        record(&store, "deck", teams, &mut HashMap::new()).unwrap();
+        assert_eq!(store.load().unwrap().approvals[0].teams.len(), 1);
+    }
+
+    /// PR #3082 review: a config that became a pipe nobody writes to is one
+    /// that cannot be read, not one the look waits for.
+    #[cfg(unix)]
+    #[test]
+    fn a_config_that_is_a_pipe_does_not_hold_the_look() {
+        let scratch = crate::test_temp::tempdir().unwrap();
+        let path = scratch.path().join(CONFIG_FILE_NAME);
+        let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: `name` is a NUL-terminated path that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let (done, waited) = std::sync::mpsc::channel();
+        let dir = scratch.path().to_path_buf();
+        std::thread::spawn(move || done.send(read_config(&dir).is_none()));
+        assert_eq!(waited.recv_timeout(Duration::from_secs(10)), Ok(true));
     }
 }
