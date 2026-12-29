@@ -121,7 +121,13 @@ function CheckInstalled {
 # Starts the installed app as a user's desktop would, with nothing on PATH but
 # Windows' own programs, and has it start its daemon through its own button.
 # Returns the app and the daemon.
+#
+# The daemon links its program under the agents' names, and Windows then deletes
+# the program's own name although it runs. Every daemon here has to be such a
+# one, and a daemon makes no new links while there are any of the same version.
 function StartDaemonFromApp {
+    $links = Join-Path $env:LOCALAPPDATA 'dot-agent-deck\telemetry\bin'
+    Remove-Item -LiteralPath $links -Recurse -Force -ErrorAction SilentlyContinue
     $set = @{
         PATH                              = $system32
         # The runner's checkout has no part in finding the CLI.
@@ -143,6 +149,7 @@ function StartDaemonFromApp {
     Check ($found.Count -eq 1) "one dot-agent-deck.exe is running (found $($found.Count))"
     Check ($found[0].ExecutablePath -eq $cli) "the daemon runs from $($found[0].ExecutablePath)"
     Check ($found[0].CommandLine -match 'daemon serve') "it is the daemon: $($found[0].CommandLine)"
+    WaitFor 'the daemon linked its program under other names' { @(fsutil hardlink list $cli).Count -gt 1 }
     $process, (Get-Process -Id $found[0].ProcessId)
 }
 

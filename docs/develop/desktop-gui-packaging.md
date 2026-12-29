@@ -64,9 +64,10 @@ No release publishes it yet, for the reason the CLI's Windows builds are not pub
 
 ### A daemon that runs from the installed copy
 
-Windows does not overwrite or delete the file of a running program, and ending the daemon ends the user's agents. **So the installer never ends a daemon.** `desktop/src-tauri/windows/installer-hooks.nsh` does this instead:
+Windows does not overwrite the file of a running program, and ending the daemon ends the user's agents. **So the installer never ends a daemon.** `desktop/src-tauri/windows/installer-hooks.nsh` does this instead:
 
 - **Installing over a copy** renames `dot-agent-deck.exe` to `dot-agent-deck.old-<16 hex digits>.exe`, which Windows allows while it runs, and writes the new one. The daemon and its agents go on, on the old version. The app then treats that daemon as it does any older one, and the user decides when to replace it. The renamed file goes when nothing runs from it: at the next start of a daemon or TUI from that folder (`src/self_upgrade/replace_running.rs`, which uses the same name), or at the next install. When the new CLI could not be written, the old one gets its name back.
+- **The renamed file stays for as long as a daemon runs from it**, because that is how the uninstaller knows of that daemon. Windows would not keep it: the daemon hard-links its program as `claude.exe`, `codex.exe` and the other [agent shims](telemetry.md), and Windows deletes one name of a running program that has another. So the hooks and `replace_running.rs` first try to open the file for writing, which Windows refuses while a program runs from it under any name.
 - **Uninstalling** says that the daemon is running and that the agents go on, and asks; **Cancel** is the default and changes nothing. A silent uninstall does not ask. The app, the shortcuts and the uninstall entry go. `dot-agent-deck.exe` stays while a daemon runs from that folder, because the agents' hooks and commands call it too, and a `RunOnce` entry deletes it with its folder at the next sign-in. That command does nothing when the app was installed again, and installing again removes the entry.
 - **A logon task is not removed.** `dot-agent-deck daemon install` may have registered one that names the bundled CLI. An uninstall leaves it, and it then points at a file that is gone.
 

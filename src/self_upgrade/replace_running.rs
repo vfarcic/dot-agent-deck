@@ -3,10 +3,10 @@
 //! Windows refuses to overwrite or delete the file of a running program, so
 //! the single rename [`super::execute::atomic_replace`] commits with on Unix
 //! fails there for the copy the user is upgrading from, or one a daemon still
-//! runs. It does allow such a file to be renamed. [`place`] therefore tries
-//! the one rename first, which is enough when nothing runs the target, and
-//! otherwise renames the old file aside and the new one into its place, putting
-//! the old one back when the second rename fails ([`swap_aside`]).
+//! runs. It does allow such a file to be renamed. [`place`] therefore uses the
+//! one rename when nothing runs the target, and otherwise renames the old file
+//! aside and the new one into its place, putting the old one back when the
+//! second rename fails ([`swap_aside`]).
 //!
 //! The two renames follow each other with nothing in between, and the CLI
 //! holds off Ctrl+C while it upgrades ([`super::cli`]). A process killed, or a
@@ -18,6 +18,13 @@
 //! A set-aside file is in use until the last process started from it ends, so
 //! it usually outlives the upgrade. The next upgrade and the next start of the
 //! TUI or the daemon remove it ([`sweep`], [`sweep_running`]).
+//!
+//! **Windows does delete one name of a running program that has another**, and
+//! the daemon gives its own program more: the agent shims are hard links to it
+//! (`telemetry::shim`). So nothing here goes by whether Windows refuses.
+//! [`runs`] is asked first, and a set-aside file stays for as long as something
+//! runs from it, which is what the desktop app's uninstaller goes by
+//! (`desktop/src-tauri/windows/installer-hooks.nsh`).
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -39,6 +46,17 @@ fn is_busy(error: &io::Error) -> bool {
             || error.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
 }
 
+/// Whether a program runs from the file at `path`, under this name or another
+/// it has: Windows opens no such file for writing. Something that has the file
+/// open for a moment looks the same.
+fn runs(path: &Path) -> bool {
+    cfg!(windows)
+        && std::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .is_err_and(|error| is_busy(&error))
+}
+
 fn rename_retrying(from: &Path, to: &Path) -> io::Result<()> {
     let mut attempt = 1;
     loop {
@@ -54,13 +72,14 @@ fn rename_retrying(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Move the checked `new`, in `target`'s folder, to `target`.
 pub fn place(new: &Path, target: &Path) -> Result<(), UpgradeError> {
-    match std::fs::rename(new, target) {
-        Err(e) if is_busy(&e) && target.exists() => {
-            let aside = target.with_file_name(aside_name(&file_name(target))?);
-            swap_aside(new, target, &aside, &rename_retrying)
+    if !runs(target) {
+        match std::fs::rename(new, target) {
+            Err(e) if is_busy(&e) && target.exists() => {}
+            result => return Ok(result?),
         }
-        result => Ok(result?),
     }
+    let aside = target.with_file_name(aside_name(&file_name(target))?);
+    swap_aside(new, target, &aside, &rename_retrying)
 }
 
 /// Rename `target` to `aside`, then `new` to `target`. When the second rename
@@ -124,8 +143,8 @@ fn is_aside_of(name: &str, candidate: &str) -> bool {
         .is_some_and(|id| id.len() == ASIDE_ID_LEN && id.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// Delete the files earlier upgrades of `target` set aside. One still running
-/// cannot be deleted and is left for the next time. Does nothing while
+/// Delete the files earlier upgrades of `target` set aside. One that still
+/// [`runs`] is left for the next time. Does nothing while
 /// `target` is missing, when a set-aside file may be the only copy there is.
 pub fn sweep(target: &Path) {
     let Some(dir) = target.parent().filter(|_| target.is_file()) else {
@@ -133,7 +152,7 @@ pub fn sweep(target: &Path) {
     };
     let name = file_name(target);
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        if is_aside_of(&name, &entry.file_name().to_string_lossy()) {
+        if is_aside_of(&name, &entry.file_name().to_string_lossy()) && !runs(&entry.path()) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -291,7 +310,8 @@ mod tests {
     /// Scenario: a copy of this test binary is started from a temporary folder
     /// and, while it runs, upgraded twice: first with a replacement that is
     /// missing, which leaves the running file in place, then with a real one,
-    /// which takes its name while the process keeps running. The process still
+    /// which takes its name while the process keeps running. By then the file
+    /// has a second name elsewhere, as the daemon's program has. The process still
     /// reports its original path as its own executable, which is what the
     /// Task Scheduler supervisor and the daemon start their successor from.
     /// Once it ends, the next sweep removes the file that was set aside.
@@ -338,6 +358,8 @@ mod tests {
             "Windows overwrote a running executable, so setting it aside is not needed"
         );
         std::fs::remove_file(&new).unwrap();
+        let shims = tempfile::tempdir().unwrap();
+        std::fs::hard_link(&target, shims.path().join("claude.exe")).unwrap();
 
         // The move into place fails: the running file is back at its name.
         let aside = dir.path().join(aside_name("dot-agent-deck.exe").unwrap());

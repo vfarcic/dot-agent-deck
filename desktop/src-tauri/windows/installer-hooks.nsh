@@ -3,13 +3,18 @@
 ; ("A daemon that runs from the installed copy") is the description to keep in
 ; step with this file.
 ;
-; Windows refuses to overwrite or delete the file of a running program, and
-; ending the daemon ends the agents under it. So nothing here ends a daemon:
+; Windows refuses to overwrite the file of a running program, and ending the
+; daemon ends the agents under it. So nothing here ends a daemon:
 ;
 ; - Installing over a copy renames dot-agent-deck.exe aside, which Windows does
 ;   allow while it runs, and puts the new one at its name. The name is the one
 ;   src/self_upgrade/replace_running.rs gives such a file, so the next start of
 ;   the daemon or the TUI from this folder removes it.
+; - A file that was set aside stays while a daemon runs from it, which is how
+;   the uninstaller knows of that daemon. Windows itself would delete it: the
+;   daemon links its program under other names (src/telemetry/shim/windows.rs),
+;   and of those Windows deletes one while the program runs. So every delete
+;   here asks DeckCheckInUse first.
 ; - Uninstalling asks first. The daemon then keeps its program, which its agents
 ;   run too, and what is left of the folder goes at the next sign-in.
 ;
@@ -54,6 +59,47 @@ Function .onInstFailed
   !insertmacro DeckRestoreCli
 FunctionEnd
 
+; Sets the error flag when a program runs from ${file}, which Windows then
+; does not open for writing. Three tries, because a virus scanner holds a file
+; for a moment. Uses $0 and $1.
+!macro DeckCheckInUse file
+  ClearErrors
+  ${If} ${FileExists} "${file}"
+    ${For} $1 1 3
+      ClearErrors
+      FileOpen $0 "${file}" a
+      ${IfNot} ${Errors}
+        FileClose $0
+        ClearErrors
+        ${ExitFor}
+      ${EndIf}
+      Sleep 300
+      SetErrors
+    ${Next}
+  ${EndIf}
+!macroend
+
+; Delete the files installs set aside, except those a program runs from.
+!macro DeckDeleteAsides
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  FindFirst $2 $3 "$INSTDIR\${DECK_CLI_ASIDE}"
+  ${DoWhile} $3 != ""
+    !insertmacro DeckCheckInUse "$INSTDIR\$3"
+    ${IfNot} ${Errors}
+      Delete "$INSTDIR\$3"
+    ${EndIf}
+    FindNext $2 $3
+  ${Loop}
+  FindClose $2
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
   ; What an earlier uninstall left for the next sign-in is in use again.
   DeleteRegValue HKCU "${DECK_RUNONCE}" "${DECK_RUNONCE_VALUE}"
@@ -63,7 +109,7 @@ FunctionEnd
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
   ; Files earlier installs set aside, where nothing runs from them any more.
-  Delete "$INSTDIR\${DECK_CLI_ASIDE}"
+  !insertmacro DeckDeleteAsides
 
   StrCpy $DeckAside ""
   ${If} ${FileExists} "$INSTDIR\${DECK_CLI}"
@@ -90,35 +136,13 @@ FunctionEnd
     !insertmacro DeckFail "${PRODUCTNAME} could not write $INSTDIR\${DECK_CLI}."
   ${EndIf}
   ; Gone at once unless a daemon runs from it.
-  ${If} $DeckAside != ""
-    Delete "$INSTDIR\$DeckAside"
-  ${EndIf}
-!macroend
-
-; Sets the error flag when a program runs from ${file}, which Windows then
-; does not open for writing. Three tries, because a virus scanner holds a file
-; for a moment. Uses $0 and $1.
-!macro DeckCheckInUse file
-  ClearErrors
-  ${If} ${FileExists} "${file}"
-    ${For} $1 1 3
-      ClearErrors
-      FileOpen $0 "${file}" a
-      ${IfNot} ${Errors}
-        FileClose $0
-        ClearErrors
-        ${ExitFor}
-      ${EndIf}
-      Sleep 300
-      SetErrors
-    ${Next}
-  ${EndIf}
+  !insertmacro DeckDeleteAsides
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
   Push $0
   Push $1
-  Delete "$INSTDIR\${DECK_CLI_ASIDE}"
+  !insertmacro DeckDeleteAsides
   !insertmacro DeckCheckInUse "$INSTDIR\${DECK_CLI}"
   ${If} ${Errors}
   ${OrIf} ${FileExists} "$INSTDIR\${DECK_CLI_ASIDE}"
