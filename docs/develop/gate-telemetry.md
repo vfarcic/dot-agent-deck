@@ -31,7 +31,7 @@ The spans are sent once, after the last command, in one request on a separate th
 | `gates.commands.count` | How many commands the plan has. |
 | `gates.outcome` | `passed`, or `failed` when a command failed or could not start, or the change could not be computed. |
 | `gates.failed_command` | The first command that failed, as planned. Only on a failed run. |
-| `gates.failed_tests` | The names of the tests that failed, separated by `, `, at most 20 of them (issue #3077). Only when the failed command ran nextest and tests failed in it; a compile error leaves it out. |
+| `gates.failed_tests` | The tests that failed, each as nextest prints it (its binary, a space, its name), separated by `, `, at most 20 of them (issue #3077). Only when the failed command ran nextest and tests failed in it; a compile error leaves it out. |
 | `gates.failed_tests.count` | How many tests failed, those past the 20 named included. Present with `gates.failed_tests`. |
 | `gates.failed_tests.timed_out` | How many of them nextest killed at its time limit. Present with `gates.failed_tests`. |
 
