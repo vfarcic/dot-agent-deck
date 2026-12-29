@@ -21,6 +21,8 @@
 //!   a report is ignored, and the real check runs.
 //! - [`ATESPACE_ENV`] lists the sandboxes and templates a removal of the
 //!   stand-in deck finds and deletes; without it there are none.
+//! - [`LOOK_EVERY_ENV`] shortens the hour between two looks for what the deck
+//!   cleans up ([`super::tidy`]), in seconds.
 //!
 //! The change and check hooks act after the daemon has refused an agent's
 //! pane, so none changes who may change the settings or run the check; the
@@ -64,6 +66,15 @@ pub fn atespace_objects() -> (Vec<String>, Vec<String>) {
             .collect()
     };
     (of("actor/"), of("template/"))
+}
+
+/// How many seconds pass between two looks for what the deck cleans up.
+pub const LOOK_EVERY_ENV: &str = "DOT_AGENT_DECK_TEST_SUBSTRATE_LOOK_SECS";
+
+/// What [`LOOK_EVERY_ENV`] sets.
+pub fn look_every() -> Option<Duration> {
+    let set = std::env::var(LOOK_EVERY_ENV).ok()?;
+    Some(Duration::from_secs(set.parse().ok().filter(|s| *s > 0)?))
 }
 
 /// The longest a settings change waits at the barrier.

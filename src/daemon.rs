@@ -1159,6 +1159,8 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
             let _ = settled.await;
         }
         pty_registry.spawn_unconfirmed_keeper(event_tx.subscribe());
+        // PRD #2662: what the deck cleans up while it runs.
+        tokio::spawn(crate::substrate::tidy::run(Arc::downgrade(&pty_registry)));
     }
 
     // Optionally start the M1.2 streaming attach server with the shared

@@ -54,6 +54,8 @@ pub mod sleep_monitor;
 pub mod team_branches;
 #[cfg(feature = "e2e")]
 pub mod test_hooks;
+#[cfg(unix)]
+pub(crate) mod tidy;
 
 /// How long a client (the CLI, the TUI, the desktop app) waits for the
 /// daemon to read or write the Substrate settings, from connecting through

@@ -8785,7 +8785,8 @@ static SUBSTRATE_CHECKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_
 ///
 /// PRD #2662 M9a (security audit of M9a part 2, finding 6): its problems also
 /// name each closed agent whose sandbox could not be deleted, which the deck
-/// tries again at its next start.
+/// tries again within the hour, and what its last hourly look found
+/// ([`crate::substrate::tidy::problems`]).
 fn substrate_settings_view(
     registry: &AgentPtyRegistry,
 ) -> Result<crate::substrate::settings::SubstrateSettingsView, String> {
@@ -8800,6 +8801,8 @@ fn substrate_settings_view(
     if let Some(state) = registry.cluster_state() {
         problems.extend(state.not_deleted());
     }
+    #[cfg(unix)]
+    problems.extend(crate::substrate::tidy::problems());
     // PRD #2662 M9b review P2-6: the certificate-request warning the deck
     // found at its start or on its last readiness check.
     problems.extend(crate::substrate::check::certificate_warning());

@@ -290,10 +290,10 @@ pub fn begin_create(pending: Pending) -> Result<CreateGuard, String> {
     })
 }
 
-/// `settled` are answered after all: listed and deleted, or in an atespace
-/// that is gone. Each settles one create: of two with one name, the second
+/// `settled` are answered after all: listed and deleted, by a removal or by
+/// the hourly look ([`super::tidy`]), or in an atespace that is gone. Each settles one create: of two with one name, the second
 /// can still make the object again.
-fn settle_answered(settled: &[Pending]) {
+pub(crate) fn settle_answered(settled: &[Pending]) {
     if settled.is_empty() {
         return;
     }
@@ -523,7 +523,7 @@ pub fn owner_delete(kind: &str, name: &str, atespace: &str) -> String {
 }
 
 /// The command that lists every `resource` in `atespace`, as it is shown.
-fn owner_list(resource: &str, atespace: &str) -> String {
+pub(crate) fn owner_list(resource: &str, atespace: &str) -> String {
     format!("kubectl ate get {resource} -a {}", word(atespace))
 }
 

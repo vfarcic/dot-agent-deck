@@ -36,7 +36,7 @@ use std::time::Duration;
 
 use super::ateapi_v1 as api;
 use super::cluster_deck::ClusterDeck;
-use super::control::{Control, ControlError};
+use super::control::{Control, ControlError, TemplateStanding};
 use super::credentials::Access;
 use super::kube;
 use super::router::{self, RouterIdentity};
@@ -108,6 +108,25 @@ pub fn template_name(image: &str, cpu_millicores: i64, memory_bytes: i64) -> Str
         memory_bytes >> 20,
         hash & 0xff_ffff
     )
+}
+
+/// Whether `name` is one [`template_name`] writes.
+pub fn is_template_name(name: &str) -> bool {
+    let hex = |part: Option<&str>, prefix: &str, len: usize| {
+        part.and_then(|p| p.strip_prefix(prefix))
+            .is_some_and(|p| p.len() == len && p.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    let number = |part: Option<&str>, prefix: &str| {
+        part.and_then(|p| p.strip_prefix(prefix))
+            .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let mut parts = name.split('-');
+    parts.next() == Some("dad")
+        && hex(parts.next(), "", 12)
+        && number(parts.next(), "c")
+        && number(parts.next(), "m")
+        && hex(parts.next(), "s", 6)
+        && parts.next().is_none()
 }
 
 /// The prefix of every actor the deck `deck_id` creates: `d<deck id>-`. It
@@ -505,11 +524,14 @@ pub async fn provision(
     }
     let mut control = conn.control().await?;
     let name = template_name(image, r.cpu_millicores, r.memory_bytes);
-    if !control
-        .actor_template_exists(&r.atespace, &name)
-        .await
-        .map_err(|e| e.to_string())?
-    {
+    // PRD #2662: the hourly look deletes no template meanwhile.
+    let using = super::tidy::use_template(&name).await;
+    let there = template_is_there(ControlStates {
+        control: &mut control,
+        atespace: &r.atespace,
+        actor: &name,
+    });
+    if !there.await? {
         tracing::info!(template = %name, atespace = %r.atespace, "substrate: creating the agent template");
         let spec = template(&r.atespace, &name, image, r.cpu_millicores, r.memory_bytes);
         // PRD #2662 M9e: a template is created through the removal's gate
@@ -532,6 +554,7 @@ pub async fn provision(
     if answered {
         creating.answered();
     }
+    drop(using);
     created.map_err(|e| e.to_string())?;
     // PRD #2662 M5a: every actor gets a policy; one with none reaches
     // nothing at all.
@@ -541,6 +564,48 @@ pub async fn provision(
         .map_err(|e| format!("the agent's egress policy could not be created: {e}"))?;
     place(&mut control, &r.atespace, actor).await?;
     wait_running(&mut control, &r.atespace, actor, RUNNING_LIMIT, "start").await
+}
+
+/// How long a start waits for the end of its template's deletion, which the
+/// deck asked for and got no answer to.
+const TEMPLATE_GOING: Duration = Duration::from_secs(20);
+
+/// Where [`template_is_there`] asks how the template stands.
+trait Standing {
+    fn standing(
+        &mut self,
+    ) -> impl std::future::Future<Output = Result<TemplateStanding, ControlError>> + Send;
+}
+
+/// The template named `actor`.
+impl Standing for ControlStates<'_> {
+    async fn standing(&mut self) -> Result<TemplateStanding, ControlError> {
+        self.control
+            .actor_template_standing(self.atespace, self.actor)
+            .await
+    }
+}
+
+/// Whether the start's template is there, or has to be made. One whose
+/// deletion began is waited for: a sandbox made from it could not start.
+async fn template_is_there(mut template: impl Standing) -> Result<bool, String> {
+    let until = tokio::time::Instant::now() + TEMPLATE_GOING;
+    loop {
+        match template.standing().await.map_err(|e| e.to_string())? {
+            TemplateStanding::Missing => return Ok(false),
+            TemplateStanding::There => return Ok(true),
+            TemplateStanding::Going if tokio::time::Instant::now() < until => {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            TemplateStanding::Going => {
+                return Err(
+                    "the cluster is still deleting the agent's template; start the agent \
+                            again in a few minutes"
+                        .to_string(),
+                );
+            }
+        }
+    }
 }
 
 /// How long after the deck deleted an actor Substrate may still count it on
@@ -1134,6 +1199,49 @@ mod tests {
         let mut none_deleted = full(now + 10 * FREEING);
         assert_eq!(place_until(&mut none_deleted, None).await, no_room);
         assert_eq!(none_deleted.asked, 1);
+    }
+
+    /// A start makes its template when there is none, uses one that is there,
+    /// and waits for one that is being deleted: it is made again once it is
+    /// gone, and the start fails, saying so, when that takes too long.
+    #[tokio::test(start_paused = true)]
+    async fn a_start_waits_for_the_end_of_its_templates_deletion() {
+        struct Going(Option<tokio::time::Instant>);
+        impl Standing for Going {
+            async fn standing(&mut self) -> Result<TemplateStanding, ControlError> {
+                Ok(match self.0 {
+                    None => TemplateStanding::There,
+                    Some(gone) if tokio::time::Instant::now() < gone => TemplateStanding::Going,
+                    Some(_) => TemplateStanding::Missing,
+                })
+            }
+        }
+        let now = tokio::time::Instant::now();
+        assert_eq!(template_is_there(Going(None)).await, Ok(true));
+        assert_eq!(template_is_there(Going(Some(now))).await, Ok(false));
+        let soon = Going(Some(now + Duration::from_secs(3)));
+        assert_eq!(template_is_there(soon).await, Ok(false));
+        assert_eq!(now.elapsed(), Duration::from_secs(3));
+        let stuck = template_is_there(Going(Some(now + Duration::from_secs(600)))).await;
+        assert!(stuck.unwrap_err().contains("start the agent again"));
+        assert!(now.elapsed() < 2 * TEMPLATE_GOING);
+    }
+
+    /// The hourly look knows a template of the deck's by its name.
+    #[test]
+    fn a_template_name_is_known_for_one() {
+        let name = template_name(&format!("r/i@sha256:{}", "aB".repeat(32)), 1500, 8 << 30);
+        assert!(is_template_name(&name), "{name}");
+        for other in [
+            "",
+            "dad",
+            "dad-notes",
+            "probe",
+            &format!("{name}-x"),
+            &name[1..],
+        ] {
+            assert!(!is_template_name(other), "{other}");
+        }
     }
 
     /// Scenario: The control API token's file sits on a mount that stalls, so its read never returns while each caller gives up after its deadline, as the link's repeated state questions after a failed suspend do. Only one read is started however many callers give up, the next caller after the mount recovers takes that read's answer, and a later caller starts a fresh read (audit A8-1).

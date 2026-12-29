@@ -2626,7 +2626,7 @@ const FIXTURE_STATES: readonly FixtureState[] = ["connected", "crowded", "discon
  */
 const FIXTURE_SUBSTRATE_PROBLEMS: Readonly<Record<string, string[]>> = {
   kept: ["agent 1 ended, but the host was kept: the agent image's dot-agent-deck is too old to be taken back after DOT Deck restarts, so the agent cannot be taken back; rebuild the image to keep agents across restarts. Close the agent to delete it."],
-  "not-deleted": ["agent 2 was closed, but the sandbox d4f2a9c1b7e3-p2-7c41e0a9 could not be deleted: its deletion was not confirmed. DOT Deck tries again each time it starts."],
+  "not-deleted": ["agent 2 was closed, but the sandbox d4f2a9c1b7e3-p2-7c41e0a9 could not be deleted: its deletion was not confirmed. DOT Deck tries again within the hour."],
 };
 
 /** The cluster setup fixture's options from the preview's URL (PRD #2662 M9d). */

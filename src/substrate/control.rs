@@ -235,6 +235,15 @@ impl tonic::service::Interceptor for BearerToken {
     }
 }
 
+/// How an actor template stands ([`Control::actor_template_standing`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TemplateStanding {
+    Missing,
+    There,
+    /// Its deletion began: a sandbox made from it now could not start.
+    Going,
+}
+
 /// A connected control API client.
 pub struct Control {
     client: api::control_client::ControlClient<Authed>,
@@ -371,21 +380,25 @@ impl Control {
         }
     }
 
-    /// Whether the actor template `name` exists in `atespace`.
-    pub async fn actor_template_exists(
+    /// How the actor template `name` stands in `atespace`.
+    pub async fn actor_template_standing(
         &mut self,
         atespace: &str,
         name: &str,
-    ) -> Result<bool, ControlError> {
-        match self
-            .client
-            .get_actor_template(api::GetActorTemplateRequest {
-                actor_template: Some(object_ref(atespace, name)),
-            })
-            .await
-        {
-            Ok(_) => Ok(true),
-            Err(s) if s.code() == tonic::Code::NotFound => Ok(false),
+    ) -> Result<TemplateStanding, ControlError> {
+        let request = api::GetActorTemplateRequest {
+            actor_template: Some(object_ref(atespace, name)),
+        };
+        match self.client.get_actor_template(request).await {
+            Ok(found) => {
+                let metadata = found.into_inner().metadata.unwrap_or_default();
+                Ok(if metadata.delete_time.is_some() {
+                    TemplateStanding::Going
+                } else {
+                    TemplateStanding::There
+                })
+            }
+            Err(s) if s.code() == tonic::Code::NotFound => Ok(TemplateStanding::Missing),
             Err(s) => Err(self.bearer.error(&s)),
         }
     }
@@ -643,12 +656,13 @@ fn listing(control: &Control, status: &tonic::Status) -> super::removal::Listing
     }
 }
 
-/// The most pages a removal reads of one list: far past any deck's agents.
+/// The most pages the deck reads of one list: far past any deck's agents.
 const MAX_PAGES: usize = 100;
 
-impl super::removal::Atespace for RemovalSpace {
-    async fn actors(&mut self) -> Result<Vec<String>, super::removal::Listing> {
-        let mut names = Vec::new();
+impl RemovalSpace {
+    /// Every actor in the atespace.
+    pub(crate) async fn every_actor(&mut self) -> Result<Vec<api::Actor>, super::removal::Listing> {
+        let mut all = Vec::new();
         let mut page_token = String::new();
         for _ in 0..MAX_PAGES {
             let page = self
@@ -658,19 +672,15 @@ impl super::removal::Atespace for RemovalSpace {
                     atespace: self.atespace.clone(),
                     options: Some(api::ListOptions {
                         page_size: 1000,
-                        page_token: page_token.clone(),
+                        page_token,
                     }),
                 })
                 .await
                 .map_err(|s| listing(&self.control, &s))?
                 .into_inner();
-            names.extend(
-                page.actors
-                    .into_iter()
-                    .filter_map(|a| a.metadata.map(|m| m.name)),
-            );
+            all.extend(page.actors);
             if page.next_page_token.is_empty() {
-                return Ok(names);
+                return Ok(all);
             }
             page_token = page.next_page_token;
         }
@@ -679,24 +689,11 @@ impl super::removal::Atespace for RemovalSpace {
         )))
     }
 
-    async fn delete_actor(&mut self, name: &str) -> Result<(), super::removal::DeleteError> {
-        match self
-            .control
-            .client
-            .delete_actor(api::DeleteActorRequest {
-                actor: Some(object_ref(&self.atespace, name)),
-                options: None,
-            })
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(s) if s.code() == tonic::Code::NotFound => Ok(()),
-            Err(s) => Err(delete_error(&self.control, &s)),
-        }
-    }
-
-    async fn templates(&mut self) -> Result<Vec<String>, super::removal::Listing> {
-        let mut names = Vec::new();
+    /// Every actor template in the atespace.
+    pub(crate) async fn every_template(
+        &mut self,
+    ) -> Result<Vec<api::ActorTemplate>, super::removal::Listing> {
+        let mut all = Vec::new();
         let mut page_token = String::new();
         for _ in 0..MAX_PAGES {
             let page = self
@@ -706,19 +703,15 @@ impl super::removal::Atespace for RemovalSpace {
                     atespace: self.atespace.clone(),
                     options: Some(api::ListOptions {
                         page_size: 1000,
-                        page_token: page_token.clone(),
+                        page_token,
                     }),
                 })
                 .await
                 .map_err(|s| listing(&self.control, &s))?
                 .into_inner();
-            names.extend(
-                page.actor_templates
-                    .into_iter()
-                    .filter_map(|t| t.metadata.map(|m| m.name)),
-            );
+            all.extend(page.actor_templates);
             if page.next_page_token.is_empty() {
-                return Ok(names);
+                return Ok(all);
             }
             page_token = page.next_page_token;
         }
@@ -727,20 +720,69 @@ impl super::removal::Atespace for RemovalSpace {
         )))
     }
 
-    async fn delete_template(&mut self, name: &str) -> Result<(), super::removal::DeleteError> {
-        match self
-            .control
-            .client
-            .delete_actor_template(api::DeleteActorTemplateRequest {
-                actor_template: Some(object_ref(&self.atespace, name)),
-                options: None,
-            })
-            .await
-        {
+    /// Delete the actor `name`, or only the one with `uid` when it is given;
+    /// one already gone is not an error.
+    pub(crate) async fn delete_actor_with(
+        &mut self,
+        name: &str,
+        uid: Option<&str>,
+    ) -> Result<(), super::removal::DeleteError> {
+        let request = api::DeleteActorRequest {
+            actor: Some(object_ref(&self.atespace, name)),
+            options: uid.map(only_uid),
+        };
+        match self.control.client.delete_actor(request).await {
             Ok(_) => Ok(()),
             Err(s) if s.code() == tonic::Code::NotFound => Ok(()),
             Err(s) => Err(delete_error(&self.control, &s)),
         }
+    }
+
+    /// [`Self::delete_actor_with`] for the template `name`.
+    pub(crate) async fn delete_template_with(
+        &mut self,
+        name: &str,
+        uid: Option<&str>,
+    ) -> Result<(), super::removal::DeleteError> {
+        let request = api::DeleteActorTemplateRequest {
+            actor_template: Some(object_ref(&self.atespace, name)),
+            options: uid.map(only_uid),
+        };
+        match self.control.client.delete_actor_template(request).await {
+            Ok(_) => Ok(()),
+            Err(s) if s.code() == tonic::Code::NotFound => Ok(()),
+            Err(s) => Err(delete_error(&self.control, &s)),
+        }
+    }
+}
+
+/// A deletion of the object with `uid` alone, not of a later one of its name.
+fn only_uid(uid: &str) -> api::DeleteOptions {
+    api::DeleteOptions {
+        uid: uid.to_string(),
+        ..Default::default()
+    }
+}
+
+impl super::removal::Atespace for RemovalSpace {
+    async fn actors(&mut self) -> Result<Vec<String>, super::removal::Listing> {
+        let actors = self.every_actor().await?.into_iter();
+        Ok(actors.filter_map(|a| a.metadata.map(|m| m.name)).collect())
+    }
+
+    async fn delete_actor(&mut self, name: &str) -> Result<(), super::removal::DeleteError> {
+        self.delete_actor_with(name, None).await
+    }
+
+    async fn templates(&mut self) -> Result<Vec<String>, super::removal::Listing> {
+        let templates = self.every_template().await?.into_iter();
+        Ok(templates
+            .filter_map(|t| t.metadata.map(|m| m.name))
+            .collect())
+    }
+
+    async fn delete_template(&mut self, name: &str) -> Result<(), super::removal::DeleteError> {
+        self.delete_template_with(name, None).await
     }
 }
 

@@ -139,7 +139,7 @@ The sandbox is not kept when it ended itself: it [ran out of memory](#when-an-ag
 
 Nothing can read a kept sandbox's files, so push often. After an upgrade to a DOT Deck that cannot talk to the agent's image, going back to the version that started the agent can take it back with its work.
 
-When the deletion fails, for example because the cluster cannot be reached, the deck lists it on a `Problem:` line of its Substrate settings and in `dot-agent-deck substrate show`, and tries again each time it starts. If a sandbox must be gone now, [check for it with `kubectl`](#sleeping-agents).
+When the deletion fails, for example because the cluster cannot be reached, the deck lists it on a `Problem:` line of its Substrate settings and in `dot-agent-deck substrate show`, and tries again every hour and each time it starts. If a sandbox must be gone now, [check for it with `kubectl`](#sleeping-agents).
 
 When the deck cannot record that an agent is closing (its storage is full, say), either client says `The agent was not closed: the deck could not record that it is closing`, with the reason, and the agent keeps running. Fix what the reason names and close it again.
 
@@ -213,6 +213,8 @@ An older TUI or desktop app keeps every agent it is attached to awake: update it
 
 To find sandboxes that stayed, list them with `kubectl ate get actors -a <atespace>`, and delete one with `kubectl ate delete actor <name> -a <atespace>`.
 
+**The deck cleans up after itself once an hour.** A sandbox that belongs to the deck but is not in its list of agents is named on a `Problem:` line of its Substrate settings, in either client and in `dot-agent-deck substrate show`, and deleted about an hour later, **with any work in it that was not pushed**. A sandbox in the deck's atespace that this deck did not make is only named, with the command that deletes it: that is what a deck whose storage was lost leaves behind. When the deck cannot get the whole list from the cluster, it deletes nothing and says why. An agent start in a size nobody used for an hour can take some seconds longer, unless it is the default size.
+
 ## When the deck restarts
 
 A deck in a cluster keeps its agents across a restart of the deck, an upgrade or a restart of its pod included: each agent keeps running in its sandbox while the deck is away, and the deck takes it back when it starts again. Nothing is started again: the agent keeps its conversation, its files and whatever it was doing.
@@ -227,7 +229,7 @@ What you see, in the TUI and in the desktop app alike:
 - A `dot-agent-deck` command the agent was running against the deck can fail, saying that the deck may already have done it.
 - An agent whose sandbox restarted while the deck was away cannot be taken back, and neither can one whose pane was being restarted or whose image the new DOT Deck cannot talk to. Its pane ends at `Substrate · link lost` and says why, and its sandbox is kept.
 
-If the deck does not start and says `This deck's saved state was written by a newer DOT Deck. Upgrade the deck again.`, do that. If the list of its agents cannot be read, it names the file: moving that file away lets the deck start without those agents, whose sandboxes you then delete with `kubectl`, as above.
+If the deck does not start and says `This deck's saved state was written by a newer DOT Deck. Upgrade the deck again.`, do that. If the list of its agents cannot be read, it names the file: moving that file away lets the deck start without those agents. **Their sandboxes, with any work in them that was not pushed, are then deleted once the deck has restarted again**: until that restart the deck only names them on a `Problem:` line of its Substrate settings, and after it the deck deletes them about an hour after it has named them again. To keep them, put a readable copy of the file back and restart the deck before then.
 
 **What does not work in Substrate yet:**
 

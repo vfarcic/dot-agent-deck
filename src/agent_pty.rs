@@ -2578,7 +2578,7 @@ pub(crate) fn adopt_or_remove(
                     tracing::info!(agent_id = %saved.agent_id, "cluster state: removed what an unfinished start or a closed agent left");
                 }
                 Err(why) => {
-                    tracing::warn!(agent_id = %saved.agent_id, why, "cluster state: what an unfinished start or a closed agent left could not be removed; the next start tries again");
+                    tracing::warn!(agent_id = %saved.agent_id, why, "cluster state: what an unfinished start or a closed agent left could not be removed; it is tried again within the hour");
                 }
             }
             state.ended(&saved.session_key, &removed);

@@ -1978,6 +1978,183 @@ fn remove(install: &Install, name: &str) -> std::process::Output {
     install.cli(&["remote", "remove", name, "--uninstall", "--yes"].map(String::from))
 }
 
+/// The names of the sandboxes (`actor`) or templates (`actor-template`) in
+/// the deck's atespace.
+fn names_of(install: &Install, kind: &str) -> Vec<String> {
+    let out = install.ate(&["get", kind, "-a", &install.atespace(), "-o", "json"]);
+    let listed: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let key = if kind == "actor" {
+        "actors"
+    } else {
+        "actorTemplates"
+    };
+    let listed = listed[key].as_array().cloned().unwrap_or_default();
+    listed
+        .iter()
+        .map(|object| object["metadata"]["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// Scenario: On the KinD cluster, a deck in an atespace of its own looks for what to clean up every 45 seconds. It holds an agent asleep in a size of its own, a start of a size no worker has that was closed, a sandbox with the deck's own prefix that the deck did not start, and one with another deck's. The deck's settings first name the sandbox of its own, and later it is gone; the other one stays named with the command that deletes it. The template of the size no worker has goes with its warm-up sandbox, the default size's stays, and the sleeping agent wakes and answers.
+#[spec("substrate/kind/061")]
+#[test]
+fn kind_061_the_deck_cleans_up_what_nothing_uses_and_nothing_else() {
+    let Some(install) = Install::first("kind061", None) else {
+        return;
+    };
+    register(&install);
+    let every = format!(
+        "{}=45",
+        dot_agent_deck::substrate::test_hooks::LOOK_EVERY_ENV
+    );
+    let workload = format!("statefulset/{}", install.workload());
+    install.kubectl_ok(&[
+        "-n",
+        &install.namespace,
+        "set",
+        "env",
+        &workload,
+        "-c",
+        "deck",
+        &every,
+    ]);
+    install.wait_rollout();
+    let rt = repository::runtime();
+    let link = link_connection(&rt, &install);
+    let address = link.connect_address().to_path_buf();
+    let client = DaemonClient::new(address.clone());
+    let set = repository::request(
+        &address,
+        serde_json::json!({"op":"set-substrate-setting","key":"sleep_after","value":"1m"}),
+    );
+    assert_eq!(set["ok"], true, "sleep_after: {set}");
+
+    let usual = start_ready(&rt, &address, "kind061-usual", "KIND061-USUAL-READY");
+    rt.block_on(client.stop_agent(&usual)).unwrap();
+    let sized = |pane: &str, memory: &str, script: &str| {
+        let mut body = start_body(script, pane);
+        body["size"] = serde_json::json!({"cpu":"500m","memory":memory});
+        let reply = repository::approve_and_start(&address, body);
+        assert_eq!(reply["ok"], true, "{pane} starts: {reply}");
+        reply["id"].as_str().unwrap().to_string()
+    };
+    // It says that it finished, as an agent's hook does, so it may sleep.
+    let sleeper = sized(
+        "kind061-sleep",
+        "2Gi",
+        &answering("KIND061-SLEEP-READY").replace(
+            "; while",
+            "; \"$DOT_AGENT_DECK_EXE\" agent-event --type finished; while",
+        ),
+    );
+    let sleeping = || {
+        let mut actors = actors(&install).into_iter();
+        actors
+            .find(|a| a.to_string().contains("kind061-sleep"))
+            .filter(|a| a.to_string().to_ascii_lowercase().contains("suspended"))
+    };
+    assert!(
+        common::wait_until(Duration::from_secs(240), || sleeping().is_some()),
+        "the idle agent sleeps: {:?}",
+        actors(&install)
+    );
+    let of_size = |memory: &str| {
+        let templates = names_of(&install, "actor-template").into_iter();
+        templates
+            .filter(|name| name.contains(memory))
+            .collect::<Vec<_>>()
+    };
+    let (usual_size, sleepers) = (of_size("-m1024-"), of_size("-m2048-"));
+    assert_eq!((usual_size.len(), sleepers.len()), (1, 1));
+
+    // No worker has 4Gi: the start fails, and its template's warm-up waits.
+    let too_large = sized("kind061-large", "4Gi", &answering("KIND061-NEVER"));
+    let failed = || {
+        let listed = repository::request(&address, serde_json::json!({"op":"list-agents"}));
+        let agents = listed["agent_records"].as_array().unwrap().iter();
+        let mut agents = agents.filter(|agent| agent["id"] == too_large);
+        agents
+            .next()
+            .is_some_and(|a| a["placement"]["start_error"].is_string())
+    };
+    assert!(common::wait_until(Duration::from_secs(120), failed));
+    rt.block_on(client.stop_agent(&too_large)).unwrap();
+
+    // One that the deck made and lost sight of, and one that it did not make.
+    let made = sleeping().unwrap()["metadata"]["name"].clone();
+    let prefix = made
+        .as_str()
+        .unwrap()
+        .split('-')
+        .next()
+        .unwrap()
+        .to_string();
+    let (lost, others) = (format!("{prefix}-pkind061-lost"), "dother000-pkind061-x");
+    let make = |name: &str| {
+        let atespace = install.atespace();
+        install.ate(&[
+            "create",
+            "actor",
+            name,
+            "-a",
+            &atespace,
+            "--template",
+            &usual_size[0],
+        ]);
+    };
+    make(&lost);
+    make(others);
+    let told = || {
+        repository::request(&address, serde_json::json!({"op":"get-substrate-settings"}))
+            .to_string()
+    };
+    assert!(
+        common::wait_until(Duration::from_secs(120), || told().contains(&lost)),
+        "the deck names it first: {}",
+        told()
+    );
+    assert!(
+        names_of(&install, "actor").contains(&lost),
+        "and deletes it at the next look only"
+    );
+    let gone = || !names_of(&install, "actor").contains(&lost) && !told().contains(&lost);
+    assert!(
+        common::wait_until(Duration::from_secs(120), gone),
+        "{}\n{}",
+        told(),
+        install.deck_log()
+    );
+    assert!(
+        common::wait_until(Duration::from_secs(120), || of_size("-m4096-").is_empty()),
+        "{:?}",
+        names_of(&install, "actor-template")
+    );
+    // Two more looks change nothing.
+    std::thread::sleep(Duration::from_secs(100));
+    let mut left = names_of(&install, "actor");
+    left.sort();
+    let mut kept = vec![made.as_str().unwrap().to_string(), others.to_string()];
+    kept.sort();
+    assert_eq!(left, kept, "the warm-up of the 4Gi template is gone too");
+    assert_eq!(of_size("-m1024-"), usual_size);
+    assert_eq!(of_size("-m2048-"), sleepers);
+    let command = format!(
+        "kubectl ate delete actor {others} -a {}",
+        install.atespace()
+    );
+    assert!(told().contains(&command), "{}", told());
+
+    let mut attached = rt.block_on(client.attach(&sleeper)).unwrap();
+    rt.block_on(attached.write_input(b"kind061-awake\n"))
+        .unwrap();
+    rt.block_on(read_until(
+        &mut attached,
+        &mut String::new(),
+        "ANSWER:kind061-awake",
+        FIRST_START,
+    ));
+}
+
 /// Scenario: On the KinD cluster, start a working and a sleeping stand-in agent on a deck and run `remote remove --uninstall --yes`: both sandboxes and their template are deleted, the deck is uninstalled and forgotten, and the owner's `kubectl ate delete atespace` then succeeds. A second deck sent `RemoveDeck` directly comes back from a deleted pod refusing starts, and Remove finishes it. A deck applied from a plain render is told to remove it from its repository first, and one whose workload is already gone is reported as not checked.
 #[spec("substrate/kind/048")]
 #[test]

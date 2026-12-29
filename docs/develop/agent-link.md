@@ -67,6 +67,17 @@ A kept actor holds its cluster resources until it is closed, and neither the dec
 
 The agent's working directory is the actor's `/deck/work`; the form's directory is a label only in M2.
 
+### The hourly look (`src/substrate/tidy.rs`)
+
+A deck in a cluster looks at its atespace an hour after its process started and every hour after that. There is none at the start, so a start is not slowed, and `adopt_or_remove` has already tried the failed deletions there. **A deck that restarts more often than every two hours therefore never deletes an unlisted sandbox**, and one that restarts more often than hourly never looks: accepted, because what the look deletes was lost sight of, and a deck that keeps restarting has a problem of its own to be seen to.
+
+- **Failed deletions** (`ClusterState::left_to_delete`) are tried again whatever else the look finds: each was asked for by a person or belongs to a start that failed.
+- **Unlisted sandboxes** are deleted when their name has the deck's own prefix (`actors::owner_prefix`), the actor map does not hold them, and the look before, of the same process, found the same name with the same UID. The deletion carries that UID, so Substrate refuses it for a later sandbox of that name. The sandboxes are listed first and the map is read second, and a start is written to the map before its sandbox is asked for, so a start in progress is never unlisted.
+- **Nothing but failed deletions is deleted** when a list failed, is longer than the deck reads or holds an object that lacks its name, UID, atespace or template; or when the map was missing at this start though the deck had run before (`ClusterState::map_missing`). A map that cannot be read stops the deck before that. An older copy of the map put back cannot be told from the right one: the agents started after it are unlisted, named for an hour and then deleted.
+- **Templates** go when no sandbox uses them. Substrate deletes a template in use without a word, and then neither suspends nor resumes the sandboxes made from it, so the deck checks, sleeping agents included. The default size's template stays unless its warm-up failed or its deletion is unfinished. A template's warm-up sandbox is named after the template's UID, does not count as a use, and goes with it.
+- **A start against a deletion.** `use_template` shares a lock from before a start asks for its template until its sandbox was asked for; the look takes that lock for one deletion call (at most `CALL_TIMEOUT`), only when it is free, and skips a template whose use ended since the look began, because that sandbox may not be in its list. A deletion that got no answer can leave the template marked, so a start waits up to `TEMPLATE_GOING` for it to be gone.
+- **A removal** and a look never run together: both take `removal::sweep_turn`, and a look stops at its next step once a removal began.
+
 ## Sleep and wake (PRD #2662 M4)
 
 An idle, unviewed agent's actor is suspended and resumed by the deck. The pieces, and where each lives:

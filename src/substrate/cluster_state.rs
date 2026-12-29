@@ -526,6 +526,9 @@ pub struct ClusterState {
     /// [`crate::agent_pty::UNCONFIRMED_CAP`], the most recent; dropped when
     /// the agent is forgotten, and ignored once a newer run of it starts.
     adopted: Mutex<BTreeMap<String, (u32, Vec<String>)>>,
+    /// Whether the map was missing at this start, though the deck had run
+    /// before: somebody moved it away, or it was lost.
+    map_missing: bool,
     /// Held for the daemon's life.
     _lock: std::fs::File,
 }
@@ -574,7 +577,9 @@ impl ClusterState {
         check(dir)?;
         let lock = lock(&dir.join(LOCK_FILE))?;
         check(dir)?;
-        if !dir.join(FORMAT_FILE).exists() {
+        let ran_before = dir.join(FORMAT_FILE).exists();
+        let map_missing = ran_before && !dir.join(MAP_FILE).exists();
+        if !ran_before {
             write_owner_only(
                 dir,
                 &dir.join(FORMAT_FILE),
@@ -609,6 +614,7 @@ impl ClusterState {
             deleting: Mutex::default(),
             kept: Mutex::default(),
             adopted: Mutex::default(),
+            map_missing,
             _lock: lock,
         });
         if fresh {
@@ -624,6 +630,12 @@ impl ClusterState {
     /// removal's note ([`crate::substrate::removal::MARKER_FILE`]).
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// Whether the map was missing when this process started, though the deck
+    /// had run before: the deck may have agents it does not list.
+    pub fn map_missing(&self) -> bool {
+        self.map_missing
     }
 
     /// The id this deck's agent ids belong to, which every daemon process of
@@ -903,6 +915,20 @@ impl ClusterState {
         self.deleting.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The agents whose actor was to be deleted and may still be there, but
+    /// for the ones being deleted now: deleted again every hour
+    /// ([`super::tidy`]).
+    pub fn left_to_delete(&self) -> Vec<SavedAgent> {
+        let deleting = self.lock_deleting().clone();
+        let agents = self.lock_agents();
+        let left = agents.values().filter(|agent| {
+            !agent.failed.as_ref().is_some_and(|failed| failed.host_gone)
+                && !deleting.contains(&agent.session_key)
+                && (agent.closing || agent.not_deleted.is_some())
+        });
+        left.cloned().collect()
+    }
+
     /// What a person is shown of the agents whose actor could not be
     /// deleted: one sentence each.
     pub fn not_deleted(&self) -> Vec<String> {
@@ -938,7 +964,7 @@ impl ClusterState {
                 };
                 Some(format!(
                     "agent {} {what}, but {sandbox} could not be deleted: {why}. \
-                     DOT Deck tries again each time it starts.",
+                     DOT Deck tries again within the hour.",
                     agent.agent_id
                 ))
             })
@@ -1008,11 +1034,11 @@ fn lock(path: &Path) -> Result<std::fs::File, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use spec::spec;
 
-    fn agent(id: &str) -> SavedAgent {
+    pub(in crate::substrate) fn agent(id: &str) -> SavedAgent {
         SavedAgent {
             agent_id: id.into(),
             capability: "cap".into(),
