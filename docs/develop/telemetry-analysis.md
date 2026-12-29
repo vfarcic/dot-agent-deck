@@ -82,7 +82,7 @@ Round 1's issues also give the cost, the type (which sets when the change takes 
 - **Numbered roles are one role.** Instances of an on-demand role report as `coder-1`, `coder-2` and so on. Group them under the base role before comparing with a round that had one `coder`.
 - **Hourly rates move with how long panes stay open.** In round 2 panes stayed open longer than in round 1, which lowers a rate per hour with no change in behaviour. Report the rate per hand-off or per run beside it.
 - **The deck's own log records have an empty `body` by design** (`src/telemetry/logs.rs`). It is not missing data.
-- **`deck.skill` events carry no `deck.run.id`,** and in round 2 OpenCode's carried no skill name either. Count them per agent, not per run.
+- **`deck.skill` events carry no `deck.run.id`,** and in round 2 OpenCode's carried no skill name either. For the number of skills per run, use `deck.skills.count` on `agent.run`. For which skills a run used, match the event's `trace.parent_id` to the run's `trace.span_id`, as the interventions query below does.
 - **The `renovate` dataset is not the hosted Renovate.** In round 1 it held one local trace, so Renovate figures come from its PRs.
 - **Triggers and boards:** round 1 found none in `test`. #2080 added two triggers, the most the plan allows, and round 2 found the volume one disabled (#3078). Check with `get_triggers` and `list_boards`, not from an issue's checklist.
 
