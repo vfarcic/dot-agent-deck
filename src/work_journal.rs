@@ -1778,7 +1778,7 @@ pub fn run_is_live_in(state_dir: &Path, run: &str) -> bool {
         Err(_) => return true,
     };
     match dir.open_regular(lock_name(run)) {
-        Ok(file) => !matches!(crate::platform::lock::try_lock_file(&file), Ok(true)),
+        Ok(file) => crate::platform::lock::is_locked_exclusively(file).unwrap_or(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
         Err(_) => true,
     }
@@ -2662,7 +2662,7 @@ impl WorkJournal {
             return true;
         }
         match store.dir.open_regular(lock_name(run)) {
-            Ok(file) => !matches!(crate::platform::lock::try_lock_file(&file), Ok(true)),
+            Ok(file) => crate::platform::lock::is_locked_exclusively(file).unwrap_or(true),
             Err(e) if e.kind() == io::ErrorKind::NotFound => false,
             Err(_) => true,
         }
@@ -2959,7 +2959,7 @@ impl WorkJournal {
     }
 
     /// The runs whose lock is held: this one, and every other run named by a
-    /// listed file or lock whose `run-<run>.lock` exists and cannot be taken.
+    /// listed file or lock whose `run-<run>.lock` exists and is held.
     /// Each run's lock is probed by name, whether or not the listing reached
     /// it, so a listing that stopped at its cap between a live run's segment
     /// and its lock never makes that run look dead. A lock that cannot be
@@ -2978,7 +2978,7 @@ impl WorkJournal {
                 continue;
             }
             let held = match dir.open_regular(lock_name(run)) {
-                Ok(file) => !matches!(crate::platform::lock::try_lock_file(&file), Ok(true)),
+                Ok(file) => crate::platform::lock::is_locked_exclusively(file).unwrap_or(true),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => false,
                 Err(_) => true,
             };

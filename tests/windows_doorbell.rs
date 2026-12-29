@@ -61,17 +61,29 @@ fn stand_in_agent() {
 fn a_console_record_is_read_as_the_key_it_stands_for() {
     let record = |unit: u16, down: u8| format!("\x1b[0;0;{unit};{down};0;1_");
     let sent = "(b)\x1b[200~é😀\x1b[201~\r";
-    let records: String = sent
-        .encode_utf16()
-        .flat_map(|unit| [record(unit, 1), record(unit, 0)])
-        .collect();
+    let records_of = |text: &str| -> String {
+        text.encode_utf16()
+            .flat_map(|unit| [record(unit, 1), record(unit, 0)])
+            .collect()
+    };
+    let records = records_of(sent);
     let mut read = pane_stand_in::Records::default();
     assert_eq!(read.plain(&records), sent);
     assert_eq!(read.plain(sent), sent, "nothing to undo");
     let (first, rest) = "\x1b[0;0;98;1;0;1_".split_at(5);
     assert_eq!(read.plain(first), "");
     assert_eq!(read.plain(rest), "b");
-    assert_eq!(read.plain("\x1b"), "\x1b");
+    // A read can end anywhere in a record, right after its ESC too.
+    let sent = "(b)\x1b[200~é\x1b[201~\r";
+    let records = records_of(sent);
+    for at in 1..records.len() {
+        let (first, rest) = records.split_at(at);
+        let text = read.plain(first) + &read.plain(rest);
+        assert_eq!(text, sent, "cut at {at}");
+    }
+    // An ESC nothing follows is the Escape key.
+    assert_eq!(read.plain("\x1b"), "");
+    assert_eq!(read.plain(""), "\x1b");
 }
 
 /// Not a test of its own: the `codex app-server` the deck asks for its hooks.
