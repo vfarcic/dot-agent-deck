@@ -5976,6 +5976,47 @@ mod tests {
         assert_eq!(map_agent(running).kept_line, None);
     }
 
+    /// PRD #2662 M9i (rule 22): the row of an agent in Substrate carries the
+    /// TUI card's use line, and how its sandbox ended.
+    #[test]
+    fn record_carries_what_its_sandbox_uses_and_how_it_ended() {
+        use dot_agent_deck::agent_pty::{LinkView, PlacementView, SandboxUse};
+        let placed = |placement: PlacementView| {
+            let mut record = fixture_record();
+            record.placement = Some(placement);
+            map_agent(record)
+        };
+        let using = |tenths: u64| {
+            placed(PlacementView {
+                link: LinkView::Connected,
+                usage: Some(SandboxUse {
+                    cpu_millis: Some(1300),
+                    memory: (tenths << 30) / 10,
+                    memory_limit: 8 << 30,
+                }),
+                ..PlacementView::default()
+            })
+        };
+        let roomy = using(61);
+        let line = roomy.sandbox_use.as_deref();
+        assert_eq!(line, Some("Using 1.3 CPU, 6.1Gi of 8Gi"));
+        assert!(!roomy.close_to_limit && !roomy.sandbox_lost && !roomy.out_of_memory);
+        assert!(using(74).close_to_limit);
+        let why = "Stopped: it used more than its 8Gi of memory. What it had not pushed is lost.";
+        for out_of_memory in [true, false] {
+            let ended = placed(PlacementView {
+                link: LinkView::Failed,
+                lost: Some(why.into()),
+                out_of_memory,
+                ..PlacementView::default()
+            });
+            assert_eq!(ended.status, "error");
+            assert_eq!(ended.kept_line.as_deref(), Some(why));
+            assert!(ended.sandbox_lost && ended.sandbox_use.is_none());
+            assert_eq!(ended.out_of_memory, out_of_memory);
+        }
+    }
+
     /// PRD #2662 M9a (rule 22): an agent the daemon took back after the deck
     /// restarted carries the TUI card's restart lines, its unconfirmed
     /// messages named; any other agent, and a record from a daemon without
