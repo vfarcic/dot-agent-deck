@@ -232,6 +232,12 @@ pub trait Host: Send + Sync {
     fn registry_string(&self, _key: &str, _name: &str) -> Option<String> {
         None
     }
+    /// Make `text` the registry value `name` in the key `key` under
+    /// `HKEY_CURRENT_USER`, to undo what an installer that was stopped wrote
+    /// there. An error off Windows.
+    fn set_registry_string(&self, _key: &str, _name: &str, _text: &str) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
     /// Whether this is Linux running under WSL.
     fn is_wsl(&self) -> bool;
     /// Whether the user has cancelled the upgrade. Asked by the install work
@@ -382,6 +388,11 @@ impl Host for SystemHost {
     #[cfg(windows)]
     fn registry_string(&self, key: &str, name: &str) -> Option<String> {
         crate::platform::registry::current_user_string(key, name)
+    }
+
+    #[cfg(windows)]
+    fn set_registry_string(&self, key: &str, name: &str, text: &str) -> std::io::Result<()> {
+        crate::platform::registry::set_current_user_string(key, name, text)
     }
 
     fn is_wsl(&self) -> bool {
@@ -1879,6 +1890,14 @@ pub(crate) mod test_host {
                 .unwrap()
                 .get(&(key.to_string(), name.to_string()))
                 .cloned()
+        }
+
+        fn set_registry_string(&self, key: &str, name: &str, text: &str) -> std::io::Result<()> {
+            self.registry
+                .lock()
+                .unwrap()
+                .insert((key.to_string(), name.to_string()), text.to_string());
+            Ok(())
         }
 
         fn read_text(&self, path: &Path) -> Option<String> {

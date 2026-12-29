@@ -274,6 +274,8 @@ struct Machine {
     setup: Setup,
     ran: Mutex<Vec<String>>,
     cancelled: AtomicBool,
+    /// Whether writing to the registry fails.
+    registry_is_read_only: bool,
 }
 
 const OLD: &str = "0.45.0";
@@ -298,6 +300,7 @@ impl Machine {
             setup: Box::new(setup),
             ran: Mutex::default(),
             cancelled: AtomicBool::new(false),
+            registry_is_read_only: false,
         }
     }
 
@@ -370,6 +373,12 @@ impl Host for Machine {
     }
     fn registry_string(&self, key: &str, name: &str) -> Option<String> {
         self.inner.registry_string(key, name)
+    }
+    fn set_registry_string(&self, key: &str, name: &str, text: &str) -> std::io::Result<()> {
+        if self.registry_is_read_only {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        self.inner.set_registry_string(key, name, text)
     }
     fn exists(&self, path: &Path) -> bool {
         path.exists()
@@ -592,14 +601,22 @@ fn a_refused_or_failed_installer_leaves_the_old_app_and_says_why() {
 }
 
 /// Scenario: the installer is ended half way, once with one program replaced and
-/// the other missing, once with a half-written one. The programs it had set aside
-/// are put back, and an older file set aside before is not taken for them.
+/// the other missing, once with a half-written one, each time after it wrote the
+/// new version to Windows' list of apps. The programs it had set aside and the
+/// listed version are put back, and an older file set aside before is not taken
+/// for them.
 #[test]
 fn an_installer_ended_half_way_is_undone() {
     for half_written in [false, true] {
         let root = tempfile::tempdir().unwrap();
-        let machine = Machine::new(root.path(), move |dir| {
+        let mut machine = Machine::new(root.path(), |_| unreachable!());
+        let registry = machine.inner.registry.clone();
+        machine.setup = Box::new(move |dir| {
             std::fs::write(aside(dir, WINDOWS_CLI_EXE, 'b'), "0.44.0").unwrap();
+            registry.lock().unwrap().insert(
+                (WINDOWS_UNINSTALL_KEY.into(), "DisplayVersion".into()),
+                NEW.into(),
+            );
             replace_both(dir, NEW);
             let app = dir.join(WINDOWS_APP_EXE);
             if half_written {
@@ -615,7 +632,38 @@ fn an_installer_ended_half_way_is_undone() {
             "{error}"
         );
         assert_eq!(machine.holds(), [OLD, OLD]);
+        assert_eq!(
+            machine.registry_string(WINDOWS_UNINSTALL_KEY, "DisplayVersion"),
+            Some(OLD.to_string())
+        );
     }
+}
+
+/// Scenario: the installer is ended after it wrote the new version to Windows'
+/// list of apps, which then cannot be written. The message says what the list has
+/// wrong, not that nothing was changed.
+#[test]
+fn a_listed_version_that_cannot_be_put_back_is_named() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = Machine::new(root.path(), |_| unreachable!());
+    machine.registry_is_read_only = true;
+    let registry = machine.inner.registry.clone();
+    machine.setup = Box::new(move |dir| {
+        replace_both(dir, NEW);
+        registry.lock().unwrap().insert(
+            (WINDOWS_UNINSTALL_KEY.into(), "DisplayVersion".into()),
+            NEW.into(),
+        );
+        Err(timed_out(Duration::from_secs(900), true))
+    });
+    let error = machine.update(root.path(), &good_manifest()).unwrap_err();
+    let text = error.to_string();
+    assert!(
+        text.contains("Windows' list of installed apps does not say v0.45.0 any more"),
+        "{text}"
+    );
+    assert!(!text.contains("Nothing was changed"), "{text}");
+    assert_eq!(machine.holds(), [OLD, OLD]);
 }
 
 /// Scenario: the installer's failure leaves no copy of the old CLI. The message

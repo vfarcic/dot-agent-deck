@@ -1508,9 +1508,9 @@ const SETUP_FILE_IN_USE: i32 = 3;
 ///
 /// A cancellation seen before the installer starts stops the upgrade; one that
 /// arrives later does not end it half way ([`Host::run_to_the_end`]). The
-/// installer puts the previous programs back when it fails. One that was ended
-/// from outside cannot, so they are put back here too, unless it may still be
-/// running.
+/// installer puts the previous programs, and the version in Windows' list of
+/// installed apps, back when it fails. One that was ended from outside cannot, so
+/// they are put back here too, unless it may still be running.
 pub fn run_installer(
     host: &dyn Host,
     setup: &Path,
@@ -1523,6 +1523,7 @@ pub fn run_installer(
         let previous = verify::file_sha256(&path).ok();
         (path, previous)
     });
+    let listed = listed_windows_version(host);
     verify::rehash(setup, sha256)?;
     if host.cancelled() {
         return Err(UpgradeError::Cancelled);
@@ -1571,10 +1572,18 @@ pub fn run_installer(
             None => format!("Windows did not start it ({error})"),
         },
     };
-    let problems: Vec<String> = programs
+    let mut problems: Vec<String> = programs
         .iter()
         .filter_map(|(path, previous)| replace_running::put_back(path, previous.as_deref()?).err())
         .collect();
+    if let Some(listed) = listed
+        && listed_windows_version(host).as_ref() != Some(&listed)
+        && let Err(error) = host.set_registry_string(WINDOWS_UNINSTALL_KEY, LISTED_VERSION, &listed)
+    {
+        problems.push(format!(
+            "Windows' list of installed apps does not say v{listed} any more: {error}"
+        ));
+    }
     Err(UpgradeError::InstallerFailed {
         version: version.to_string(),
         detail,
@@ -1594,8 +1603,16 @@ fn installed_windows_version(host: &dyn Host, dir: &Path) -> Option<String> {
     let cli = dir.join(WINDOWS_CLI_EXE);
     let reported =
         super::reported_version_from(host.run_cleanup(&cli, &[OsStr::new("--version")]))?;
-    let registered = host.registry_string(WINDOWS_UNINSTALL_KEY, "DisplayVersion")?;
+    let registered = listed_windows_version(host)?;
     (registered == reported).then_some(reported)
+}
+
+/// The value of [`WINDOWS_UNINSTALL_KEY`] with the version that Windows' list of
+/// installed apps shows.
+const LISTED_VERSION: &str = "DisplayVersion";
+
+fn listed_windows_version(host: &dyn Host) -> Option<String> {
+    host.registry_string(WINDOWS_UNINSTALL_KEY, LISTED_VERSION)
 }
 
 #[cfg(test)]

@@ -1,15 +1,59 @@
-//! Reading the user's part of the Windows registry (PRD #2829).
+//! Text values in the user's part of the Windows registry (PRD #2829).
 
 use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
-use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegGetValueW,
+    RegOpenKeyExW, RegSetValueExW,
+};
 
 /// The most a value read here may hold, in UTF-16 units: a Windows path's limit.
 const MAX_UNITS: usize = 32_768;
 
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(Some(0)).collect()
+}
+
+/// Make `text` the `REG_SZ` value `name` in `key` under `HKEY_CURRENT_USER`. The
+/// key has to exist.
+pub(crate) fn set_current_user_string(key: &str, name: &str, text: &str) -> std::io::Result<()> {
+    let checked = |status| match status {
+        ERROR_SUCCESS => Ok(()),
+        error => Err(std::io::Error::from_raw_os_error(error as i32)),
+    };
+    let (key, name, text) = (wide(key), wide(name), wide(text));
+    let bytes = u32::try_from(text.len() * 2).map_err(std::io::Error::other)?;
+    let mut opened: HKEY = std::ptr::null_mut();
+    // SAFETY: `key` is NUL-terminated and outlives the call, and `opened` receives
+    // the handle, which is closed below.
+    checked(unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            0,
+            KEY_SET_VALUE,
+            &mut opened,
+        )
+    })?;
+    // SAFETY: `opened` is open, `name` is NUL-terminated, and `bytes` is the size of
+    // `text`, its NUL included.
+    let set = unsafe {
+        RegSetValueExW(
+            opened,
+            name.as_ptr(),
+            0,
+            REG_SZ,
+            text.as_ptr().cast(),
+            bytes,
+        )
+    };
+    // SAFETY: `opened` was opened above and is closed once.
+    unsafe { RegCloseKey(opened) };
+    checked(set)
+}
+
 /// The text of the `REG_SZ` value `name` in `key` under `HKEY_CURRENT_USER`, or
 /// `None` when there is none or it is not text.
 pub(crate) fn current_user_string(key: &str, name: &str) -> Option<String> {
-    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain(Some(0)).collect() };
     let (key, name) = (wide(key), wide(name));
     let mut units = vec![0u16; 512];
     loop {
@@ -55,7 +99,8 @@ mod tests {
     }
 
     /// Scenario: writes a value longer than the first buffer with `reg.exe`,
-    /// reads it back whole, and removes it.
+    /// reads it back whole, writes another over it, and removes it. A key that
+    /// does not exist is not made.
     #[test]
     fn a_long_value_is_read_whole() {
         struct Remove(String);
@@ -79,5 +124,12 @@ mod tests {
         let text = format!(r"C:\{}é", r"a folder\".repeat(200));
         assert!(reg(&["add", &full, "/v", "long", "/d", &text, "/f"]));
         assert_eq!(current_user_string(&key, "long"), Some(text));
+        set_current_user_string(&key, "long", "0.45.0 é").unwrap();
+        assert_eq!(
+            current_user_string(&key, "long").as_deref(),
+            Some("0.45.0 é")
+        );
+        let missing = format!(r"{key}\none");
+        assert!(set_current_user_string(&missing, "x", "y").is_err());
     }
 }
