@@ -1176,7 +1176,6 @@ pub fn proxy_jump_check_args(destination: &SshDestination, command: &str) -> Vec
 ///
 /// OpenSSH prints `proxyjump` only when one is set; a value of `none` is the
 /// spelling that switches it off, so it counts as no jump.
-#[cfg_attr(unix, allow(dead_code))]
 pub fn resolved_proxy_jump(dump: &str) -> Option<String> {
     dump.lines().find_map(|line| {
         let mut fields = line.split_whitespace();

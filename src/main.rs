@@ -4936,7 +4936,8 @@ fn run_remote_upgrade(name: &str, version: String, no_install: bool, json: bool)
     };
     // The row read above, for the install as for the port, so both reach
     // the same machine even if the row changes meanwhile.
-    let mut installer = SshInstaller::for_entry(&entry, path.clone(), report());
+    let mut installer =
+        SshInstaller::for_entry(&entry, path.clone(), upgrade_ssh_executor(), report());
     installer.no_install = no_install;
     let port =
         dot_agent_deck::remote_daemon::SshDaemonPort::for_entry(upgrade_ssh_executor(), &entry);
@@ -5001,7 +5002,11 @@ fn run_remote_upgrade_all(json: bool) -> ExitCode {
     } else {
         || Box::new(std::io::stdout())
     };
-    let decks = match RemoteBatchDeck::from_deck_list(&path, report) {
+    let decks = match RemoteBatchDeck::from_deck_list(
+        &path,
+        dot_agent_deck::daemon_upgrade::upgrade_ssh_executor,
+        report,
+    ) {
         Ok(decks) => decks,
         Err(e) => {
             eprintln!("{e}");

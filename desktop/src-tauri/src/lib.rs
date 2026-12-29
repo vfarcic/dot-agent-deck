@@ -4760,7 +4760,7 @@ async fn desktop_upgrade_daemon(
 ) -> Result<upgrade::UpgradeOutcomeDto, String> {
     use dot_agent_deck::daemon_upgrade::UpgradeOutcome;
     use dot_agent_deck::daemon_upgrade::{
-        NoInstall, SshInstaller, UpgradePlan, WireDaemonPort, upgrade_daemon, upgrade_ssh_executor,
+        NoInstall, SshInstaller, UpgradePlan, WireDaemonPort, upgrade_daemon,
     };
     use dot_agent_deck::remote_daemon::SshDaemonPort;
 
@@ -4825,9 +4825,10 @@ async fn desktop_upgrade_daemon(
                 let installer = SshInstaller::for_entry(
                     &entry,
                     crate::decks::remotes_path(),
+                    upgrade::ssh_executor(),
                     Box::new(std::io::sink()),
                 );
-                let port = SshDaemonPort::for_entry(upgrade_ssh_executor(), &entry);
+                let port = SshDaemonPort::for_entry(upgrade::ssh_executor(), &entry);
                 upgrade_daemon(
                     &deck_name,
                     &plan,

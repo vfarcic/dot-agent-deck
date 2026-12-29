@@ -1304,7 +1304,8 @@ pub const UPGRADE_SSH_CONNECT_TIMEOUT: u64 = 30;
 pub const UPGRADE_SSH_ALIVE_INTERVAL: u64 = 15;
 pub const UPGRADE_SSH_ALIVE_COUNT_MAX: u32 = 8;
 
-/// The ssh executor every upgrade session uses.
+/// The ssh executor every upgrade session uses. An upgrade the desktop app
+/// starts uses its [`SystemSshExecutor::for_app`] form.
 pub fn upgrade_ssh_executor() -> SystemSshExecutor {
     SystemSshExecutor::with_keepalive(
         UPGRADE_SSH_CONNECT_TIMEOUT,
@@ -1336,13 +1337,18 @@ pub struct SshInstaller<E: SshExecutor = SystemSshExecutor> {
 }
 
 impl SshInstaller<SystemSshExecutor> {
-    /// The production installer for the deck-list row `entry`, reporting to
-    /// `out`.
-    pub fn for_entry(entry: &RemoteEntry, remotes_path: PathBuf, out: Box<dyn Write>) -> Self {
+    /// The production installer for the deck-list row `entry`, reached with
+    /// `executor` and reporting to `out`.
+    pub fn for_entry(
+        entry: &RemoteEntry,
+        remotes_path: PathBuf,
+        executor: SystemSshExecutor,
+        out: Box<dyn Write>,
+    ) -> Self {
         Self {
             entry: entry.clone(),
             remotes_path,
-            executor: upgrade_ssh_executor(),
+            executor,
             no_install: false,
             release_base: crate::remote::RELEASE_BASE.to_string(),
             out: RefCell::new(out),
@@ -1494,7 +1500,8 @@ impl<E: SshExecutor> DaemonPort for SshDaemonPort<E> {
                 e @ RemoteDaemonError::Ssh(
                     SshError::ConnectionRefused { .. }
                     | SshError::AuthFailed { .. }
-                    | SshError::HostKeyVerificationFailed { .. },
+                    | SshError::HostKeyVerificationFailed { .. }
+                    | SshError::JumpHostRefused { .. },
                 ),
             ) => Err(PortError::Other(e.to_string())),
             Err(e @ RemoteDaemonError::Failed { status, .. })

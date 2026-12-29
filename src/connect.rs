@@ -772,6 +772,7 @@ pub fn ssh_error_detail(err: &SshError) -> String {
         SshError::Io { source, .. } => source.to_string(),
         SshError::HostKeyVerificationFailed { .. } => err.to_string(),
         SshError::Other { detail, .. } => detail.clone(),
+        SshError::JumpHostRefused { reason, .. } => reason.clone(),
     };
     crate::untrusted_text::escape_control_and_bidi(&raw)
 }
@@ -1077,6 +1078,7 @@ impl RemoteUpgrader for SystemRemoteUpgrader {
         let installer = SshInstaller::for_entry(
             &entry,
             self.remotes_path.clone(),
+            upgrade_ssh_executor(),
             Box::new(std::io::stdout()),
         );
         let port = crate::remote_daemon::SshDaemonPort::for_entry(upgrade_ssh_executor(), &entry);

@@ -38,11 +38,17 @@ use dot_agent_deck::daemon_upgrade::{
     CLIENT_VERSION, NotRestartedReason, RestartChoice, RestartDecider, UpgradeOutcome,
     UpgradeProgress, UpgradeStage,
 };
-use dot_agent_deck::remote::{RemoteEntry, RemotesFile};
+use dot_agent_deck::remote::{RemoteEntry, RemotesFile, SystemSshExecutor};
 use dot_agent_deck::state::OrchestrationRoleRecord;
 use serde::Serialize;
 
 use crate::dto::safe_message;
+
+/// The ssh sessions of an upgrade this app runs. On Windows they are refused
+/// through a jump host, as the app's connection to that deck is.
+pub(crate) fn ssh_executor() -> SystemSshExecutor {
+    dot_agent_deck::daemon_upgrade::upgrade_ssh_executor().for_app()
+}
 
 /// The event a running upgrade reports its stage on.
 pub(crate) const PROGRESS_EVENT: &str = "desktop://upgrade-progress";

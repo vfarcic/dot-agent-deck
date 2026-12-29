@@ -57,7 +57,8 @@ pub(crate) struct Checked {
 impl Checked {
     /// Read the deck list at `path` and check every deck on it at once.
     pub(crate) fn check(path: &Path) -> Result<Self, String> {
-        let decks = RemoteBatchDeck::from_deck_list(path, no_report).map_err(safe_message)?;
+        let decks = RemoteBatchDeck::from_deck_list(path, crate::upgrade::ssh_executor, no_report)
+            .map_err(safe_message)?;
         let refs: Vec<&dyn BatchDeck> = decks.iter().map(|d| d as &dyn BatchDeck).collect();
         let plan = check_all(&refs);
         let deck_ids = decks.iter().map(|deck| deck_id_of(deck.entry())).collect();

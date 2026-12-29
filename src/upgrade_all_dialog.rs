@@ -723,7 +723,11 @@ impl Job {
             reply: None,
             worker: None,
         };
-        match RemoteBatchDeck::from_deck_list(&path, no_report) {
+        match RemoteBatchDeck::from_deck_list(
+            &path,
+            crate::daemon_upgrade::upgrade_ssh_executor,
+            no_report,
+        ) {
             Ok(decks) => {
                 let decks = Arc::new(decks);
                 job.decks = Arc::clone(&decks);

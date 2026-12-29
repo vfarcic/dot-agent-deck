@@ -219,6 +219,11 @@ pub enum SshError {
     HostKeyVerificationFailed { target: String, remedy: String },
     #[error("ssh to {target} failed: {detail}")]
     Other { target: String, detail: String },
+    /// Refused here, before anything ran on the remote: the session would go
+    /// through a jump host, or whether it would could not be checked
+    /// ([`SystemSshExecutor::refusing_jump_hosts`]).
+    #[error("ssh to {target} was not started: {reason}")]
+    JumpHostRefused { target: String, reason: String },
 }
 
 /// Scrub text the *remote* wrote — ssh's own stderr, or the stdout/stderr of a
@@ -565,6 +570,9 @@ pub struct SystemSshExecutor {
     /// host whose key is not already trusted instead of following a permissive
     /// user `Host` block. See [`Self::requiring_known_host_key`].
     require_known_host_key: bool,
+    /// Refuse a session that would go through a jump host. See
+    /// [`Self::refusing_jump_hosts`].
+    refuse_jump_hosts: bool,
     /// The ssh client to run: `ssh`, found on `PATH`. Only a unit test points
     /// it elsewhere, at a stand-in that misbehaves the way a hostile remote
     /// would, so the production executor's own bounds are what get exercised.
@@ -590,6 +598,7 @@ impl SystemSshExecutor {
             observation: false,
             keepalive: None,
             require_known_host_key: false,
+            refuse_jump_hosts: false,
             program: "ssh".into(),
         }
     }
@@ -604,6 +613,7 @@ impl SystemSshExecutor {
             observation: false,
             keepalive: None,
             require_known_host_key: false,
+            refuse_jump_hosts: false,
             program: "ssh".into(),
         }
     }
@@ -624,6 +634,7 @@ impl SystemSshExecutor {
             observation: true,
             keepalive: None,
             require_known_host_key: false,
+            refuse_jump_hosts: false,
             program: "ssh".into(),
         }
     }
@@ -646,6 +657,7 @@ impl SystemSshExecutor {
                 count_max,
             }),
             require_known_host_key: false,
+            refuse_jump_hosts: false,
             program: "ssh".into(),
         }
     }
@@ -689,6 +701,26 @@ impl SystemSshExecutor {
         self
     }
 
+    /// The executor for an app on Windows: refuse, before connecting, a session
+    /// that would go through a jump host, named by the deck's row or added by
+    /// the user's ssh config, with the same sentence as the app's connection
+    /// (PRD #2829). Options on the command line do not reach a jump host's own
+    /// ssh, and on Windows there is no generated config that would.
+    pub fn refusing_jump_hosts(mut self) -> Self {
+        self.refuse_jump_hosts = true;
+        self
+    }
+
+    /// [`Self::refusing_jump_hosts`] where the app has no generated ssh config,
+    /// and this executor unchanged elsewhere.
+    pub fn for_app(self) -> Self {
+        if cfg!(unix) {
+            self
+        } else {
+            self.refusing_jump_hosts()
+        }
+    }
+
     /// The laptop-side wallclock deadline this executor arms on each ssh
     /// invocation, in seconds — `None` when it imposes no kill at all.
     ///
@@ -712,6 +744,31 @@ impl SystemSshExecutor {
     /// can verify argument quoting without forking a subprocess.
     pub fn build_command(&self, target: &SshTarget, remote_command: &str) -> Command {
         self.build_command_with(target, remote_command, false)
+    }
+
+    /// [`Self::build_command_with`] for a session about to start, or why it may
+    /// not: an executor that [`Self::refusing_jump_hosts`] first asks `ssh -G`,
+    /// with these very arguments and for at most `secs`, how it would go.
+    fn command_to_run(
+        &self,
+        target: &SshTarget,
+        remote_command: &str,
+        input: bool,
+        secs: u64,
+    ) -> Result<Command, SshError> {
+        let command = self.build_command_with(target, remote_command, input);
+        if !self.refuse_jump_hosts {
+            return Ok(command);
+        }
+        let mut resolve = Command::new(&self.program);
+        resolve.arg("-G").args(command.get_args());
+        match crate::remote_test::jump_route_refusal(target.jump.as_deref(), &mut resolve, secs) {
+            Some(reason) => Err(SshError::JumpHostRefused {
+                target: target.user_host(),
+                reason,
+            }),
+            None => Ok(command),
+        }
     }
 
     /// [`Self::build_command`], with `-T` when the session carries input on
@@ -904,7 +961,7 @@ impl Default for SystemSshExecutor {
 
 impl SshExecutor for SystemSshExecutor {
     fn run(&self, target: &SshTarget, command: &str) -> Result<SshOutput, SshError> {
-        let mut cmd = self.build_command(target, command);
+        let mut cmd = self.command_to_run(target, command, false, u64::MAX)?;
         let output = match self.kill_deadline_secs() {
             // Uncapped, so the truncation flag is always false here.
             Some(secs) => run_with_wallclock_kill(&mut cmd, target, secs, None)?.0,
@@ -970,7 +1027,7 @@ impl SshExecutor for SystemSshExecutor {
             return Ok(CappedOutput { output, truncated });
         };
 
-        let mut cmd = self.build_command(target, command);
+        let mut cmd = self.command_to_run(target, command, false, secs)?;
         let (output, truncated) =
             run_with_wallclock_kill(&mut cmd, target, secs, Some(max_capture_bytes))?;
         let status = output.status.code().unwrap_or(-1);
@@ -1025,7 +1082,13 @@ impl SshExecutor for SystemSshExecutor {
     }
 
     fn min_bounded_run(&self) -> std::time::Duration {
-        MIN_BOUNDED_REMOTE_RUN
+        if self.refuse_jump_hosts {
+            // The check before the session takes its part, and what is left is
+            // rounded down.
+            MIN_BOUNDED_REMOTE_RUN * 2
+        } else {
+            MIN_BOUNDED_REMOTE_RUN
+        }
     }
 }
 
@@ -1044,21 +1107,28 @@ impl SystemSshExecutor {
         // deadline under one second cannot be honoured, so nothing is started
         // rather than granting the session a whole second the caller does not
         // have (PRD #1487, Qodo review item 13).
-        let mut secs = deadline.as_secs();
-        if let Some(own) = self.kill_deadline_secs() {
-            secs = secs.min(own);
-        }
-        if secs == 0 {
-            return Err(SshError::Other {
+        let whole_secs = |left: std::time::Duration| {
+            let secs = left
+                .as_secs()
+                .min(self.kill_deadline_secs().unwrap_or(u64::MAX));
+            if secs > 0 {
+                return Ok(secs);
+            }
+            Err(SshError::Other {
                 target: target.user_host(),
                 detail: format!(
                     "{:.1}s left is less than the {}s a remote command needs, so it was not started",
-                    deadline.as_secs_f64(),
+                    left.as_secs_f64(),
                     MIN_BOUNDED_REMOTE_RUN.as_secs()
                 ),
-            });
+            })
+        };
+        let mut secs = whole_secs(deadline)?;
+        let started = std::time::Instant::now();
+        let mut cmd = self.command_to_run(target, command, input.is_some(), secs)?;
+        if self.refuse_jump_hosts {
+            secs = whole_secs(deadline.saturating_sub(started.elapsed()))?;
         }
-        let mut cmd = self.build_command_with(target, command, input.is_some());
         // Its own process group: a `ProxyCommand` or jump-route helper that
         // outlives the session is killed with it (PRD #1487 re-check R1).
         let capture = run_local_bounded_in(&mut cmd, secs, max_capture_bytes, true, input)
@@ -1483,7 +1553,7 @@ impl Leader {
 
 /// Whether child `pid` has exited, observed without reaping it.
 #[cfg(unix)]
-fn exited_unreaped(pid: u32) -> std::io::Result<bool> {
+pub(crate) fn exited_unreaped(pid: u32) -> std::io::Result<bool> {
     loop {
         // SAFETY: an all-zero `siginfo_t` is a valid out-parameter, and
         // `waitid` writes no more than one. `WNOWAIT` leaves the child

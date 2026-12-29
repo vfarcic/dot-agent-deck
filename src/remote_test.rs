@@ -305,6 +305,7 @@ pub fn state_from_tunnel_error(
                 Some(remedy.to_string()),
             ),
             SshError::ConnectionRefused { .. } => (EndpointTestState::HostUnreachable, None),
+            SshError::JumpHostRefused { .. } => (EndpointTestState::TransportFailed, None),
             SshError::AuthFailed { .. } => (EndpointTestState::AuthFailed, None),
             SshError::Io { .. } | SshError::Other { .. } => {
                 (EndpointTestState::TransportFailed, None)
@@ -1323,11 +1324,9 @@ fn run_proxy_hello(
 /// How long the jump-route check's `ssh -G` may run. It opens no ssh
 /// connection, so this bounds the whole configuration-resolution command: reading the config
 /// files, canonicalising the host name and any `Match exec` included.
-#[cfg_attr(unix, allow(dead_code))]
 const JUMP_CHECK_SECS: u64 = 20;
 
 /// Bytes of `ssh -G` output the jump-route check reads; a dump is a few KiB.
-#[cfg_attr(unix, allow(dead_code))]
 const JUMP_CHECK_CAP: usize = 256 * 1024;
 
 /// Run `ssh -G` with the proxy probe's options, destination and the remote
@@ -1344,11 +1343,17 @@ pub fn proxy_jump_dump(
         destination,
         remote,
     ));
-    let capture = crate::remote::run_local_bounded(&mut command, JUMP_CHECK_SECS, JUMP_CHECK_CAP)
+    config_dump(&mut command, JUMP_CHECK_SECS)
+}
+
+/// Run `command`, an `ssh -G`, for at most `secs` and return its dump, or why
+/// it could not be read.
+fn config_dump(command: &mut std::process::Command, secs: u64) -> Result<String, String> {
+    let capture = crate::remote::run_local_bounded(command, secs, JUMP_CHECK_CAP)
         .map_err(|error| format!("`ssh -G` could not be started ({error})"))?;
     if capture.timed_out {
         return Err(format!(
-            "`ssh -G` did not finish within {JUMP_CHECK_SECS}s and was stopped"
+            "`ssh -G` did not finish within {secs}s and was stopped"
         ));
     }
     if capture.truncated {
@@ -1371,7 +1376,6 @@ pub fn proxy_jump_dump(
 /// run, its remote command included, which shows a jump route the user's own
 /// config adds for that exec. A dump that could not be
 /// read refuses too: the check failing closed is the point of it.
-#[cfg_attr(unix, allow(dead_code))]
 fn jump_refusal(row_jump: Option<&str>, dump: Result<String, String>) -> Option<String> {
     let jump = match (row_jump, dump) {
         (Some(jump), _) => jump.to_string(),
@@ -1388,6 +1392,20 @@ fn jump_refusal(row_jump: Option<&str>, dump: Result<String, String>) -> Option<
          forwarding, no shared connections) to the jump host's own ssh. Use this deck from \
          Linux or macOS, or reach it without a jump host."
     ))
+}
+
+/// [`jump_refusal`] for a session whose `ssh -G` form is `resolve`, given at most
+/// `secs`. A jump host the deck's row names is refused without asking.
+pub(crate) fn jump_route_refusal(
+    row_jump: Option<&str>,
+    resolve: &mut std::process::Command,
+    secs: u64,
+) -> Option<String> {
+    let dump = match row_jump {
+        Some(_) => Err(String::new()),
+        None => config_dump(resolve, secs.min(JUMP_CHECK_SECS)),
+    };
+    jump_refusal(row_jump, dump)
 }
 
 /// The argv for one exec of the remote `command` from a client with no
