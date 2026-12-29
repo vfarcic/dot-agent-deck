@@ -7478,6 +7478,7 @@ level = 1.0
     /// to local with its **own** reason, so the UI can say "press Test
     /// connection" instead of "that deck is gone".
     #[test]
+    #[cfg_attr(windows, ignore = "an app on Windows needs no socket to reach a deck")]
     fn a_selected_deck_with_no_socket_path_has_its_own_fallback_reason() {
         let id = EndpointId::parse("halfway").unwrap();
         let endpoints = EndpointSettings {
@@ -7495,6 +7496,23 @@ level = 1.0
             Some(SelectionFallback::NoRemoteSocket { id }),
             "a half-configured deck is not the same state as a missing one"
         );
+    }
+
+    /// PRD #2829: in an app on Windows a row without a socket is a deck like
+    /// any other, because the host's own deck knows its endpoint. Nothing is
+    /// left to state as not configured.
+    #[cfg(windows)]
+    #[test]
+    fn a_deck_with_no_socket_is_connectable_from_windows() {
+        let settings = EndpointSettings {
+            remote: vec![RemoteEndpointSettings::new(
+                EndpointId::parse("deck1").unwrap(),
+                Hostname::parse("box").unwrap(),
+            )],
+            selection: Selection::All,
+        };
+        assert!(settings.unconfigured_decks().is_empty());
+        assert_eq!(settings.connectable_endpoints().len(), 2);
     }
 
     /// Scenario: a fully configured deck is selected. It resolves to a
@@ -7807,6 +7825,7 @@ level = 1.0
     /// the half-configured row left out because there is no address to watch.
     /// PRD #742 M1 — the set `resolve()` cannot express.
     #[test]
+    #[cfg_attr(windows, ignore = "an app on Windows needs no socket to reach a deck")]
     fn the_fleet_observes_every_connectable_deck_and_a_single_selection_observes_one() {
         let configured = EndpointId::parse("configured").unwrap();
         let halfway = EndpointId::parse("halfway").unwrap();
@@ -7866,6 +7885,7 @@ level = 1.0
     /// both questions and the socketless row was simply absent: not in the
     /// numerator, not in the denominator, and with no group on screen.
     #[test]
+    #[cfg_attr(windows, ignore = "an app on Windows needs no socket to reach a deck")]
     fn a_deck_with_no_socket_is_in_the_fleet_and_not_in_the_connectable_set() {
         let first = EndpointId::parse("first").unwrap();
         let second = EndpointId::parse("second").unwrap();
@@ -7928,6 +7948,7 @@ level = 1.0
     /// the same fact twice and break the invariant that a single-deck
     /// selection's fleet is exactly `[resolve().endpoint]`.
     #[test]
+    #[cfg_attr(windows, ignore = "an app on Windows needs no socket to reach a deck")]
     fn only_the_all_selection_shows_a_deck_with_no_socket() {
         let halfway = EndpointId::parse("halfway").unwrap();
         let rows = vec![RemoteEndpointSettings::new(
@@ -8466,6 +8487,7 @@ level = 1.0
     /// deck, the same endpoint, and the same fleet key — and the same holds for
     /// a deck the desktop added with an id of its own, under All Decks.
     #[test]
+    #[cfg_attr(windows, ignore = "an app on Windows needs no socket to reach a deck")]
     fn renaming_a_deck_keeps_the_selection_and_the_fleet_keys() {
         let dir = tempdir();
         let path = dir.path().join(SETTINGS_FILE_NAME);

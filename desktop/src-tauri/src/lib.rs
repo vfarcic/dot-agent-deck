@@ -5670,6 +5670,7 @@ mod tests {
     /// `EndpointIdentity` is derived from a `RemoteEndpoint` and that row cannot
     /// build one.
     #[tokio::test]
+    #[cfg_attr(windows, ignore = "an app on Windows needs no socket to reach a deck")]
     async fn a_deck_with_no_socket_gets_no_watcher_and_no_tunnel() {
         use crate::settings::{EndpointId, RemoteEndpointSettings};
         use dot_agent_deck::remote_tunnel::Hostname;

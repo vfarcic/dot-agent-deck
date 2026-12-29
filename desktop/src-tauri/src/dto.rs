@@ -4652,6 +4652,7 @@ mod tests {
     /// could show an unconfigured group for a deck that had just gained an
     /// address, beside the real group its new watcher emits.
     #[test]
+    #[cfg_attr(windows, ignore = "an app on Windows needs no socket to reach a deck")]
     fn the_wire_fleet_carries_the_unaddressed_deck_and_the_observed_set_does_not() {
         use crate::settings::{EndpointId, EndpointSettings, RemoteEndpointSettings, Selection};
         use dot_agent_deck::remote_tunnel::{Hostname, RemoteAttachAddress};
@@ -4722,6 +4723,7 @@ mod tests {
     /// connectable deck, a named socketless one, a remote with no usable name
     /// (no `name` at all) and the local deck (never one).
     #[test]
+    #[cfg_attr(windows, ignore = "an app on Windows needs no socket to reach a deck")]
     fn the_wire_fleet_carries_each_remote_deck_s_name() {
         use crate::settings::{EndpointId, EndpointSettings, RemoteEndpointSettings, Selection};
         use dot_agent_deck::deck_list::DeckName;
@@ -4970,6 +4972,7 @@ mod tests {
     /// state M6 made a first-class answer so a half-configured deck is
     /// something the UI can explain rather than a save that refuses.
     #[test]
+    #[cfg_attr(windows, ignore = "an app on Windows needs no socket to reach a deck")]
     fn a_row_with_no_socket_path_falls_back_with_its_own_reason() {
         use crate::settings::{
             DesktopSettings, EndpointId, EndpointSettings, RemoteEndpointSettings, Selection,
