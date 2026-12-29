@@ -1101,12 +1101,12 @@ jobs:
     needs: changes
     if: github.event_name == 'workflow_dispatch' && !inputs.linux_jobs
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
         rep: [1]
-        variant: [old, one, cgu64, cgu256, opt2, opt1]
+        variant: [sequence]
     env:
       DAD_VERSION: ${{ needs.changes.outputs.dad_version }}
     steps:
@@ -1132,40 +1132,29 @@ jobs:
           cache-name: desktop-build
           packages: ${{ env.DESKTOP_BUILD_DEBS }}
       - name: Build
-        env:
-          VARIANT: ${{ matrix.variant }}
         run: |
-          lscpu | grep 'Model name'; free -m
-          args=()
-          case "$VARIANT" in
-            cgu64) args=(--config 'profile.release.package.dot-agent-deck.codegen-units=64') ;;
-            cgu256) args=(--config 'profile.release.package.dot-agent-deck.codegen-units=256') ;;
-            opt2) args=(--config 'profile.release.package.dot-agent-deck.opt-level=2') ;;
-            opt1) args=(--config 'profile.release.package.dot-agent-deck.opt-level=1') ;;
-          esac
-          (while sleep 5; do free -m | awk '/Mem/{print $3}'; done > "$RUNNER_TEMP/mem") &
-          start=$SECONDS
-          if [ "$VARIANT" = old ]; then
-            cargo build --release --bin dot-agent-deck
-            cargo nextest run --release --lib --no-run
-          else
-            cargo nextest run --release --lib --test inbox_adapter_floor --no-run "${args[@]}"
-          fi
-          echo "LAB build $VARIANT $((SECONDS - start))s peak_mem_mb $(sort -n "$RUNNER_TEMP/mem" | tail -1)"
-          ls -la target/release/dot-agent-deck
-          printf '%s\n' "${args[@]}" > "$RUNNER_TEMP/args"
+          lscpu | grep 'Model name'
+          build() {
+            local label=$1; shift
+            touch src/lib.rs
+            local start=$SECONDS
+            cargo nextest run --release --lib --test inbox_adapter_floor --no-run --timings "$@"
+            echo "LAB build $label $((SECONDS - start))s"
+            grep -h -A100000 'UNIT_DATA = ' target/cargo-timings/cargo-timing.html | sed -n '/UNIT_DATA/,/^];/p' | sed 's/.*UNIT_DATA = //; s/^];/]/' | jq -r '.[] | select(.name=="dot-agent-deck") | "LAB unit \(.target) \(.mode // "") start \(.start) dur \(.duration)"' || true
+            df -h / | tail -1
+          }
+          p=profile.release.package.dot-agent-deck
+          build warmup
+          build default
+          build cgu64 --config "$p.codegen-units=64"
+          build cgu256 --config "$p.codegen-units=256"
+          build opt2 --config "$p.opt-level=2"
+          build default-again
       - name: Test
-        env:
-          VARIANT: ${{ matrix.variant }}
         run: |
-          mapfile -t args < "$RUNNER_TEMP/args"
-          [ -n "${args[0]:-}" ] || args=()
-          targets=(--lib)
-          [ "$VARIANT" = old ] || targets+=(--test inbox_adapter_floor)
-          for n in 4 8 12; do
-            start=$SECONDS
-            /usr/bin/time -f "LAB cpu %U user %S sys %e wall" cargo nextest run --release "${targets[@]}" "${args[@]}" --test-threads "$n" --status-level fail --final-status-level slow --config "env.OTEL_SDK_DISABLED='true'" && rc=0 || rc=$?
-            echo "LAB test $VARIANT threads $n $((SECONDS - start))s rc $rc"
+          for n in 12 12 12 12 12 12; do
+            cargo nextest run --release --lib --test inbox_adapter_floor --test-threads "$n" --status-level fail --final-status-level slow --config "env.OTEL_SDK_DISABLED='true'" && rc=0 || rc=$?
+            echo "LAB test threads $n rc $rc"
           done
 
   # The required `build` context: green only when every part in its `needs:`
