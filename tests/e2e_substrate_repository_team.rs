@@ -331,8 +331,9 @@ fn start_029_an_orchestrator_is_told_of_a_worker_that_failed_before_it_was_there
         id(&start(&socket, &from(), &team, "lead"));
         let told = || told_of_failures(&socket);
         assert!(wait(|| !told().is_empty()), "not told; restart: {restart}");
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        assert_eq!(told().len(), 1, "{:?}", told());
+        let twice = || told().len() > 1;
+        let moment = std::time::Duration::from_millis(500);
+        assert!(!common::wait_until(moment, twice), "{:?}", told());
     }
 }
 
