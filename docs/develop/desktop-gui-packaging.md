@@ -90,7 +90,7 @@ Neither covers a dialog of the installer's, a machine without WebView2, a real s
 3. It prints the commands that start the app so that it asks this server. Close the app, and run them in a second PowerShell window.
 4. Open the update from the button in the window's rail.
 
-The newer installer is what a release would carry, so once it is installed the app offers nothing more. Run `older-setup.exe` again to repeat the test. The older app is built without optimisation, so do not judge speed by it.
+The newer installer is what a release would carry, so once it is installed the app offers nothing more. Run `older-setup.exe` again to repeat the test. The older app is built with little optimisation, so do not judge speed by it.
 
 **To compile the installer script on Linux**, put placeholder programs at `target/x86_64-pc-windows-msvc/release/dot-agent-deck-desktop.exe` and `desktop/src-tauri/binaries/dot-agent-deck-x86_64-pc-windows-msvc.exe`, set `NSIS_PATH` to the `bin` folder of nixpkgs' `nsis`, and run `pnpm exec tauri bundle --target x86_64-pc-windows-msvc --config src-tauri/tauri.bundle.conf.json --bundles nsis` in `desktop/`. It takes seconds and finds mistakes in the hooks' syntax. Remove the placeholders afterwards.
 
