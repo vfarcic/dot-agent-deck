@@ -20762,6 +20762,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Platform coverage:** mac+linux.
 
 ##### fleet-view/cli/003 — Catalog three adds an agent-designed HTML page without retiring older catalogs.
+- **Script catalog extension:** `fleet_view_cli_003_script_catalog_teaches_pages_and_bundled_libraries` asks the public catalog builders for version four and checks ScriptPage, the offline page model, deck.send and its three answers, deck-update, library paths and versions from `PageLibrary::version()`, and form/chart/diagram examples. `fleet_view_cli_003_legacy_catalog_text_is_unchanged` compares versions one through three with pre-change text fixtures (trailing whitespace excluded).
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_cli_003_html_catalog_is_additive_and_needs_no_daemon`).
 - **Agent:** none.
 - **Asserts:** explicit catalog versions three, one and two print without starting a daemon; only three offers HtmlPage with html, data-fleet-prompt and data-fleet-open; structured Item and PromptButton remain offered in three; the text and JSON html prop do not advertise scripts, and both formats explain scripts do not run and warn against 100vh and height: 100% on html/body.
@@ -20808,6 +20809,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Platform coverage:** mac+linux.
 
 ##### fleet-view/send/006 — HTML pages round-trip unchanged under catalog three with component-specific limits.
+- **Script catalog extension:** `fleet_view_send_006_script_page_names_its_catalog_version` checks acceptance of ScriptPage at four and component/version-specific refusals below four. `fleet_view_send_006_html_script_refusals_agree_with_the_app` uses `fixtures/fleet_view/page_script_cases.json`, also read by `desktop/src/lib/agent-page.test.ts`, to require catalog-four HtmlPage refusals naming ScriptPage for executable content and preserve inert HtmlPage and catalog-three acceptance. These added validator cases do not spawn a daemon; the existing round-trip scenario covers the stored composition and limits.
 - **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_send_006_html_page_round_trips_with_version_and_size_limits`).
 - **Agent:** recording stand-in dispatcher; failing stand-in gh prevents network access.
 - **Asserts:** catalog three stores an HtmlPage beside structured Item controls unchanged with catalog_version three; blank HTML and HTML past 128 KiB are refused with the component id and HTML reason, preserving the last good page; the size cap counts UTF-8 bytes and admits exactly the cap; negotiated versions one and two refuse HtmlPage with both versions named.
@@ -20929,6 +20931,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Platform coverage:** mac+linux.
 
 ##### fleet-view/request/005 — A catalog-three compose request makes free HTML design the default.
+- **Version-four connection extension:** the existing function also opens a viewer asking for four and requires the actual delivered compose request to name four, with the catalog-three pass as its control. This catches the daemon silently clamping a new viewer to three. It does not cover an older executable or an aged ScriptPage catch-up.
 - **Layer:** L2 headless daemon and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_request_005_v3_asks_for_free_design_by_default`).
 - **Agent:** recording stand-in dispatcher.
 - **Asserts:** one legacy request names fleet catalog --catalog-version 3 and the stable phrase Design the page freely in HTML by default; it stays below 1024 bytes and a pending retry sends no duplicate.
@@ -21619,6 +21622,8 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 ## Desktop agent pages (webview)
 
 ##### desktop/agent-page/001 — Executable page content selects the separate native view.
+- **Brief connection extension:** `desktop/src/components/brief-agent.test.tsx` supplies ScriptPage through the real shell's per-agent Brief response, with the native boundary injected. A scripted ScriptPage must expose the native host's keyboard control; a static ScriptPage and HtmlPage (including scripted legacy HtmlPage) keep the iframe and its one-click press. A browser gets a specific script/desktop notice. Oversized HTML gets the existing size notice before DOMParser reads it. These cases do not yet exercise a script sending through pagePress, native layout, a native form's retained text, or restart/retry behavior.
+- **Shared classification examples:** `desktop/src/lib/agent-page.test.ts` also reads the Rust validator's `page_script_cases.json`, including handlers, decoded and whitespace-bearing JavaScript addresses, templates, SVG and inert script mentions.
 
 - **Layer:** desktop jsdom (`desktop/src/lib/agent-page.test.ts`).
 - **Agent:** none; HTML strings.
@@ -21691,6 +21696,7 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 - **Platform coverage:** browser-independent React behavior.
 
 ##### desktop/agent-page/010 — App overlays and inactive tabs hide the native page.
+- **Overlay inventory control:** `desktop/src/hooks/overlayLayers.test.ts` enumerates selectors whose app stylesheet z-index is above the pane: the shared dialog backdrop (hide), notices and the approval marker (reserve overlapping height). A new layer above the pane or a non-numeric z-index requires the inventory to be reconsidered. It does not measure overlap or prove Brief passes the obscured signal.
 
 - **Layer:** desktop jsdom (`desktop/src/components/agent-page-host.test.tsx`), injected native boundary.
 - **Agent:** none.

@@ -1966,11 +1966,11 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .fleet-dock.has-page { position: sticky; bottom: 0; z-index: 2; margin: 0 -4px; padding: 8px 4px 4px; border-top: 1px solid var(--line); background: var(--canvas); box-shadow: 0 -10px 14px -12px rgb(var(--scrim-rgb) / .35); }
 /* PR #2759 review — however many outcomes the dock keeps, its receipts scroll in their own area of at most a share of the window, opened at the newest (the foot), so the dock never covers the page and the message box below them stays in view. */
 /* Nothing pressed, previewed or to confirm: the dock keeps its place, so a preview does not move it, and draws no empty bar over the page's foot. */
-.fleet-dock.has-page:not(:has(> :not(.fleet-dock-receipts))):has(.fleet-dock-receipts-list:empty) { border-top-color: transparent; background: none; box-shadow: none; pointer-events: none; }
+.fleet-dispatcher:not(.has-native-page) > .fleet-dock.has-page:not(:has(> :not(.fleet-dock-receipts))):has(.fleet-dock-receipts-list:empty) { border-top-color: transparent; background: none; box-shadow: none; pointer-events: none; }
 /* With a preview and nothing else in it, the dock's own edge would show as two stubs beside the preview laid over it. */
-.fleet-dock.has-page:not(:has(> :not(.fleet-dock-receipts):not(.fleet-page-hover))):has(.fleet-dock-receipts-list:empty) { border-top-color: transparent; }
+.fleet-dispatcher:not(.has-native-page) > .fleet-dock.has-page:not(:has(> :not(.fleet-dock-receipts):not(.fleet-page-hover))):has(.fleet-dock-receipts-list:empty) { border-top-color: transparent; }
 .fleet-dock-receipts { display: flex; flex-direction: column-reverse; max-height: 20vh; overflow-y: auto; overscroll-behavior: contain; min-width: 0; }
-.fleet-dock-receipts:has(> .fleet-dock-receipts-list:empty) { display: none; }
+.fleet-dispatcher:not(.has-native-page) > .fleet-dock > .fleet-dock-receipts:has(> .fleet-dock-receipts-list:empty) { display: none; }
 .fleet-dock-receipts-list { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 /* The preview of the button under the pointer or focus is laid over the dock and, for a long text, the page above it, never added to the dock's height: a dock that grew as the pointer reached a button would rise over that button and take its press. The script (FleetView's placePreview) sets its top and height so it never covers that button; a text longer than its room scrolls. */
 .fleet-dock.has-page .fleet-page-hover { position: absolute; top: 8px; left: 4px; right: 4px; z-index: 1; max-height: 60vh; overflow-y: auto; overscroll-behavior: contain; align-content: flex-start; background: var(--canvas); box-shadow: 0 6px 14px -10px rgb(var(--scrim-rgb) / .35); }
@@ -1992,6 +1992,20 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .fleet-page-review-label { flex-basis: 100%; color: var(--amber); font-weight: 600; }
 .fleet-page-review .fleet-delivery-text { flex-basis: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
 .fleet-page-review-actions { display: flex; gap: 8px; margin-left: auto; }
+/* PRD #3038 — a Brief with a page in a native view, which nothing of the app's can cover or clip: the tab does not scroll, the page fills the place left, and what stands beside it scrolls in an area of its own. */
+.agent-brief:has(.has-native-page) { display: flex; flex-direction: column; gap: 6px; overflow: hidden; }
+.agent-brief:has(.has-native-page) > * { flex: none; }
+.agent-brief:has(.has-native-page) > .fleet-view { flex: 1 1 0; min-height: 0; }
+.fleet-view:has(> .has-native-page) > :not(.has-native-page) { flex: none; }
+.fleet-dispatcher.has-native-page { flex: 1 1 0; min-height: 0; gap: 8px; }
+.has-native-page > * { flex: none; }
+.has-native-page > .fleet-surface { flex: 1 1 0; min-height: 160px; }
+.has-native-page > .fleet-surface > .fleet-beside { flex: 0 1 auto; max-height: 45%; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.has-native-page > .fleet-surface > .fleet-page { flex: 1 1 0; min-height: 0; }
+.has-native-page .agent-page { flex: 1 1 0; min-height: 0; height: auto; }
+/* Under the page and not over it, so an empty dock needs no rule of its own, as the ones above are. They would do harm: WebKitGTK 2.52 kept the receipts hidden after the first one was added, as it did not look at `:has(:empty)` again. */
+.has-native-page > .fleet-dock.has-page { position: relative; border-top-color: transparent; box-shadow: none; max-height: 45%; overflow-y: auto; overscroll-behavior: contain; }
+.has-native-page > .fleet-restart-lost, .has-native-page > .fleet-sent, .has-native-page .fleet-page-forgotten { max-height: 20vh; overflow-y: auto; overscroll-behavior: contain; }
 /* PRD #3038 — the place of a page with scripts, which a native view is laid over. What the app says there, a question of the page's or that the page is over, shows while that view is hidden. */
 .agent-page { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 320px; height: 100%; }
 .agent-page-slot { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }

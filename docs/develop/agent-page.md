@@ -1,6 +1,6 @@
 # The view that holds a page with scripts
 
-An agent's page with scripts is drawn in a native webview of its own, made by the `agent-page` crate (`desktop/agent-page`). A page without scripts stays in the sandboxed iframe `desktop/src/lib/fleetPage.ts` builds. The app has everything such a page needs, and nothing in it opens one yet: the Brief tab has still to choose this view for a page with scripts ([What is not connected yet](#what-is-not-connected-yet)). PRD [#3038](https://github.com/vfarcic/dot-agent-deck/issues/3038) has the plan.
+An agent's page with scripts is drawn in a native webview of its own, made by the `agent-page` crate (`desktop/agent-page`). A page without scripts stays in the sandboxed iframe `desktop/src/lib/fleetPage.ts` builds. The Brief tab chooses between the two ([In the Brief tab](#in-the-brief-tab)). PRD [#3038](https://github.com/vfarcic/dot-agent-deck/issues/3038) has the plan.
 
 ## Why not an iframe
 
@@ -93,14 +93,17 @@ They add 4.2 MB to the app, of which Mermaid is 3.7 MB; compressed, as in a down
 
 **Licences.** Mermaid and Chart.js are MIT, D3 is ISC, and what they are built from is under MIT, ISC, BSD, Apache 2.0, the Unlicense, or, for DOMPurify, Apache 2.0 or MPL 2.0 at one's choice. All allow this, and ask for their notices to come along. The repository has no file of third-party notices, so `build.rs` puts the licence texts of a library and of all its dependencies in a comment at the top of the file it serves.
 
-## What is not connected yet
+## In the Brief tab
 
-- `FleetView.tsx` chooses the view: `agentPageHasScripts(html)` says whether a page needs one.
-- It mounts `AgentPageHost` with one `createAgentPageNative()` for the app, in a place that fills the Brief region and does not scroll.
-- `onSend` is `agentPageSend(html, press)`, where `press({ key, text, decision })` is the Brief tab's own `pagePress` without the review panel. `agentPageSend` has checked the text by then: no blank or overlong one, none with a hidden character, and none that starts with `/`, `!` or `#`, so the rule holds whichever way the deck delivers it.
-- `onOpen` opens a place in the deck or the browser.
-- `marks` are the stages, holds and badges that the tab already has.
-- `obscured` is whether any dialog, menu or popover of the app's is open.
+`FleetPage` in `FleetView.tsx` draws every page and keeps its presses, marks and dock. An `HtmlPage` is drawn in the iframe, whatever it holds. A `ScriptPage` (catalog version 4) with scripts is drawn in the native view, one without scripts in the iframe, and one over the size limit not at all (`agentPageNeedsNative`). A browser has no native view, so there a page with scripts is a notice.
+
+- **Presses.** `onSend` ends in the tab's own `pagePress`, which refuses a text while an earlier press of the same text may still reach the agent. A text that no button declares has the text itself as its key.
+- **The page's key** is the deck, the agent, its daemon process and the component, not the view or its revision, so a new version is merged into the open page.
+- **Covered.** `visible` is off while the user is on another tab, and `obscured` is on while a layer registered above the agent's pane is open (`useNoOverlayAbove`). **A new dialog, menu or popover over the pane has to register its layer**, or the page covers it.
+- **The place.** A view with a page in a native view does not scroll: the page fills the room left, its dock is under it, and the view's other components scroll in an area of their own (`.fleet-beside`).
+- **One adapter.** `appAgentPageNative` gives the app's only one, as an adapter keeps what it knows of each open view.
+
+The daemon says whether an `HtmlPage` has scripts with `has_scripts` in `src/fleet_page_html.rs`, and the app with `agentPageHasScripts`. `tests/fixtures/fleet_view/page_script_cases.json` holds both to the same answers. On malformed HTML they can differ, which changes only what the agent is told: the app never runs the scripts of an `HtmlPage`.
 
 ## The protections
 

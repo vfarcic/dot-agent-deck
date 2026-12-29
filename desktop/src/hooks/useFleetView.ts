@@ -4,7 +4,7 @@ import { FLEET_CONTROL_UNCERTAIN, fleetForgottenWords, fleetDecisionOf, fleetDec
 import { fleetErrorWords, fleetRefusalCode, isFleetControlUnanswered, isTypedUnanswered, newFleetRequestId } from "../lib/bridge";
 import { fleetStructuredKey } from "../lib/fleetPressHold";
 import { createFleetPressStore, fleetPageKey, type FleetControlIdentity, type FleetLostPress } from "../lib/fleetPresses";
-import { FLEET_PAGE_COMPONENT, fleetPageTargetKey, fleetWebAddress } from "../lib/fleetPage";
+import { fleetPageTargetKey, fleetWebAddress, isFleetPage } from "../lib/fleetPage";
 import { fleetPressTaken, fleetTypedNotSent, type FleetPressAnswered } from "../lib/fleetPageListing";
 import { quotedText } from "../lib/displayText";
 import { linkAnswers, type FleetReferenceTarget, type LinkAnswer } from "../lib/githubLinks";
@@ -229,7 +229,7 @@ export function useFleetView({ runtime, openAgent, openReference }: {
     if (!dispatcher.view) return undefined;
     const parsed = parsedFleetView(dispatcher.view.messages);
     /* PRD #2737 — the buttons of a page the dispatcher designed are independent of each other: a press holds none of them. */
-    if (parsed.byId.get(sourceComponentId)?.component === FLEET_PAGE_COMPONENT) return undefined;
+    if (isFleetPage(parsed.byId.get(sourceComponentId))) return undefined;
     const decision = fleetDecisionOf(parsed, sourceComponentId);
     const pressed = decision.filter((id) => controlTaken(deckId, dispatcher, id));
     const inFlight = decision.filter((id) => id !== sourceComponentId && controlUnsettled(deckId, dispatcher, id));
@@ -238,9 +238,9 @@ export function useFleetView({ runtime, openAgent, openReference }: {
     return { pressed: self, held: !self, ...(pressed.length === 0 ? { waiting: true } : {}) };
   }, [controlUnsettled, controlTaken]);
 
-  /* PRD #2737 — whether a control is a page the dispatcher designed (`HtmlPage`). */
+  /* PRD #2737 — whether a control is a page the dispatcher designed (`HtmlPage`, `ScriptPage`). */
   const pageControl = useCallback((dispatcher: FleetDispatcher, sourceComponentId: string): boolean => (
-    dispatcher.view ? parsedFleetView(dispatcher.view.messages).byId.get(sourceComponentId)?.component === FLEET_PAGE_COMPONENT : false
+    dispatcher.view ? isFleetPage(parsedFleetView(dispatcher.view.messages).byId.get(sourceComponentId)) : false
   ), []);
 
   /* PRD #2737 (issue #2876) — what the deck answered a press, kept on it ({@link FleetPressStore.keepPress}): a refused one sent nothing, so nothing of it is kept. */
@@ -513,6 +513,7 @@ export function useFleetView({ runtime, openAgent, openReference }: {
   }, []);
 
   const controlsFor = useCallback((deckId: string): FleetDeckControls => ({
+    deckId,
     refresh: (dispatcher, by) => refresh(deckId, dispatcher, by),
     press: (dispatcher, sourceComponentId, text, values, requestId, ownButton, heard) => press(deckId, dispatcher, sourceComponentId, text, values, false, requestId, ownButton === true, heard),
     pressPhaseFor: (_dispatcher, requestId) => store.all().find((entry) => entry.deckId === deckId && entry.requestId === requestId)?.state,

@@ -481,7 +481,7 @@ impl StoredView {
     }
 }
 
-/// The `html` of every `HtmlPage` in `messages`.
+/// The `html` of every page in `messages`.
 fn page_htmls(messages: &Value) -> Vec<&str> {
     messages
         .as_array()
@@ -490,9 +490,17 @@ fn page_htmls(messages: &Value) -> Vec<&str> {
         .filter_map(|m| m.pointer("/updateComponents/components"))
         .filter_map(Value::as_array)
         .flatten()
-        .filter(|c| c.get("component").and_then(Value::as_str) == Some("HtmlPage"))
+        .filter(|c| is_page_component(c))
         .filter_map(|c| c.get("html").and_then(Value::as_str))
         .collect()
+}
+
+/// Whether `component` is a page the agent designs in HTML.
+fn is_page_component(component: &Value) -> bool {
+    component
+        .get("component")
+        .and_then(Value::as_str)
+        .is_some_and(crate::fleet_view::is_page)
 }
 
 /// The deck targets the pages of `messages` name, each once, at most
@@ -2709,7 +2717,7 @@ pub async fn handle_send(
 }
 
 /// PRD #2737: `messages` with each of `sections` replacing the element of
-/// its `HtmlPage` that has its `id`, as a string splice; every reason it
+/// its page that has its `id`, as a string splice; every reason it
 /// cannot, otherwise. Each page is scanned once ([`IdIndex`]), every id is
 /// checked before anything is spliced, and an id must name exactly one
 /// element across the view's pages, before the update and after it, as must
@@ -2728,7 +2736,7 @@ fn merge_sections(
             .pointer("/updateComponents/components")
             .and_then(Value::as_array);
         for (j, component) in components.into_iter().flatten().enumerate() {
-            if component.get("component").and_then(Value::as_str) != Some("HtmlPage") {
+            if !is_page_component(component) {
                 continue;
             }
             if let Some(html) = component.get("html").and_then(Value::as_str) {
@@ -2821,7 +2829,7 @@ fn merge_sections(
 const SECTION_ATTEMPTS: usize = 3;
 
 /// PRD #2737: `brief send --sections`: replace each section of `fragment`
-/// in the `HtmlPage` the deck holds for `agent_id` in `pane_id`, validate
+/// in the page the deck holds for `agent_id` in `pane_id`, validate
 /// the merged view against the dispatcher's catalog version, and keep it as
 /// a new revision, exactly as [`store`] keeps a whole view. Refused, with
 /// nothing changed, when the deck holds no page for it, when an id is not

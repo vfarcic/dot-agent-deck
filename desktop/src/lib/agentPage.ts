@@ -11,7 +11,7 @@
  * `docs/develop/agent-page.md` has the whole design.
  */
 
-import { FLEET_PAGE_MAX_DECISION, FLEET_PAGE_MAX_TEXT, fleetPageButtons, fleetPageTarget, fleetWebAddress, type FleetPageTarget } from "./fleetPage";
+import { FLEET_PAGE_MAX_DECISION, FLEET_PAGE_MAX_TEXT, fleetPageButtons, fleetPageTarget, fleetPageTooLarge, fleetWebAddress, isFleetScriptPage, type FleetPageTarget } from "./fleetPage";
 import { fleetLeadingCommandProblem, fleetTypedProblem } from "./fleetLimits";
 
 /** Where a page is drawn, in CSS pixels of the app's document. */
@@ -103,6 +103,27 @@ export function agentPageHasScripts(html: string): boolean {
     if (Array.from(fragment.querySelectorAll("*")).some(scripted)) return true;
   }
   return false;
+}
+
+/** The answers for the pages asked about last, by their HTML: a page is asked about on each render. */
+const SCRIPTED = new Map<string, boolean>();
+const SCRIPTED_KEPT = 8;
+
+/**
+ * Whether a component of a view is a page to draw in the native view: a
+ * `ScriptPage` with scripts. An `HtmlPage` never is, whatever it holds, so a
+ * page composed before scripts ran is drawn as it always was. One over the
+ * size limit is not either, and is not parsed to find out.
+ */
+export function agentPageNeedsNative(node: { component?: unknown; html?: unknown }): boolean {
+  const { html } = node;
+  if (!isFleetScriptPage(node) || typeof html !== "string" || fleetPageTooLarge(html)) return false;
+  const known = SCRIPTED.get(html);
+  if (known !== undefined) return known;
+  const scripted = agentPageHasScripts(html);
+  SCRIPTED.set(html, scripted);
+  if (SCRIPTED.size > SCRIPTED_KEPT) SCRIPTED.delete(SCRIPTED.keys().next().value as string);
+  return scripted;
 }
 
 /** What a page asked for, read from one of its messages. */

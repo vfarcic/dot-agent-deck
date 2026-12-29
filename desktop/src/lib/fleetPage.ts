@@ -41,7 +41,19 @@
  */
 
 /** The catalog component a dispatcher's page is. */
-export const FLEET_PAGE_COMPONENT = "HtmlPage";
+const FLEET_PAGE_COMPONENT = "HtmlPage";
+/** PRD #3038 — the component of a page that may run scripts of its own (`SCRIPT_PAGE` in `src/fleet_view.rs`). */
+const FLEET_SCRIPT_PAGE_COMPONENT = "ScriptPage";
+
+/** Whether a component of a view is a page an agent designed in HTML, with scripts or without. */
+export function isFleetPage(node: { component?: unknown } | undefined): boolean {
+  return node?.component === FLEET_PAGE_COMPONENT || node?.component === FLEET_SCRIPT_PAGE_COMPONENT;
+}
+
+/** Whether a component is a page whose scripts may run. */
+export function isFleetScriptPage(node: { component?: unknown }): boolean {
+  return node.component === FLEET_SCRIPT_PAGE_COMPONENT;
+}
 /** The message type a click on a page's button posts. */
 export const FLEET_PAGE_ACTION = "dot-agent-deck:fleet-action";
 /** The message type a page posts when the pointer or focus reaches or leaves one of its buttons. */

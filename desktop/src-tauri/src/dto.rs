@@ -3215,10 +3215,21 @@ impl std::io::Write for CappedBytes {
 }
 
 /// Why `messages` is not a view the deck accepts, by the deck's own
-/// validator ([`dot_agent_deck::fleet_view::validate_view`]): the first
-/// reason, bounded; `None` when it passes.
-fn fleet_view_refusal(messages: &serde_json::Value) -> Option<String> {
-    use dot_agent_deck::fleet_view::{MAX_VIEW_BYTES, validate_view};
+/// validator ([`dot_agent_deck::fleet_view::validate_view_at`]): the first
+/// reason, bounded; `None` when it passes. `composed_for` is the catalog
+/// version its agent was held to: a page from before `ScriptPage` may have
+/// scripts, which the frame it is drawn in takes out, so it is held to the
+/// last version that accepts it (PRD #3038).
+fn fleet_view_refusal(messages: &serde_json::Value, composed_for: u32) -> Option<String> {
+    use dot_agent_deck::fleet_view::{
+        CATALOG_VERSION_HTML, CATALOG_VERSION_LATEST, CATALOG_VERSION_SCRIPTS, MAX_VIEW_BYTES,
+        validate_view_at,
+    };
+    let version = if composed_for < CATALOG_VERSION_SCRIPTS {
+        CATALOG_VERSION_HTML
+    } else {
+        CATALOG_VERSION_LATEST
+    };
     let mut bytes = CappedBytes {
         bytes: Vec::new(),
         cap: MAX_VIEW_BYTES,
@@ -3229,7 +3240,7 @@ fn fleet_view_refusal(messages: &serde_json::Value) -> Option<String> {
             MAX_VIEW_BYTES / 1024
         ));
     }
-    match validate_view(&bytes.bytes) {
+    match validate_view_at(&bytes.bytes, version) {
         Ok(_) => None,
         Err(refusals) => Some(fleet_clamp(
             &refusals
@@ -3286,7 +3297,10 @@ impl FleetDispatcherDto {
             ),
             Some(view) => {
                 let tolerated = fleet_tolerate(view.messages);
-                match fleet_view_refusal(tolerated.checked.as_ref().unwrap_or(&tolerated.shown)) {
+                match fleet_view_refusal(
+                    tolerated.checked.as_ref().unwrap_or(&tolerated.shown),
+                    view.catalog_version,
+                ) {
                     Some(reason) => (None, Some(reason)),
                     None => (
                         Some(FleetViewSnapshotDto {
@@ -6770,6 +6784,44 @@ mod fleet_view_dto_tests {
         assert_eq!(
             shown["root"],
             json!({"id": "root", "component": "Column", "children": ["why"]})
+        );
+    }
+
+    /// PRD #3038: a page with scripts composed as an `HtmlPage` before
+    /// `ScriptPage` existed is drawn as it was, its scripts not run, also from
+    /// a daemon that does not say what it was composed at; one composed at
+    /// version 4 is refused, and a `ScriptPage` is drawn.
+    #[test]
+    fn an_older_page_with_scripts_is_still_drawn() {
+        let row = |component: &str, version: Option<u32>| {
+            let messages = view_of(
+                json!([
+                    {"id": "root", "component": "Column", "children": ["page"]},
+                    {"id": "page", "component": component, "html": "<p>Hi</p><script>run()</script>"}
+                ]),
+                &[],
+            );
+            let mut view = json!({"revision": 1, "view_id": "a1-1-00ff", "composed_at": "2026-11-30T10:00:00Z", "messages": messages});
+            if let Some(version) = version {
+                view["catalog_version"] = json!(version);
+            }
+            admitted(agent_row(view, json!([]))).0
+        };
+        for (component, version) in [
+            ("HtmlPage", None),
+            ("HtmlPage", Some(3)),
+            ("ScriptPage", Some(4)),
+        ] {
+            let row = row(component, version);
+            assert_eq!(row["refused"], serde_json::Value::Null, "{row}");
+            assert_eq!(shown_components(&row)["page"]["component"], component);
+        }
+        let refused = row("HtmlPage", Some(4));
+        assert!(
+            refused["refused"]
+                .as_str()
+                .is_some_and(|why| why.contains("ScriptPage")),
+            "{refused}"
         );
     }
 

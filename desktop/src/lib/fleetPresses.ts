@@ -2,7 +2,7 @@ import type { DeckFleet, FleetDelivery, FleetDispatcher, FleetViews } from "../t
 import { FLEET_MESSAGE_SOURCE_ID, parsedFleetView, type FleetPageButtonPress } from "../components/FleetView";
 import { agentKey } from "./agentKey";
 import { FLEET_LIMITS } from "./fleetLimits";
-import { FLEET_PAGE_COMPONENT, fleetPageDecisionOf } from "./fleetPage";
+import { fleetPageDecisionOf, isFleetPage } from "./fleetPage";
 import { fleetDispatcherBlocked, fleetDispatcherBusy, fleetListedDelivered, fleetListedMayArrive } from "./fleetPageAnswer";
 import { createFleetNotSent, fleetNotSentDelivery, sameFleetOutcome, type FleetNotSentState } from "./fleetNotSent";
 import { fleetPageListedStage, fleetPageListing, fleetPageNotSentView, fleetPressMayArrive } from "./fleetPageListing";
@@ -289,7 +289,7 @@ export function fleetLostTo(lost: Pick<FleetLostPress, "agentId" | "incarnation"
 function listedDecision(dispatcher: FleetDispatcher, delivery: FleetDelivery): string | undefined {
   if (!dispatcher.view || dispatcher.view.revision !== delivery.revision) return undefined;
   const node = parsedFleetView(dispatcher.view.messages).byId.get(delivery.sourceComponentId);
-  return node?.component === FLEET_PAGE_COMPONENT && typeof node.html === "string" ? fleetPageDecisionOf(node.html, delivery.text) : undefined;
+  return isFleetPage(node) && typeof node?.html === "string" ? fleetPageDecisionOf(node.html, delivery.text) : undefined;
 }
 
 /** The key of one control. */

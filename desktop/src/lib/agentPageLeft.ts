@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import type { AgentPageEvent, AgentPageNative } from "./agentPage";
-import { createAgentPageNative } from "./agentPageNative";
+import { appAgentPageNative } from "./agentPageApp";
 
 /** What the app says while the processes of `pages` closed pages run on. */
 export function agentPageLeftText(pages: number): string | undefined {
@@ -16,11 +16,8 @@ export function agentPageLeftText(pages: number): string | undefined {
   return `DOT Deck closed ${pages} pages but could not stop them, so they may still be running. It keeps trying.`;
 }
 
-/** Nothing where there are no native views, as in a browser. */
-const appNative = () => (window.__TAURI_INTERNALS__ ? createAgentPageNative() : undefined);
-
 /** What to say of such pages now, until the user closes the notice or another one is left. */
-export function useAgentPageLeft(create: () => Pick<AgentPageNative, "subscribe"> | undefined = appNative): { text?: string; dismiss: () => void } {
+export function useAgentPageLeft(create: () => Pick<AgentPageNative, "subscribe"> | undefined = appAgentPageNative): { text?: string; dismiss: () => void } {
   const [left, setLeft] = useState<{ pages: ReadonlySet<string>; dismissed: boolean }>({ pages: new Set(), dismissed: false });
   useEffect(() => {
     let over = false;

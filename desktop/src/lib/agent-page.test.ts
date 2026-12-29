@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { pageHasScripts } from "../test/agentPage";
+import scriptCases from "../../../tests/fixtures/fleet_view/page_script_cases.json";
 
 describe("desktop/agent-page — choosing the view for a page", () => {
+  /// Scenario: read the same page examples as the Rust catalog validator, including scripts, handlers, links and inert mentions. The app agrees which pages need scripts, so catalog four cannot accept an HtmlPage the app would classify as scripted.
+  it.each(scriptCases)("desktop/agent-page/001: shared catalog example $name", async ({ html, scripted }) => {
+    expect((await pageHasScripts())(html)).toBe(scripted);
+  });
   /// Scenario: receive HTML with a script element, an event attribute or a javascript address, including SVG and mixed case. The page is identified as needing the separate native view, so executable content is not put in the app's iframe.
   it.each([
     ["script", "<script>run()</script>"],

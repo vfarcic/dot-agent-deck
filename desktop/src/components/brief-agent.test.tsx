@@ -7,10 +7,29 @@ import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter
 import { BriefShell, briefRuntime, DECK, PANE, visitBrief } from "../test/briefView";
 import { CONTROL_TEXT, fleetViews, HTML_PROMPT, htmlPageViews, livePage } from "../test/fleetView";
 import type { AgentStatus, FleetDispatcher, FleetViewRequestAnswer } from "../types";
+import { messagesWith } from "../test/fleetView";
+import type { AgentPageEvent, AgentPageNative } from "../lib/agentPage";
+
+const pages = vi.hoisted(() => {
+  let serial = 0;
+  const listeners = new Set<(event: AgentPageEvent) => void>();
+  return {
+    reset() { serial = 0; listeners.clear(); },
+    listeners,
+    native: {
+      open: vi.fn(async () => `native-${++serial}`),
+      setBounds: vi.fn(async () => undefined), setVisible: vi.fn(async () => undefined), close: vi.fn(async () => undefined),
+      subscribe: vi.fn(async (listener: (event: AgentPageEvent) => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; }),
+      tell: vi.fn(async () => undefined), update: vi.fn(async () => true), focus: vi.fn(async () => undefined),
+    },
+  };
+});
+vi.mock("../lib/agentPageNative", () => ({ createAgentPageNative: () => pages.native satisfies AgentPageNative }));
 
 vi.mock("./TerminalViewport", () => ({ TerminalViewport: ({ agentId }: { agentId: string }) => <pre data-testid={`terminal-${agentId}`}>Retained terminal contents</pre> }));
 
 beforeEach(() => {
+  vi.clearAllMocks(); pages.reset();
   window.localStorage.clear(); setDashboardFilter(clearDashboardFilter());
   vi.stubGlobal("matchMedia", vi.fn((media: string) => ({ matches: false, media, onchange: null, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn() })));
 });
@@ -18,6 +37,76 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); window.l
 const brief = () => fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
 const terminal = () => screen.getByRole("tab", { name: /^Terminal/ });
 const draw = (runtime = briefRuntime()) => render(<BriefShell runtime={runtime} />);
+
+/** Use the shell's ordinary Brief response, replacing only the daemon's page payload. */
+function pageBrief(component: "ScriptPage" | "HtmlPage", html: string, browser = false) {
+  const views = fleetViews(messagesWith([{ id: "page", component, html }]));
+  Object.assign(views.dispatchers[0].view!, { catalogVersion: component === "ScriptPage" ? 4 : 3 });
+  const runtime = briefRuntime(views);
+  if (!browser) {
+    Object.assign(runtime, { mode: "live" });
+    // The real native boundary is replaced above, not the host or its controls.
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    vi.stubGlobal("isTauri", true);
+  }
+  draw(runtime); brief();
+  return runtime;
+}
+
+/// Scenario: open a catalog-four ScriptPage with its own scripts through an agent's real Brief tab. The user gets the native page's keyboard entry control, with no static iframe in its place.
+it("desktop/agent-page/001: the Brief tab opens a scripted ScriptPage in the native host", async () => {
+  pageBrief("ScriptPage", '<section id="answer"><input id="typed"></section><script>/* a form */</script>');
+  await act(async () => undefined);
+  expect(screen.queryByRole("button", { name: /Move the keyboard into the page/ }), `Brief must expose the native page's keyboard control; shown: ${screen.getByRole("tabpanel", { name: "Brief" }).textContent}`).not.toBeNull();
+  expect(document.querySelector("iframe.fleet-page-frame")).toBeNull();
+  expect(pages.native.open).toHaveBeenCalledTimes(1);
+});
+
+/// Scenario: open an HtmlPage with or without scripts, or a ScriptPage with static content. These pages keep the sandboxed iframe; the static page's declared button still sends its exact text on one click.
+it.each([
+  ["HtmlPage", '<button id="go" data-fleet-prompt="Static answer">Go</button>'],
+  ["HtmlPage", '<button id="go" data-fleet-prompt="Static answer">Go</button><script>/* stays inert */</script>'],
+  ["ScriptPage", '<button id="go" data-fleet-prompt="Static answer">Go</button>'],
+] as const)("desktop/agent-page/001: Brief keeps %s with %s in the static frame", async (component, html) => {
+  const runtime = pageBrief(component, html);
+  await act(async () => undefined);
+  const iframe = document.querySelector<HTMLIFrameElement>("iframe.fleet-page-frame");
+  expect(iframe, "a page without executable content, and every HtmlPage, keeps its usable iframe").not.toBeNull();
+  const page = livePage(iframe!);
+  try {
+    await act(async () => { page.click("#go"); });
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+    expect(runtime.sendFleetControl.mock.calls[0][0].text).toBe("Static answer");
+    expect(document.querySelector(".agent-page-send")).toBeNull();
+    expect(pages.native.open).not.toHaveBeenCalled();
+  } finally { page.stop(); }
+});
+
+/// Scenario: open a scripted ScriptPage in the browser fixture, where native views are unavailable. A readable notice explains that scripts need the desktop app instead of showing an inert page or a generic unknown-component message.
+it("desktop/agent-page/001: a browser explains why the scripted Brief cannot run", async () => {
+  pageBrief("ScriptPage", "<h1>A form</h1><script>/* form code */</script>", true);
+  await act(async () => undefined);
+  const panel = screen.getByRole("tabpanel", { name: "Brief" });
+  expect(panel.textContent, "the browser needs a specific explanation for a scripted page").toMatch(/(?:script[\s\S]*desktop|desktop[\s\S]*script)/i);
+  expect(document.querySelector("iframe.fleet-page-frame")).toBeNull();
+  expect(pages.native.open).not.toHaveBeenCalled();
+});
+
+/// Scenario: a daemon supplies an oversized ScriptPage. Opening Brief refuses it with the page-size explanation before asking DOMParser to read the HTML or opening a native view.
+it("desktop/agent-page/001: an oversized ScriptPage is explained before its HTML is parsed", async () => {
+  const html = `<script>/* ${"x".repeat(128 * 1024)} */</script>`;
+  const original = DOMParser.prototype.parseFromString;
+  const parse = vi.spyOn(DOMParser.prototype, "parseFromString").mockImplementation(function (this: DOMParser, source, type) {
+    expect(source, "oversized agent HTML must be refused before parsing").not.toBe(html);
+    return original.call(this, source, type);
+  });
+  try {
+    pageBrief("ScriptPage", html);
+    await act(async () => undefined);
+    expect(screen.queryByText(/This page is too large to draw/), `an oversized ScriptPage needs the page-size notice; shown: ${screen.getByRole("tabpanel", { name: "Brief" }).textContent}`).not.toBeNull();
+    expect(pages.native.open).not.toHaveBeenCalled();
+  } finally { parse.mockRestore(); }
+});
 
 /// Scenario: open an ordinary agent with experimental disabled. Terminal is selected, Brief is available without a mode switch, and nothing reads or requests a page until Brief is selected.
 it.each([false, true])("desktop/fleet-view/062: every agent has Terminal and Brief independent of the retired flag (%s)", (oldFlag) => {

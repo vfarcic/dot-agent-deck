@@ -602,6 +602,194 @@ fn fleet_view_cli_003_html_catalog_is_additive_and_needs_no_daemon() {
     );
 }
 
+/// Scenario: Print the catalogs older apps ask an agent to read. Versions one through three keep their complete pre-script text, including the static-page instructions in version three.
+#[test]
+#[spec("fleet-view/cli/003")]
+fn fleet_view_cli_003_legacy_catalog_text_is_unchanged() {
+    for (version, expected) in [
+        (1, include_str!("fixtures/fleet_view/catalog-v1.txt")),
+        (2, include_str!("fixtures/fleet_view/catalog-v2.txt")),
+        (3, include_str!("fixtures/fleet_view/catalog-v3.txt")),
+    ] {
+        assert_eq!(
+            dot_agent_deck::fleet_view::catalog_text_at(version).trim_end(),
+            expected.trim_end(),
+            "catalog {version} text changed for an older app"
+        );
+    }
+}
+
+/// Scenario: An agent reads catalog four as text and JSON before composing a page. It finds ScriptPage, the offline page model, the send outcomes and update event, the bundled library versions, and examples of forms, charts and diagrams.
+#[test]
+#[spec("fleet-view/cli/003")]
+fn fleet_view_cli_003_script_catalog_teaches_pages_and_bundled_libraries() {
+    use dot_agent_deck::{fleet_view, page_libraries::PAGE_LIBRARIES};
+    let text = fleet_view::catalog_text_at(4);
+    let catalog = fleet_view::catalog_json_at(4);
+    let mut missing = Vec::new();
+    let page = catalog["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|component| component["name"] == "ScriptPage");
+    if let Some(page) = page {
+        let html = page["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|property| property["name"] == "html");
+        assert!(html.is_some(), "ScriptPage declares html: {catalog}");
+        assert_eq!(
+            html.unwrap()["required"],
+            true,
+            "ScriptPage.html is required"
+        );
+    } else {
+        missing.push("JSON components: ScriptPage".to_owned());
+    }
+    for (format, body) in [
+        ("text", text.as_str()),
+        ("JSON guidance", catalog["guidance"].as_str().unwrap()),
+    ] {
+        for fact in [
+            "ScriptPage",
+            "HTML",
+            "CSS",
+            "SVG",
+            "deck.send(",
+            "decision",
+            "sent",
+            "cancelled",
+            "refused",
+            "deck-update",
+            "<script",
+            "lib/mermaid.js",
+            "lib/chart.js",
+            "lib/d3.js",
+        ] {
+            if !body.contains(fact) {
+                missing.push(format!("{format}: {fact}"));
+            }
+        }
+        let lower = body.to_lowercase();
+        for fact in ["network", "form", "chart", "diagram", "example"] {
+            if !lower.contains(fact) {
+                missing.push(format!("{format}: {fact}"));
+            }
+        }
+        if ![
+            "no network",
+            "nothing loads from the network",
+            "without network",
+            "no access to the network",
+            "network access is blocked",
+        ]
+        .iter()
+        .any(|fact| lower.contains(fact))
+        {
+            missing.push(format!("{format}: offline/no-network guidance"));
+        }
+        for library in PAGE_LIBRARIES {
+            if !body.contains(library.version()) {
+                missing.push(format!("{format}: bundled version {}", library.version()));
+            }
+        }
+        if body.contains("Scripts of your own do not run") {
+            missing.push(format!(
+                "{format}: still tells the author scripts do not run"
+            ));
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "catalog four is missing facts:\n{}",
+        missing.join("\n")
+    );
+}
+
+/// A page-only composition, so a version refusal is about the page rather than Item.
+fn page_component_view(component: &str, html: &str) -> Value {
+    let mut composition = view();
+    composition[1]["updateComponents"]["components"] = json!([
+        {"id":"root", "component":"Column", "children":["page"]},
+        {"id":"page", "component":component, "html":html}
+    ]);
+    composition
+}
+
+/// Scenario: An agent sends the same script examples the app uses to choose its page view. At catalog four an HtmlPage with executable content is refused with ScriptPage named, while inert examples and catalog-three pages keep their prior meaning.
+#[test]
+#[spec("fleet-view/send/006")]
+fn fleet_view_send_006_html_script_refusals_agree_with_the_app() {
+    let examples: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/fleet_view/page_script_cases.json")).unwrap();
+    let mut wrong = Vec::new();
+    for example in examples {
+        let name = example["name"].as_str().unwrap();
+        let composition = page_component_view("HtmlPage", example["html"].as_str().unwrap());
+        let bytes = serde_json::to_vec(&composition).unwrap();
+        assert!(
+            dot_agent_deck::fleet_view::validate_view_at(&bytes, 3).is_ok(),
+            "legacy catalog three still accepts {name}"
+        );
+        let result = dot_agent_deck::fleet_view::validate_view_at(&bytes, 4);
+        if example["scripted"] == true {
+            match result {
+                Ok(_) => wrong.push(format!("{name}: catalog four accepted executable HtmlPage")),
+                Err(refusals) => {
+                    let reason = format!("{refusals:?}");
+                    if !reason.contains("ScriptPage") {
+                        wrong.push(format!("{name}: refusal must name ScriptPage: {reason}"));
+                    }
+                }
+            }
+        } else if let Err(refusals) = result {
+            wrong.push(format!("{name}: inert HtmlPage refused: {refusals:?}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "catalog and app disagree:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// Scenario: An agent sends ScriptPage with a form and a script under catalog four, then uses the same component under older catalogs. Four accepts it; each older version refuses it naming ScriptPage, the supported version four and the requested version.
+#[test]
+#[spec("fleet-view/send/006")]
+fn fleet_view_send_006_script_page_names_its_catalog_version() {
+    let bytes = serde_json::to_vec(&page_component_view(
+        "ScriptPage",
+        "<section id=\"answer\"><input id=\"typed\"></section><script>/* a form */</script>",
+    ))
+    .unwrap();
+    let mut wrong = Vec::new();
+    if let Err(refusals) = dot_agent_deck::fleet_view::validate_view_at(&bytes, 4) {
+        wrong.push(format!("catalog four must accept ScriptPage: {refusals:?}"));
+    }
+    for version in [1, 2, 3] {
+        match dot_agent_deck::fleet_view::validate_view_at(&bytes, version) {
+            Ok(_) => wrong.push(format!("catalog {version} accepted ScriptPage")),
+            Err(refusals) => {
+                let reason = format!("{refusals:?}");
+                if !reason.contains("ScriptPage")
+                    || !reason.contains("version 4")
+                    || !reason.contains(&format!("version {version}"))
+                {
+                    wrong.push(format!(
+                        "refusal must name ScriptPage and versions 4/{version}: {reason}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "ScriptPage catalog negotiation:\n{}",
+        wrong.join("\n")
+    );
+}
+
 /// Scenario: Print catalog three as text and as JSON with no daemon running. Its page guidance names every way a dispatcher keeps its page current and every page attribute the app draws (section updates, reading the page back, review, decision names, deck targets and deck-checked badges), says how to name a decision (every button that answers a question, one name per question, kept while the question stays and never reused, since a press that lands during a page change needs the same text and name) and to keep the name on a pressed button it sends again, and no longer promises without qualification that a new page keeps the user's place.
 #[test]
 #[spec("fleet-view/cli/004")]
@@ -2200,43 +2388,45 @@ fn fleet_view_request_004_catalog_version_is_named_and_lowered_while_pending() {
     assert!(entry(&test, &dispatcher)["view"].is_null());
 }
 
-/// Scenario: Open Fleet with a viewer that supports catalog three. Its dispatcher receives one short compose request naming version three and making free HTML design the default, and reopening while that request is pending sends no duplicate.
+/// Scenario: Open Brief with a viewer that supports catalog three, then with one that supports four. Each agent receives one short compose request naming the viewer's catalog and making free HTML design the default, and reopening while that request is pending sends no duplicate.
 #[test]
 #[spec("fleet-view/request/005")]
 fn fleet_view_request_005_v3_asks_for_free_design_by_default() {
     let test = FleetDeck::new(&[]);
-    let dispatcher = test.dispatcher("fleet-free-design");
-    let before = ids(&test, &dispatcher);
-    let requested = request_version(&test, &dispatcher, false, Some(3));
-    assert_eq!(
-        requested["asked"], true,
-        "version three request: {requested}"
-    );
-    let added: Vec<_> = messages(&test, &dispatcher)
-        .into_iter()
-        .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
-        .collect();
-    assert_eq!(added.len(), 1, "one compose request: {added:?}");
-    let text = message_body(&added[0]);
-    assert!(
-        text.contains("fleet catalog --catalog-version 3"),
-        "offers version three: {text}"
-    );
-    assert!(
-        text.contains("Design the page freely in HTML by default"),
-        "free design is the default: {text}"
-    );
-    assert!(text.len() < 1024, "request stays short: {text}");
-    let after = ids(&test, &dispatcher);
-    assert_eq!(
-        request_version(&test, &dispatcher, false, Some(3))["asked"],
-        false
-    );
-    assert_eq!(
-        ids(&test, &dispatcher),
-        after,
-        "pending request deduplicates"
-    );
+    for version in [3, 4] {
+        let dispatcher = test.dispatcher(&format!("fleet-free-design-{version}"));
+        let before = ids(&test, &dispatcher);
+        let requested = request_version(&test, &dispatcher, false, Some(version));
+        assert_eq!(
+            requested["asked"], true,
+            "version {version} request: {requested}"
+        );
+        let added: Vec<_> = messages(&test, &dispatcher)
+            .into_iter()
+            .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
+            .collect();
+        assert_eq!(added.len(), 1, "one compose request: {added:?}");
+        let text = message_body(&added[0]);
+        assert!(
+            text.contains(&format!("fleet catalog --catalog-version {version}")),
+            "request must offer catalog version {version}: {text}"
+        );
+        assert!(
+            text.contains("Design the page freely in HTML by default"),
+            "free design is the default: {text}"
+        );
+        assert!(text.len() < 1024, "request stays short: {text}");
+        let after = ids(&test, &dispatcher);
+        assert_eq!(
+            request_version(&test, &dispatcher, false, Some(version))["asked"],
+            false
+        );
+        assert_eq!(
+            ids(&test, &dispatcher),
+            after,
+            "pending request deduplicates"
+        );
+    }
 }
 
 /// Compare the entire sent instruction, normalizing the fixture binary's command word and its wall-clock age. Revision, acceptance minute, CLI spelling, arguments and all remaining prose are asserted exactly.

@@ -41,7 +41,7 @@ The comments beside each scenario record what it was measured against.
 | `terminal_005` | Shrinking the window, and one zoom step and back, change `stty size` inside the PTY, and the zoom key reaches the shell as nothing. |
 | `fleet_001` | Two real daemons, one of them reached through the app's own `ssh` tunnel, stay apart although their agents share an id. Stopping one degrades that deck alone. |
 | `add_deck_012_1` to `add_deck_012_5` | **Add a deck** starts an agent and opens its pane, or says why it could not. |
-| `agent_page_001` | A page with scripts, in a native view over the app's own, sends a text the deck asks about and hears the answer. The display's own pointer and keys reach it at 100% and 150% zoom. Reloading the app ends the page's process. No tab opens such a page yet, so the scenario mounts the app's host component in the window ([agent-page.md](agent-page.md)). |
+| `agent_page_001` | A page with scripts, in a native view over the app's own, sends a text the deck asks about and hears the answer. The display's own pointer and keys reach it at 100% and 150% zoom. Reloading the app ends the page's process. The scenario mounts the app's host component in the window itself, not through the Brief tab ([agent-page.md](agent-page.md)). |
 | `agent_page_002` | Such a page neither covers the deck's question nor answers it, and its messages change nothing in the app. |
 | `icons_001` | Zooming to 250% with the zoom keys enlarges the line icons without thickening their strokes. |
 | `ports_001` | The two ports given to `tauri-driver` always differ. It opens no window. |

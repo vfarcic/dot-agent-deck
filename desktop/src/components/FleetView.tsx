@@ -6,8 +6,10 @@ import { exactTextString } from "../lib/exactText";
 import { cardStatusClass, cardStatusLabel } from "../lib/statusWords";
 import { checkedRefLabels, isCommitUrl, openableReference, referenceView } from "../lib/checkedReferences";
 import { DISPLAY_LIMITS, clampAfter, clampText, codePointPrefix, displayActivity, displayText, displayTitle, domIdentity, quotedText, sanitizeText } from "../lib/displayText";
+import { agentPageNeedsNative, agentPageSend, type AgentPagePlace } from "../lib/agentPage";
+import { appAgentPageNative } from "../lib/agentPageApp";
 import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, FLEET_TOO_LONG, fleetLeadingCommandProblem, fleetProse, fleetTypedProblem } from "../lib/fleetLimits";
-import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MAX_DECISION, FLEET_PAGE_MAX_TEXT, FLEET_PAGE_PREVIEW, fleetPageButtons, fleetPageMessage, fleetPageChoiceButton, fleetPagePressed, fleetPageSends, fleetPageTarget, fleetPageTargetKey, fleetPageTargetKeyValid, fleetPageTooLarge, type FleetPageButton, type FleetPageButtonAt, type FleetPageChoice } from "../lib/fleetPage";
+import { FLEET_PAGE_MAX_DECISION, FLEET_PAGE_MAX_TEXT, FLEET_PAGE_PREVIEW, fleetPageButtons, fleetPageMessage, fleetPageChoiceButton, fleetPagePressed, fleetPageSends, fleetPageTarget, fleetPageTargetKey, fleetPageTargetKeyValid, fleetPageTooLarge, isFleetPage, type FleetPageButton, type FleetPageButtonAt, type FleetPageChoice } from "../lib/fleetPage";
 import { FLEET_REFUSED_STALE_VIEW, newFleetRequestId } from "../lib/bridge";
 import type { FleetForgotten, FleetLostPress } from "../lib/fleetPresses";
 import { fleetDispatcherBlocked, fleetDispatcherBusy, fleetListedUnconfirmed, fleetListedWaiting, fleetPageDeliveredPast } from "../lib/fleetPageAnswer";
@@ -18,6 +20,8 @@ import { inboxHandoffUncertainWords, typedRouteWords, typedStatus } from "../lib
 import { reportRefusal } from "../lib/appControls";
 import { linkAnswers, type LinkAnswer } from "../lib/githubLinks";
 import type { CheckedRef, FleetDelivery, FleetDispatcher, FleetViewRequestAnswer, FleetViews } from "../types";
+import { OVERLAY_LAYER, useNoOverlayAbove } from "../hooks/useInertBackground";
+import { AgentPageHost } from "./AgentPageHost";
 import { BRIEF_SCROLL_REGION, BriefPageFrame, type FleetPageMarks, type FleetPageReport, type FleetPagesHeld } from "./BriefPageFrame";
 import { ExactText, ExactTextNote, IssueLabelChip } from "./ExactText";
 import { Prose } from "./Prose";
@@ -32,7 +36,8 @@ import { PullRequestBadge } from "./PullRequestBadge";
  * nothing else (an unknown type, or a child id that names nothing, draws
  * nothing), every string as text (never markup), and the deck's own facts
  * wherever a DeckRef or AgentRef names a pull request, issue, CI or agent.
- * A page designed in HTML is drawn by `BriefPageFrame`. The names here keep
+ * A page designed in HTML is drawn by `BriefPageFrame`, or by `AgentPageHost`
+ * when it runs scripts (PRD #3038). The names here keep
  * the wire's: a "dispatcher" is the agent whose Brief it is, and `fleet` the
  * feature's name on the wire and in what a page may write.
  */
@@ -45,6 +50,8 @@ const FLEET_VIEW_COMPONENTS = [
   "Item",
   /* Catalog version 3 (PRD #2737): a page the dispatcher designs in HTML. */
   "HtmlPage",
+  /* Catalog version 4 (PRD #3038): such a page with scripts of its own. */
+  "ScriptPage",
 ] as const;
 /**
  * Issue #2616: what the desktop puts in place of a component its catalog does
@@ -66,6 +73,8 @@ export interface FleetRefreshBy {
 
 /** What a press of a view's control or Refresh does, bound by the overview to the deck it is on. */
 export interface FleetDeckControls {
+  /** PRD #3038 — the deck these are of: agents of two decks can have one pane and agent id. */
+  deckId?: string;
   /** Ask the dispatcher for a fresh view (Refresh). Answers why not, or `undefined`. */
   refresh: (dispatcher: FleetDispatcher, by?: FleetRefreshBy) => string | undefined;
   /** PRD #3014 — whether the deck said, since this Brief was opened, that it asked the agent for a page and has no answer yet. */
@@ -772,6 +781,14 @@ function drawnOf(view: ParsedView, kind: string): Component[] {
   });
 }
 
+/** Every page the agent designed that a parsed view draws, in the order it draws them. */
+function drawnPages(view: ParsedView): Component[] {
+  return view.drawn.flatMap((id) => {
+    const node = view.byId.get(id);
+    return node && isFleetPage(node) ? [node] : [];
+  });
+}
+
 /** Every PromptButton a parsed view draws, reachable from its root, in the order it draws them. */
 function promptButtons(view: ParsedView): Component[] {
   return drawnOf(view, "PromptButton");
@@ -1418,7 +1435,7 @@ export function fleetPressHeld(dispatcher: FleetDispatcher, values: ReadonlyMap<
   const viewKey = fleetViewKey(dispatcher);
   const stillSends = (componentId: string, press: PagePress): boolean => {
     const node = view.drawn.includes(componentId) ? view.byId.get(componentId) : undefined;
-    if (node?.component === FLEET_PAGE_COMPONENT) return typeof node.html === "string" && fleetPageButtons(node.html).some((button) => button.text === press.text && fleetPressOnButton(press, button.key));
+    if (isFleetPage(node)) return typeof node?.html === "string" && fleetPageButtons(node.html).some((button) => button.text === press.text && fleetPressOnButton(press, button.key));
     return node?.component === "PromptButton" && (press.view === viewKey || fleetControlsOnScreen([dispatcher], () => values).some((control) => control.sourceComponentId === componentId && control.text === press.text));
   };
   return fleetPressHolding(pressed, viewKey, kept, (entry: FleetKeptPressStage) => mayStillArrive(entry.stage), stillSends);
@@ -1589,10 +1606,12 @@ interface FleetPageReview {
 }
 
 /**
- * PRD #2737 — a page the dispatcher designed (`HtmlPage`): what the deck keeps
- * and says about its presses and links, around the frame that draws it
- * ({@link BriefPageFrame}, which owns the sandbox and tells this component
- * what the user pressed). A press of
+ * PRD #2737 — a page the dispatcher designed (`HtmlPage`, `ScriptPage`): what
+ * the deck keeps and says about its presses and links, around what draws it:
+ * {@link BriefPageFrame}, which owns the sandbox and tells this component
+ * what the user pressed, or, for a page with scripts (PRD #3038),
+ * {@link AgentPageHost}, which asks the user about each text and address the
+ * page wants sent or opened before it comes here. A press of
  * a page's prompt button sends exactly its declared text to this dispatcher,
  * through the same press as a PromptButton's, and the frame writes where the
  * press is on that button itself; pressing a button whose press may still
@@ -1609,6 +1628,10 @@ interface FleetPageReview {
 function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const html = typeof node.html === "string" ? node.html : "";
   const tooLarge = useMemo(() => fleetPageTooLarge(html), [html]);
+  const scripted = agentPageNeedsNative(node);
+  const native = scripted ? appAgentPageNative() : undefined;
+  /* A native view is drawn over everything of the app's, so it is hidden while a dialog is open over the pane. */
+  const covered = !useNoOverlayAbove(OVERLAY_LAYER.pane);
   const [openWhy, setOpenWhy] = useState<string | undefined>(undefined);
   const [linkClicked] = useState(() => linkAnswers(setOpenWhy));
   const latest = useRef(ctx);
@@ -1833,8 +1856,8 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
     const sending = fleetPageButtons(htmlNow.current).filter((one) => one.text === text);
     return sending.find((one) => one.key === button) ?? sending[0];
   };
-  /* Whether any of the page's buttons that send `text` is marked for review: Press again sends the text, whichever of them it presses, so the user confirms it first. */
-  const textReviewed = (text: string) => fleetPageButtons(htmlNow.current).some((one) => one.text === text && one.review === true);
+  /* Whether any of the page's buttons that send `text` is marked for review: Press again sends the text, whichever of them it presses, so the user confirms it first. So does every text of a page with scripts. */
+  const textReviewed = (text: string) => scripted || fleetPageButtons(htmlNow.current).some((one) => one.text === text && one.review === true);
   /* Press again on a press whose dispatcher stopped: the page's button that sends its text, the one pressed then if it still does. One marked for review is confirmed first: no answer comes until the user sends it, and none if they cancel, so the caller's warning stays. */
   const pressTextNow = useRef<FleetPressText>(async () => undefined);
   pressTextNow.current = async (text, button) => {
@@ -1940,6 +1963,20 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
       }
       reportRefusal(now.controls.openWebPage?.(message.url) ?? Promise.resolve(FLEET_CANNOT_OPEN_PAGE), answer);
   };
+  /* A text a page with scripts asked to send, which the user has read in full and confirmed in the deck's own question (`AgentPageHost`): that question says why it was not sent. */
+  const sendAsked = agentPageSend(html, ({ key, text, decision }) => pressNow.current(key, text, decision, false, true));
+  /* A place such a page asked to open, and the user agreed to. */
+  const openAsked = async (place: AgentPagePlace): Promise<string | undefined> => {
+    const { controls, dispatcher } = latest.current;
+    if (place.kind === "web") return controls.openWebPage === undefined ? FLEET_CANNOT_OPEN_PAGE : controls.openWebPage(place.address);
+    /* The deck keys its facts by the target as the page wrote it, whose kind may be in any case. */
+    const { kind, value } = place.target;
+    const written = Object.keys(dispatcher.checkedRefs ?? {}).find((key) => {
+      const target = fleetPageTarget(key);
+      return target?.kind === kind && target.value === value;
+    });
+    return controls.openTarget === undefined ? FLEET_CANNOT_OPEN_TARGET : controls.openTarget(dispatcher, written ?? `${kind}:${value}`);
+  };
   const frameDrawn = (drawn: HTMLIFrameElement) => { latest.current.pageElements?.frames.set(node.id, drawn); };
   const frameGone = (drawn: HTMLIFrameElement, win: Window | undefined, held: FleetPagesHeld) => {
     const elements = latest.current.pageElements;
@@ -1978,7 +2015,20 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
   });
   return (
     <div className="fleet-page" data-testid={`fleet-view-page-${domIdentity(node.id)}`}>
-      <BriefPageFrame componentId={node.id} html={html} name={name} brought={ctx.arrived === true} marks={marks} onReport={heard} onDrawn={frameDrawn} onGone={frameGone} />
+      {native !== undefined
+        ? <AgentPageHost
+            /* The page itself and not its version: a new version is merged into the open page, which keeps what the user typed. */
+            page={{ key: JSON.stringify([ctx.controls.deckId ?? "", ctx.dispatcher.dispatcherPaneId, ctx.dispatcher.agentId, ctx.dispatcher.incarnation ?? "", node.id]), html }}
+            visible={ctx.behind !== true}
+            obscured={covered}
+            native={native}
+            onSend={sendAsked}
+            onOpen={openAsked}
+            marks={marks}
+          />
+        : scripted
+        ? <p className="fleet-empty" role="note" data-testid={`fleet-view-page-needs-app-${domIdentity(node.id)}`}>This page runs scripts, so it is shown only in the DOT Deck desktop app. Open this agent&apos;s Brief there.</p>
+        : <BriefPageFrame componentId={node.id} html={html} name={name} brought={ctx.arrived === true} marks={marks} onReport={heard} onDrawn={frameDrawn} onGone={frameGone} />}
       {!tooLarge && openWhy !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-page-open-${domIdentity(node.id)}`}>{displayText(openWhy, DISPLAY_LIMITS.message)}</div>}
       <UnplacedPresses kept={forgotten} name={name} clear={clearPress} testId={`fleet-view-page-forgotten-${domIdentity(node.id)}`} />
     </div>
@@ -2443,6 +2493,14 @@ function Item({ node, ctx }: { node: Component; ctx: DrawContext }) {
   );
 }
 
+/** PRD #3038 — whether a page is drawn in a native view, which needs a place that does not scroll: not among the other components, but beside them (`DispatcherView`). */
+function drawnNative(node: Component): boolean {
+  return agentPageNeedsNative(node) && appAgentPageNative() !== undefined;
+}
+
+/** The components that only place others: with nothing in them they show nothing. */
+const PLACES_ONLY = new Set(["Column", "Row", "List"]);
+
 /**
  * One component and what it draws. Only components the parse admitted to the
  * drawn tree are drawn, each once (`ParsedView.childrenOf`, bounded in size
@@ -2589,7 +2647,8 @@ function Node({ id, ctx, bare = false }: { id: string; ctx: DrawContext; bare?: 
     case "ChoicePicker": return <ChoicePicker node={node} ctx={ctx} />;
     case "TextField": return <TextField node={node} ctx={ctx} />;
     case "PromptButton": return <PromptButton node={node} ctx={ctx} bare={bare} />;
-    case "HtmlPage": return <FleetPage node={node} ctx={ctx} />;
+    case "HtmlPage":
+    case "ScriptPage": return drawnNative(node) ? null : <FleetPage node={node} ctx={ctx} />;
     case FLEET_PLACEHOLDER_COMPONENT: return <p className="fleet-text-run v-caption tone-muted fleet-needs-newer-app" data-testid={`fleet-view-needs-newer-app-${domIdentity(node.id)}`}>{FLEET_PLACEHOLDER_TEXT}</p>;
     default: return null;
   }
@@ -2669,7 +2728,7 @@ export function fleetRestartLostWords(): string {
  */
 function fleetRestartPressTarget(entry: FleetLostPress, dispatcher: FleetDispatcher, values: ReadonlyMap<string, unknown> | undefined): FleetControlOnScreen | undefined {
   const view = parsedFleetView(dispatcher.view?.messages);
-  const pages = drawnOf(view, FLEET_PAGE_COMPONENT)
+  const pages = drawnPages(view)
     .filter((page) => typeof page.html === "string" && fleetPageSends(page.html, entry.text))
     .map((page): FleetControlOnScreen => ({ dispatcher, sourceComponentId: page.id, text: entry.text, values: {}, cut: false }));
   const same = [...fleetControlsOnScreen([dispatcher], () => values).filter((control) => !control.cut && control.text === entry.text), ...pages];
@@ -2802,7 +2861,16 @@ function DispatcherView({ dispatcher, arrived, behind, controls, values, setValu
   };
   /* A control's delivery is drawn under its button; one whose button the
      current view no longer has is listed after the view. */
-  const pages = drawnOf(view, FLEET_PAGE_COMPONENT);
+  const pages = drawnPages(view);
+  /* PRD #3038 — the pages in native views, and whether the view draws anything else: those fill the place left, and the rest scrolls in an area of its own. */
+  const natives = pages.filter(drawnNative);
+  const beside = view.cut || view.drawn.some((id) => {
+    const node = view.byId.get(id);
+    return node !== undefined && !PLACES_ONLY.has(node.component) && !natives.includes(node);
+  });
+  const composed = natives.length === 0 || beside
+    ? <><Node id="root" ctx={ctx} />{view.cut && <p className="fleet-empty" role="note" data-testid="fleet-view-cut">Part of this view is not drawn: it is larger or deeper than Brief draws. Ask the agent for a smaller view.</p>}</>
+    : null;
   const pageIds = new Set(pages.map((page) => page.id));
   /* What the view shown has for a page of the view before. */
   const pageAfter = (componentId: string): FleetPageAfter => {
@@ -2863,14 +2931,14 @@ function DispatcherView({ dispatcher, arrived, behind, controls, values, setValu
   const latestOf = new Map(leftOver.map((delivery) => [delivery.sourceComponentId, delivery]));
   const orphaned = leftOver.filter((delivery) => fleetListedWaiting(delivery) || (!promptIds.has(delivery.sourceComponentId) && latestOf.get(delivery.sourceComponentId) === delivery));
   return (
-    <article className={`fleet-dispatcher${pages.length > 0 ? " has-page" : ""}${fleetBriefWaiting(dispatcher, controls) ? " is-waiting" : ""}`} data-testid={`fleet-view-dispatcher-${dispatcher.dispatcherPaneId}`} aria-label={`Brief of ${displayText(dispatcher.name, DISPLAY_LIMITS.name) || "the agent"}`}>
+    <article className={`fleet-dispatcher${pages.length > 0 ? " has-page" : ""}${natives.length > 0 ? " has-native-page" : ""}${fleetBriefWaiting(dispatcher, controls) ? " is-waiting" : ""}`} data-testid={`fleet-view-dispatcher-${dispatcher.dispatcherPaneId}`} aria-label={`Brief of ${displayText(dispatcher.name, DISPLAY_LIMITS.name) || "the agent"}`}>
       <DeckLine dispatcher={dispatcher} controls={controls} />
       <RestartLostLines entries={(controls.restartLost?.() ?? []).filter((entry) => entry.dispatcherPaneId === dispatcher.dispatcherPaneId)} dispatcher={dispatcher} values={values} controls={controls} pageElements={pageElements} testId={`fleet-view-restart-lost-${domIdentity(dispatcher.dispatcherPaneId)}`} />
       {typeof dispatcher.refused === "string" && dispatcher.view === null
         ? <p className="fleet-empty" role="note" data-testid="fleet-view-refused">The deck could not draw this agent's view: {displayText(dispatcher.refused, DISPLAY_LIMITS.message)}. Press Refresh to ask it for a new one.</p>
         : dispatcher.view
         /* What the dispatcher composed is drawn anew for each publication (keyed by view id and revision), except a view with a page: its frame stays, and each later page is merged into it (PRD #2737). */
-        ? <div className="fleet-surface" key={pages.length > 0 ? "page" : `${dispatcher.view.viewId}\u0000${dispatcher.view.revision}`}><Node id="root" ctx={ctx} />{view.cut && <p className="fleet-empty" role="note" data-testid="fleet-view-cut">Part of this view is not drawn: it is larger or deeper than Brief draws. Ask the agent for a smaller view.</p>}</div>
+        ? <div className="fleet-surface" key={pages.length > 0 ? "page" : `${dispatcher.view.viewId}\u0000${dispatcher.view.revision}`}>{natives.length === 0 ? composed : <>{composed !== null && <div className="fleet-beside">{composed}</div>}{natives.map((page) => <FleetPage key={page.id} node={page} ctx={ctx} />)}</>}</div>
         : <BriefEmpty dispatcher={dispatcher} controls={controls} />}
       <UnplacedPresses kept={unplaced} name={displayText(dispatcher.name, DISPLAY_LIMITS.name) || "the agent"} clear={(press) => controls.clearKeptPress?.(press.requestId)} testId={`fleet-view-unplaced-${domIdentity(dispatcher.dispatcherPaneId)}`} />
       {orphaned.length > 0 && <div className="fleet-sent">{orphaned.map((delivery) => <DeliveryLine key={delivery.requestId} delivery={delivery} controls={controls} />)}</div>}

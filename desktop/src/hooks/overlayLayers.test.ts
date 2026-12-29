@@ -36,4 +36,24 @@ describe("the overlay layers", () => {
     expect(OVERLAY_LAYER.pane).toBeGreaterThan(OVERLAY_LAYER.sheet);
     expect(OVERLAY_LAYER.dialog).toBeGreaterThan(OVERLAY_LAYER.pane);
   });
+
+  /// Scenario: the app stylesheet draws dialogs, the waiting-for-approval marker and notices over an agent pane. Keep an explicit inventory of those layers so a newly added surface above the pane needs a decision about hiding or shrinking a native page.
+  it("inventories the app surfaces painted above a native page's pane", () => {
+    const above = new Map<string, number>();
+    for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      const declaration = /(?:^|;)\s*z-index:\s*([^;]+)/.exec(match[2]);
+      if (!declaration) continue;
+      const layer = Number(declaration[1].trim());
+      expect(Number.isFinite(layer), "a non-numeric z-index needs an explicit overlay inventory entry").toBe(true);
+      for (const selector of match[1].split(",").map((part) => part.trim())) {
+        if (layer > OVERLAY_LAYER.pane) above.set(selector, layer);
+        else above.delete(selector);
+      }
+    }
+    expect(Object.fromEntries(above), "dialogs hide the native page; approval and notice peers reserve the height they cover").toEqual({
+      ".dialog-backdrop": OVERLAY_LAYER.dialog,
+      ".toast-stack": 120,
+      ".trust-waiting-marker": 110,
+    });
+  });
 });
