@@ -30,6 +30,12 @@ fn folder(rest: &str) -> String {
     format!("{}{rest}", if cfg!(windows) { "C:/" } else { "/c/" })
 }
 
+/// `name` in `dir`, spelled as the code under test joins them, because the fake
+/// machine knows a command by its text.
+fn file(dir: &str, name: &str) -> String {
+    Path::new(dir).join(name).display().to_string()
+}
+
 fn app_dir() -> String {
     folder("Users/me/AppData/Local/DOT Deck")
 }
@@ -46,8 +52,8 @@ fn registered(host: FakeHost, dir: &str) -> FakeHost {
 fn installed() -> FakeHost {
     let dir = app_dir();
     registered(FakeHost::new(), &dir)
-        .exe(&format!("{dir}/{WINDOWS_APP_EXE}"))
-        .deck(&format!("{dir}/{WINDOWS_CLI_EXE}"), "0.45.0")
+        .exe(&file(&dir, WINDOWS_APP_EXE))
+        .deck(&file(&dir, WINDOWS_CLI_EXE), "0.45.0")
         .writable(&dir)
 }
 
@@ -127,7 +133,7 @@ fn the_app_and_the_cli_beside_it_are_one_install_that_the_installer_updates() {
 fn an_app_the_installer_did_not_put_there_is_not_replaced() {
     let dir = folder("tools/deck");
     let plain = || registered(FakeHost::new(), &app_dir()).writable(&dir);
-    let app = format!("{dir}/{WINDOWS_APP_EXE}");
+    let app = file(&dir, WINDOWS_APP_EXE);
     let renamed = format!("{dir}/deck.exe");
     for (host, exe) in [
         (plain().exe(&app), &app),
@@ -163,7 +169,7 @@ fn an_app_the_installer_did_not_put_there_is_not_replaced() {
 #[test]
 fn a_cli_that_is_not_the_apps_stays_a_cli() {
     let dir = folder("tools");
-    let exe = format!("{dir}/{WINDOWS_CLI_EXE}");
+    let exe = file(&dir, WINDOWS_CLI_EXE);
     let host = installed().exe(&exe).writable(&dir);
     let found = inspect(&host, CopyKind::Cli, &exe, true);
     assert_eq!(found.copy, CopyKind::Cli);
@@ -173,10 +179,8 @@ fn a_cli_that_is_not_the_apps_stays_a_cli() {
     ));
 
     let dir = folder("src/deck/target/release");
-    let exe = format!("{dir}/{WINDOWS_CLI_EXE}");
-    let host = FakeHost::new()
-        .exe(&exe)
-        .exe(&format!("{dir}/{WINDOWS_APP_EXE}"));
+    let exe = file(&dir, WINDOWS_CLI_EXE);
+    let host = FakeHost::new().exe(&exe).exe(&file(&dir, WINDOWS_APP_EXE));
     for published in [true, false] {
         assert_eq!(
             inspect(&host, CopyKind::Cli, &exe, published).copy,
@@ -189,7 +193,7 @@ fn a_cli_that_is_not_the_apps_stays_a_cli() {
 /// and offers nothing. The CLI beside it is still the app's.
 #[test]
 fn without_published_builds_the_installed_app_offers_nothing() {
-    let exe = format!("{}/{WINDOWS_CLI_EXE}", app_dir());
+    let exe = file(&app_dir(), WINDOWS_CLI_EXE);
     let found = inspect(&installed(), CopyKind::Cli, &exe, false);
     assert_eq!(found.copy, CopyKind::Desktop);
     assert_eq!(found.method, InstallMethod::NoWindowsBuilds);
@@ -237,13 +241,13 @@ fn the_cli_finds_the_installed_app() {
 fn the_app_finds_a_separate_cli_and_never_the_one_beside_it() {
     let (unix, tools) = (folder("unix"), folder("tools"));
     let host = installed()
-        .deck(&format!("{unix}/dot-agent-deck"), "0.44.0")
-        .deck(&format!("{tools}/{WINDOWS_CLI_EXE}"), "0.44.0")
+        .deck(&file(&unix, "dot-agent-deck"), "0.44.0")
+        .deck(&file(&tools, WINDOWS_CLI_EXE), "0.44.0")
         .writable(&tools);
     let running = inspect(
         &host,
         CopyKind::Desktop,
-        &format!("{}/{WINDOWS_APP_EXE}", app_dir()),
+        &file(&app_dir(), WINDOWS_APP_EXE),
         true,
     );
     let search = |dirs: &[&str]| {

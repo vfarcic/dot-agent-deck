@@ -1945,10 +1945,8 @@ jobs:
         env:
           INSTALLER: ${{ steps.build.outputs.installer }}
         run: ./.github/scripts/windows-desktop-smoke.ps1 -Installer $env:INSTALLER -Version $env:INSTALLER_VERSION
-      # The next build writes its installer to the same path. The programs of this
-      # one are only updated away from, so they need not be fast, which takes
-      # minutes off compiling them.
-      - name: Put the installer aside and make the next build cheaper
+      # The next build writes its installer to the same path.
+      - name: Put the installer aside
         shell: bash
         env:
           INSTALLER: ${{ steps.build.outputs.installer }}
@@ -1956,9 +1954,6 @@ jobs:
           set -euo pipefail
           mkdir -p dist-desktop/update-test
           mv "$INSTALLER" dist-desktop/update-test/newer-setup.exe
-          for package in dot-agent-deck dot-agent-deck-desktop; do
-            printf '\n[profile.release.package.%s]\nopt-level = 1\ncodegen-units = 256\n' "$package"
-          done >> "$(cygpath -u "${CARGO_HOME:-$USERPROFILE/.cargo}")/config.toml"
       - name: Build an older version that a test can offer releases
         id: older
         uses: ./.github/actions/windows-desktop-build

@@ -22,7 +22,8 @@ inputs:
   test-inputs:
     description: >-
       "true" builds an app that also reads the DOT_AGENT_DECK_TEST_* variables, so that a test can
-      offer it releases. Never for a build anybody else gets.
+      offer it releases. Never for a build anybody else gets, and only as the last build of a job:
+      it changes cargo's settings for the rest of it.
     required: false
     default: "false"
 outputs:
@@ -107,6 +108,14 @@ runs:
         features=()
         if [ "$TEST_INPUTS" = true ]; then
           features=(--features dot-agent-deck/e2e)
+          # `src/lib.rs` compiles the `e2e` feature only with debug assertions.
+          # The rest takes minutes off compiling programs that need not be fast.
+          {
+            printf '\n[profile.release.package.%s]\n' dot-agent-deck
+            printf '%s\n' 'debug-assertions = true' 'opt-level = 1' 'codegen-units = 256'
+            printf '\n[profile.release.package.%s]\n' dot-agent-deck-desktop
+            printf '%s\n' 'opt-level = 1' 'codegen-units = 256'
+          } >> "$(cygpath -u "${CARGO_HOME:-$USERPROFILE/.cargo}")/config.toml"
         fi
         # `exec`, so that `pretauri` does not first build a debug daemon that
         # nothing here uses.
