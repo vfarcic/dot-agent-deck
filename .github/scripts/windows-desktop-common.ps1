@@ -54,14 +54,14 @@ function UninstallerCopies { Get-CimInstance Win32_Process | Where-Object Execut
 
 # An installer or uninstaller that hangs (a dialog nobody sees) must fail here
 # and not at the job's own limit.
-function RunSetup([string] $file, [string[]] $arguments) {
+function RunSetup([string] $file, [string[]] $arguments, [int] $code = 0) {
     $process = Start-Process -FilePath (Resolve-Path -LiteralPath $file) -ArgumentList $arguments -PassThru
     if (-not $process.WaitForExit(180000)) {
         $process.Kill()
         throw "FAILED: $file $arguments did not end within three minutes"
     }
-    Check ($process.ExitCode -eq 0) "$(Split-Path -Leaf $file) $arguments exits 0 (got $($process.ExitCode))"
-    if ($file -eq $uninstaller) {
+    Check ($process.ExitCode -eq $code) "$(Split-Path -Leaf $file) $arguments exits $code (got $($process.ExitCode))"
+    if ((Split-Path -Leaf $file) -eq 'uninstall.exe') {
         # It goes on in a copy of itself.
         UninstallerCopies | ForEach-Object { Write-Host "   it goes on as $($_.ExecutablePath)" }
         WaitFor 'the uninstaller has ended' { @(UninstallerCopies).Count -eq 0 }

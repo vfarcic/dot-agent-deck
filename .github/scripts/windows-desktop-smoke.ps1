@@ -143,6 +143,56 @@ WaitFor 'both have ended' { @($processes | Where-Object { Alive $_ }).Count -eq 
 CleanUpAtSignIn
 WaitForFolderGone
 
+# $env:DECK_SMOKE is a variable cmd.exe finds, and it names a folder beside the
+# one whose name is %DECK_SMOKE%.
+$env:DECK_SMOKE = 'deck-smoke-other'
+$named = Join-Path $env:LOCALAPPDATA '%DECK_SMOKE%'
+# The command that an uninstall leaves names the folder's path and its last part,
+# and the longest one has 156 other characters. Windows runs 260.
+$most = 260 - 156 - $name.Length
+$longest = Join-Path $env:LOCALAPPDATA "$('x' * ($most - $env:LOCALAPPDATA.Length - $name.Length - 2))\$name"
+
+Step 'Refuse a folder that the clean-up at the next sign-in could not name'
+foreach ($folder in "$named\$name", $longest.Replace('x\', 'xx\'), "$env:LOCALAPPDATA\$('x' * 150)\$name") {
+    # NSIS reads /D= to the end of the line, without quotes.
+    RunSetup $Installer '/S', "/D=$folder" 4
+    Check (-not (Test-Path -LiteralPath $folder)) "$folder is not there"
+    Check (-not (Test-Path -LiteralPath "HKCU:\$uninstallKey")) 'nothing is registered'
+    if (Test-Path -LiteralPath "$folder\uninstall.exe") { RunSetup "$folder\uninstall.exe" '/S' }
+    Remove-Item -LiteralPath (Split-Path -Parent $folder) -Recurse -Force
+}
+
+Step 'Uninstall from the longest folder it installs into'
+$usual = $dir, $app, $cli, $uninstaller
+$dir = $longest
+$app, $cli, $uninstaller = 'dot-agent-deck-desktop.exe', 'dot-agent-deck.exe', 'uninstall.exe' | ForEach-Object { Join-Path $dir $_ }
+RunSetup $Installer '/S', "/D=$dir"
+CheckInstalled
+$held = [IO.File]::Open($uninstaller, 'Open', 'Read', 'Read')
+RunSetup $uninstaller '/S'
+$held.Dispose()
+Write-Host "   $(RunOnceCommand)"
+CleanUpAtSignIn
+WaitForFolderGone 10
+Remove-Item -LiteralPath (Split-Path -Parent $dir)
+$dir, $app, $cli, $uninstaller = $usual
+
+Step 'Uninstall from a folder that was renamed to what cmd.exe reads as a variable'
+RunSetup $Installer '/S'
+$other = Join-Path $env:LOCALAPPDATA $env:DECK_SMOKE
+New-Item -ItemType Directory $other | Out-Null
+foreach ($file in $cli, $uninstaller) { Copy-Item -LiteralPath $file -Destination $other }
+Rename-Item -LiteralPath $dir -NewName (Split-Path -Leaf $named)
+$held = [IO.File]::Open("$named\uninstall.exe", 'Open', 'Read', 'Read')
+RunSetup "$named\uninstall.exe" '/S'
+$held.Dispose()
+Check (-not (RunOnceCommand)) 'nothing is left for the next sign-in'
+if (RunOnceCommand) { CleanUpAtSignIn }
+Check (@(Get-ChildItem -LiteralPath $other).Count -eq 2) 'the other folder has both its files'
+Remove-Item -LiteralPath $named, $other -Recurse -Force
+# They open the folder's former name, so the uninstaller left them.
+$shortcuts | Where-Object { Test-Path -LiteralPath $_ } | Remove-Item
+
 Step 'Uninstall with a logon task that runs another copy'
 RunSetup $Installer '/S'
 $other = Join-Path $env:USERPROFILE 'deck-other'

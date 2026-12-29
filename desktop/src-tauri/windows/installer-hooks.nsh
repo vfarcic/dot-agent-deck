@@ -25,6 +25,9 @@
 ;   the CLI in this folder, and does not end what the task started.
 ; - Uninstalling asks first. The daemon then keeps its program, which its agents
 ;   run too, and what is left of the folder goes at the next sign-in.
+; - The command that does so names the folder, and cmd.exe reads part of a name
+;   such as %TEMP% as a variable. A folder it cannot name exactly is refused when
+;   installing, and nothing is left for the sign-in when uninstalling from one.
 ; - Any other file that something holds open, as a virus scanner does for a
 ;   moment, is tried again for a short time, and then goes the same way.
 ;
@@ -34,14 +37,20 @@
 
 !define DECK_CLI "dot-agent-deck.exe"
 !define DECK_CLI_ASIDE "dot-agent-deck.old-*.exe"
+; Matches both DECK_CLI_ASIDE and DECK_APP_ASIDE.
+!define DECK_ANY_ASIDE "dot-agent-deck*.old-*.exe"
 !define DECK_APP "dot-agent-deck-desktop.exe"
 !define DECK_APP_ASIDE "dot-agent-deck-desktop.old-*.exe"
 !define DECK_RUNONCE "Software\Microsoft\Windows\CurrentVersion\RunOnce"
 !define DECK_RUNONCE_VALUE "DOT Deck uninstall"
+; Windows runs no longer command from that key.
+!define DECK_RUNONCE_MAX 260
 
 ; The exit code for a file that could not be replaced (`SETUP_FILE_IN_USE` in
 ; src/self_upgrade/execute.rs).
 !define DECK_EXIT_FILE_IN_USE 3
+; The exit code for a folder DOT Deck does not install into.
+!define DECK_EXIT_FOLDER 4
 
 ; The file names the previous dot-agent-deck.exe and app were renamed to, each
 ; empty when there was none, and the version Windows had listed under the key.
@@ -55,6 +64,33 @@ Var DeckKept
 
 ; 1 when the uninstaller found a daemon that runs from this folder.
 Var DeckRunning
+
+; Set ${result} to the command that deletes ${files}, names in this folder, and
+; then the folder when nothing else is in it, provided that ${guard} holds. It
+; becomes empty when cmd.exe would not reach exactly this folder: one with a %,
+; one without a drive letter, and one whose command Windows would not run for its
+; length. Uses ${char} and ${index}.
+!macro DeckCleanUpCommand result char index guard files
+  ${GetFileName} "$INSTDIR" ${result}
+  ; /v:off, because the user can have cmd.exe read !NAME! as a variable too.
+  StrCpy ${result} `cmd.exe /d /v:off /c cd /d "$INSTDIR" && ${guard}(${files}cd .. & rd "${result}")`
+  StrLen ${index} ${result}
+  ${If} ${index} > ${DECK_RUNONCE_MAX}
+    StrCpy ${result} ""
+  ${EndIf}
+  StrCpy ${char} $INSTDIR 1 1
+  ${If} ${char} != ":"
+    StrCpy ${result} ""
+  ${EndIf}
+  StrCpy ${index} 0
+  ${Do}
+    StrCpy ${char} $INSTDIR 1 ${index}
+    ${If} ${char} == "%"
+      StrCpy ${result} ""
+    ${EndIf}
+    IntOp ${index} ${index} + 1
+  ${LoopUntil} ${char} == ""
+!macroend
 
 ; Give the program "name" back the file it was before, over whatever part of a
 ; new one is there.
@@ -76,10 +112,10 @@ Var DeckRunning
   ${EndIf}
 !macroend
 
-; Say why the installation stops, and stop it.
-!macro DeckFail message
+; Say why the installation stops, and stop it with the exit code ${code}.
+!macro DeckFail code message
   !insertmacro DeckRestore
-  SetErrorLevel ${DECK_EXIT_FILE_IN_USE}
+  SetErrorLevel ${code}
   ${If} ${Silent}
     !insertmacro WriteErrorToConsole "${message}$\n"
   ${ElseIf} $PassiveMode <> 1
@@ -111,7 +147,7 @@ FunctionEnd
     Rename "$INSTDIR\${name}" "$INSTDIR\${aside}"
     ${If} ${Errors}
       StrCpy ${aside} ""
-      !insertmacro DeckFail "${PRODUCTNAME} could not replace $INSTDIR\${name}. Another program may have it open. Try again in a moment."
+      !insertmacro DeckFail ${DECK_EXIT_FILE_IN_USE} "${PRODUCTNAME} could not replace $INSTDIR\${name}. Another program may have it open. Try again in a moment."
     ${EndIf}
   ${EndIf}
 !macroend
@@ -159,6 +195,15 @@ FunctionEnd
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
+  ; Refused before anything is changed: the longest command an uninstall of this
+  ; folder may have to leave. Tauri has made the folder by now.
+  !insertmacro DeckCleanUpCommand $R0 $R1 $R2 "if not exist ${DECK_APP} " "del /q uninstall.exe ${DECK_CLI} ${DECK_ANY_ASIDE} & "
+  ${If} $R0 == ""
+    SetOutPath "$TEMP"
+    RMDir "$INSTDIR"
+    !insertmacro DeckFail ${DECK_EXIT_FOLDER} "${PRODUCTNAME} cannot be installed in $INSTDIR, because it could not be removed from there completely. Choose a folder on a drive with a letter, with a shorter path and without a % in it."
+  ${EndIf}
+
   ; What an earlier uninstall left for the next sign-in is in use again.
   DeleteRegValue HKCU "${DECK_RUNONCE}" "${DECK_RUNONCE_VALUE}"
 
@@ -186,10 +231,10 @@ FunctionEnd
 !macro NSIS_HOOK_POSTINSTALL
   ; A silent installer skips a file it cannot write and goes on.
   ${IfNot} ${FileExists} "$INSTDIR\${DECK_CLI}"
-    !insertmacro DeckFail "${PRODUCTNAME} could not write $INSTDIR\${DECK_CLI}."
+    !insertmacro DeckFail ${DECK_EXIT_FILE_IN_USE} "${PRODUCTNAME} could not write $INSTDIR\${DECK_CLI}."
   ${EndIf}
   ${IfNot} ${FileExists} "$INSTDIR\${DECK_APP}"
-    !insertmacro DeckFail "${PRODUCTNAME} could not write $INSTDIR\${DECK_APP}."
+    !insertmacro DeckFail ${DECK_EXIT_FILE_IN_USE} "${PRODUCTNAME} could not write $INSTDIR\${DECK_APP}."
   ${EndIf}
   ; Installed: nothing to undo any more.
   StrCpy $DeckCliAside ""
@@ -327,15 +372,27 @@ FunctionEnd
     ${ElseIfNot} ${FileExists} "$INSTDIR\${DECK_APP}"
       StrCpy $2 "if not exist ${DECK_APP} "
     ${EndIf}
+    StrCpy $0 ""
+    !insertmacro DeckAddLeft $0 "uninstall.exe"
+    !insertmacro DeckAddLeft $0 "${DECK_APP}"
+    !insertmacro DeckAddLeft $0 "${DECK_CLI}"
+    !insertmacro DeckAddLeft $0 "${DECK_ANY_ASIDE}"
     ${If} $0 != ""
       StrCpy $0 "del /q$0 & "
     ${EndIf}
-    ${GetFileName} "$INSTDIR" $1
-    StrCpy $0 `cmd.exe /d /c cd /d "$INSTDIR" && $2($0cd .. & rmdir "$1")`
-    StrLen $1 $0
-    ; Windows runs no longer command from this key. The files then stay.
-    ${If} $1 <= 260
-      WriteRegStr HKCU "${DECK_RUNONCE}" "${DECK_RUNONCE_VALUE}" $0
+    !insertmacro DeckCleanUpCommand $1 $3 $5 $2 $0
+    ${If} $1 != ""
+      WriteRegStr HKCU "${DECK_RUNONCE}" "${DECK_RUNONCE_VALUE}" $1
+    ${Else}
+      ; The folder was moved to such a place after the installation.
+      DeleteRegValue HKCU "${DECK_RUNONCE}" "${DECK_RUNONCE_VALUE}"
+      !define DECK_LEFT "${PRODUCTNAME} is uninstalled, but some of its files are still in use and stay in $INSTDIR. Delete that folder yourself after you sign in the next time."
+      ${If} ${Silent}
+        !insertmacro WriteErrorToConsole "${DECK_LEFT}$\n"
+      ${ElseIf} $PassiveMode <> 1
+        MessageBox MB_OK|MB_ICONEXCLAMATION "${DECK_LEFT}"
+      ${EndIf}
+      !undef DECK_LEFT
     ${EndIf}
   ${EndIf}
   Pop $5
