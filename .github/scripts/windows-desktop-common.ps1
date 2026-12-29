@@ -49,6 +49,9 @@ function WaitFor([string] $text, [scriptblock] $condition, [int] $seconds = 60) 
     Check $true $text
 }
 
+# NSIS runs an uninstaller from a folder of its own, %TEMP%\~nsu<n>.tmp.
+function UninstallerCopies { Get-CimInstance Win32_Process | Where-Object ExecutablePath -Match '\\~nsu[^\\]*\.tmp\\' }
+
 # An installer or uninstaller that hangs (a dialog nobody sees) must fail here
 # and not at the job's own limit.
 function RunSetup([string] $file, [string[]] $arguments) {
@@ -59,8 +62,9 @@ function RunSetup([string] $file, [string[]] $arguments) {
     }
     Check ($process.ExitCode -eq 0) "$(Split-Path -Leaf $file) $arguments exits 0 (got $($process.ExitCode))"
     if ($file -eq $uninstaller) {
-        # It goes on in a copy of itself in the temporary folder.
-        WaitFor 'the uninstaller has ended' { @(Get-Process -Name 'Au_', 'Un_*' -ErrorAction SilentlyContinue).Count -eq 0 }
+        # It goes on in a copy of itself.
+        UninstallerCopies | ForEach-Object { Write-Host "   it goes on as $($_.ExecutablePath)" }
+        WaitFor 'the uninstaller has ended' { @(UninstallerCopies).Count -eq 0 }
     }
 }
 
@@ -178,7 +182,10 @@ function Drive([string] $command, [string] $argument = '') {
 function CleanUpAtSignIn {
     $command = RunOnceCommand
     # Without a command this would wait for a shell that nobody closes.
-    if (-not $command) { throw 'FAILED: the uninstaller left nothing for the next sign-in' }
+    if (-not $command) {
+        Get-ChildItem -LiteralPath $dir -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "   left: $($_.Name)" }
+        throw 'FAILED: the uninstaller left nothing for the next sign-in'
+    }
     $arguments = $command -replace '^cmd\.exe ', ''
     Start-Process -FilePath (Join-Path $system32 'cmd.exe') -ArgumentList $arguments -WindowStyle Hidden -Wait
     Remove-ItemProperty -LiteralPath $runOnce -Name $runOnceValue
