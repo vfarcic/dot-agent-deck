@@ -1096,6 +1096,78 @@ jobs:
           path: target/nextest/default/junit.xml
           if-no-files-found: warn
 
+  # TEMPORARY (issue #3075): measures release-lib variants; removed before the PR.
+  release-lib-lab:
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' && !inputs.linux_jobs
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: [1]
+        variant: [old, one, cgu64, cgu256, opt2, opt1]
+    env:
+      DAD_VERSION: ${{ needs.changes.outputs.dad_version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.100.1
+      - if: matrix.variant != 'old'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: build-release
+          save-if: false
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
+        with:
+          tool: cargo-nextest@0.9.152
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 26
+      - uses: ./.github/actions/apt-install
+        with:
+          cache-name: desktop-build
+          packages: ${{ env.DESKTOP_BUILD_DEBS }}
+      - name: Build
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          lscpu | grep 'Model name'; free -m
+          args=()
+          case "$VARIANT" in
+            cgu64) args=(--config 'profile.release.package.dot-agent-deck.codegen-units=64') ;;
+            cgu256) args=(--config 'profile.release.package.dot-agent-deck.codegen-units=256') ;;
+            opt2) args=(--config 'profile.release.package.dot-agent-deck.opt-level=2') ;;
+            opt1) args=(--config 'profile.release.package.dot-agent-deck.opt-level=1') ;;
+          esac
+          (while sleep 5; do free -m | awk '/Mem/{print $3}'; done > "$RUNNER_TEMP/mem") &
+          start=$SECONDS
+          if [ "$VARIANT" = old ]; then
+            cargo build --release --bin dot-agent-deck
+            cargo nextest run --release --lib --no-run
+          else
+            cargo nextest run --release --lib --test inbox_adapter_floor --no-run "${args[@]}"
+          fi
+          echo "LAB build $VARIANT $((SECONDS - start))s peak_mem_mb $(sort -n "$RUNNER_TEMP/mem" | tail -1)"
+          ls -la target/release/dot-agent-deck
+          printf '%s\n' "${args[@]}" > "$RUNNER_TEMP/args"
+      - name: Test
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          mapfile -t args < "$RUNNER_TEMP/args"
+          [ -n "${args[0]:-}" ] || args=()
+          targets=(--lib)
+          [ "$VARIANT" = old ] || targets+=(--test inbox_adapter_floor)
+          for n in 4 8 12; do
+            start=$SECONDS
+            /usr/bin/time -f "LAB cpu %U user %S sys %e wall" cargo nextest run --release "${targets[@]}" "${args[@]}" --test-threads "$n" --status-level fail --final-status-level slow --config "env.OTEL_SDK_DISABLED='true'" && rc=0 || rc=$?
+            echo "LAB test $VARIANT threads $n $((SECONDS - start))s rc $rc"
+          done
+
   # The required `build` context: green only when every part in its `needs:`
   # is (not `release-lib`, which is advisory). A part
   # skipped by the `changes` gate leaves this skipped too, which the ruleset
