@@ -10,12 +10,18 @@ use std::time::Duration;
 
 use tokio::sync::oneshot;
 
-use crate::agent_link::frame::{Frame, ProcsReply};
+use crate::agent_link::frame::{Frame, HostUse, ProcsReply};
 use crate::agent_link::session::LinkEnd;
 use crate::agent_pty::SandboxUse;
+use crate::substrate::settings::{parse_bytes, parse_cpu_millicores};
+use crate::substrate::sizes::AgentSize;
 
 /// How long the daemon waits for the host's answer.
 pub(crate) const PROCS_LIMIT: Duration = Duration::from_secs(5);
+
+/// The least time a processors' share is taken over. The sleep check asks
+/// twice at once, and a share of so short a time says nothing.
+const SHARE_OVER: Duration = Duration::from_secs(1);
 
 /// One session's process questions.
 #[derive(Debug)]
@@ -32,9 +38,65 @@ struct State {
     /// ([`crate::agent_link::transport::SuspendHint`]).
     last: crate::agent_link::transport::SuspendHint,
     waiting: HashMap<u32, oneshot::Sender<ProcsReply>>,
-    /// PRD #2662 M9i: what the sandbox used when it was last read
-    /// ([`ProcsAsker::read_use`]), and its processors' time then.
-    used: Option<(SandboxUse, tokio::time::Instant, u64)>,
+    /// PRD #2662 M9i: what the last question's answer said the sandbox uses.
+    used: Option<Reading>,
+}
+
+/// PRD #2662 M9i: what a sandbox says it uses.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Reading {
+    memory: u64,
+    cpu_millis: Option<u64>,
+    /// When its processors had worked `cpu_ticks`, which the next share is
+    /// counted from.
+    since: tokio::time::Instant,
+    cpu_ticks: u64,
+}
+
+impl Reading {
+    /// `now`, read after `before` on the same connection.
+    fn of(now: HostUse, before: Option<Reading>) -> Self {
+        let at = tokio::time::Instant::now();
+        let (cpu_millis, since, cpu_ticks) = match before {
+            Some(before) if at.duration_since(before.since) < SHARE_OVER => {
+                (before.cpu_millis, before.since, before.cpu_ticks)
+            }
+            before => {
+                let share = before.and_then(|before| {
+                    let worked = now.cpu_ticks.checked_sub(before.cpu_ticks)? as f64 * 10.0;
+                    Some((worked / at.duration_since(before.since).as_secs_f64()) as u64)
+                });
+                (share, at, now.cpu_ticks)
+            }
+        };
+        Self {
+            memory: now.memory,
+            cpu_millis,
+            since,
+            cpu_ticks,
+        }
+    }
+
+    /// It, against the `size` the deck gave the sandbox. `None` when that is
+    /// not known, or when it makes no sense: nothing used, or over a tenth
+    /// more than there is.
+    pub(crate) fn against(&self, size: &AgentSize) -> Option<SandboxUse> {
+        let size = size.numbers();
+        let memory_limit = u64::try_from(parse_bytes(&size.memory?).ok()?).ok()?;
+        let cpus = u64::try_from(parse_cpu_millicores(&size.cpu?).ok()?).ok()?;
+        let over = |used: u64, limit: u64| used > limit.saturating_add(limit / 10);
+        if self.memory == 0
+            || over(self.memory, memory_limit)
+            || self.cpu_millis.is_some_and(|used| over(used, cpus))
+        {
+            return None;
+        }
+        Some(SandboxUse {
+            cpu_millis: self.cpu_millis,
+            memory: self.memory,
+            memory_limit,
+        })
+    }
 }
 
 impl ProcsAsker {
@@ -76,6 +138,9 @@ impl ProcsAsker {
                     host_pid: reply.host_pid,
                     agent_pgid: reply.agent_pgid,
                 };
+                // Under the lock that found the question waiting, so it is
+                // an answer on this connection, and a cut after it clears it.
+                state.used = reply.usage.map(|now| Reading::of(now, state.used));
             }
             waiter
         };
@@ -97,7 +162,9 @@ impl ProcsAsker {
 
     /// Ask the host for its process table and wait up to `limit` for the
     /// answer; `None` when the link is down, is cut before the answer, or
-    /// the host does not answer in time.
+    /// the host does not answer in time. What the sandbox uses
+    /// ([`Self::used`]) is then what this answer says, and unknown without
+    /// one.
     pub(crate) async fn ask(&self, limit: Duration) -> Option<ProcsReply> {
         let (req, rx) = {
             let mut state = self.lock();
@@ -112,45 +179,24 @@ impl ProcsAsker {
         };
         self.end.control(Frame::Procs { req });
         let answer = tokio::time::timeout(limit, rx).await;
-        self.lock().waiting.remove(&req);
+        let mut state = self.lock();
+        if state.waiting.remove(&req).is_some() {
+            state.used = None;
+        }
+        drop(state);
         answer.ok()?.ok()
     }
 
-    /// PRD #2662 M9i: what the sandbox used when it was last read on this
-    /// connection.
-    pub(crate) fn used(&self) -> Option<SandboxUse> {
-        self.lock().used.map(|(used, ..)| used)
-    }
-
-    /// Read what the sandbox uses; the processors' share is that since the
-    /// reading before.
-    pub(crate) async fn read_use(&self, limit: Duration) {
-        let Some(now) = self.ask(limit).await.and_then(|reply| reply.usage) else {
-            return;
-        };
-        let at = tokio::time::Instant::now();
-        let mut state = self.lock();
-        if !state.connected {
-            return;
-        }
-        let cpu_millis = state.used.and_then(|(_, before, ticks)| {
-            let worked = now.cpu_ticks.checked_sub(ticks)? as f64 * 10.0;
-            let passed = at.duration_since(before).as_secs_f64();
-            (passed > 0.0).then_some((worked / passed) as u64)
-        });
-        let used = SandboxUse {
-            cpu_millis,
-            memory: now.memory,
-            memory_limit: now.memory_limit,
-        };
-        state.used = Some((used, at, now.cpu_ticks));
+    /// PRD #2662 M9i: what the last question on this connection found that the
+    /// sandbox uses.
+    pub(crate) fn used(&self) -> Option<Reading> {
+        self.lock().used
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_link::frame::HostUse;
     use crate::agent_link::log::Bound;
     use spec::spec;
 
@@ -177,7 +223,7 @@ mod tests {
         asks
     }
 
-    /// Scenario: What a sandbox uses is read twice, 15 seconds apart, in which one and a half processors worked. The first reading names the memory alone, the second the processors too; when the link is cut nothing is known, and the next reading starts over.
+    /// Scenario: What a sandbox uses is read twice, 15 seconds apart, in which one and a half processors worked. The first reading names the memory alone, the second the processors too, and one right after it keeps that share; when the link is cut nothing is known, and the next reading starts over.
     #[spec("substrate/memory/005")]
     #[tokio::test(start_paused = true)]
     async fn memory_005_the_processors_share_is_between_two_readings() {
@@ -186,34 +232,73 @@ mod tests {
         let read = async |memory: u64, cpu_ticks: u64| {
             let reading = tokio::spawn({
                 let asker = Arc::clone(&asker);
-                async move { asker.read_use(PROCS_LIMIT).await }
+                async move { asker.ask(PROCS_LIMIT).await }
             });
             tokio::task::yield_now().await;
             let asked = asked(&end).await;
             let mut reply = reply(asked[0]);
-            reply.usage = Some(HostUse {
-                memory_limit: 8 << 30,
-                memory,
-                cpu_ticks,
-            });
+            reply.usage = Some(HostUse { memory, cpu_ticks });
             asker.reply(reply);
             reading.await.unwrap();
-            asker.used()
-        };
-        let used = |cpu_millis, memory| SandboxUse {
-            cpu_millis,
-            memory,
-            memory_limit: 8 << 30,
+            asker.used().map(|used| (used.cpu_millis, used.memory))
         };
         asker.connected();
-        assert_eq!(read(1 << 30, 500).await, Some(used(None, 1 << 30)));
+        assert_eq!(read(1 << 30, 500).await, Some((None, 1 << 30)));
         tokio::time::advance(Duration::from_secs(15)).await;
         let second = read(2 << 30, 500 + 2250).await;
-        assert_eq!(second, Some(used(Some(1500), 2 << 30)));
+        assert_eq!(second, Some((Some(1500), 2 << 30)));
+        tokio::time::advance(Duration::from_millis(5)).await;
+        let at_once = read(3 << 30, 500 + 2251).await;
+        assert_eq!(at_once, Some((Some(1500), 3 << 30)));
         asker.disconnected();
         assert_eq!(asker.used(), None);
         asker.connected();
-        assert_eq!(read(1 << 30, 9000).await, Some(used(None, 1 << 30)));
+        assert_eq!(read(1 << 30, 9000).await, Some((None, 1 << 30)));
+    }
+
+    /// Scenario: What a sandbox uses was read, and its next question is not answered in time, or is answered without a reading: nothing is known of its use. Another time the answer arrives, and the connection is cut and made again before the deck gets to it: the new connection does not show it.
+    #[spec("substrate/memory/015")]
+    #[tokio::test(start_paused = true)]
+    async fn memory_015_a_reading_lasts_until_the_next_question_or_a_cut() {
+        let end = Arc::new(LinkEnd::new(Bound::DAEMON));
+        let asker = Arc::new(ProcsAsker::new(Arc::clone(&end)));
+        let ask = async || {
+            let asking = tokio::spawn({
+                let asker = Arc::clone(&asker);
+                async move { asker.ask(PROCS_LIMIT).await }
+            });
+            tokio::task::yield_now().await;
+            (asking, asked(&end).await[0])
+        };
+        let answer = |req, memory: Option<u64>| {
+            asker.reply(ProcsReply {
+                usage: memory.map(|memory| HostUse {
+                    memory,
+                    cpu_ticks: 500,
+                }),
+                ..reply(req)
+            });
+        };
+        asker.connected();
+        for silent in [true, false] {
+            let (asking, req) = ask().await;
+            answer(req, Some(1 << 30));
+            asking.await.unwrap();
+            assert!(asker.used().is_some());
+            let (asking, req) = ask().await;
+            if !silent {
+                answer(req, None);
+            }
+            asking.await.unwrap();
+            assert_eq!(asker.used(), None, "silent: {silent}");
+        }
+
+        let (asking, req) = ask().await;
+        answer(req, Some(1 << 30));
+        asker.disconnected();
+        asker.connected();
+        asking.await.unwrap();
+        assert_eq!(asker.used(), None, "an answer from the connection before");
     }
 
     /// A question is answered by the reply naming it; a reply to another

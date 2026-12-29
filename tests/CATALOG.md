@@ -23922,14 +23922,14 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/memory/001 — What Substrate says of an actor is read as how its sandbox ended.
 - **Layer:** L0 unit (`src/substrate/control.rs`).
 - **Agent:** none.
-- **Asserts:** a crash with Substrate's memory message is out of memory, one with other words keeps them, framed, an actor that is gone was deleted, and one that runs, sleeps or cannot be read ended in no way.
-- **Does not assert:** that Substrate sends that message (`substrate/kind/059`).
+- **Asserts:** a crash with Substrate's memory message is out of memory, one with other words keeps them, framed, an actor that Substrate does not know was deleted, one that runs or sleeps has not ended, and a question that is refused or not answered is an error, not an end.
+- **Does not assert:** the call itself, or that Substrate sends that message (`substrate/kind/059`).
 - **Platform coverage:** Unix.
 
 ##### substrate/memory/002 — An agent whose sandbox ended says how, instead of reconnecting for ever.
 - **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
 - **Agent:** none (scripted link).
-- **Asserts:** each of the three ends gives its sentence, with the memory it had, and no word of a kept sandbox; the transport is asked when the link cannot be made again and not at a first attach.
+- **Asserts:** each of the three ends gives its sentence, with the memory it had, and no word of a kept sandbox; the transport is asked when the link of an agent taken back cannot be made again, and not while a new agent's first attach is tried again.
 - **Does not assert:** a real cluster.
 - **Platform coverage:** Unix.
 
@@ -23950,7 +23950,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/memory/005 — The processors' share is that between two readings.
 - **Layer:** L0 unit (`src/agent_link/remote_pty/procs.rs`).
 - **Agent:** none.
-- **Asserts:** the first reading after a connection has no share, the next has, and a cut forgets both.
+- **Asserts:** the first reading after a connection has no share, the next has, one right after it keeps that share, and a cut forgets both.
 - **Does not assert:** how often it is read.
 - **Platform coverage:** Unix.
 
@@ -24016,6 +24016,27 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** unknown words are shown framed and a deleted sandbox as deleted, both without a word of memory or of a kept sandbox, before and after the deck was killed; neither is started again, and both close.
 - **Does not assert:** a real cluster.
 - **Platform coverage:** linux.
+
+##### substrate/memory/015 — A reading of the use lasts until the next question or a cut.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/procs.rs`).
+- **Agent:** none.
+- **Asserts:** a question that is not answered in time, or answered without a reading, leaves no use, and so does a cut between an answer's arrival and its reader.
+- **Does not assert:** that clients hear of it (`substrate/memory/016`).
+- **Platform coverage:** Unix.
+
+##### substrate/memory/016 — The use is shown against the size the agent was given.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none (scripted link).
+- **Asserts:** the limit is the size the deck gave; a sandbox that says it uses nothing, over a tenth more memory than that, or over a tenth more processors than it has shows no line; the link's watcher hears each time the line goes or comes back.
+- **Does not assert:** that the size is the sandbox's real limit (`substrate/kind/060`).
+- **Platform coverage:** Unix.
+
+##### substrate/memory/017 — A sandbox that does not answer does not hold up another's sleep.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`), the sleep monitor over two scripted links.
+- **Agent:** none.
+- **Asserts:** in one look, the agent whose sandbox answers is put to sleep before the deck gives up on the silent one, which stays awake.
+- **Does not assert:** a real suspend.
+- **Platform coverage:** Unix.
 
 #### substrate/restart
 

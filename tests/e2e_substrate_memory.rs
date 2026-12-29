@@ -36,8 +36,7 @@ fn ends(host: &Path, how: &str) {
 }
 
 fn uses(host: &Path, tenths_of_a_gib: u64, cpu_ticks: u64) {
-    let used = json!({"memory_limit":4u64 << 30,"memory":(tenths_of_a_gib << 30) / 10,
-        "cpu_ticks":cpu_ticks});
+    let used = json!({"memory":(tenths_of_a_gib << 30) / 10, "cpu_ticks":cpu_ticks});
     let (file, next) = (host.join(E2E_USE_FILE), host.join("use.next"));
     std::fs::write(&next, used.to_string()).unwrap();
     std::fs::rename(next, file).unwrap();

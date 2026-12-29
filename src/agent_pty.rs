@@ -6089,6 +6089,7 @@ pub struct SandboxUse {
     pub cpu_millis: Option<u64>,
     /// In bytes, as is [`Self::memory_limit`].
     pub memory: u64,
+    /// The memory the deck gave it.
     pub memory_limit: u64,
 }
 

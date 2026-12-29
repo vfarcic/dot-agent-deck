@@ -8118,8 +8118,7 @@ fn agent_in_a_sandbox() -> (tempfile::TempDir, TuiDeck, PathBuf) {
 /// have worked `ticks` hundredths of a second.
 #[cfg(target_os = "linux")]
 fn sandbox_uses(host: &Path, tenths: u64, ticks: u64) {
-    let used = serde_json::json!({"memory_limit":4u64 << 30,"memory":(tenths << 30) / 10,
-        "cpu_ticks":ticks});
+    let used = serde_json::json!({"memory":(tenths << 30) / 10, "cpu_ticks":ticks});
     let next = host.join("use.next");
     std::fs::write(&next, used.to_string()).unwrap();
     std::fs::rename(

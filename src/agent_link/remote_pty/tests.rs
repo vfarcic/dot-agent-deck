@@ -6844,11 +6844,23 @@ fn watched_launch(socket: std::path::PathBuf) -> (RemoteLaunch, Arc<CountingDial
     (launch, transport)
 }
 
-/// Scenario: An agent's connection drops while Substrate says nothing of its sandbox, and the deck goes on reconnecting. Then Substrate says that the sandbox was stopped at its memory limit, failed with words of its own, or was deleted. The deck stops reconnecting: the card and the pane's last line say which, with the size it had, that what was not pushed is lost, and nothing of a sandbox that was kept. Substrate's words are framed as outside text.
+/// Scenario: A new agent's sandbox cannot be reached yet, and the deck tries again without asking Substrate how it ended. Another agent's connection drops while Substrate says nothing of its sandbox, and the deck goes on reconnecting. Then Substrate says that the sandbox was stopped at its memory limit, failed with words of its own, or was deleted. The deck stops reconnecting: the card and the pane's last line say which, with the size it had, that what was not pushed is lost, and nothing of a sandbox that was kept. Substrate's words are framed as outside text.
 #[spec("substrate/memory/002")]
 #[test]
 fn memory_002_a_lost_agent_says_how_its_sandbox_ended() {
     use crate::agent_link::frame::{Frame, HostState};
+    let served = serve_host();
+    let (new, transport) = watched_launch(served.socket.clone());
+    transport.refuse.store(true, Ordering::SeqCst);
+    *transport.ended.lock().unwrap() = Some(HostEnd::Deleted);
+    let pty = new.start(start_command("exec cat")).unwrap();
+    wait_for("the first attach is tried again", || {
+        transport.dials.load(Ordering::SeqCst) >= 3
+    });
+    assert_eq!(transport.asked.load(Ordering::SeqCst), 0);
+    assert_eq!(new.link_state(), super::LinkState::Starting);
+    drop((pty, new));
+
     let framed = crate::untrusted_text::mark_substrate_text("gVisor sandbox exited");
     let lost = "What it had not pushed is lost.";
     for (end, badge, line) in [
@@ -6945,4 +6957,141 @@ fn memory_003_a_wake_that_meets_a_sandbox_that_ended_is_not_tried_again() {
     assert!(!shown.contains("could not be woken"), "{shown:?}");
     launch.wake(super::WakeTrigger::Person);
     assert_eq!(sleeper.count("resume"), 1);
+}
+
+/// The answer of a scripted host whose agent is process 10, with `usage`.
+fn scripted_procs(
+    req: u32,
+    usage: Option<crate::agent_link::frame::HostUse>,
+) -> crate::agent_link::frame::Frame {
+    use crate::agent_link::frame::{Frame, ProcInfo, ProcsReply};
+    let agent = ProcInfo {
+        pid: 10,
+        ppid: 1,
+        pgid: 10,
+        sid: 10,
+        state: "S".into(),
+        comm: "agent".into(),
+        start_ticks: 100,
+        cpu_ticks: 3,
+    };
+    Frame::ProcsReply(ProcsReply {
+        req,
+        procs: vec![agent],
+        agent_pgid: Some(10),
+        host_pid: Some(1),
+        deck_pids: None,
+        usage,
+    })
+}
+
+/// Scenario: An agent was given 2 processors and 8Gi, and its sandbox answers what it uses. The line is about the 8Gi it was given. A sandbox that says it uses nothing, clearly more than the 8Gi, or more processors than it has shows no line, and a client is told each time the line goes or comes back.
+#[spec("substrate/memory/016")]
+#[test]
+fn memory_016_a_use_is_shown_against_the_size_the_agent_was_given() {
+    use crate::agent_link::frame::{Frame, HostState, HostUse};
+    let says = Arc::new(std::sync::Mutex::new(None::<HostUse>));
+    let said = Arc::clone(&says);
+    let (_dir, socket) = serve_scripted_host(move |frame| match frame {
+        Frame::Attach(_) => vec![scripted_hello_of(1, HostState::Running, Some(true))],
+        Frame::Procs { req } => vec![scripted_procs(*req, *said.lock().unwrap())],
+        _ => Vec::new(),
+    });
+    let (launch, _transport) = watched_launch(socket);
+    let _pty = launch
+        .adopt(1, "scripted-boot".into(), plain_start("exec cat"))
+        .unwrap();
+    wait_link(&launch, super::LinkState::Connected);
+    let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hears = Arc::clone(&told);
+    launch.watch_link(Box::new(move |_| {
+        hears.fetch_add(1, Ordering::SeqCst);
+    }));
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let read = |memory: u64, cpu_ticks: u64| {
+        *says.lock().unwrap() = Some(HostUse { memory, cpu_ticks });
+        let before = told.load(Ordering::SeqCst);
+        runtime.block_on(launch.procs());
+        let line = launch.view().usage.map(|used| used.line());
+        (line, told.load(Ordering::SeqCst) > before)
+    };
+    let gib = 1u64 << 30;
+    let shown = |line: &str| (Some(line.to_string()), true);
+    assert_eq!(read(2 * gib, 100), shown("Using 2Gi of 8Gi"));
+    assert_eq!(read(0, 100), (None, true), "nothing used");
+    let close = "Using 7.5Gi of 8Gi: close to its limit";
+    assert_eq!(read(15 * gib / 2, 100), shown(close));
+    assert_eq!(read(10 * gib, 100), (None, true), "more than it has");
+    assert_eq!(read(2 * gib, 100), shown("Using 2Gi of 8Gi"));
+    std::thread::sleep(Duration::from_millis(1100));
+    let busy = read(2 * gib, 1_000_000);
+    assert_eq!(busy, (None, true), "more processors than it has");
+}
+
+/// Scenario: Two idle agents may sleep, and the sandbox of one of them answers no question. The other is put to sleep in the same look, before the deck gives up on the silent one.
+#[spec("substrate/memory/017")]
+#[test]
+fn memory_017_a_silent_sandbox_does_not_hold_up_the_sleep_of_another() {
+    use crate::agent_link::frame::{Frame, HostState};
+    use crate::substrate::sleep_monitor::{E2E_SLEEP_AFTER_ENV, Monitor};
+    // SAFETY: nextest gives each test its own process, and no other thread
+    // runs yet.
+    unsafe { std::env::set_var(E2E_SLEEP_AFTER_ENV, "0") };
+    let registry = Arc::new(crate::agent_pty::AgentPtyRegistry::new());
+    let state = Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+    let mut dirs = Vec::new();
+    let mut agents = Vec::new();
+    for pane in ["silent", "healthy"] {
+        let (dir, socket) = serve_scripted_host(move |frame| match frame {
+            Frame::Attach(_) => vec![scripted_hello_of(1, HostState::Running, Some(true))],
+            Frame::Procs { req } if pane == "healthy" => vec![scripted_procs(*req, None)],
+            _ => Vec::new(),
+        });
+        dirs.push(dir);
+        let sleeper = FakeSleeper::new();
+        let (launch, _transport) = watched_launch(socket);
+        registry.run_next_agent_on(
+            launch.with_sleeper(
+                Arc::clone(&sleeper) as Arc<dyn crate::agent_link::transport::Sleeper>
+            ),
+        );
+        let id = registry
+            .spawn_agent(crate::agent_pty::SpawnOptions {
+                command: Some("exec cat"),
+                env: vec![("DOT_AGENT_DECK_PANE_ID".into(), pane.into())],
+                ..Default::default()
+            })
+            .expect("the pane opens");
+        let launch = registry.remote_launch_of(&id).unwrap();
+        wait_link(&launch, super::LinkState::Connected);
+        let mut state = state.blocking_write();
+        state.register_pane(pane.into());
+        state.apply_event(
+            serde_json::from_value(serde_json::json!({
+                "session_id": pane, "agent_type": "pi", "event_type": "idle",
+                "timestamp": chrono::Utc::now(), "pane_id": pane, "agent_id": id,
+            }))
+            .unwrap(),
+        );
+        assert!(crate::substrate::sleep::status_may_sleep(
+            state.pane_status_of(pane).as_ref()
+        ));
+        agents.push((launch, sleeper));
+    }
+    let healthy = &agents[1].1;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let began = Instant::now();
+    let look = runtime.spawn({
+        let (registry, state) = (Arc::clone(&registry), Arc::clone(&state));
+        async move { Monitor::default().tick(&registry, &state).await }
+    });
+    wait_for("the healthy agent sleeps", || {
+        healthy.count("suspend-start") == 1 || look.is_finished()
+    });
+    let slept = began.elapsed();
+    let decided = runtime.block_on(look).unwrap();
+    assert_eq!(healthy.count("suspend-start"), 1, "{decided:?}");
+    assert!(slept < super::procs::PROCS_LIMIT, "{slept:?}: {decided:?}");
+    assert_eq!(agents[0].1.count("suspend-start"), 0);
+    registry.shutdown_all();
 }

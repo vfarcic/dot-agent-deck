@@ -3,8 +3,10 @@
 //! [`super::sleep::may_sleep`] decides from, and asks the link to put the host
 //! to sleep when that and the process check ([`super::sleep::check`]) agree.
 //!
-//! PRD #2662 M9i: on the same round it has each agent that is awake read what
-//! its sandbox uses ([`RemoteLaunch::read_use`]).
+//! PRD #2662 M9i: each process answer also says what the sandbox uses
+//! ([`RemoteLaunch::procs`]), so an agent the sleep check asked nothing is
+//! asked once in the same look. The agents are looked at all at once, so one
+//! whose sandbox does not answer holds up no other.
 //!
 //! The link does the suspend itself, between pumps ([`RemoteLaunch::try_sleep`]),
 //! so this module never acts on the cluster. Waking is not done here: every
@@ -28,6 +30,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::agent_link::frame::ProcsReply;
 use crate::agent_link::remote_pty::RemoteLaunch;
 use crate::agent_pty::AgentPtyRegistry;
 use crate::state::SharedState;
@@ -146,13 +149,23 @@ pub struct Monitor {
     /// rather than every tick, and no more than once a
     /// [`REASON_LOG_INTERVAL`] (review A5-4).
     reasons: HashMap<String, (String, Option<std::time::Instant>)>,
-    settings: SettingsRead,
+    settings: tokio::sync::Mutex<SettingsRead>,
 }
 
 struct Candidate {
     pane_id: String,
     agent_id: String,
     launch: Arc<RemoteLaunch>,
+    baseline: Option<Baseline>,
+    /// Whether this look asked its host for its processes.
+    asked: bool,
+}
+
+impl Candidate {
+    async fn procs(&mut self) -> Option<ProcsReply> {
+        self.asked = true;
+        self.launch.procs().await
+    }
 }
 
 impl Monitor {
@@ -163,39 +176,56 @@ impl Monitor {
         registry: &Arc<AgentPtyRegistry>,
         state: &SharedState,
     ) -> Vec<(String, Result<(), Awake>)> {
-        read_use(registry).await;
-        let candidates: Vec<Candidate> = registry
+        let agents: Vec<Candidate> = registry
             .live_pane_agents()
             .into_iter()
             .filter_map(|(pane_id, agent_id)| {
                 let launch = registry.remote_launch_of(&agent_id)?;
-                launch.can_sleep().then_some(Candidate {
+                Some(Candidate {
                     pane_id,
+                    baseline: self.baselines.remove(&agent_id),
                     agent_id,
                     launch,
+                    asked: false,
                 })
             })
             .collect();
-        self.baselines
-            .retain(|agent, _| candidates.iter().any(|c| &c.agent_id == agent));
+        // Those of agents that are gone.
+        self.baselines.clear();
         self.reasons
-            .retain(|agent, _| candidates.iter().any(|c| &c.agent_id == agent));
-        if candidates.is_empty() {
+            .retain(|agent, _| agents.iter().any(|a| &a.agent_id == agent));
+        if agents.is_empty() {
             return Vec::new();
         }
-        let after = self.settings.sleep_after().await;
+        let after = self.settings.lock().await.sleep_after().await;
         let queued = registry.inbox().panes_with_queued();
-        let mut decided = Vec::new();
-        for candidate in candidates {
-            let outcome = match after.clone() {
-                Ok(after) => {
-                    self.consider(registry, state, &candidate, after, &queued)
-                        .await
+        let settings = &self.settings;
+        let looks = agents.into_iter().map(|mut agent| {
+            let (after, queued) = (after.clone(), &queued);
+            async move {
+                let outcome = match after {
+                    _ if !agent.launch.can_sleep() => None,
+                    Ok(after) => {
+                        Some(consider(settings, registry, state, &mut agent, after, queued).await)
+                    }
+                    Err(why) => Some(Err(why)),
+                };
+                if !agent.asked {
+                    agent.procs().await;
                 }
-                Err(why) => Err(why),
-            };
-            self.log_outcome(&candidate, &outcome);
-            decided.push((candidate.agent_id, outcome));
+                (agent, outcome)
+            }
+        });
+        let looked = futures_util::future::join_all(looks).await;
+        let mut decided = Vec::new();
+        for (agent, outcome) in looked {
+            if let Some(outcome) = outcome {
+                self.log_outcome(&agent, &outcome);
+                decided.push((agent.agent_id.clone(), outcome));
+            }
+            if let Some(baseline) = agent.baseline {
+                self.baselines.insert(agent.agent_id, baseline);
+            }
         }
         decided
     }
@@ -243,90 +273,75 @@ impl Monitor {
         self.reasons
             .insert(candidate.agent_id.clone(), (reason, logged));
     }
-
-    async fn consider(
-        &mut self,
-        registry: &Arc<AgentPtyRegistry>,
-        state: &SharedState,
-        candidate: &Candidate,
-        after: Option<Duration>,
-        queued: &[String],
-    ) -> Result<(), Awake> {
-        let launch = &candidate.launch;
-        if launch.sleeping() {
-            return Err(Awake::Unknown("already asleep or falling asleep"));
-        }
-        // Taken before anything is read: whatever happens for the agent from
-        // here on refuses the sleep this look decides.
-        let Some(mark) = launch.activity_mark() else {
-            return Err(Awake::Unknown("the link is not running"));
-        };
-        let status = state.read().await.pane_status_of(&candidate.pane_id);
-        if !sleep::status_may_sleep(status.as_ref()) {
-            return Err(Awake::Status(status));
-        }
-        // The first idle of this generation: what runs now is the agent
-        // itself.
-        if !self.baselines.contains_key(&candidate.agent_id) {
-            let reply = launch.procs().await;
-            match reply.as_ref().and_then(sleep::baseline) {
-                Some(baseline) => {
-                    self.baselines.insert(candidate.agent_id.clone(), baseline);
-                }
-                None => return Err(Awake::Unknown("no baseline of the agent's processes")),
-            }
-        }
-        let decided = gather(
-            registry,
-            candidate,
-            status,
-            after,
-            queued.contains(&candidate.pane_id),
-        )?;
-        sleep::may_sleep(&decided)?;
-        let reply = launch.procs().await;
-        // Review R5-2, A5-3: the round trip took time. Everything is read
-        // again, and the setting too, before the answer is acted on.
-        let status = state.read().await.pane_status_of(&candidate.pane_id);
-        let queued_now = registry
-            .inbox()
-            .panes_with_queued()
-            .contains(&candidate.pane_id);
-        let after_now = self.settings.sleep_after().await?;
-        let now = gather(registry, candidate, status, after_now, queued_now)?;
-        recheck(&decided, &now)?;
-        // Read after the answer: a waiter that connected meanwhile is in the
-        // table, and its connection says it is the deck's.
-        let deck_waiters = launch.deck_waiters();
-        let checked = sleep::check(
-            self.baselines.get(&candidate.agent_id),
-            reply.as_ref(),
-            &deck_waiters,
-        );
-        if let Err(Awake::Unknown("the agent host is not the one baselined")) = &checked {
-            // The host was replaced under the same generation (a reattach to
-            // a new pod): baseline again at the next look.
-            self.baselines.remove(&candidate.agent_id);
-        }
-        checked?;
-        if launch.try_sleep_since(mark) {
-            Ok(())
-        } else {
-            Err(Awake::Unknown(
-                "something happened for the agent while the deck decided",
-            ))
-        }
-    }
 }
 
-/// PRD #2662 M9i: read what the sandbox of each agent that is awake uses, all
-/// at once.
-async fn read_use(registry: &AgentPtyRegistry) {
-    let agents = registry.live_pane_agents().into_iter();
-    let launches: Vec<_> = agents
-        .filter_map(|(_, agent)| registry.remote_launch_of(&agent))
-        .collect();
-    futures_util::future::join_all(launches.iter().map(|launch| launch.read_use())).await;
+/// Whether `candidate` may sleep, and if so, put it to sleep.
+async fn consider(
+    settings: &tokio::sync::Mutex<SettingsRead>,
+    registry: &Arc<AgentPtyRegistry>,
+    state: &SharedState,
+    candidate: &mut Candidate,
+    after: Option<Duration>,
+    queued: &[String],
+) -> Result<(), Awake> {
+    let launch = Arc::clone(&candidate.launch);
+    if launch.sleeping() {
+        return Err(Awake::Unknown("already asleep or falling asleep"));
+    }
+    // Taken before anything is read: whatever happens for the agent from
+    // here on refuses the sleep this look decides.
+    let Some(mark) = launch.activity_mark() else {
+        return Err(Awake::Unknown("the link is not running"));
+    };
+    let status = state.read().await.pane_status_of(&candidate.pane_id);
+    if !sleep::status_may_sleep(status.as_ref()) {
+        return Err(Awake::Status(status));
+    }
+    // The first idle of this generation: what runs now is the agent
+    // itself.
+    if candidate.baseline.is_none() {
+        let reply = candidate.procs().await;
+        candidate.baseline = reply.as_ref().and_then(sleep::baseline);
+        if candidate.baseline.is_none() {
+            return Err(Awake::Unknown("no baseline of the agent's processes"));
+        }
+    }
+    let decided = gather(
+        registry,
+        candidate,
+        status,
+        after,
+        queued.contains(&candidate.pane_id),
+    )?;
+    sleep::may_sleep(&decided)?;
+    let reply = candidate.procs().await;
+    // Review R5-2, A5-3: the round trip took time. Everything is read
+    // again, and the setting too, before the answer is acted on.
+    let status = state.read().await.pane_status_of(&candidate.pane_id);
+    let queued_now = registry
+        .inbox()
+        .panes_with_queued()
+        .contains(&candidate.pane_id);
+    let after_now = settings.lock().await.sleep_after().await?;
+    let now = gather(registry, candidate, status, after_now, queued_now)?;
+    recheck(&decided, &now)?;
+    // Read after the answer: a waiter that connected meanwhile is in the
+    // table, and its connection says it is the deck's.
+    let deck_waiters = launch.deck_waiters();
+    let checked = sleep::check(candidate.baseline.as_ref(), reply.as_ref(), &deck_waiters);
+    if let Err(Awake::Unknown("the agent host is not the one baselined")) = &checked {
+        // The host was replaced under the same generation (a reattach to
+        // a new pod): baseline again at the next look.
+        candidate.baseline = None;
+    }
+    checked?;
+    if launch.try_sleep_since(mark) {
+        Ok(())
+    } else {
+        Err(Awake::Unknown(
+            "something happened for the agent while the deck decided",
+        ))
+    }
 }
 
 /// What [`sleep::may_sleep`] decides from for `candidate` now, with its

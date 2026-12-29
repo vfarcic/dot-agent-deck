@@ -1470,34 +1470,24 @@ impl RemoteLaunch {
         }
     }
 
+    /// PRD #2662 M9i: what its sandbox uses, for [`Self::view`].
     fn usage(&self) -> Option<crate::agent_pty::SandboxUse> {
-        self.live_session()?.core.procs.used()
-    }
-
-    /// PRD #2662 M9i: read what the sandbox of an agent that is awake uses, for
-    /// [`Self::view`], and tell the clients when what they show of it changed.
-    /// It is nothing that happens for the agent, so it delays no sleep.
-    pub async fn read_use(&self) {
-        let Some(session) = self.live_session() else {
-            return;
-        };
-        let line = |core: &Core| core.procs.used().map(|used| used.line());
-        let before = line(&session.core);
-        session.core.procs.read_use(procs::PROCS_LIMIT).await;
-        if line(&session.core) != before {
-            session.core.poke_watcher();
-        }
+        self.live_session()?.core.procs.used()?.against(&self.size)
     }
 
     /// PRD #2662 M4: the host's process table ([`LinkSession::procs`]);
-    /// `None` when the session is not running.
+    /// `None` when the session is not running. The clients are told when what
+    /// they show of the sandbox's use ([`Self::view`]) changed with it. It is
+    /// nothing that happens for the agent, so it delays no sleep.
     pub async fn procs(&self) -> Option<super::frame::ProcsReply> {
-        let session = self
-            .session
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .upgrade()?;
-        session.procs().await
+        let session = self.live_session()?;
+        let line = || self.usage().map(|used| used.line());
+        let before = line();
+        let reply = session.procs().await;
+        if line() != before {
+            session.core.poke_watcher();
+        }
+        reply
     }
 
     /// Keep this launch's session (and so its host, or its actor) alive while

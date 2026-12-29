@@ -847,8 +847,6 @@ pub struct ProcsReply {
 /// PRD #2662 M9i: what the sandbox uses, as its `/proc` counts it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostUse {
-    /// The bytes it may use.
-    pub memory_limit: u64,
     /// The bytes it uses, without the files the system only keeps at hand.
     pub memory: u64,
     /// The hundredths of a second its processors have worked since it started.
@@ -1295,7 +1293,6 @@ mod tests {
                 host_pid: Some(1),
                 deck_pids: Some(vec![10]),
                 usage: Some(HostUse {
-                    memory_limit: 8 << 30,
                     memory: 1 << 30,
                     cpu_ticks: 700,
                 }),

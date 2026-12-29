@@ -46,7 +46,7 @@ fn parse_usage(meminfo: &str, stat: &str) -> Option<HostUse> {
         let kib = line.strip_prefix(':')?.trim().strip_suffix("kB")?.trim();
         kib.parse::<u64>().ok()?.checked_mul(1024)
     };
-    let memory_limit = bytes("MemTotal")?;
+    let total = bytes("MemTotal")?;
     // Files in the memory's own file system cannot be given back; the rest of
     // the cache can.
     let given_back = bytes("Cached")?.saturating_sub(bytes("Shmem").unwrap_or(0));
@@ -56,8 +56,7 @@ fn parse_usage(meminfo: &str, stat: &str) -> Option<HostUse> {
     // user, nice and system.
     let worked = times.take(3).collect::<Result<Vec<_>, _>>().ok()?;
     Some(HostUse {
-        memory_limit,
-        memory: memory_limit.saturating_sub(free),
+        memory: total.saturating_sub(free),
         cpu_ticks: worked.into_iter().fold(0, u64::saturating_add),
     })
 }
@@ -202,7 +201,6 @@ mod tests {
         );
         let stat = "cpu  300 20 80 9000 40 0 0 0 0 0\ncpu0 1 1 1 1\n";
         let used = parse_usage(&meminfo, stat).unwrap();
-        assert_eq!(used.memory_limit, 8 * 1024 * gib);
         assert_eq!(used.memory, 1536 * gib);
         assert_eq!(used.cpu_ticks, 400);
         assert_eq!(parse_usage("MemTotal: x", stat), None);
