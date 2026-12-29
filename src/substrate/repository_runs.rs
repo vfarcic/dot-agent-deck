@@ -487,15 +487,32 @@ fn ask_a_person(verdict: &Verdict, start: WaitingStart, agent: &Asker) -> String
     }
 }
 
+/// Why `run`, whose folder is `project` when it is a team's, may start nothing
+/// now; `None` when it may. A new start needs a person's approval of exactly
+/// what it may do. A team that runs, which is when its orchestrator does, goes
+/// on as it was approved, with further roles too, until the trust in its
+/// repository is taken back. Blocking.
+fn refused(
+    registry: &AgentPtyRegistry,
+    dir: &Path,
+    run: &Run,
+    project: Option<&Path>,
+) -> Result<Option<Verdict>, String> {
+    let runs = project.is_some_and(|project| registry.orchestrator_runs_in(project));
+    if runs && trust::approved(dir, &run.url, &run.started)? {
+        return Ok(None);
+    }
+    let verdict = trust::verdict(dir, &run.url, &run.started, &run.permissions)?;
+    Ok(Some(verdict).filter(|verdict| !matches!(verdict, Verdict::Trusted { .. })))
+}
+
 /// Why nothing may be started for the team whose run's folder is `project`,
-/// which `agent` asked for; a person is asked then. With `again`, the agent
-/// has its sandbox and runs in it again ([`may_run_again`]). `None` when it
-/// may, and for any folder that is not a run's: the approvals of a deck on a
+/// which `agent` asked for; a person is asked then. `None` when it may
+/// ([`refused`]), and for any folder that is not a run's: the approvals of a deck on a
 /// machine are checked elsewhere. Blocking.
 pub(crate) fn team_waits(
     registry: &AgentPtyRegistry,
     project: &Path,
-    again: bool,
     agent: &Asker,
 ) -> Option<String> {
     if !is_run(registry, project) {
@@ -504,12 +521,7 @@ pub(crate) fn team_waits(
     let dir = state_dir(registry).ok()?;
     // One that cannot be read is refused at its start, with the reason.
     let run = load(&dir, run_of(project)?).ok()?;
-    let verdict = trust::verdict(&dir, &run.url, &run.started, &run.permissions).ok()?;
-    match verdict {
-        Verdict::Trusted { .. } => return None,
-        Verdict::Changed(_) if again => return None,
-        _ => {}
-    }
+    let verdict = refused(registry, &dir, &run, Some(project)).ok()??;
     let config = crate::project_config::load_project_config(project).ok()?;
     let Launch::Team(name) = &run.started.launch else {
         return None;
@@ -1059,7 +1071,7 @@ fn new_branches(
 
 /// Whether the deck may start `opts`, which names a run or is an agent of a
 /// team that has one: it is the launch that was approved, and the run's
-/// repository is trusted now. The launch then clones the run's commit, with
+/// repository is trusted now, or its team runs already ([`refused`]). The launch then clones the run's commit, with
 /// nothing of the client's in its environment but its pane's id, and carries
 /// what it was approved as and the size of its sandbox. Blocking.
 pub(crate) fn admit(
@@ -1128,9 +1140,14 @@ pub(crate) fn admit(
     {
         return Err(NOT_THE_RUNS.into());
     }
-    match trust::verdict(&dir, &run.url, &run.started, &run.permissions)? {
-        Verdict::Trusted { .. } => {}
-        verdict => return Err(waits(&run.url, &verdict)),
+    let project = match &opts.tab_membership {
+        Some(TabMembership::Orchestration {
+            orchestration_cwd, ..
+        }) => orchestration_cwd.as_deref().map(Path::new),
+        _ => None,
+    };
+    if let Some(verdict) = refused(registry, &dir, &run, project)? {
+        return Err(waits(&run.url, &verdict));
     }
     opts.cwd = None;
     let new_branches = new_branches(&dir, &run, &id, opts.tab_membership.as_ref())?;
@@ -1460,6 +1477,16 @@ mod tests {
             prepared: Some(run.prepared.clone()),
             ..source(name)
         })
+    }
+
+    /// The team of `run` runs: its orchestrator does.
+    fn runs(deck: &AgentPtyRegistry, run: &PreparedRepositoryStart) {
+        let id = deck.insert_idle_member_for_test(&run.prepared, "o-1", true);
+        deck.set_test_member_orchestration_cwd(&id, run.project_dir.clone());
+    }
+
+    fn known_commit(commit: char) -> Option<String> {
+        Some(commit.to_string().repeat(40))
     }
 
     fn feature() -> What {
@@ -2122,7 +2149,7 @@ mod tests {
         assert!(first.names[0].ends_with("/coder-1") && first.from.is_some());
     }
 
-    /// Scenario: While a team runs, a role is added to its project file, and a person approves the new version. The new role is refused in the running team, whose own roles then wait for a person again, as it is no longer the approved version. A new start of the team has the role, with a branch of its own.
+    /// Scenario: While a team runs, a role is added to its project file, and a person approves the new version. The new role is refused in the running team, whose own roles still start as they were approved. A new start of the team has the role, with a branch of its own.
     #[spec("substrate/branches/003")]
     #[test]
     fn branches_003_a_role_added_to_the_file_is_the_next_starts() {
@@ -2159,6 +2186,10 @@ mod tests {
         let waits = lead(&old).unwrap_err();
         assert!(waits.contains("role tester is gone"), "{waits}");
         assert!(tester(&lead(&new).unwrap()));
+        runs(&deck, &old);
+        let coder = Some(seat_of(&old, last(&old) - 1, "coder"));
+        let coder = start(&deck, "codex", coder, None).unwrap().unwrap();
+        assert_eq!(coder.commit, known_commit('a'));
     }
 
     /// Scenario: Two workers join a running team under names that give one branch: the first gets it, the second is refused and the refusal names both, and the first gets its own again when it comes back.
@@ -2251,11 +2282,15 @@ mod tests {
         assert_eq!(told_again(&deck, "elsewhere"), None);
     }
 
-    /// Scenario: A team runs from an approved commit when a person starts it again from a newer one whose MCP servers were cut down, which the deck asks about. The older run then starts no further agent, since what it may do is no longer what is approved, and neither does the newer one once the trust is taken back. Its agents may run again in the sandboxes they have until then, and not after.
+    /// Scenario: A team runs from an approved commit when a person starts it again from a newer one whose MCP servers were cut down, which the deck asks about. The older run starts no agent while its team does not run, as a new start of that version would ask. Once its orchestrator runs, a further role starts from the older commit, and a planner is not told to wait. Its agents may run again in the sandboxes they have too. With the trust taken back, neither run starts anything more, and none of those agents runs again.
     #[spec("substrate/trust/007")]
     #[test]
     fn trust_007_a_run_starts_nothing_once_its_approval_is_gone() {
-        let (_dir, deck) = deck();
+        use crate::substrate::cluster_deck::{DeckKind, fixture};
+        let (dir, _) = deck();
+        let kind = DeckKind::Cluster(fixture::without_files());
+        let deck = Arc::new(AgentPtyRegistry::for_deck(kind));
+        deck.set_cluster_state(ClusterState::open(&dir.path().join("own")).unwrap());
         let run_at = |commit: char, mcp: &str| {
             let known = read("moved", commit, &feature(), CONFIG, &[(".mcp.json", mcp)]);
             let shown = view(&deck, &known, &feature());
@@ -2274,6 +2309,14 @@ mod tests {
         );
         assert!(more(&older).unwrap_err().contains("changed since"));
         assert!(more(&newer).is_ok());
+        let waits = |run: &PreparedRepositoryStart| {
+            team_waits(&deck, Path::new(&run.project_dir), &planner().unwrap())
+        };
+        assert!(waits(&older).unwrap().contains("changed since"));
+        runs(&deck, &older);
+        let joined = more(&older).unwrap().unwrap();
+        assert_eq!(joined.commit, known_commit('a'));
+        assert_eq!(waits(&older), None);
         // The older run's agents run again in the sandboxes they have.
         let team = ApprovedStart {
             url: "https://github.com/acme/moved".into(),
@@ -2281,7 +2324,10 @@ mod tests {
         };
         assert_eq!(may_run_again(&deck, &team), Ok(()));
         revoke(&deck, "https://github.com/acme/moved").unwrap();
-        assert!(more(&newer).unwrap_err().contains("no person has approved"));
+        for run in [&older, &newer] {
+            assert!(more(run).unwrap_err().contains("no person has approved"));
+        }
+        assert!(waits(&older).unwrap().contains("no person has approved"));
         let why = may_run_again(&deck, &team).unwrap_err();
         assert!(why.contains("from the New agent form once"), "{why}");
     }

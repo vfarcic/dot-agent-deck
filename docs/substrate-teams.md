@@ -101,6 +101,8 @@ To be asked less, give each role a plain command, such as `claude --model sonnet
 
 **An agent cannot approve.** When an agent starts a team that needs an approval, the deck shows `1 approval waiting`: click it in the desktop app, or press `p` on the TUI's dashboard, and press **Approve** or **Deny** in the same review. Approving closes the review with no further message. The agent is told your answer.
 
+**A team that runs keeps the version it was approved with.** Approving a newer one does not stop it: its workers, new ones included, go on starting from the version the team started with, and the next start of the team gets the newer one.
+
 **Revoke trust** (`r`), in the review, takes your approval back for the whole repository. Agents that run now carry on, but the team can start no further role, and nothing new starts until a person starts it again.
 
 ## Between tasks, and after a restart

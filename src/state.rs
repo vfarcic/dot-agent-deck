@@ -7425,7 +7425,7 @@ async fn dispatch_one_owned(
             crate::trust_requests::RefusedCaller::new(&orchestrator_pane_id, agent, "delegate")
         });
         trust_refusal = registry
-            .team_waits_for_a_person(cwd.as_deref().unwrap_or_default(), true, "delegate", caller)
+            .team_waits_for_a_person(cwd.as_deref().unwrap_or_default(), "delegate", caller)
             .await;
         // Its run may be gone while the worker is not.
         if trust_refusal.is_none() {
@@ -15065,7 +15065,7 @@ pub async fn handle_restart_role_with_state(
         });
     let team = resolved.cwd.as_deref().unwrap_or_default();
     let mut waits = registry
-        .team_waits_for_a_person(team, true, "pane restart", caller)
+        .team_waits_for_a_person(team, "pane restart", caller)
         .await;
     if waits.is_none() {
         waits = registry.may_not_run_again(&resolved.pane_id).await;
@@ -15380,7 +15380,6 @@ pub async fn handle_spawn_role_with_state(
     if let Some(why) = registry
         .team_waits_for_a_person(
             resolved.cwd.as_deref().unwrap_or_default(),
-            false,
             "pane spawn",
             caller,
         )

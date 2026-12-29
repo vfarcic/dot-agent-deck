@@ -16987,6 +16987,19 @@ impl AgentPtyRegistry {
             })
     }
 
+    /// Whether an orchestrator runs whose team's folder is `project`.
+    #[cfg(unix)]
+    pub(crate) fn orchestrator_runs_in(&self, project: &std::path::Path) -> bool {
+        let inner = self.inner.lock();
+        inner.agents.values().any(|agent| {
+            let membership = agent.tab_membership.as_ref();
+            !agent.exited.load(Ordering::SeqCst)
+                && matches!(membership, Some(TabMembership::Orchestration {
+                    is_start_role: true, orchestration_cwd: Some(folder), ..
+                }) if std::path::Path::new(folder) == project)
+        })
+    }
+
     /// PRD #127 C3: whether the pane with `pane_id_env` is backed by a live
     /// (non-exited) agent. The reuse path gates reuse on the liveness of the
     /// SPECIFIC delivery pane (the orchestrator role pane / single-agent pane)
@@ -21253,12 +21266,10 @@ impl AgentPtyRegistry {
 
     /// PRD #2662 M9f: why nothing may be started for the team in `project`, on
     /// a deck in a cluster, for the `verb` the agent `caller` names ran; a
-    /// person is asked then, and that agent told the answer. `again` for a
-    /// role that runs again in the sandbox it has.
+    /// person is asked then, and that agent told the answer.
     pub(crate) async fn team_waits_for_a_person(
         self: &Arc<Self>,
         project: &str,
-        again: bool,
         verb: &'static str,
         caller: Option<crate::trust_requests::RefusedCaller>,
     ) -> Option<String> {
@@ -21270,14 +21281,14 @@ impl AgentPtyRegistry {
             }
             let (registry, project) = (Arc::clone(self), PathBuf::from(project));
             tokio::task::spawn_blocking(move || {
-                team_waits(&registry, &project, again, &Asker { verb, caller })
+                team_waits(&registry, &project, &Asker { verb, caller })
             })
             .await
             .unwrap_or_else(|e| Some(e.to_string()))
         }
         #[cfg(not(unix))]
         {
-            let _ = (project, again, verb, caller);
+            let _ = (project, verb, caller);
             None
         }
     }

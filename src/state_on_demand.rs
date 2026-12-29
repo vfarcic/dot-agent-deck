@@ -1071,7 +1071,7 @@ pub(super) async fn start_on_demand_instances(
     let caller = caller_agent
         .map(|agent| crate::trust_requests::RefusedCaller::new(&signal.pane_id, agent, "delegate"));
     if let Some(refusal) = registry
-        .team_waits_for_a_person(&cwd, false, "delegate", caller)
+        .team_waits_for_a_person(&cwd, "delegate", caller)
         .await
     {
         return Err(Box::new(DelegateResponse {

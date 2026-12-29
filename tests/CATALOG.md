@@ -23442,7 +23442,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/branches/003 — A prepared run gives each of its agents its branches.
 - **Layer:** fast unit (`src/substrate/repository_runs.rs`).
 - **Agent:** none.
-- **Asserts:** which host creates what, for a declared, a joined and an on-demand worker; the patterns of one start; the names in the lead's first message and in a task; two workers never get one branch, and one that comes back gets its own; a role added to the project file later belongs to the next start, not to the running team; the close question lists the run's branches, a joined worker's among them, whichever of the team is closed last; an unusable pattern approves nothing.
+- **Asserts:** which host creates what, for a declared, a joined and an on-demand worker; the patterns of one start; the names in the lead's first message and in a task; two workers never get one branch, and one that comes back gets its own; a role added to the project file later belongs to the next start, not to the running team, whose own roles still start; the close question lists the run's branches, a joined worker's among them, whichever of the team is closed last; an unusable pattern approves nothing.
 - **Does not assert:** a push (`substrate/branches/002`).
 - **Platform coverage:** mac+linux.
 
@@ -23528,7 +23528,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/trust/007 — A prepared team starts what was approved, at its commit.
 - **Layer:** fast unit (`src/substrate/repository_runs.rs`), with a host in memory, and `src/substrate/repository_review.rs`.
 - **Agent:** none.
-- **Asserts:** each role is let through with the command, agent and commit of the run it names, and nothing else is; a run whose approval was revoked or replaced starts nothing; a single agent is one role; two teams of one name, a name no team has, an unsafe name and a role whose command or description is too long are refused; nothing of the client's environment but the pane's id is left; what a repository says, its branch and the names in it included, is cleaned where it is shown and not where it is run; a machine deck's folder is never a run; a lead that lost its conversation is told its role and task again, and no other agent is.
+- **Asserts:** each role is let through with the command, agent and commit of the run it names, and nothing else is; a run whose approval was replaced by another version's starts nothing new, while a team of it that runs gets further roles at its own commit, and none once the trust is taken back; a single agent is one role; two teams of one name, a name no team has, an unsafe name and a role whose command or description is too long are refused; nothing of the client's environment but the pane's id is left; what a repository says, its branch and the names in it included, is cleaned where it is shown and not where it is run; a machine deck's folder is never a run; a lead that lost its conversation is told its role and task again, and no other agent is.
 - **Does not assert:** a role running (`substrate/trust/008`).
 - **Platform coverage:** mac+linux.
 
