@@ -27,7 +27,7 @@ use std::io::Write as _;
 use std::os::windows::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dot_agent_deck::agent_pty::{AgentRecord, TabMembership};
 use dot_agent_deck::daemon_client::{GatedQuery, PinnedQuery, StartAgentOptions};
@@ -194,7 +194,11 @@ fn stand_in_agent() {
         Program::OpenCode | Program::Pi => {
             report_as(program, &dir, &session);
             append(&dir, "ready", "ready\n");
-            std::thread::sleep(Duration::from_secs(240));
+            let until = Instant::now() + Duration::from_secs(240);
+            while Instant::now() < until {
+                pane_stand_in::run_an_order(&dir);
+                std::thread::sleep(Duration::from_millis(50));
+            }
             return;
         }
     }
