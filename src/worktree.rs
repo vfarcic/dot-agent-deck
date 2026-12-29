@@ -2715,8 +2715,8 @@ mod tests {
         tokio::select! {
             kept = cleanup_after_stop(&agents, &reg, tmp.path()) => assert_eq!(kept, None),
             _ = held => panic!(
-                "the cleanup held a folder that is no dispatched worktree; a start there: {:?}",
-                agents.reserve_spawn_in_for_test(tmp.path())
+                "the cleanup held a folder that is no dispatched worktree: {:?}",
+                agents.removal_holds()
             ),
         }
     }
