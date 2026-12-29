@@ -879,8 +879,8 @@ impl AsRef<Path> for LocalEndpoint {
 /// optional key *path*, optional jump-host *name*. `remotes.toml` has proved
 /// that sufficient since PRD #76.
 ///
-/// [`Self::socket`] is the one field the PRD's list did not anticipate, and it
-/// is required rather than derived; [`crate::remote_tunnel::RemoteSocketPath`]
+/// A tunnel's socket ([`Self::attach_address`]) is the one field the PRD's list
+/// did not anticipate, and it is required rather than derived; [`crate::remote_tunnel::RemoteSocketPath`]
 /// records why OpenSSH leaves us no way to compute it from here.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RemoteEndpoint {
@@ -893,7 +893,35 @@ pub struct RemoteEndpoint {
     key: Option<KeyPath>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     jump: Option<HostAlias>,
-    socket: RemoteSocketPath,
+    #[serde(rename = "socket")]
+    route: RemoteRoute,
+}
+
+/// How a client reaches the daemon once it can reach the host (PRD #2829).
+///
+/// Part of a deck's identity, so changing the route restarts the connection.
+/// Only what the route uses is in it: a tunnelled deck does not carry its
+/// recorded binary, so recording one does not disturb a connection that never
+/// runs it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RemoteRoute {
+    /// `ssh -N -L` to this socket on the host: a Unix client and a Unix host.
+    Tunnel(RemoteSocketPath),
+    /// `ssh <host> dot-agent-deck daemon proxy-stdio`, one per connection:
+    /// either side is Windows, which has no Unix socket to forward.
+    Proxy(ProxyRoute),
+}
+
+/// What `daemon proxy-stdio` is run with on the host.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ProxyRoute {
+    /// Where that host's daemon attaches, when the row records it. Without
+    /// one the host's own deck resolves its default endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attach: Option<crate::remote_tunnel::RemoteAttachAddress>,
+    /// The deck to run there. Its variant also says which shell the host has.
+    pub binary: crate::remote::RemoteDeckBinary,
 }
 
 fn default_ssh_port() -> u16 {
@@ -913,13 +941,18 @@ impl RemoteEndpoint {
     /// A remote deck at `host`, reached on the default ssh port, whose daemon
     /// listens on `socket` over there.
     pub fn new(host: Hostname, socket: RemoteSocketPath) -> Self {
+        Self::with_route(host, RemoteRoute::Tunnel(socket))
+    }
+
+    /// A remote deck at `host`, reached on the default ssh port by `route`.
+    pub fn with_route(host: Hostname, route: RemoteRoute) -> Self {
         Self {
             host,
             user: None,
             port: crate::remote::DEFAULT_SSH_PORT,
             key: None,
             jump: None,
-            socket,
+            route,
         }
     }
 
@@ -970,9 +1003,19 @@ impl RemoteEndpoint {
         self.jump.as_ref()
     }
 
-    /// The daemon's attach socket path **on the remote host**.
-    pub fn socket(&self) -> &RemoteSocketPath {
-        &self.socket
+    /// How this deck's daemon is reached.
+    pub fn route(&self) -> &RemoteRoute {
+        &self.route
+    }
+
+    /// Where the daemon attaches **on the remote host**: a socket path or a
+    /// named pipe. `None` when the row records none and the host's own deck
+    /// resolves it.
+    pub fn attach_address(&self) -> Option<&str> {
+        match &self.route {
+            RemoteRoute::Tunnel(socket) => Some(socket.as_str()),
+            RemoteRoute::Proxy(proxy) => proxy.attach.as_ref().map(|attach| attach.as_str()),
+        }
     }
 
     /// Everything `ssh` needs to reach this deck's host, with the attach socket
@@ -1965,6 +2008,10 @@ pub struct DaemonClient {
     /// start the daemon never received (nothing to wait for) from one it may
     /// still be carrying out.
     start_sent: Option<Arc<AtomicBool>>,
+    /// PRD #2829: every connection is an `ssh … daemon proxy-stdio` child this
+    /// opens, rather than a connect to [`Self::socket_path`], which is then
+    /// only a label.
+    proxy: Option<crate::proxy_transport::ProxyConnector>,
 }
 
 /// A client's own verdict on a `Hello` reply that already names this binary's
@@ -1991,6 +2038,7 @@ impl DaemonClient {
             admission: None,
             bound: None,
             start_sent: None,
+            proxy: None,
         }
     }
 
@@ -2013,6 +2061,7 @@ impl DaemonClient {
             admission: None,
             bound: None,
             start_sent: None,
+            proxy: None,
         })
     }
 
@@ -2047,7 +2096,26 @@ impl DaemonClient {
             admission: None,
             bound: None,
             start_sent: None,
+            proxy: None,
         }
+    }
+
+    /// A client for a deck reached through `daemon proxy-stdio` (PRD #2829):
+    /// each connection it opens is an ssh child of `connector`'s. There is no
+    /// address on this machine, so [`Self::socket_path`] is a label and a
+    /// `stat` of it means nothing.
+    pub fn for_proxy(connector: crate::proxy_transport::ProxyConnector) -> Self {
+        Self {
+            socket_path: PathBuf::from(format!("ssh:{}", connector.deck())),
+            presence: EndpointPresence::Elsewhere,
+            proxy: Some(connector),
+            ..Self::new(PathBuf::new())
+        }
+    }
+
+    /// Open one connection for a caller that runs its own exchange on it.
+    pub async fn open(&self) -> io::Result<(TransportReadHalf, TransportWriteHalf)> {
+        self.connect().await
     }
 
     /// PRD #1105 — attach and claim focus as the client `client_id`.
@@ -2211,6 +2279,9 @@ impl DaemonClient {
     /// that flows, not what is underneath, and not the lifetime either (holding
     /// the connection open is M4).
     async fn connect(&self) -> io::Result<(TransportReadHalf, TransportWriteHalf)> {
+        if let Some(proxy) = &self.proxy {
+            return proxy.connect().await;
+        }
         Ok(IpcStream::connect(&self.socket_path)
             .await
             .map_err(|err| crate::platform::ipc::explain_refusal(err, &self.socket_path))?
@@ -5742,6 +5813,10 @@ impl DaemonClient {
         force: bool,
         legacy: bool,
     ) -> Result<crate::daemon_stop::CheckedStop, crate::daemon_stop::StopError> {
+        if let Some(proxy) = &self.proxy {
+            return crate::daemon_stop::stop_daemon_through(proxy, force, legacy, self.binding())
+                .await;
+        }
         crate::daemon_stop::stop_daemon_checked(
             &self.socket_path,
             self.presence,
@@ -6578,6 +6653,7 @@ mod tests {
             admission: None,
             bound: None,
             start_sent: None,
+            proxy: None,
         };
         assert!(
             pipe_client.ensure_socket_exists().is_ok(),
@@ -6595,6 +6671,7 @@ mod tests {
             admission: None,
             bound: None,
             start_sent: None,
+            proxy: None,
         };
         assert!(
             remote_client.ensure_socket_exists().is_ok(),

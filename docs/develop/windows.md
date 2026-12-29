@@ -17,7 +17,6 @@ Since PRD [#2828](https://github.com/vfarcic/dot-agent-deck/issues/2828) a Windo
 
 | Not there on Windows | Where | What the user sees |
 |---|---|---|
-| The desktop app, beyond its own machine | The app builds, installs and runs a local daemon on Windows ([the installer](desktop-gui-packaging.md#the-windows-installer), not published either). Reaching a remote deck from a Windows app, and a Windows deck from any app, is [#2829](https://github.com/vfarcic/dot-agent-deck/issues/2829) | `remote test` says so |
 | Devin's hooks | `src/devin_hooks_manage.rs`: Devin's docs name no shell for hooks on Windows | A card without status, and a message from `hooks install` |
 | Background commands | `platform::proc::process_table` answers `None` | No **Waiting** for background work |
 | The check of an input box that something was typed into | `src/composer_probe/`, Linux only | As on macOS, the deck holds its notice until the next prompt |
@@ -31,7 +30,7 @@ How [messages reach an agent](agent-messaging.md#native-windows-prd-2828) and ho
 
 `connect`, `remote add`, `remote upgrade`, `remote test` and `remote doctor` run the `ssh` of the machine they are typed on (`src/remote.rs`, `src/connect.rs`, `src/remote_test.rs`, `src/remote_tunnel.rs`).
 
-- **`remote test` uses no tunnel when either end is Windows**, because a Windows end has no Unix socket to forward. It runs `dot-agent-deck daemon proxy-stdio` on the remote machine over ssh, and the attach protocol goes through that process's input and output (`src/daemon_proxy_stdio.rs`). Its ssh process forwards no agent, X11 or Kerberos credentials, opens no configured port forward, shares no connection and runs no `LocalCommand`. A `ProxyCommand` starts programs of its own, which those settings do not reach. Nor do they reach a jump host's ssh, so before each command the test asks ssh how that command would be routed and stops when a jump host is on the way.
+- **`remote test` and the desktop app use no tunnel when either end is Windows** ([the app's side](desktop-gui-remote-decks.md#a-deck-with-windows-at-either-end)), because a Windows end has no Unix socket to forward. It runs `dot-agent-deck daemon proxy-stdio` on the remote machine over ssh, and the attach protocol goes through that process's input and output (`src/daemon_proxy_stdio.rs`). Its ssh process forwards no agent, X11 or Kerberos credentials, opens no configured port forward, shares no connection and runs no `LocalCommand`. A `ProxyCommand` starts programs of its own, which those settings do not reach. Nor do they reach a jump host's ssh, so before each command the test asks ssh how that command would be routed and stops when a jump host is on the way.
 - **`remote doctor` skips six checks** about port forwarding and the host's `sshd -T` policy when either end is Windows, and still checks ForwardAgent, because `connect` forwards the agent whenever the ssh config asks.
 - **Finding out that a host is Windows.** `remote add` asks `uname`, and when that fails `echo %OS%:%PROCESSOR_ARCHITECTURE%:$PSEdition`, which tells `cmd.exe` from PowerShell. It records `platform` (`windows-amd64` or `windows-arm64`) and the first path `where dot-agent-deck.exe` prints as `windows_binary`. Commands for a row without a `windows_binary` run `%USERPROFILE%\scoop\shims\dot-agent-deck.exe`.
 - **`remote test` corrects a row.** When it fails at the transport, it probes the machine, records the platform it found and tries once more. It drops the recorded `socket`, and `windows_binary` from a row that is no longer Windows. It records a `windows_binary` it had to look for only once a daemon has answered through it. A change it could not write to the deck list fails the test.
@@ -292,7 +291,7 @@ From native Windows you can work with a deck on a Linux or macOS machine: `dot-a
 
 ### A native Windows machine as the remote
 
-From Linux, macOS or Windows, `dot-agent-deck connect` can open the terminal UI of a deck on a native Windows machine. The desktop app cannot reach a Windows deck yet ([#2829](https://github.com/vfarcic/dot-agent-deck/issues/2829)).
+From Linux, macOS or Windows, `dot-agent-deck connect` can open the terminal UI of a deck on a native Windows machine. The desktop app shows it like any other deck.
 
 1. On the Windows machine, install the deck, for example [with Scoop](#install-with-scoop). `remote add` and `remote upgrade` do not install one there.
 2. Leave the ssh server's shell at `cmd.exe`, its default. `remote add` refuses a machine whose shell is PowerShell, and says how to switch it back.

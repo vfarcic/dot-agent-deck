@@ -98,4 +98,3 @@ The newer installer is what a release would carry, so once it is installed the a
 
 - **AppImage**, on purpose: its bundler downloads third-party artifacts at build time, among them shell scripts from a `master` ref.
 - **Windows on ARM.** [The installer](#the-windows-installer) is x86_64 only.
-- **Remote decks in the Windows app**: issue [#2829](https://github.com/vfarcic/dot-agent-deck/issues/2829). A Windows app cannot reach a remote daemon today, because `ssh -L` forwards to a local Unix socket and the app's transport on Windows is a named pipe ([the alternative](desktop-gui-remote-decks.md#why-ssh--l-and-what-was-rejected)).

@@ -152,6 +152,34 @@ pub fn without_verbatim_prefix(path: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// The last component of `path`, which a daemon reported, by the rules of that
+/// daemon's platform, which the path itself shows (PRD #2829):
+/// `C:\Users\me\app` is `app` in an app on Linux too, and a `\` in a Linux
+/// folder's name stays part of it. `None` for a root, a drive or a share.
+/// `std::path` answers for the platform this process runs on, so it is right
+/// only for a path of this machine's. Text only, so it is tested on every host.
+pub fn base_name(path: &str) -> Option<&str> {
+    let bytes = path.as_bytes();
+    let share = bytes.starts_with(br"\\");
+    let drive = matches!(bytes, [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic());
+    if !share && !drive {
+        return path.rsplit('/').find(|part| !part.is_empty());
+    }
+    // What names the root: a drive, or a share's server and folder.
+    let (plain, root) = if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        (rest, 2)
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        (rest, 1)
+    } else {
+        (path, if share { 2 } else { 1 })
+    };
+    plain
+        .split(['\\', '/'])
+        .filter(|part| !part.is_empty())
+        .skip(root)
+        .last()
+}
+
 /// `canonical`, the resolved form of `given`, under the drive letter `given`
 /// names it by, when that drive is connected to a share: `Z:\proj`, not the
 /// `\\?\UNC\server\share\proj` it resolves to (PRD #2828). `cmd.exe` works in the
@@ -5910,6 +5938,27 @@ mod tests {
                 "{durable} is not a cargo build artifact — a substring check would \
                  misclassify it"
             );
+        }
+    }
+
+    #[test]
+    fn base_name_reads_a_path_by_its_own_platforms_rules() {
+        for (path, name) in [
+            ("/home/me/app", Some("app")),
+            ("/home/me/app/", Some("app")),
+            (r"/home/me/a\b", Some(r"a\b")),
+            ("/", None),
+            (r"C:\Users\me\app", Some("app")),
+            (r"C:\Users\me\app\", Some("app")),
+            ("C:/Users/me/app", Some("app")),
+            (r"\\?\C:\Users\me\app", Some("app")),
+            (r"\\?\UNC\server\share\app", Some("app")),
+            (r"\\server\share\app", Some("app")),
+            (r"C:\", None),
+            (r"\\?\C:\", None),
+            (r"\\server\share", None),
+        ] {
+            assert_eq!(base_name(path), name, "{path}");
         }
     }
 

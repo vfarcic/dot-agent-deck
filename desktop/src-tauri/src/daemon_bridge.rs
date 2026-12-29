@@ -15,7 +15,6 @@ use dot_agent_deck::daemon_protocol::{
     AttachRequest, AttachResponse, ContractComparison, PROTOCOL_VERSION, compare_contract_breaks,
 };
 use dot_agent_deck::daemon_start::{DisconnectedReason, StartOutcome};
-use dot_agent_deck::platform::ipc::IpcStream;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::agent_view::AgentView;
@@ -1510,8 +1509,10 @@ fn connection_from_handshake(endpoint: &Endpoint, handshake: HandshakeInfo) -> D
 /// the set here costs nothing, while letting `DaemonClient::capabilities()`
 /// learn it on its own would spend a second `Hello` on a connection whose
 /// handshake reply is already in hand.
-pub(crate) async fn hello(socket_path: &Path) -> Result<(HandshakeInfo, AttachResponse), String> {
-    hello_or_failure(socket_path)
+pub(crate) async fn hello(
+    client: &DaemonClient,
+) -> Result<(HandshakeInfo, AttachResponse), String> {
+    hello_or_failure(client)
         .await
         .map_err(|failure| failure.text)
 }
@@ -1527,9 +1528,9 @@ pub(crate) struct HelloFailure {
 
 /// [`hello`], saying which way it failed.
 pub(crate) async fn hello_or_failure(
-    socket_path: &Path,
+    client: &DaemonClient,
 ) -> Result<(HandshakeInfo, AttachResponse), HelloFailure> {
-    match tokio::time::timeout(DECK_REPLY_TIMEOUT, hello_exchange(socket_path)).await {
+    match tokio::time::timeout(DECK_REPLY_TIMEOUT, hello_exchange(client)).await {
         Ok(reply) => reply.map_err(|text| HelloFailure {
             timed_out: false,
             text,
@@ -1623,12 +1624,12 @@ pub(crate) async fn bounded_reply_within<T, E: std::fmt::Display>(
     }
 }
 
-async fn hello_exchange(socket_path: &Path) -> Result<(HandshakeInfo, AttachResponse), String> {
+async fn hello_exchange(client: &DaemonClient) -> Result<(HandshakeInfo, AttachResponse), String> {
     let client_build = dot_agent_deck::build_id::local_build_id();
-    let stream = IpcStream::connect(socket_path)
+    let (mut reader, mut writer) = client
+        .open()
         .await
         .map_err(|error| safe_message(error.to_string()))?;
-    let (mut reader, mut writer) = stream.into_split();
     let response = issue_command(
         &mut reader,
         &mut writer,
@@ -1642,6 +1643,16 @@ async fn hello_exchange(socket_path: &Path) -> Result<(HandshakeInfo, AttachResp
     .map_err(|error| safe_message(error.to_string()))?;
     let info = classify_handshake(&response, &client_build, build_mismatch_allowance());
     Ok((info, response))
+}
+
+/// Classify a `Hello` reply another procedure took, as [`hello`] classifies
+/// its own.
+pub(crate) fn classify_reply(response: &AttachResponse) -> HandshakeInfo {
+    classify_handshake(
+        response,
+        &dot_agent_deck::build_id::local_build_id(),
+        build_mismatch_allowance(),
+    )
 }
 
 /// PRD #1105 M11 step 4 — this desktop process's client identity on every deck.
@@ -1706,11 +1717,10 @@ async fn establish(
         .acquire(endpoint)
         .await
         .map_err(|error| safe_message(error.to_string()))?;
-    // PRD #741 M3: `hello()` still takes the raw address and still connects with
-    // an `IpcStream`, deliberately. Under DECISION 1A a remote deck is reached
-    // through a forwarded Unix socket, so the handshake needs no transport of
-    // its own — M5 supplies the address, not a different way of opening it.
-    let (info, response) = hello(transport.address()).await?;
+    // The handshake goes through the lease's client rather than an address,
+    // because a deck reached through `daemon proxy-stdio` has none (PRD #2829).
+    let client = transport.client().map_err(safe_message)?;
+    let (info, response) = hello(&client).await?;
     let connection = connection_from_handshake(endpoint, info);
     // Built from the TRANSPORT rather than the address, so the client carries
     // what a `stat` of that address is allowed to mean. `DaemonClient::new`
@@ -1729,9 +1739,7 @@ async fn establish(
     // answered and `classify_handshake` accepted, so a daemon that replaced
     // this one after the reply above is refused on that request exactly as it
     // would be at connect, contract breaks and `Connect anyway` included.
-    let client = transport
-        .client()
-        .map_err(safe_message)?
+    let client = client
         .with_client_id(desktop_client_id())
         .with_protocol_gate_admitting(admits_on_its_own_connection);
     // PRD #819 M5/M6: capture the advertised set from THIS reply.
@@ -3676,8 +3684,8 @@ mod tests {
     //
     // The scripted daemons listen on `platform::ipc::IpcListener`, a Unix socket
     // or a named pipe, so the local deck's connect path is tested on Windows
-    // too. What stays `#[cfg(unix)]` needs a remote deck, which the app reaches
-    // through a Unix-only tunnel, or a shell script (PRD #2829).
+    // too. What stays `#[cfg(unix)]` needs a tunnelled remote deck, which a Windows
+    // client never has, or a shell script (PRD #2829).
     // -----------------------------------------------------------------------
 
     /// A one-shot daemon: accept one connection, read one request frame, answer
@@ -3723,7 +3731,9 @@ mod tests {
         ]);
         let daemon = tokio::spawn(scripted_daemon(listener, reply));
 
-        let (info, response) = hello(&socket).await.expect("the handshake must complete");
+        let (info, response) = hello(&DaemonClient::new(socket.clone()))
+            .await
+            .expect("the handshake must complete");
 
         assert_eq!(info.status, ConnectionStatus::Connected);
         assert!(info.error.is_none(), "{:?}", info.error);
@@ -3760,7 +3770,9 @@ mod tests {
             AttachResponse::hello(PROTOCOL_VERSION + 1),
         ));
 
-        let (info, _response) = hello(&socket).await.expect("the exchange still completes");
+        let (info, _response) = hello(&DaemonClient::new(socket.clone()))
+            .await
+            .expect("the exchange still completes");
 
         assert_eq!(info.status, ConnectionStatus::Incompatible);
         let error = info.error.expect("a refusal must say why");
@@ -3788,7 +3800,9 @@ mod tests {
     #[tokio::test]
     async fn hello_reports_a_missing_daemon_as_a_transport_failure() {
         let (dir, socket) = scratch_socket("hello-gone");
-        let error = hello(&socket).await.expect_err("nothing is listening");
+        let error = hello(&DaemonClient::new(socket.clone()))
+            .await
+            .expect_err("nothing is listening");
         assert!(!error.is_empty());
         std::fs::remove_dir_all(dir).ok();
     }
@@ -5617,7 +5631,7 @@ mod tests {
 
         let asking = {
             let socket = socket.clone();
-            tokio::spawn(async move { hello(&socket).await })
+            tokio::spawn(async move { hello(&DaemonClient::new(socket.clone())).await })
         };
         accepted_rx
             .await
@@ -6437,12 +6451,12 @@ mod tests {
         use crate::settings::{
             DesktopSettings, EndpointId, EndpointSettings, RemoteEndpointSettings, Selection,
         };
-        use dot_agent_deck::remote_tunnel::{Hostname, RemoteSocketPath};
+        use dot_agent_deck::remote_tunnel::{Hostname, RemoteAttachAddress};
         let mut row = RemoteEndpointSettings::new(
             EndpointId::parse("deck000000000001").expect("a valid id"),
             Hostname::parse(host).expect("a valid host"),
         );
-        row.socket = Some(RemoteSocketPath::parse("/run/deck.sock").expect("a path"));
+        row.socket = Some(RemoteAttachAddress::parse("/run/deck.sock").expect("a path"));
         let settings = DesktopSettings {
             endpoints: Some(EndpointSettings {
                 remote: vec![row],
@@ -6463,12 +6477,12 @@ mod tests {
     #[cfg(unix)]
     fn add_remote_row(settings: &mut crate::settings::DesktopSettings, host: &str) -> Endpoint {
         use crate::settings::{EndpointId, RemoteEndpointSettings};
-        use dot_agent_deck::remote_tunnel::{Hostname, RemoteSocketPath};
+        use dot_agent_deck::remote_tunnel::{Hostname, RemoteAttachAddress};
         let mut row = RemoteEndpointSettings::new(
             EndpointId::parse("deck000000000002").expect("a valid id"),
             Hostname::parse(host).expect("a valid host"),
         );
-        row.socket = Some(RemoteSocketPath::parse("/run/deck.sock").expect("a path"));
+        row.socket = Some(RemoteAttachAddress::parse("/run/deck.sock").expect("a path"));
         settings
             .endpoints
             .as_mut()

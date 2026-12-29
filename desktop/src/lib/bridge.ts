@@ -13,6 +13,7 @@ import { ambiguousOrchestrationReason } from "./newAgent";
 import { clampZoom, DEFAULT_ZOOM } from "./zoom";
 import type { DeckReport, DeckStatus, PlannedDeck, UpgradeAllEvent, UpgradeAllPlan, UpgradeAllReport } from "./upgradeAll";
 import { UPGRADE_ALREADY_RUNNING, upgradeEndedDeckSessions, type UpgradeChoice, type UpgradeEvent, type UpgradeOffer, type UpgradeOutcome, type UpgradeProgressEvent, type UpgradeDecisionEvent, type UpgradeStopSet } from "./upgrade";
+import { isAbsolutePath, pathName } from "./windowsCommand";
 import type { PendingQuestionDto } from "./pendingQuestion";
 import { pullRequestFromDto } from "./pullRequest";
 import type { ProjectTrust, ProjectTrustTarget } from "./projectTrust";
@@ -735,8 +736,17 @@ export interface RemoteEndpointDto {
    * cannot be derived — OpenSSH expands neither `~` nor an environment variable
    * on the remote side of `-L` — so a row without one is storable and not
    * connectable, and Test connection is what discovers it.
+   *
+   * On a Windows host it is a named pipe, and there it is not needed to
+   * connect: the host's own deck knows its default (PRD #2829).
    */
   socket?: string;
+  /** The host's platform as the deck list records it, e.g. `windows-amd64`. */
+  platform?: string;
+  /** The deck to run on a Windows host, when one is recorded. */
+  windows_binary?: string;
+  /** The deck to run on a Unix host, when one is recorded (a Homebrew install). */
+  binary?: string;
   user?: string;
 }
 
@@ -745,12 +755,13 @@ export interface RemoteEndpointDto {
  * but its `id` and its `name` — in the order {@link endpointsFingerprint} reads them. A change
  * to any of them names a different deck or a different route to it: `host`,
  * `user` and `port` pick the machine, `socket` the deck on it, and `identity`
- * and `jump` how SSH gets there.
+ * and `jump` how SSH gets there. `platform`, `windows_binary` and `binary`
+ * decide how the deck is reached and what is run there (PRD #2829).
  *
  * `name` is deliberately not here (issue #1426): renaming a deck keeps it the
  * same deck, so a rename must not re-establish the fleet.
  */
-export const REMOTE_ADDRESS_FIELDS = ["host", "user", "port", "socket", "identity", "jump"] as const satisfies readonly (keyof RemoteEndpointDto)[];
+export const REMOTE_ADDRESS_FIELDS = ["host", "user", "port", "socket", "identity", "jump", "platform", "windows_binary", "binary"] as const satisfies readonly (keyof RemoteEndpointDto)[];
 
 /** How the app picks its light/dark palette. What it does is PRD #743's. */
 export type AppearanceMode = "system" | "light" | "dark";
@@ -948,6 +959,9 @@ function normalizeRemoteEndpoint(value: unknown): RemoteEndpointDto | undefined 
     name_digest: optional("name_digest"),
     port: typeof record.port === "number" && Number.isInteger(record.port) && record.port > 0 && record.port <= 65535 ? record.port : DEFAULT_SSH_PORT,
     socket: optional("socket"),
+    platform: optional("platform"),
+    windows_binary: optional("windows_binary"),
+    binary: optional("binary"),
     user: optional("user"),
   };
 }
@@ -1028,6 +1042,13 @@ export interface EndpointTestReportDto {
    * it into a row that has none.
    */
   discoveredSocket?: string;
+  /**
+   * The host's platform, when the row's was missing or wrong (PRD #2829). The
+   * panel writes it into the row, with {@link windowsBinary} beside it.
+   */
+  platform?: string;
+  /** The deck the probe found on a Windows host whose row names none. */
+  windowsBinary?: string;
   /**
    * Whether `forwards` and `knownHosts` are answers or absences. `false` means
    * the one `ssh -G` resolution behind both did not run or could not be read,
@@ -1132,6 +1153,12 @@ interface PendingTerminalAttachment {
   stateEvents: DesktopTerminalStateDto[];
   session?: TerminalAttachResult;
   activated: boolean;
+  /**
+   * Settles once the attach has: after its session is installed, or when it
+   * failed or was cancelled. Input typed meanwhile waits for it
+   * (`sendTerminalInput`).
+   */
+  settled: Promise<void>;
 }
 
 
@@ -2337,9 +2364,9 @@ export function mapDesktopSnapshot(dto: DesktopSnapshotDto, previous?: DeckSnaps
   // leads, as it always did; the removed tier was the desktop's own guess at a
   // project directory, which is the read this PRD moved daemon-side.
   const cwd = agents.find((agent) => agent.cwd)?.cwd
-    ?? (previous?.worktree?.startsWith("/") ? previous.worktree : undefined)
+    ?? (previous?.worktree && isAbsolutePath(previous.worktree) ? previous.worktree : undefined)
     ?? "No active project";
-  const repo = cwd.split("/").filter(Boolean).at(-1) ?? cwd;
+  const repo = pathName(cwd) || cwd;
   const stages: WorkflowStage[] = agents.map((agent, index) => ({
     id: `agent-${agent.id}`,
     label: agent.role,
@@ -3987,7 +4014,10 @@ export class TauriDeckBridge implements DeckBridge {
       const key = boundAgentKey(target);
       this.attached.add(key);
       const onOutput = new Channel<ArrayBuffer>();
+      let settle = () => {};
+      const settled = new Promise<void>((resolve) => { settle = resolve; });
       const attempt: PendingTerminalAttachment = {
+        settled,
         lifecycle,
         deckId: target.deckId,
         channel: onOutput,
@@ -4086,6 +4116,7 @@ export class TauriDeckBridge implements DeckBridge {
         this.sessions.set(key, { target, result: session });
         this.sessionKeys.set(session.sessionId, key);
         this.pendingAttachments.delete(key);
+        settle();
 
         const replayLength = attempt.output.reduce((total, chunk) => total + chunk.byteLength, 0);
         const replay = new Uint8Array(replayLength);
@@ -4125,6 +4156,7 @@ export class TauriDeckBridge implements DeckBridge {
         }
         throw cause;
       } finally {
+        settle();
         this.attachInvocations.delete(key);
         // A declaration suppressed while this invocation was outstanding is
         // coalesced rather than dropped: replay exactly one, and only while the
@@ -5003,12 +5035,27 @@ export class TauriDeckBridge implements DeckBridge {
    * into it — which reject as not attached once their turn comes — and never
    * the session that replaced it. A re-attach that is handed the same
    * `sessionId` back shares that session's queue, so its order is kept.
+   *
+   * PRD #2829 — a chunk typed while its terminal is still attaching waits for
+   * that attach. The pane takes the keyboard as soon as it is drawn, and on a
+   * deck reached through an ssh child of its own the attach takes a login, so
+   * the first keys of a line would otherwise be refused. Every waiting chunk
+   * resumes in the order typed, in the same turn the session is installed. An
+   * attach that fails or is cancelled refuses them as not attached.
    */
   async sendTerminalInput(target: AgentTarget, data: string): Promise<void> {
     /* PRD #1666 part 2 (G-fix6): the session installed for THIS target's
        incarnation, or none — a session attached for a restarted deck's
        successor under the same id is not this agent's terminal. */
     const key = boundAgentKey(target);
+    const attaching = this.sessions.has(key) ? undefined : this.pendingAttachments.get(key);
+    if (attaching) {
+      await attaching.settled;
+      // Evicted, or replaced by an attempt these keys were not typed into.
+      if (attaching.session === undefined || this.sessions.get(key)?.result !== attaching.session) {
+        throw new Error(`Terminal for ${target.agentId} is not attached.`);
+      }
+    }
     const accepted = this.sessions.get(key);
     const notAttached = () => new Error(`Terminal for ${target.agentId} is not attached.`);
     if (!accepted) throw notAttached();

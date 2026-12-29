@@ -512,6 +512,13 @@ pub fn start_remote<E: SshExecutor>(deck: &RemoteDeck<E>, timing: StartTiming) -
     if let Err(error) = deck.port.start_detached() {
         let problem = match error {
             RemoteDaemonError::Ssh(ssh) => ssh_problem(&deck.host, &ssh),
+            // Refused here, before anything ran there: the refusal says what
+            // to do on that host instead, so it is the message.
+            RemoteDaemonError::NotSent(advice) => StartProblem::new(
+                StartFailure::StartFailed,
+                format!("Could not start the daemon on {}: {advice}.", deck.host),
+                None,
+            ),
             other => StartProblem::new(
                 StartFailure::StartFailed,
                 format!("Could not start the daemon on {}.", deck.host),
@@ -652,6 +659,17 @@ fn record_found(deck: &RemoteDeck<impl SshExecutor>) {
 /// both ways to install it rather than one.
 fn not_installed(deck: &RemoteDeck<impl SshExecutor>) -> StartProblem {
     let binary = deck.port.binary();
+    if deck.port.is_windows_host() {
+        return StartProblem::new(
+            StartFailure::NotInstalled,
+            format!(
+                "dot-agent-deck is not installed on {}. {}",
+                deck.host,
+                crate::remote_test::WINDOWS_INSTALL_ADVICE
+            ),
+            Some(format!("no deck binary at {binary}")),
+        );
+    }
     let detail = if deck.port.runs_default_install() {
         format!("no deck binary at {binary}, and no Homebrew install of dot-agent-deck")
     } else {

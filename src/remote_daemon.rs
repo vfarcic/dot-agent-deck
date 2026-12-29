@@ -201,20 +201,24 @@ impl<E: SshExecutor> SshDaemonPort<E> {
 
     /// The port for a deck the desktop knows by its [`RemoteEndpoint`]: its
     /// ssh route (user, port, key and jump host), its daemon socket, and the
-    /// deck binary `binary` names — the deck-list row's recorded
-    /// [`RemoteEntry::binary`] when there is one, otherwise
+    /// deck binary. A deck reached through `daemon proxy-stdio` carries that
+    /// binary in its route, and with it the shell its host runs commands in
+    /// (PRD #2829). For a tunnelled one it is what `binary` names, the
+    /// deck-list row's recorded [`RemoteEntry::binary`], otherwise
     /// [`RemoteDeckBinary::DefaultInstall`] (issue #1490).
     pub fn for_endpoint(
         executor: E,
         endpoint: &RemoteEndpoint,
         binary: Option<&RemoteBinaryPath>,
     ) -> Self {
-        Self::new(
-            executor,
-            endpoint.ssh_target(),
-            RemoteDeckBinary::recorded_or_default(binary),
-        )
-        .with_socket(Some(endpoint.socket().to_string()))
+        let binary = match endpoint.route() {
+            crate::daemon_client::RemoteRoute::Proxy(proxy) => proxy.binary.clone(),
+            crate::daemon_client::RemoteRoute::Tunnel(_) => {
+                RemoteDeckBinary::recorded_or_default(binary)
+            }
+        };
+        Self::new(executor, endpoint.ssh_target(), binary)
+            .with_socket(endpoint.attach_address().map(str::to_string))
     }
 
     /// The daemon socket every command names, when the deck sets one.
@@ -254,6 +258,11 @@ impl<E: SshExecutor> SshDaemonPort<E> {
     #[cfg(test)]
     pub(crate) fn executor_for_tests(&self) -> &E {
         &self.executor
+    }
+
+    /// Whether the host is Windows, whose commands run in `cmd.exe`.
+    pub fn is_windows_host(&self) -> bool {
+        self.binary.borrow().shell() == crate::remote::RemoteShell::Cmd
     }
 
     /// The ssh target every command goes to.

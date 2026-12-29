@@ -233,6 +233,9 @@ pub mod project_config_write;
 pub mod project_resolve;
 // PRD #1885: remembered approvals of a project's orchestration commands and prompts.
 pub mod project_trust;
+// PRD #2829: the client half of `daemon proxy-stdio`, one ssh child per
+// connection, for a remote deck where either side is Windows.
+pub mod proxy_transport;
 // Issue #1884: the bounded macOS retry of PTY allocation.
 pub mod pty_open_retry;
 // PRD #1401: the pull request an agent's work produced, on the session wire.

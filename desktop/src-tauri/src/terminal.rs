@@ -1702,7 +1702,7 @@ mod tests {
         use crate::settings::{
             DesktopSettings, EndpointId, EndpointSettings, RemoteEndpointSettings,
         };
-        use dot_agent_deck::remote_tunnel::{Hostname, RemoteSocketPath};
+        use dot_agent_deck::remote_tunnel::{Hostname, RemoteAttachAddress};
 
         let remote = hosts
             .iter()
@@ -1711,7 +1711,7 @@ mod tests {
                 let id = EndpointId::parse(&row_id(index)).expect("a valid id");
                 let mut row =
                     RemoteEndpointSettings::new(id, Hostname::parse(host).expect("a valid host"));
-                row.socket = Some(RemoteSocketPath::parse("/run/deck.sock").expect("a path"));
+                row.socket = Some(RemoteAttachAddress::parse("/run/deck.sock").expect("a path"));
                 row
             })
             .collect();

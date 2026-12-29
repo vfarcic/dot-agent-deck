@@ -151,6 +151,46 @@ describe("TauriDeckBridge terminal caches carry the incarnation (G-fix6)", () =>
     await bridge.dispose();
   });
 
+  /** Scenario: a pane is typed into while its attach is still in flight, as on a deck where each attach is an ssh login. The keys wait for the session and reach it in the order typed, ahead of keys typed afterwards. */
+  it("holds input typed during an attach and writes it in order once the session is installed", async () => {
+    const { TauriDeckBridge } = await import("./bridge");
+    let settle!: (value: unknown) => void;
+    backend(() => new Promise((resolve) => { settle = resolve; }));
+    const bridge = new TauriDeckBridge();
+    await bridge.subscribe(vi.fn(), vi.fn());
+    await bridge.connect();
+    const shown = bridge.setShownTerminals([A]);
+    await vi.waitFor(() => expect(calls("desktop_terminal_attach")).toHaveLength(1));
+    const typed = ["l", "s"].map((data) => bridge.sendTerminalInput(A, data));
+    expect(calls("desktop_terminal_write")).toHaveLength(0);
+    settle({ sessionId: "session-a", agentId: "agent-1", generation: 1, reused: false });
+    await shown;
+    typed.push(bridge.sendTerminalInput(A, "\r"));
+    await Promise.all(typed);
+    const written = calls("desktop_terminal_write").map(([, args]) => args as { sessionId: string; data: number[] });
+    expect(written.map(({ data }) => String.fromCharCode(...data)).join("")).toBe("ls\r");
+    expect(new Set(written.map(({ sessionId }) => sessionId))).toEqual(new Set(["session-a"]));
+    await bridge.dispose();
+  });
+
+  /** Scenario: a pane is typed into while its attach is in flight, and the attach then fails. The keys are refused as not attached and nothing is written. */
+  it("refuses input typed during an attach that fails", async () => {
+    const { TauriDeckBridge } = await import("./bridge");
+    let fail!: (cause: unknown) => void;
+    backend(() => new Promise((_, reject) => { fail = reject; }));
+    const bridge = new TauriDeckBridge();
+    await bridge.subscribe(vi.fn(), vi.fn());
+    await bridge.connect();
+    const shown = bridge.setShownTerminals([A]);
+    await vi.waitFor(() => expect(calls("desktop_terminal_attach")).toHaveLength(1));
+    const typed = expect(bridge.sendTerminalInput(A, "x")).rejects.toThrow("Terminal for agent-1 is not attached.");
+    fail("the connection ended");
+    await shown;
+    await typed;
+    expect(calls("desktop_terminal_write")).toHaveLength(0);
+    await bridge.dispose();
+  });
+
   /** Scenario: an attach for the old process is still in flight when the next declaration names the successor under the same id. The late attach detaches instead of installing, the stale target stays unattached, and the successor's attach installs its own session. */
   it("does not install an attach whose target's incarnation was superseded while it was pending", async () => {
     const { TauriDeckBridge } = await import("./bridge");

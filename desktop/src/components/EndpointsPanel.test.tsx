@@ -778,6 +778,28 @@ describe("EndpointsPanel", () => {
   });
 
   /**
+   * Scenario (PRD #2829): the daemon was added by hand with a Unix socket, and
+   * Test connection finds out that its host is Windows. The panel records the
+   * platform and the binary found there, and drops the socket that cannot be
+   * right, so the app connects the way a Windows host needs.
+   */
+  it("records what a probe learned about a Windows host", async () => {
+    const windowsBinary = "C:\\Tools\\dot-agent-deck.exe";
+    const testEndpoint = vi.fn(async () => report({ platform: "windows-amd64", windowsBinary }));
+    const { onSave } = renderPanel(
+      { endpoints: { remote: [deck({ socket: "/run/deck.sock" })], selection: "deck0000000000aa" } },
+      { testEndpoint },
+    );
+
+    fireEvent.click(screen.getByTestId("test-connection"));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    const [row] = (onSave.mock.calls[0][0] as DesktopSettingsDto).endpoints?.remote ?? [];
+    expect(row).toMatchObject({ platform: "windows-amd64", windows_binary: windowsBinary });
+    expect(row.socket).toBeUndefined();
+  });
+
+  /**
    * Scenario (issue #2663): Test connection discovers a socket and a daemon
    * answers there with a version this app will not connect to. The report
    * carries the socket, since a daemon answered whatever its verdict, and the

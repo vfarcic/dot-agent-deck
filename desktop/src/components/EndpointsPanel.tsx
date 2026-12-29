@@ -79,6 +79,7 @@ import {
   deckChoices,
   endpointAddress,
   rowProblems,
+  rowWithLearned,
 } from "../lib/endpoints";
 import { useSettingsBridge } from "../lib/settingsBridge";
 import type { SettingsPanelProps } from "../lib/settingsContract";
@@ -334,7 +335,8 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
     try {
       const report = await onTest(settings, id);
       setReports((current) => ({ ...current, [id]: report }));
-      // The discovered socket path is written back HERE rather than in Rust,
+      // What the probe learned about the host (its socket path, its platform,
+      // the deck installed there) is written back HERE rather than in Rust,
       // so the document has one writer: `useDesktopSettings` already serialises
       // this side's read-modify-write. Only when the row still lacks one — a
       // probe never overwrites a path the user typed. The report carries a
@@ -349,14 +351,15 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
       // mid-probe would come back — the `find` below is what refuses that,
       // because a deck that is no longer in the document has no socket to
       // learn.
-      if (report.discoveredSocket && id !== LOCAL_ENDPOINT_SELECTION) {
+      if (id !== LOCAL_ENDPOINT_SELECTION) {
         const current = sectionOf(latest.current);
         const row = current.remote.find((candidate) => candidate.id === id);
-        if (row && !row.socket) {
+        const learned = row && rowWithLearned(row, report);
+        if (learned && learned !== row) {
           // Through the shared gate (PRD #742 M8), against `latest.current`.
           //
           // It returns this section unchanged in every case that reaches it
-          // today — the `!row.socket` find-guard above only fires on a genuine
+          // today — the `learned !== row` guard above only fires on a genuine
           // change — so routing it here is behaviour-preserving. What it buys
           // is that the unreadable-document protection becomes STRUCTURAL: on a
           // document that failed to parse, `sectionOf` fabricates
@@ -368,7 +371,7 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
           saveSectionOf(latest.current, {
             ...current,
             remote: current.remote.map((candidate) =>
-              candidate.id === id ? { ...candidate, socket: report.discoveredSocket } : candidate,
+              candidate.id === id ? learned : candidate,
             ),
           });
         }
@@ -605,7 +608,7 @@ function TestResult({ report, mode }: { report: EndpointTestReportDto | undefine
                 </ul>
               </>
             ) : (
-              <p data-testid="deck-result-no-forwards">Your ssh config adds no forwards to this daemon's tunnel.</p>
+              <p data-testid="deck-result-no-forwards">Your ssh config adds no forwards to this daemon's connection.</p>
             )}
             {/* Additive, so absence asserts nothing: ssh naming no host-key
                 source at all is what a local deck looks like, and claiming
@@ -625,7 +628,7 @@ function TestResult({ report, mode }: { report: EndpointTestReportDto | undefine
         ) : (
           <p data-testid="deck-result-forwards-unknown">
             This test could not read your resolved ssh config, so it cannot say what forwards this daemon's
-            tunnel will inherit or where its host keys are checked.
+            connection will inherit or where its host keys are checked.
           </p>
         )}
       </div>

@@ -540,7 +540,7 @@ fn remote_test_009_a_legacy_row_on_a_windows_host_is_retried_and_recorded() {
     assert_eq!(output.status.code(), Some(0), "{text}");
     assert!(text.contains("remote test sandbox: Reachable"), "{text}");
     assert!(
-        text.contains("the desktop app cannot reach a Windows deck yet (#2829)"),
+        text.contains("sandbox is on the desktop app's Dashboard"),
         "{text}"
     );
 
@@ -669,7 +669,7 @@ fn remote_test_011_a_stale_unix_tag_on_a_windows_host_is_relearned() {
         "{text}"
     );
     assert!(
-        text.contains("the desktop app cannot reach a Windows deck yet (#2829)"),
+        text.contains("sandbox is on the desktop app's Dashboard"),
         "{text}"
     );
 

@@ -422,6 +422,13 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // all zero for it.
     "remote_daemon",
     "remote_doctor",
+    // PRD #2829, argued rather than added quietly. `proxy_transport` is
+    // `remote_tunnel`'s counterpart for a deck with Windows at either end: the
+    // connector whose ssh children carry the endpoint's own connection. It
+    // reads the deck list's row and nothing on disk, resolves no project, names
+    // no FORBIDDEN_SYMBOL or project-state literal, and contains no
+    // `std::env::current_dir`; checked against this rule's lines, all zero.
+    "proxy_transport",
     // Issue #2663, argued rather than added quietly. `remote_test` holds the
     // ONE copy of a deck test's verdicts, which the desktop's Test connection
     // and `dot-agent-deck remote test` both report (CLAUDE.md rule 22): the

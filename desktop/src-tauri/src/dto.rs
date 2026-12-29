@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1939,21 +1938,11 @@ pub(crate) fn map_resolved_project(project: ResolvedProject) -> DesktopResolvedP
     // the wrong label. The path itself is untouched by any of this — it is the
     // protocol identity and goes back to the daemon byte for byte.
     //
-    // PRD #819 Greptile P2(e): PLATFORM-AWARE, and it used to split on `/`
-    // alone. Project resolution is not refused on Windows — only
-    // `PrepareOrchestration` is, with `unsupported-platform`, because only its
-    // publish carries an owner-only guarantee it cannot deliver there. So a
-    // Windows client lists and resolves, and a canonical Windows path
-    // (`\\?\C:\Users\dev\project`) contains no `/` at all: the whole path
-    // fell through to the `unwrap_or` and the picker labelled the project with
-    // it. `Path::file_name` is the platform's own answer — under the Windows
-    // target it separates on `\` as well as `/` and understands the `\\?\`
-    // verbatim prefix, while on Unix it keeps a backslash as an ordinary
-    // filename byte, which is exactly what a Unix filename containing one means.
-    let basename = Path::new(project.path.as_str())
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(project.path.as_str());
+    // Read by the rules of the DECK's platform, which `std::path` does not know
+    // (PRD #2829): a Windows deck's `\\?\C:\Users\dev\project` is `project` in
+    // an app on Linux, and a backslash in a Linux folder's name is part of it.
+    let basename =
+        dot_agent_deck::platform::paths::base_name(&project.path).unwrap_or(project.path.as_str());
     DesktopResolvedProject {
         display_path: display_only(&project.path),
         display_name: display_only(basename),
@@ -4621,7 +4610,7 @@ mod tests {
         use crate::settings::{
             DesktopSettings, EndpointId, EndpointSettings, RemoteEndpointSettings, Selection,
         };
-        use dot_agent_deck::remote_tunnel::{Hostname, RemoteSocketPath};
+        use dot_agent_deck::remote_tunnel::{Hostname, RemoteAttachAddress};
 
         let id = EndpointId::parse("deck00000000000b").expect("a valid id");
         let mut row = RemoteEndpointSettings::new(
@@ -4630,7 +4619,7 @@ mod tests {
         );
         row.user = Some(dot_agent_deck::remote_tunnel::SshUser::parse("deploy").expect("user"));
         row.socket = Some(
-            RemoteSocketPath::parse("/run/user/1000/dot-agent-deck-attach.sock").expect("path"),
+            RemoteAttachAddress::parse("/run/user/1000/dot-agent-deck-attach.sock").expect("path"),
         );
         DesktopSettings {
             endpoints: Some(EndpointSettings {
@@ -4665,13 +4654,13 @@ mod tests {
     #[test]
     fn the_wire_fleet_carries_the_unaddressed_deck_and_the_observed_set_does_not() {
         use crate::settings::{EndpointId, EndpointSettings, RemoteEndpointSettings, Selection};
-        use dot_agent_deck::remote_tunnel::{Hostname, RemoteSocketPath};
+        use dot_agent_deck::remote_tunnel::{Hostname, RemoteAttachAddress};
 
         let connectable = |index: usize, host: &str| {
             let id = EndpointId::parse(&format!("deck00000000000{index}")).expect("a valid id");
             let mut row =
                 RemoteEndpointSettings::new(id, Hostname::parse(host).expect("a valid host"));
-            row.socket = Some(RemoteSocketPath::parse("/run/deck.sock").expect("a path"));
+            row.socket = Some(RemoteAttachAddress::parse("/run/deck.sock").expect("a path"));
             row
         };
         let halfway = EndpointId::parse("halfway").expect("a valid id");
@@ -4736,7 +4725,7 @@ mod tests {
     fn the_wire_fleet_carries_each_remote_deck_s_name() {
         use crate::settings::{EndpointId, EndpointSettings, RemoteEndpointSettings, Selection};
         use dot_agent_deck::deck_list::DeckName;
-        use dot_agent_deck::remote_tunnel::{Hostname, RemoteSocketPath};
+        use dot_agent_deck::remote_tunnel::{Hostname, RemoteAttachAddress};
 
         let row = |id: &str, host: &str, name: Option<&str>, socket: bool| {
             let mut row = RemoteEndpointSettings::new(
@@ -4745,7 +4734,7 @@ mod tests {
             );
             row.name = name.map(|name| DeckName::parse(name).expect("a valid name"));
             if socket {
-                row.socket = Some(RemoteSocketPath::parse("/run/deck.sock").expect("a path"));
+                row.socket = Some(RemoteAttachAddress::parse("/run/deck.sock").expect("a path"));
             }
             row
         };
@@ -4838,14 +4827,14 @@ mod tests {
     #[test]
     fn every_observed_deck_is_named_on_the_wire_before_it_reports() {
         use crate::settings::{EndpointId, EndpointSettings, RemoteEndpointSettings, Selection};
-        use dot_agent_deck::remote_tunnel::{Hostname, RemoteSocketPath};
+        use dot_agent_deck::remote_tunnel::{Hostname, RemoteAttachAddress};
 
         let id = EndpointId::parse("buildbox0000000").expect("a valid id");
         let mut row = RemoteEndpointSettings::new(
             id,
             Hostname::parse("build-box.example.com").expect("a valid host"),
         );
-        row.socket = Some(RemoteSocketPath::parse("/run/deck.sock").expect("a path"));
+        row.socket = Some(RemoteAttachAddress::parse("/run/deck.sock").expect("a path"));
         let settings = crate::settings::DesktopSettings {
             endpoints: Some(EndpointSettings {
                 remote: vec![row],
@@ -5026,14 +5015,14 @@ mod tests {
         use crate::settings::{
             DesktopSettings, EndpointId, EndpointSettings, RemoteEndpointSettings, Selection,
         };
-        use dot_agent_deck::remote_tunnel::{Hostname, RemoteSocketPath};
+        use dot_agent_deck::remote_tunnel::{Hostname, RemoteAttachAddress};
 
         let row = |id: &str, socket: &str| {
             let mut row = RemoteEndpointSettings::new(
                 EndpointId::parse(id).expect("a valid id"),
                 Hostname::parse("build-box").expect("a valid host"),
             );
-            row.socket = Some(RemoteSocketPath::parse(socket).expect("a valid remote socket"));
+            row.socket = Some(RemoteAttachAddress::parse(socket).expect("a valid remote socket"));
             row
         };
         DesktopSettings {
@@ -6332,7 +6321,7 @@ mod tests {
         use crate::settings::{
             DesktopSettings, EndpointId, EndpointSettings, RemoteEndpointSettings, Selection,
         };
-        use dot_agent_deck::remote_tunnel::{Hostname, RemoteSocketPath};
+        use dot_agent_deck::remote_tunnel::{Hostname, RemoteAttachAddress};
 
         let remote = hosts
             .iter()
@@ -6341,7 +6330,7 @@ mod tests {
                 let id = EndpointId::parse(&format!("deck00000000000{index}")).expect("a valid id");
                 let mut row =
                     RemoteEndpointSettings::new(id, Hostname::parse(host).expect("a valid host"));
-                row.socket = Some(RemoteSocketPath::parse("/run/deck.sock").expect("a path"));
+                row.socket = Some(RemoteAttachAddress::parse("/run/deck.sock").expect("a path"));
                 row
             })
             .collect();

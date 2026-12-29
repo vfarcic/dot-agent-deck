@@ -1249,6 +1249,9 @@ fn run_local_bounded_in(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
+    // The desktop app has no console on Windows, where each of these would
+    // otherwise open a console window of its own (PRD #2829).
+    crate::platform::helper::HelperCommand::as_helper(cmd);
     let child = cmd.spawn()?;
     let mut leader = Leader::new(child, own_group);
     // Dropped on every return below, which cancels it.
@@ -1891,14 +1894,57 @@ pub enum HostPlatform {
     Unknown,
 }
 
+/// A [`RemoteEntry::platform`] tag this build knows (PRD #2829): one of a
+/// fixed list, so the desktop's settings document can hold it. A tag a newer
+/// build wrote is not one, and its row keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(into = "&'static str")]
+pub struct PlatformTag(&'static str);
+
+impl PlatformTag {
+    const KNOWN: [(&'static str, HostPlatform); 6] = [
+        ("linux-amd64", HostPlatform::Unix),
+        ("linux-arm64", HostPlatform::Unix),
+        ("darwin-amd64", HostPlatform::Unix),
+        ("darwin-arm64", HostPlatform::Unix),
+        ("windows-amd64", HostPlatform::Windows),
+        ("windows-arm64", HostPlatform::Windows),
+    ];
+
+    /// `tag`, when this build knows it.
+    pub fn parse(tag: &str) -> Option<Self> {
+        Self::KNOWN
+            .iter()
+            .find(|(known, _)| *known == tag)
+            .map(|(known, _)| Self(known))
+    }
+
+    pub fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
+impl From<PlatformTag> for &'static str {
+    fn from(tag: PlatformTag) -> Self {
+        tag.0
+    }
+}
+
+impl<'de> Deserialize<'de> for PlatformTag {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let tag = String::deserialize(deserializer)?;
+        Self::parse(&tag)
+            .ok_or_else(|| serde::de::Error::custom("not a platform this version knows"))
+    }
+}
+
 impl HostPlatform {
     /// The platform a recorded tag names.
     pub fn from_tag(tag: Option<&str>) -> Self {
-        match tag {
-            Some("linux-amd64" | "linux-arm64" | "darwin-amd64" | "darwin-arm64") => Self::Unix,
-            Some("windows-amd64" | "windows-arm64") => Self::Windows,
-            _ => Self::Unknown,
-        }
+        PlatformTag::KNOWN
+            .iter()
+            .find(|(known, _)| Some(*known) == tag)
+            .map_or(Self::Unknown, |(_, host)| *host)
     }
 
     /// The shell the host's ssh server runs a remote command in.
@@ -2067,7 +2113,7 @@ pub const WINDOWS_DEFAULT_BINARY: &str = r"%USERPROFILE%\scoop\shims\dot-agent-d
 /// `"`, `%`, `!` or control character, so [`cmd_line`] can quote it without
 /// escaping, and it is checked both when the host's answer is parsed and when
 /// the deck list is read.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct WindowsBinaryPath(String);
 
@@ -2132,7 +2178,7 @@ pub const HOMEBREW_PREFIXES: &[&str] =
 /// as-is. The restriction is enforced on both ways in — parsing the remote's
 /// own answer, and deserializing `remotes.toml` — so a hand-edited or hostile
 /// value is refused rather than handed to the remote shell.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct RemoteBinaryPath(String);
 
@@ -2172,7 +2218,7 @@ impl From<RemoteBinaryPath> for String {
 /// safe to put **unquoted** at the start of a remote shell command (issue
 /// #1490): the default install or a validated [`RemoteBinaryPath`]. A raw
 /// string enters only through [`TryFrom<&str>`], which refuses anything else.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RemoteDeckBinary {
     /// [`REMOTE_INSTALL_PATH`], the `~/.local/bin` install. Its leading `~` is
     /// deliberately left unquoted so the remote shell expands it to the remote

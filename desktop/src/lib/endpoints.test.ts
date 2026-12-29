@@ -20,6 +20,7 @@ import {
   parseSelection,
   portProblem,
   rowProblems,
+  rowWithLearned,
   sameSelection,
   selectionToken,
   endpointSectionToSave,
@@ -38,6 +39,8 @@ interface ParityCase {
   value: string;
   repeat?: number;
   accepted: boolean;
+  /** The verdict on a Windows client, where it differs. */
+  acceptedOnWindows?: boolean;
   why: string;
 }
 
@@ -72,6 +75,38 @@ function section(selection: string): EndpointSettingsDto {
     selection,
   };
 }
+
+describe("a daemon with Windows at either end", () => {
+  it.each(parityCases.filter((row) => row.field === "identity"))("on a Windows client decides key path $value as Rust does", (row) => {
+    expect(identityProblem(caseValue(row), "windows") === undefined).toBe(row.acceptedOnWindows ?? row.accepted);
+  });
+
+  const windows = { host: "win", id: ID, port: 22, platform: "windows-amd64" };
+
+  it("writes a learned platform and binary into the row", () => {
+    expect(rowWithLearned({ host: "win", id: ID, port: 22, socket: "/run/deck.sock" }, { platform: "windows-amd64", windowsBinary: "C:\\deck.exe" }))
+      .toEqual({ ...windows, socket: undefined, windows_binary: "C:\\deck.exe" });
+  });
+
+  it("drops the pipe and the binary of a host that is not Windows after all", () => {
+    expect(rowWithLearned({ ...windows, socket: "\\\\.\\pipe\\deck", windows_binary: "C:\\deck.exe" }, { platform: "linux-arm64", discoveredSocket: "/run/deck.sock" }))
+      .toEqual({ ...windows, platform: "linux-arm64", windows_binary: undefined, socket: "/run/deck.sock" });
+  });
+
+  it("keeps the row itself when there is nothing new, and never replaces what it holds", () => {
+    const row = { ...windows, windows_binary: "C:\\mine.exe", socket: "\\\\.\\pipe\\mine" };
+    expect(rowWithLearned(row, {})).toBe(row);
+    expect(rowWithLearned(row, { windowsBinary: "C:\\other.exe", discoveredSocket: "/run/deck.sock" })).toBe(row);
+  });
+
+  it("counts a changed platform or binary as a changed row", () => {
+    const base = { remote: [windows], selection: ID };
+    expect(sameEndpointSection(base, { remote: [{ ...windows }], selection: ID })).toBe(true);
+    for (const change of [{ platform: "windows-arm64" }, { windows_binary: "C:\\deck.exe" }, { binary: "/opt/homebrew/bin/dot-agent-deck" }]) {
+      expect(sameEndpointSection(base, { remote: [{ ...windows, ...change }], selection: ID })).toBe(false);
+    }
+  });
+});
 
 describe("the selection value", () => {
   it("round-trips both variants through their stored token", () => {

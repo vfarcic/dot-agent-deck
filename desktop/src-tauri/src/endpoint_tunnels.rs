@@ -1,5 +1,16 @@
 //! PRD #741 M7 — who owns the `ssh -N -L` child, and when it dies.
 //!
+//! A deck with Windows at either end has no such child (PRD #2829). Its lease
+//! holds a [`ProxyConnector`] instead, which starts one `ssh … daemon
+//! proxy-stdio` child for each connection and ends it with that connection
+//! ([`dot_agent_deck::proxy_transport`]). The map, the leases and the rules
+//! below are the same for both; rule 2's "the child dies when the last lease
+//! drops" reads there as "each child dies with the connection it carries", so
+//! a pane that is still closing does not lose its last bytes to a dropped
+//! lease, and [`EndpointTunnels::close_all`] ends whatever is left.
+//!
+//! [`ProxyConnector`]: dot_agent_deck::proxy_transport::ProxyConnector
+//!
 //! M5 built the tunnel and deliberately did not rewire the desktop, and its
 //! reason is the constraint this module is the answer to: a [`TrustedDaemon`]
 //! is re-established every [`HANDSHAKE_REVALIDATE_INTERVAL`] (5 s), so a tunnel
@@ -72,12 +83,16 @@
 //! set worth managing, and it inherits this map rather than replacing it.
 
 use std::collections::{HashMap, HashSet};
+#[cfg(any(test, not(unix)))]
 use std::path::PathBuf;
-use std::sync::Arc;
-#[cfg(unix)]
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use dot_agent_deck::daemon_client::{Endpoint, EndpointIdentity};
+use dot_agent_deck::daemon_client::{DaemonClient, Endpoint, EndpointIdentity, RemoteRoute};
+use dot_agent_deck::proxy_transport::ProxyConnector;
+use dot_agent_deck::remote_tunnel::SshProgram;
+#[cfg(unix)]
+use dot_agent_deck::remote_tunnel::{EndpointConnection, TunnelHealth};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::generation::Generation;
@@ -88,38 +103,39 @@ use crate::generation::Generation;
 #[cfg(test)]
 const STAND_IN_ADDRESS: &str = "/tmp/dot-agent-deck-stand-in.sock";
 
-#[cfg(unix)]
-use dot_agent_deck::remote_tunnel::{EndpointConnection, SshProgram, TunnelHealth};
+/// How long the app's exit waits for `daemon proxy-stdio` children to be gone.
+const CLOSE_WITHIN: Duration = Duration::from_secs(2);
 
-/// One established transport, and the address a client opens on it.
+/// One established transport, and the client that connects over it.
 ///
-/// The `EndpointConnection` is behind a plain [`Mutex`] rather than an async
-/// one because the only thing anybody does with it is ask
-/// `EndpointConnection::health` — a `try_wait` on a child, with no `await`
-/// anywhere inside it. The address is copied out at construction so the hot
-/// path never takes that lock at all.
-///
-/// There is deliberately no `presence()` accessor. The presence a `stat` of the
-/// address may be read with travels *inside* the [`dot_agent_deck::daemon_client::DaemonClient`]
+/// There is deliberately no `presence()` accessor. The presence a `stat` of an
+/// address may be read with travels *inside* the [`DaemonClient`]
 /// [`Self::client`] builds, and adding a second way to get at it is how a
 /// caller ends up pairing a remote address with `DaemonClient::new`.
-#[cfg(unix)]
 #[derive(Debug)]
-pub(crate) struct TunnelLease {
-    address: PathBuf,
-    connection: Mutex<EndpointConnection>,
+pub(crate) struct TunnelLease(Transport);
+
+#[derive(Debug)]
+enum Transport {
+    /// The local deck, or a tunnelled remote one. Behind a plain [`Mutex`]
+    /// rather than an async one because nothing done with it awaits.
+    #[cfg(unix)]
+    Connection(Mutex<EndpointConnection>),
+    /// The local deck, where there is no tunnel to share a type with.
+    #[cfg(not(unix))]
+    Local(PathBuf),
+    /// A remote deck with Windows at either end (PRD #2829).
+    Proxy(ProxyConnector),
 }
 
-#[cfg(unix)]
 impl TunnelLease {
-    /// The address a client connects to.
-    ///
-    /// **A bare `&Path`, never a `LocalEndpoint`** — the property M2 built and
-    /// every milestone since is the one most likely to undo. Handing this to
-    /// `LocalEndpoint::at` would make `run_daemon_stop` compile against it, and
-    /// its `SO_PEERCRED` lookup would name the local `ssh` client.
-    pub(crate) fn address(&self) -> &std::path::Path {
-        &self.address
+    /// The address a client connects to, for a test to compare.
+    #[cfg(all(test, unix))]
+    pub(crate) fn address(&self) -> PathBuf {
+        self.client()
+            .expect("the lease has a client")
+            .socket_path()
+            .to_path_buf()
     }
 
     /// Build a `DaemonClient` that carries this lease's presence.
@@ -128,25 +144,49 @@ impl TunnelLease {
     /// for `DaemonClient::new` instead would stamp the tunnel's own socket
     /// `LocalInode` and put `exists()`-as-health back — the path M3's
     /// `Elsewhere` closed.
-    pub(crate) fn client(&self) -> Result<dot_agent_deck::daemon_client::DaemonClient, String> {
-        let connection = self
-            .connection
-            .lock()
-            .map_err(|_| "the endpoint transport lock was poisoned".to_string())?;
-        Ok(dot_agent_deck::daemon_client::DaemonClient::for_connection(
-            &connection,
-        ))
+    pub(crate) fn client(&self) -> Result<DaemonClient, String> {
+        match &self.0 {
+            #[cfg(unix)]
+            Transport::Connection(connection) => connection
+                .lock()
+                .map(|connection| DaemonClient::for_connection(&connection))
+                .map_err(|_| "the endpoint transport lock was poisoned".to_string()),
+            #[cfg(not(unix))]
+            Transport::Local(address) => Ok(DaemonClient::new(address.clone())),
+            Transport::Proxy(connector) => Ok(DaemonClient::for_proxy(connector.clone())),
+        }
     }
 
     /// Whether the substrate is still there. Never `Path::exists`.
+    ///
+    /// A proxied deck has nothing that can have died between connections: each
+    /// one starts its own ssh, and reports its own failure.
     fn alive(&self) -> bool {
-        match self.connection.lock() {
-            Ok(mut connection) => matches!(connection.health(), TunnelHealth::Alive),
-            // A poisoned lock means a panic happened while somebody held the
-            // transport. "I no longer know" is not "healthy": say dead and let
-            // the caller re-open, which is the fail-safe direction.
-            Err(_) => false,
+        match &self.0 {
+            #[cfg(unix)]
+            Transport::Connection(connection) => match connection.lock() {
+                Ok(mut connection) => matches!(connection.health(), TunnelHealth::Alive),
+                // A poisoned lock means a panic happened while somebody held the
+                // transport. "I no longer know" is not "healthy": say dead and
+                // let the caller re-open, which is the fail-safe direction.
+                Err(_) => false,
+            },
+            #[cfg(not(unix))]
+            Transport::Local(_) => true,
+            Transport::Proxy(connector) => !connector.is_closed(),
         }
+    }
+
+    /// A lease on whatever listens at `address`. Test-only.
+    #[cfg(test)]
+    fn at(address: &std::path::Path) -> Self {
+        #[cfg(unix)]
+        let transport = Transport::Connection(Mutex::new(EndpointConnection::Local(
+            dot_agent_deck::daemon_client::LocalEndpoint::at(address),
+        )));
+        #[cfg(not(unix))]
+        let transport = Transport::Local(address.to_path_buf());
+        Self(transport)
     }
 }
 
@@ -160,9 +200,7 @@ impl TunnelLease {
 #[derive(Debug)]
 pub(crate) enum AcquireError {
     /// The tunnel itself refused. Boxed because `TunnelError` is much the
-    /// larger arm and `clippy::result_large_err` would otherwise object. Unix
-    /// only, as the tunnel is.
-    #[cfg(unix)]
+    /// larger arm and `clippy::result_large_err` would otherwise object.
     Tunnel(Box<dot_agent_deck::remote_tunnel::TunnelError>),
     /// Everything before the tunnel could be attempted: no `ssh` program on
     /// this machine, or a blocking task that did not come back. Neither says
@@ -173,7 +211,6 @@ pub(crate) enum AcquireError {
 impl std::fmt::Display for AcquireError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            #[cfg(unix)]
             Self::Tunnel(error) => error.fmt(f),
             Self::Local(message) => f.write_str(message),
         }
@@ -191,7 +228,6 @@ impl std::fmt::Display for AcquireError {
 /// this map. The claim went stale at PR #1035, which introduced the newtype.
 ///
 /// [`DaemonLinks`]: crate::daemon_bridge::DaemonLinks
-#[cfg(unix)]
 #[derive(Default)]
 pub(crate) struct EndpointTunnels {
     tunnels: AsyncMutex<HashMap<EndpointIdentity, Arc<TunnelLease>>>,
@@ -221,9 +257,12 @@ pub(crate) struct EndpointTunnels {
     ///
     /// [`DaemonLinks`]: crate::daemon_bridge::DaemonLinks
     generation: Generation,
+    /// Every connector that may still have a child, those whose deck has left
+    /// the map included, so [`Self::close_all`] ends a removed deck's last
+    /// connection too.
+    connectors: Mutex<Vec<ProxyConnector>>,
 }
 
-#[cfg(unix)]
 impl EndpointTunnels {
     /// A lease on the transport for `endpoint`, establishing one if there is
     /// none or the held one's child has exited.
@@ -257,20 +296,6 @@ impl EndpointTunnels {
     /// `DaemonLinks::gate` gives: strong count 1 means this map is the only
     /// holder, and no clone can be taken concurrently because cloning happens
     /// under this same lock.
-    ///
-    /// ## "A whole-map lock across establishment" is the OTHER arm
-    ///
-    /// Worth stating in the present tense, because the PRD, a PRD #742 audit
-    /// finding and several task briefs all carried that description as if it
-    /// were true of the shipping build, and it is not. In **this** arm the map
-    /// lock is scoped to the block above and released before
-    /// `EndpointConnection::open` is handed to `spawn_blocking`; what is held
-    /// across the `ssh` spawn is the per-deck gate and nothing else. The
-    /// description is accurate only of the `#[cfg(not(unix))]` arm below, whose
-    /// own comment says so — and it costs nothing there, because that arm's
-    /// "establishment" is one `connect_address()` and a map insert with no
-    /// child to spawn and no I/O to wait on. So the standing concern is a
-    /// concern about one platform, and on that platform it is not a stall.
     ///
     /// # Publishing is conditional, because the gate does not exclude teardown
     ///
@@ -336,24 +361,62 @@ impl EndpointTunnels {
                 tunnels.remove(&key);
             }
         }
-        let ssh = SshProgram::resolve().map_err(|error| AcquireError::Local(error.to_string()))?;
-        let endpoint = endpoint.clone();
-        // `EndpointConnection::open` is blocking — it spawns `ssh` and polls for
-        // the forwarded socket for up to `FORWARD_READY_TIMEOUT`. Off the async
-        // runtime's worker, or every other desktop command stalls behind it.
-        let connection =
+        let lease = Arc::new(TunnelLease(self.open(endpoint).await?));
+        self.publish(key, &lease, wanted_at).await;
+        Ok(lease)
+    }
+
+    /// Establish the transport `endpoint` names. For a proxied deck that starts
+    /// nothing: the first ssh is the first connection's.
+    async fn open(&self, endpoint: &Endpoint) -> Result<Transport, AcquireError> {
+        if let Endpoint::Remote(remote) = endpoint
+            && let RemoteRoute::Proxy(_) = remote.route()
+        {
+            let ssh = SshProgram::resolve().map_err(|e| AcquireError::Local(e.to_string()))?;
+            let (remote, lookup) = (remote.clone(), endpoint.clone());
+            let connector = tokio::task::spawn_blocking(move || {
+                // The deck list's name for it, which a remedy names.
+                let name = crate::upgrade::remote_entry_for(&lookup, &crate::decks::remotes_path())
+                    .map_or_else(|_| remote.describe(), |entry| entry.name);
+                ProxyConnector::new(ssh, &remote, name)
+            })
+            .await
+            .map_err(|error| {
+                AcquireError::Local(format!("the endpoint transport task failed: {error}"))
+            })?
+            .map_err(|error| AcquireError::Tunnel(Box::new(error)))?;
+            let mut connectors = self.connectors();
+            connectors.retain(|connector| !connector.is_unused());
+            connectors.push(connector.clone());
+            return Ok(Transport::Proxy(connector));
+        }
+        #[cfg(unix)]
+        {
+            let ssh = SshProgram::resolve().map_err(|e| AcquireError::Local(e.to_string()))?;
+            let endpoint = endpoint.clone();
+            // `open` blocks — it spawns `ssh` and waits up to
+            // `FORWARD_READY_TIMEOUT` (30 s) for the forward — so it goes to
+            // the blocking pool rather than parking a Tauri worker for that
+            // long.
             tokio::task::spawn_blocking(move || EndpointConnection::open(&endpoint, &ssh))
                 .await
                 .map_err(|error| {
                     AcquireError::Local(format!("the endpoint transport task failed: {error}"))
                 })?
-                .map_err(|error| AcquireError::Tunnel(Box::new(error)))?;
-        let lease = Arc::new(TunnelLease {
-            address: connection.connect_address().to_path_buf(),
-            connection: Mutex::new(connection),
-        });
-        self.publish(key, &lease, wanted_at).await;
-        Ok(lease)
+                .map(|connection| Transport::Connection(Mutex::new(connection)))
+                .map_err(|error| AcquireError::Tunnel(Box::new(error)))
+        }
+        #[cfg(not(unix))]
+        endpoint
+            .connect_address()
+            .map(|address| Transport::Local(address.to_path_buf()))
+            .map_err(|error| AcquireError::Local(error.to_string()))
+    }
+
+    fn connectors(&self) -> std::sync::MutexGuard<'_, Vec<ProxyConnector>> {
+        self.connectors
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Put `lease` in the map under `key`, unless the live set moved since
@@ -477,10 +540,22 @@ impl EndpointTunnels {
     ///
     /// Bumps the epoch for the same reason [`Self::retain`] does: nothing may
     /// re-publish into a map the app has finished with.
+    ///
+    /// Then ends every `daemon proxy-stdio` child, waiting until each is
+    /// reaped, for at most [`CLOSE_WITHIN`] over all of them. It runs last, so
+    /// the detach a terminal just wrote has had its own time to go out.
     pub(crate) async fn close_all(&self) {
-        let mut tunnels = self.tunnels.lock().await;
-        self.generation.bump();
-        tunnels.clear();
+        {
+            let mut tunnels = self.tunnels.lock().await;
+            self.generation.bump();
+            tunnels.clear();
+        }
+        let connectors = std::mem::take(&mut *self.connectors());
+        let mut closing = tokio::task::JoinSet::new();
+        for connector in connectors {
+            closing.spawn(async move { connector.close(CLOSE_WITHIN).await });
+        }
+        while closing.join_next().await.is_some() {}
     }
 
     /// Hold the map lock, so a test can keep a [`Self::retain_unless`] waiting
@@ -505,13 +580,7 @@ impl EndpointTunnels {
     /// belongs in an integration test with a real deck at the other end.
     #[cfg(test)]
     pub(crate) async fn insert_stand_in(&self, endpoint: &Endpoint) -> Arc<TunnelLease> {
-        let address = PathBuf::from(STAND_IN_ADDRESS);
-        let lease = Arc::new(TunnelLease {
-            address: address.clone(),
-            connection: Mutex::new(EndpointConnection::Local(
-                dot_agent_deck::daemon_client::LocalEndpoint::at(address),
-            )),
-        });
+        let lease = Arc::new(TunnelLease::at(std::path::Path::new(STAND_IN_ADDRESS)));
         self.tunnels
             .lock()
             .await
@@ -539,12 +608,7 @@ impl EndpointTunnels {
         endpoint: &Endpoint,
         address: &std::path::Path,
     ) -> Arc<TunnelLease> {
-        let lease = Arc::new(TunnelLease {
-            address: address.to_path_buf(),
-            connection: Mutex::new(EndpointConnection::Local(
-                dot_agent_deck::daemon_client::LocalEndpoint::at(address),
-            )),
-        });
+        let lease = Arc::new(TunnelLease::at(address));
         self.tunnels
             .lock()
             .await
@@ -555,128 +619,6 @@ impl EndpointTunnels {
     /// How many transports are held. Test-only: no production path has a reason
     /// to ask, and the leak this milestone is about is exactly a count that
     /// does not come back down.
-    #[cfg(test)]
-    pub(crate) async fn held(&self) -> usize {
-        self.tunnels.lock().await.len()
-    }
-}
-
-// The tunnel itself is Unix-only (`remote_tunnel`'s `mod tunnel` is
-// `#[cfg(unix)]`), so on Windows this type exists only far enough to keep
-// `DesktopState` and every signature that threads it compiling. Remote decks
-// from the Windows app are PRD #2829's to add; the seam is here so that it does
-// not have to reshape every call site as well.
-#[cfg(not(unix))]
-#[derive(Debug)]
-pub(crate) struct TunnelLease {
-    address: PathBuf,
-}
-
-#[cfg(not(unix))]
-impl TunnelLease {
-    pub(crate) fn address(&self) -> &std::path::Path {
-        &self.address
-    }
-
-    pub(crate) fn client(&self) -> Result<dot_agent_deck::daemon_client::DaemonClient, String> {
-        Ok(dot_agent_deck::daemon_client::DaemonClient::new(
-            self.address.clone(),
-        ))
-    }
-}
-
-#[cfg(not(unix))]
-#[derive(Default)]
-pub(crate) struct EndpointTunnels {
-    tunnels: AsyncMutex<HashMap<EndpointIdentity, Arc<TunnelLease>>>,
-    /// The live set's epoch — see the Unix definition's field of the same name.
-    ///
-    /// Present here so `DaemonLinks` compiles against one type, and bumped by
-    /// the same three teardowns. This build's `acquire` needs no compare of its
-    /// own: it holds the map lock across the whole call, so nothing can remove
-    /// an entry in the middle of publishing one.
-    generation: Generation,
-}
-
-#[cfg(not(unix))]
-impl EndpointTunnels {
-    pub(crate) async fn acquire(
-        &self,
-        endpoint: &Endpoint,
-    ) -> Result<Arc<TunnelLease>, AcquireError> {
-        let address = endpoint
-            .connect_address()
-            .map_err(|error| AcquireError::Local(error.to_string()))?
-            .to_path_buf();
-        let key = endpoint.identity();
-        let mut tunnels = self.tunnels.lock().await;
-        if let Some(held) = tunnels.get(&key) {
-            return Ok(Arc::clone(held));
-        }
-        let lease = Arc::new(TunnelLease { address });
-        tunnels.insert(key, Arc::clone(&lease));
-        Ok(lease)
-    }
-
-    pub(crate) fn generation(&self) -> &Generation {
-        &self.generation
-    }
-
-    pub(crate) async fn release(&self, endpoint: &Endpoint) {
-        let mut tunnels = self.tunnels.lock().await;
-        self.generation.bump();
-        tunnels.remove(&endpoint.identity());
-    }
-
-    #[cfg(test)]
-    #[cfg(unix)]
-    pub(crate) async fn retain(&self, live: &HashSet<EndpointIdentity>) {
-        self.retain_unless(live, || false).await;
-    }
-
-    pub(crate) async fn retain_unless(
-        &self,
-        live: &HashSet<EndpointIdentity>,
-        superseded: impl FnOnce() -> bool,
-    ) -> bool {
-        let mut tunnels = self.tunnels.lock().await;
-        if superseded() {
-            return false;
-        }
-        self.generation.bump();
-        tunnels.retain(|key, _| live.contains(key));
-        true
-    }
-
-    pub(crate) async fn close_all(&self) {
-        let mut tunnels = self.tunnels.lock().await;
-        self.generation.bump();
-        tunnels.clear();
-    }
-
-    /// Seed the map with a stand-in transport under `endpoint`'s key. Test-only.
-    ///
-    /// A **remote** deck's transport cannot be established in a unit test —
-    /// `acquire` would spawn `ssh` and authenticate against a host that is not
-    /// there — and a fleet whose every non-local member is remote is otherwise
-    /// unreachable from a test of the caller. What PRD #742 M2 needs to assert
-    /// at that level is which keys survive a `retain`, and neither the map nor
-    /// `retain` ever reads the connection, so a local stand-in under the remote
-    /// deck's own key exercises exactly the part under test and fabricates
-    /// nothing that part depends on. Anything that would *use* the transport
-    /// belongs in an integration test with a real deck at the other end.
-    #[cfg(test)]
-    pub(crate) async fn insert_stand_in(&self, endpoint: &Endpoint) -> Arc<TunnelLease> {
-        let lease = Arc::new(TunnelLease {
-            address: PathBuf::from(STAND_IN_ADDRESS),
-        });
-        self.tunnels
-            .lock()
-            .await
-            .insert(endpoint.identity(), Arc::clone(&lease));
-        lease
-    }
-
     #[cfg(test)]
     pub(crate) async fn held(&self) -> usize {
         self.tunnels.lock().await.len()

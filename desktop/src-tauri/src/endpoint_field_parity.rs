@@ -54,7 +54,9 @@
 
 #[cfg(test)]
 mod tests {
-    use dot_agent_deck::remote_tunnel::{HostAlias, Hostname, KeyPath, RemoteSocketPath, SshUser};
+    use dot_agent_deck::remote_tunnel::{
+        HostAlias, Hostname, KeyPath, RemoteAttachAddress, SshUser,
+    };
     use serde::Deserialize;
     use serde::de::DeserializeOwned;
 
@@ -90,12 +92,23 @@ mod tests {
         repeat: Option<usize>,
         /// What both sides owe this value.
         accepted: bool,
+        /// What a client on Windows owes it, where that differs: a key file is
+        /// opened on this machine, so its path follows this machine's rules.
+        #[serde(default, rename = "acceptedOnWindows")]
+        accepted_on_windows: Option<bool>,
         /// Why, in the table's own words — quoted back in a failure so the
         /// reader does not have to open the JSON to understand one.
         why: String,
     }
 
     impl Case {
+        /// The verdict this build's own platform owes the value.
+        fn accepted_here(&self) -> bool {
+            self.accepted_on_windows
+                .filter(|_| cfg!(windows))
+                .unwrap_or(self.accepted)
+        }
+
         fn value(&self) -> String {
             self.value.repeat(self.repeat.unwrap_or(1))
         }
@@ -126,7 +139,7 @@ mod tests {
             "user" => accepts::<SshUser>(raw),
             "identity" => accepts::<KeyPath>(raw),
             "jump" => accepts::<HostAlias>(raw),
-            "socket" => accepts::<RemoteSocketPath>(raw),
+            "socket" => accepts::<RemoteAttachAddress>(raw),
             other => panic!(
                 "the shared table names the field {other:?}, which no newtype here owns; \
                  the fields are {FIELDS:?}"
@@ -144,12 +157,16 @@ mod tests {
         for case in table().cases {
             let value = case.value();
             let accepted = rust_accepts(&case.field, &value);
-            if accepted != case.accepted {
+            if accepted != case.accepted_here() {
                 wrong.push(format!(
                     "  {} {}: the table says {}, this side {} it ({})",
                     case.field,
                     case.describe(),
-                    if case.accepted { "accepted" } else { "refused" },
+                    if case.accepted_here() {
+                        "accepted"
+                    } else {
+                        "refused"
+                    },
                     if accepted { "accepts" } else { "refuses" },
                     case.why,
                 ));
