@@ -1,5 +1,5 @@
 //! The deck wakes an agent in a Windows pane by typing one line into it, and
-//! types what the user writes to it in the Fleet view (PRD #2828). It may do neither
+//! types what the user writes to it from an older desktop (PRD #2828). It may do neither
 //! into a line somebody is editing: a shell's, or any program's whose console
 //! has line input and echo on. Catalog area `inbox/windows-doorbell`.
 //!
@@ -61,10 +61,12 @@ fn stand_in_agent() {
 fn a_console_record_is_read_as_the_key_it_stands_for() {
     let record = |unit: u16, down: u8| format!("\x1b[0;0;{unit};{down};0;1_");
     let sent = "(b)\x1b[200~é😀\x1b[201~\r";
-    let records: String = sent
-        .encode_utf16()
-        .flat_map(|unit| [record(unit, 1), record(unit, 0)])
-        .collect();
+    let records_of = |text: &str| -> String {
+        text.encode_utf16()
+            .flat_map(|unit| [record(unit, 1), record(unit, 0)])
+            .collect()
+    };
+    let records = records_of(sent);
     let mut read = pane_stand_in::Records::default();
     assert_eq!(read.plain(&records), sent);
     assert_eq!(read.plain(sent), sent, "nothing to undo");
@@ -82,8 +84,17 @@ fn a_console_record_is_read_as_the_key_it_stands_for() {
             .collect();
         assert_eq!(typed, "cx\x1b[200~", "cut after {cut}");
     }
+    // A read can end anywhere in a record, right after its ESC too.
+    let sent = "(b)\x1b[200~é\x1b[201~\r";
+    let records = records_of(sent);
+    for at in 1..records.len() {
+        let (first, rest) = records.split_at(at);
+        let text = read.plain(first) + &read.plain(rest);
+        assert_eq!(text, sent, "cut at {at}");
+    }
+    // An ESC nothing follows is the Escape key.
     assert_eq!(read.plain("\x1b"), "");
-    assert_eq!(read.plain(""), "\x1b", "an Escape nothing followed");
+    assert_eq!(read.plain(""), "\x1b");
 }
 
 /// Not a test of its own: the `codex app-server` the deck asks for its hooks.
@@ -149,7 +160,7 @@ impl<'a> Agent<'a> {
     }
 
     /// [`Self::start`] for a Claude Code started as a dispatcher, which the
-    /// Fleet view takes messages for.
+    /// deck takes an older desktop's messages for.
     fn start_dispatcher(daemon: &'a Daemon, pane: &'static str, input: Input) -> Self {
         let kind = Some(AuthoringKind::Dispatcher);
         Self::start_as(daemon, pane, Plays::Claude, input, kind, "")
@@ -625,8 +636,8 @@ fn windows_doorbell_004_no_enter_once_the_console_edits_lines_again() {
     assert_eq!(agent.message(&id).state, StateName::Queued);
 }
 
-/// Send `text` from the Fleet view's "Message the dispatcher" field, and answer
-/// the press's id.
+/// Send `text` as the "Message the dispatcher" field of a desktop from before
+/// PRD #3014 does, and answer the press's id.
 fn message_dispatcher(agent: &Agent, text: &str) -> String {
     let request_id = "windows-press-1".to_string();
     let pressed = agent
@@ -695,7 +706,7 @@ fn assert_pressed(agent: &Agent, request_id: &str, text: &str) {
     assert!(keys.ends_with('\r'), "{}", agent.state());
 }
 
-/// Scenario: Write a line to a dispatcher in the Fleet view. The deck types the line into the agent's box and presses Enter once, and the press reads as delivered.
+/// Scenario: Write a line to a dispatcher from an older desktop. The deck types the line into the agent's box and presses Enter once, and the press reads as delivered.
 #[spec("inbox/windows-doorbell/005")]
 #[test]
 fn windows_doorbell_005_a_message_to_a_dispatcher_is_typed_and_submitted() {
@@ -706,7 +717,7 @@ fn windows_doorbell_005_a_message_to_a_dispatcher_is_typed_and_submitted() {
     assert_pressed(&agent, &press, text);
 }
 
-/// Scenario: Write a line in the Fleet view to a dispatcher whose console edits lines. The press waits, saying that the deck cannot type there, and nothing is typed. Once the console reads single keys, the line is typed once and submitted.
+/// Scenario: Write a line from an older desktop to a dispatcher whose console edits lines. The press waits, saying that the deck cannot type there, and nothing is typed. Once the console reads single keys, the line is typed once and submitted.
 #[spec("inbox/windows-doorbell/006")]
 #[test]
 fn windows_doorbell_006_a_message_to_a_dispatcher_waits_while_the_console_edits_lines() {
@@ -762,7 +773,7 @@ fn windows_doorbell_013_codex_gets_the_notice_as_a_paste() {
     assert_pasted(&agent, &id);
 }
 
-/// Scenario: Post a message to a Codex that says it takes pastes while its console would hand it one as single keys. The deck types nothing and the card says why. Once the console keeps a paste whole, the notice arrives as one. A line written to such a Codex in the Fleet view waits and arrives the same way.
+/// Scenario: Post a message to a Codex that says it takes pastes while its console would hand it one as single keys. The deck types nothing and the card says why. Once the console keeps a paste whole, the notice arrives as one. A line written to such a Codex from an older desktop waits and arrives the same way.
 #[spec("inbox/windows-doorbell/014")]
 #[test]
 fn windows_doorbell_014_nothing_is_typed_where_a_paste_arrives_as_keys() {
@@ -776,7 +787,7 @@ fn windows_doorbell_014_nothing_is_typed_where_a_paste_arrives_as_keys() {
     agent.assert_delivered(&id, body);
     assert_pasted(&agent, &id);
 
-    // A message from the Fleet view is a paste too, and waits for the same.
+    // A message from an older desktop is a paste too, and waits for the same.
     let agent = Agent::start_as(
         &daemon,
         "codex-keys-press",
@@ -791,9 +802,9 @@ fn windows_doorbell_014_nothing_is_typed_where_a_paste_arrives_as_keys() {
 
     std::fs::write(agent.dir.join("takes-pastes"), "").expect("order the mode");
     assert_pressed(&agent, &press, text);
-    // The deck puts its own words on how to answer under the person's.
+    // The deck adds nothing to what the person wrote (PRD #3014).
     let typed = press_status(&agent, &press).typed_text.expect("the text");
-    assert!(typed.starts_with(text), "{typed:?}");
+    assert_eq!(typed, text);
     assert_eq!(
         agent.file("keys"),
         format!("\x1b[200~{typed}\x1b[201~\r"),

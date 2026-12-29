@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import words from "../../../tests/fixtures/inbox-display.json";
 import { DeckShell } from "../App";
-import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, mapDesktopSnapshot, TauriDeckBridge, type DesktopSnapshotDto } from "../lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, mapDesktopSnapshot, TauriDeckBridge, type DesktopSnapshotDto } from "../lib/bridge";
 import type { DeckFleet, DeckRuntimeState, DeckSnapshot } from "../types";
 import { AgentTile } from "./AgentTile";
 
@@ -38,7 +38,7 @@ function snapshot(hold: string | null = "possible_draft"): DesktopSnapshotDto {
 
 function runtime(snapshot: DeckSnapshot): DeckRuntimeState {
   return {
-    mode: "fixture", desktopFeatures: fixtureDesktopFeatures("?experimental=1"), snapshot, fleet: [snapshot], terminalData: {},
+    mode: "fixture", snapshot, fleet: [snapshot], terminalData: {},
     clearError: vi.fn(), runAction: vi.fn(async () => ({ ok: true })),
     sendTerminalInput: vi.fn(async () => {}), resizeTerminal: vi.fn(async () => {}), setShownTerminals: vi.fn(async () => {}),
     reconnect: vi.fn(async () => {}), setZoom: vi.fn(async (level) => level),

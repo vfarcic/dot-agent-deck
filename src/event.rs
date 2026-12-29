@@ -5177,8 +5177,8 @@ pub const AGENT_CARD: u32 = 1;
 /// never `>=`.
 pub const FLEET_VIEW: u32 = 1;
 
-/// PRD #2737: the version of [`FleetViewSendKind`]'s section updates,
-/// replies and reads this build speaks. A sender requires equality
+/// PRD #2737: the version of [`FleetViewSendKind`]'s section updates and
+/// reads this build speaks. A sender requires equality
 /// ([`HookCapabilitiesReply::fleet_view_updates`]), never `>=`.
 pub const FLEET_VIEW_UPDATES: u32 = 1;
 
@@ -5276,8 +5276,8 @@ impl InstanceReply {
     }
 }
 
-/// PRD #2557: a dispatcher sends its fleet view — `dot-agent-deck fleet
-/// send`. Sent only on a connection whose [`HookCapabilitiesReply`] named
+/// PRD #2557: an agent sends its Brief — `dot-agent-deck brief send` (`fleet
+/// send` before PRD #3014). Sent only on a connection whose [`HookCapabilitiesReply`] named
 /// [`FLEET_VIEW`]; answered with one [`FleetViewSendReply`]. Sends nothing to
 /// any agent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5293,8 +5293,7 @@ pub struct FleetViewSendRequest {
     /// as text, so the daemon checks the bytes it was sent
     /// ([`crate::fleet_view::validate_view`]). Withheld from the daemon's log
     /// like a card report. PRD #2737: for [`FleetViewSendKind::Sections`] the
-    /// HTML of the sections, for [`FleetViewSendKind::Reply`] the reply's
-    /// text, and empty for [`FleetViewSendKind::Get`].
+    /// HTML of the sections, and empty for [`FleetViewSendKind::Get`].
     pub fleet_view: String,
     pub timestamp: DateTime<Utc>,
     /// PRD #2737: what is sent; a whole view when absent. Any other kind is
@@ -5303,25 +5302,23 @@ pub struct FleetViewSendRequest {
     /// is never sent one.
     #[serde(default, skip_serializing_if = "FleetViewSendKind::is_view")]
     pub kind: FleetViewSendKind,
-    /// PRD #2737: for a reply, the id of the press or message it answers
-    /// (a delivery's `request_id`), when the dispatcher names one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub answers: Option<String>,
 }
 
 /// PRD #2737: what a [`FleetViewSendRequest`] carries.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FleetViewSendKind {
-    /// A whole view, replacing the last one (`fleet send --file`).
+    /// A whole view, replacing the last one (`brief send --file`).
     #[default]
     View,
     /// Sections of the stored page, each replacing the element with its
-    /// `id` (`fleet send --sections`).
+    /// `id` (`brief send --sections`).
     Sections,
-    /// A reply to the user, kept beside the view (`fleet send --reply`).
+    /// A reply to the user (`send --reply`), which this build never sends.
+    /// Kept so that one from an earlier release's command line is refused
+    /// with a sentence rather than not understood (PRD #3014).
     Reply,
-    /// Read the view the deck holds for the sender (`fleet get`); answered
+    /// Read the view the deck holds for the sender (`brief get`); answered
     /// with [`FleetViewSendReply::view`].
     Get,
 }

@@ -7195,7 +7195,9 @@ impl PaneWriter {
                     }
                     deck_line_starts(ctx)?;
                     match admitted.as_ref().map(|admitted| admitted()) {
-                        Some(TypedAdmission::Lapsed) => Err(DeckLineRefusal::AdmissionLost),
+                        Some(TypedAdmission::Lapsed | TypedAdmission::MovedByOutput) => {
+                            Err(DeckLineRefusal::AdmissionLost)
+                        }
                         Some(TypedAdmission::Contended) => Err(DeckLineRefusal::AdmissionContended),
                         Some(TypedAdmission::Holds) | None => Ok(()),
                     }
@@ -7778,6 +7780,13 @@ pub(crate) enum DeckLineRefusal {
 pub enum TypedAdmission {
     /// The press is still admitted as it was when the driver admitted it.
     Holds,
+    /// Issue #2997: it moved, but only on what the pane's output showed after
+    /// the press's first byte
+    /// ([`crate::state::AppState::doorbell_admission_holds_past_output`]): where
+    /// a Codex's status is read off its output, the echo of the press's own
+    /// paste does that. Enough for the Enter once the input box is read to hold
+    /// exactly the pasted text, and lapsed otherwise.
+    MovedByOutput,
     /// It is not: the agent moved on, or a Fleet view was replaced.
     Lapsed,
     /// What it reads was locked at that instant, so it could not tell; it
@@ -35405,6 +35414,27 @@ mod spawn_tests {
         fn make_writer(&'a self) -> Self::Writer {
             self.clone()
         }
+    }
+
+    /// Scenario: a press waited on an agent whose pane is another one by the time the deck logs what held it. Nothing is logged for the pane the agent isn't in, and the agent's own pane gets its line.
+    #[tokio::test]
+    async fn a_held_press_is_logged_only_for_the_agents_own_pane() {
+        let log = AttemptLog::default();
+        let _capture = crate::test_isolation::capture_tracing_on_this_thread(
+            tracing_subscriber::fmt()
+                .with_writer(log.clone())
+                .with_max_level(tracing_subscriber::filter::LevelFilter::INFO)
+                .with_ansi(false)
+                .finish(),
+        );
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let editor = ModelEditor::spawn(&registry, "pane-held-own", OnEnter::Submit);
+        registry.log_typed_input_held("pane-held-other", &editor.id, "press-other-pane");
+        registry.log_typed_input_held(&editor.pane, &editor.id, "press-own-pane");
+        let logged = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
+        assert!(!logged.contains("press-other-pane"), "{logged}");
+        assert!(logged.contains("press-own-pane"), "{logged}");
+        registry.shutdown_all();
     }
 
     /// Claude Code 2.1.310's empty composer with no header on the screen.

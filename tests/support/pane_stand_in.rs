@@ -159,9 +159,13 @@ pub struct Records {
 }
 
 impl Records {
-    /// `keys` with each such record as the character it stands for. No keys at
-    /// all say that the console has been quiet since the last ones.
+    /// `keys`, what one read of the console gave, with each such record as the
+    /// character it stands for. A read can end right after a record's ESC, so
+    /// an ESC at its end is the Escape key only once a read gives nothing more.
     pub fn plain(&mut self, keys: &str) -> String {
+        if keys.is_empty() && self.open == "\x1b" {
+            return std::mem::take(&mut self.open);
+        }
         let mut units: Vec<u16> = Vec::new();
         for key in keys.chars() {
             if key == '\x1b' {
@@ -192,12 +196,6 @@ impl Records {
             } else {
                 units.extend(std::mem::take(&mut self.open).encode_utf16());
             }
-        }
-        // A lone Escape is a key of its own once nothing followed it. Until then
-        // it may be the start of a record whose rest is in the next read: a read
-        // takes 512 characters at most, and a paste is many times that long.
-        if keys.is_empty() && self.open == "\x1b" {
-            units.extend(std::mem::take(&mut self.open).encode_utf16());
         }
         String::from_utf16_lossy(&units)
     }

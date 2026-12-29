@@ -7,8 +7,6 @@
 dot_agent_deck_test_harness::link!(then = live::native_entry);
 #[path = "support/inbox_doorbell.rs"]
 mod inbox;
-#[path = "support/fleet_view_lines.rs"]
-mod lines;
 #[path = "support/live_segments.rs"]
 mod live;
 
@@ -140,7 +138,7 @@ fn typed_020_status_lookup_reads_a_press_and_never_sends_it() {
     f.stable(&before);
     assert!(turns(&f).is_empty(), "nothing typed while busy");
     f.hook_event("idle");
-    let text = format!("Look me up\n{}", lines::PRESS_WHOLE_VIEW);
+    let text = "Look me up".to_string();
     assert!(
         common::wait_until(WAIT, || status(&f, "status-press")["state"] == "delivered"),
         "the lookup follows the press to delivered: {}",

@@ -307,11 +307,11 @@ export interface ConnectionView {
    */
   listingOptions?: boolean;
   /**
-   * PRD #2557 — the deck's daemon advertises `fleet-view`: the dashboard may
-   * offer Fleet (behind the experimental flag), and list, request and act on
-   * its dispatchers' views. Absent or false for an older daemon.
+   * PRD #3014 — the deck's daemon advertises `brief`: an agent's page can be
+   * read and asked for. Absent or false for an older daemon, whose agents'
+   * Brief tab says the deck needs updating.
    */
-  fleetView?: boolean;
+  brief?: boolean;
   /** True when a daemon answered Hello but failed protocol/build compatibility. */
   daemonDetected?: boolean;
   /** Honest count reported by Hello; undefined when the daemon could not report it. */
@@ -647,25 +647,12 @@ export type NewAgentOptions =
   }
   | { kind: "unsupported"; desktopAgents: NewAgentOption[]; lastCommand?: string; askCommand?: string };
 
-/**
- * Which of the app's experimental surfaces to show (issue #1198) — the Tauri
- * `desktop_features` reply, one field per `features::show_desktop_*` wrapper in
- * the root crate.
- *
- * It is the DESKTOP process's flag and belongs to the app, not to a deck. All
- * `false` is the shipped default. The agent overview, the agent overlay and
- * Settings have no field because they are never gated.
- */
-export interface DesktopFeatures {
-  /** PRD #2557 — the overview's Fleet mode, the dispatcher's composed view of its work. */
-  showFleetView: boolean;
-}
-
 /*
- * PRD #2557 — the Fleet view: per dispatcher, the view it composed (A2UI v1.0
- * messages, exactly as it sent them), the deck's own facts for the
- * references it names, and the controls the user pressed. The desktop draws
- * the messages with its own components and decides nothing about them.
+ * PRD #3014 — an agent's Brief: the page it composed (A2UI v1.0 messages,
+ * exactly as it sent them), the deck's own facts for the references it names,
+ * and the buttons the user pressed. The desktop draws the messages with its
+ * own components and decides nothing about them. The names say `Fleet` and
+ * `dispatcher` where they follow the daemon's wire, which kept them.
  */
 
 /** One control the user pressed, and where its text is now. */
@@ -708,7 +695,7 @@ interface FleetViewSnapshot {
   pageSections?: boolean;
 }
 
-/** One dispatcher on a deck, with its latest view. */
+/** One agent's Brief: its page, and its presses. */
 export interface FleetDispatcher {
   dispatcherPaneId: string;
   agentId: string;
@@ -727,48 +714,36 @@ export interface FleetDispatcher {
   notAnswering: boolean;
   deliveries: FleetDelivery[];
   /**
-   * Issue #2616 (audit round 2, N1) — the daemon process whose listing this
-   * row came from: {@link FleetViews.incarnation}, stamped on each row by the
-   * bridge. The row's message field is keyed by it and its message is sent
-   * bound to it, so a restarted daemon's dispatcher under the same pane and
-   * agent id starts with an empty field and is sent nothing.
+   * The daemon process that answered this row. An agent's page and presses
+   * are kept under it, so a restarted daemon's agent under the same pane and
+   * agent id inherits neither. Absent from a daemon that names none.
    */
   incarnation?: string;
   /**
    * Issue #2620 (PR #2639 review) — whether this row's daemon advertises
-   * `typed-presses` ({@link FleetViews.typedPresses}), stamped on each row by
-   * the bridge: a press is then typed into the dispatcher's input box, so a
+   * `typed-presses`: a press is then typed into the dispatcher's input box, so a
    * button whose text would start with `/`, `!` or `#` cannot be pressed.
    * Absent (an older daemon): the press is posted to its inbox, as before.
    */
   typedPresses?: boolean;
-  /**
-   * PRD #2737 — what the dispatcher answered to the user's Fleet messages and
-   * presses, posted through `dot-agent-deck fleet`: the most recent few the
-   * deck keeps with its view, oldest first and newest last. Absent from a
-   * daemon that keeps none.
-   */
-  replies?: FleetReply[];
+  /** Set by the desktop, never by the deck: why this row is not current, because the last read of it failed. Cleared by the next read the deck answers. */
+  stale?: string;
+  /** Set by the desktop, never by the deck: which of its reads this row is from, a later one having a higher number. */
+  read?: number;
 }
 
-/** PRD #2737 — one reply a dispatcher posted: its text, when, and the id of the message or press it answers when it named one. */
-export interface FleetReply {
-  text: string;
-  at: string;
-  answers?: string;
-}
-
-/** One deck's fleet views: its dispatchers, and the panes of the agents that belong to none. */
+/** The Briefs held of one deck's agents: what the presses on it are followed by ({@link DeckRuntimeState.briefViews}, by deck). */
 export interface FleetViews {
   deckId?: string;
-  /** Issue #2616 (audit round 2, N1) — the daemon process that answered this listing. Absent from a daemon that names none. */
-  incarnation?: string;
-  /** Issue #2620 (PR #2639 review) — the daemon advertises `typed-presses`: its Fleet presses are typed (or handed to the agent's integration), not posted to its inbox. Absent from an older daemon. */
-  typedPresses?: boolean;
   dispatchers: FleetDispatcher[];
-  unownedAgents: string[];
-  /** Set by the desktop, never by the deck: why the listing shown is not current — the last listing of this deck failed, so this is the one before it. Cleared by the next listing the deck answers. */
+  /** Why these are not current: the deck is not answering, so a Brief absent here says nothing about its agent. */
   stale?: string;
+}
+
+/** PRD #3014 — whose Brief on one deck changed: the agents in `panes`, or, when absent, any of the deck's. */
+export interface BriefChange {
+  deckId: string;
+  panes?: string[];
 }
 
 /** A pressed control, as it goes to the deck. */
@@ -784,33 +759,11 @@ export interface FleetControlRequest {
   requestId: string;
 }
 
-/** Issue #2616 — what the user typed in a dispatcher's "Message the dispatcher" field, as it goes to the deck. */
-export interface FleetViewMessageRequest {
-  dispatcherPaneId: string;
-  /** The agent id of the dispatcher the field was drawn for: the deck refuses the message when another agent is the dispatcher in that pane now. */
-  expectedAgentId: string;
-  /**
-   * Issue #2616 (audit round 2, N1) — the daemon process whose listing drew
-   * the field: the deck sends the message only to that process, never to a
-   * successor that reuses the pane and agent id. Held from the listing, never
-   * learned again at send time.
-   */
-  incarnation?: string;
-  /** Exactly what the user typed. */
-  text: string;
-  requestId: string;
-}
-
 /** The deck's answer to a request for a fresh view. */
 export interface FleetViewRequestAnswer {
   asked: boolean;
   askedAt: string | null;
 }
-
-/** Every experimental surface hidden — the shipped default, and what fixture mode answers unless `?experimental=1`. */
-export const DEFAULT_DESKTOP_FEATURES: DesktopFeatures = {
-  showFleetView: false,
-};
 
 /**
  * Issue #2418 (D13) — one label of a checked issue: repository text, so
@@ -1748,54 +1701,37 @@ export interface DeckRuntimeState {
    */
   agentOpened?: (deckId: string, agentId: string, paneId: string, incarnation?: string) => Promise<void>;
   /**
-   * PRD #2557 — each deck's fleet views, by deck id, exactly as its daemon
-   * listed them: read when Fleet opens and pushed on a fleet-view doorbell.
-   * Absent while the bridge offers none.
+   * PRD #3014 — each Brief read so far, by its agent (`boundAgentKey`). An
+   * agent's is kept until it ends or its daemon restarts, also while its deck
+   * is not answering.
    */
-  fleetViews?: Readonly<Record<string, FleetViews>>;
-  /** PRD #2557 — re-read every fleet-view-capable deck's fleet views. Sends nothing to any agent. */
-  listFleetViews?: () => Promise<void>;
+  briefViews?: Readonly<Record<string, FleetDispatcher>>;
   /**
-   * PRD #2557 — say whether Fleet is on screen. While it is not, the backend
-   * re-reads fleet views only on a fleet-view doorbell (not when an agent
-   * starts or ends, nor on its reconciliation tick). Asks no agent anything.
+   * PRD #3014 — read the Brief of agent `agentId` in pane `paneId` and keep it in {@link briefViews}. Sends nothing to the
+   * agent. Without a `deckId`, on the selected deck. `incarnation` is the daemon process that listed the agent: no other is
+   * asked. One read of an agent runs at a time; a call made meanwhile answers with the one read that follows it.
    */
-  fleetViewOpen?: (open: boolean) => void;
-  /**
-   * PRD #2557 — ask the dispatcher in `dispatcherPaneId` for a fresh view;
-   * `force` is the user's Refresh. `deckId` is needed only when more than one
-   * deck lists a dispatcher in that pane; without it the deck that lists it
-   * is asked.
-   */
-  requestFleetView?: (dispatcherPaneId: string, force: boolean, deckId?: string) => Promise<FleetViewRequestAnswer>;
-  /** PRD #2557 — send a pressed control's exact text to its dispatcher; `deckId` as for `requestFleetView`. */
+  getBrief?: (paneId: string, agentId: string, deckId?: string, incarnation?: string) => Promise<FleetDispatcher>;
+  /** PRD #3014 — ask that agent for a fresh page; `force` is the user's Refresh. `incarnation` as for {@link getBrief}. */
+  requestBrief?: (paneId: string, agentId: string, force: boolean, deckId?: string, incarnation?: string) => Promise<FleetViewRequestAnswer>;
+  /** PRD #2557 — send a pressed control's exact text to the agent that composed it. Without a `deckId`, on the selected deck. */
   sendFleetControl?: (request: FleetControlRequest, deckId?: string) => Promise<{ messageId: string }>;
-  /** Issue #2616 — send what the user typed in a dispatcher's "Message the dispatcher" field to that dispatcher; `deckId` as for `requestFleetView`. */
-  sendFleetViewMessage?: (request: FleetViewMessageRequest, deckId?: string) => Promise<{ messageId: string }>;
   /** Issue #2620 — cancel a press the deck has not typed yet, by the delivery id its listing shows, on deck `deckId`. Rejects with the deck's reason. */
   cancelTypedPress?: (deliveryId: string, deckId: string) => Promise<void>;
   /**
    * Issue #2620 (review D1) — Check again: ask deck `deckId` what it
-   * answered the press or message `requestId`, bound to the daemon process
+   * answered the press `requestId`, bound to the daemon process
    * it went to (`incarnation`, when known). A lookup only: nothing is sent,
    * whatever it answers. Rejects when the deck could not be asked, which
    * says nothing about the press.
    */
   typedPressStatus?: (requestId: string, deckId: string, incarnation?: string) => Promise<TypedPressStatus>;
   /**
-   * PRD #2557 — the Fleet presses the deck has not confirmed, held here
-   * rather than by the overview so that leaving the dashboard and coming back
-   * keeps an unconfirmed press and its disabled button (round 15 of the
-   * 2026-11-28 review). Reconciled with every listing. It also holds every
-   * dispatcher's message field (`messages`, PR #2622 review).
+   * PRD #2557 — the presses the deck has not confirmed, held here rather than
+   * by an agent's pane so that leaving it and coming back keeps an unconfirmed
+   * press and its disabled button. Reconciled with every Brief read.
    */
   fleetPresses?: FleetPressStore;
-  /**
-   * PRD #2557 — start consuming fleet views: the first call asks the backend
-   * to push them as they change; later calls do nothing. Called by the
-   * dashboard's Table | Fleet switch when it mounts.
-   */
-  consumeFleetViews?: () => void;
   /**
    * PRD #1790 stage 2 — each deck's interrupted work (what a restart of its
    * daemon left behind), the dialog that lists it, and the calls that act on
@@ -1999,24 +1935,6 @@ export interface DeckRuntimeState {
    * no webview to scale.
    */
   setZoom: (level: number) => Promise<number>;
-  /**
-   * Issue #1198 — which of the app's experimental surfaces this window shows,
-   * read ONCE when the runtime starts (see {@link desktopFeaturesOf}).
-   *
-   * Optional, and `undefined` reads as every surface hidden: before the answer
-   * arrives, when the bridge has no such method, and when the call is refused.
-   * The flag defaults OFF, and an unanswered question must not show a surface.
-   */
-  desktopFeatures?: DesktopFeatures;
-}
-
-/**
- * The features a runtime carries, with a missing answer read as the shipped
- * default (issue #1198). Every gated call site reads through this, so it reads
- * `features.showFleetView` rather than guarding `undefined` itself.
- */
-export function desktopFeaturesOf(runtime: Pick<DeckRuntimeState, "desktopFeatures">): DesktopFeatures {
-  return runtime.desktopFeatures ?? DEFAULT_DESKTOP_FEATURES;
 }
 
 /**

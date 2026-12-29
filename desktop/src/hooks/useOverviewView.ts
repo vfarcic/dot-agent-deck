@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 
 import type { AppControls } from "../lib/appControls";
-import { readOverviewMode, writeOverviewMode, type OverviewMode } from "../lib/overviewMode";
+import { readOverviewMode } from "../lib/overviewMode";
 
 /** Which agent the open pane moves to: the next or previous in the dashboard's order, or the next that needs the user. */
 export type AgentStep = "next" | "previous" | "needs-you";
@@ -17,7 +17,6 @@ export interface SteppedAgent {
   shown: boolean;
 }
 
-const FLEET_HIDDEN = "The Fleet view is not on in this app, so the dashboard stays as it is.";
 const NO_OTHER_AGENT = "There is no other agent to move to.";
 const NO_AGENT_NEEDS_YOU = "No other agent needs you.";
 
@@ -41,48 +40,33 @@ export function stepAgentIndex(order: readonly SteppedAgent[], from: number, ste
 
 /** What {@link useOverviewView} hands the overview. */
 export interface OverviewViewState {
-  /** The view on screen: `table` while Fleet is not offered, whatever is remembered. */
-  mode: OverviewMode;
   needsYouOnly: boolean;
-  /** Why the last move or view change did not happen, until it is dismissed or one does. */
+  /** Why the last move did not happen, until it is dismissed or one does. */
   notice: string | undefined;
   dismissNotice: () => void;
-  controls: Pick<AppControls, "setOverviewMode" | "setNeedsYouFilter" | "stepAgent" | "reportRefused">;
+  controls: Pick<AppControls, "setNeedsYouFilter" | "stepAgent" | "reportRefused">;
 }
 
 /**
- * How the dashboard is looked at: the Table or Fleet view (remembered per
- * window), Needs you only, and the open pane's moves between agents.
+ * How the dashboard is looked at: Needs you only, and the open pane's moves
+ * between agents.
  */
-export function useOverviewView({ order, openAgent, pane, fleetShown }: {
+export function useOverviewView({ order, openAgent, pane }: {
   /** Every agent of the decks that answer, in the Table's order. */
   order: readonly SteppedAgent[];
   openAgent: (agent: SteppedAgent) => void;
   /** The agent whose pane is open over the dashboard, if any: where a move starts from. */
   pane?: { deckId: string; agentId: string; incarnation?: string };
-  /**
-   * PRD #2557 — whether the switch offers Fleet: the experimental flag is on
-   * and a daemon on screen has fleet views. Without it a remembered Fleet
-   * shows the table, and is kept for when Fleet is offered again.
-   */
-  fleetShown: boolean;
 }): OverviewViewState {
-  const [storedMode, setStoredMode] = useState<OverviewMode>(readOverviewMode);
+  /* What a window that showed the removed Fleet or Cards view remembered goes. */
+  useState(readOverviewMode);
   const [needsYouOnly, setNeedsYouOnly] = useState(false);
   const [notice, setNotice] = useState<string>();
   /* The latest committed state, for members a dispatch calls after a render. */
-  const mode = storedMode === "fleet" && !fleetShown ? "table" : storedMode;
-  const now = { order, openAgent, pane, fleetShown, needsYouRowsOnly: mode === "table" && needsYouOnly };
+  const now = { order, openAgent, pane, needsYouRowsOnly: needsYouOnly };
   const latest = useRef(now);
   latest.current = now;
   const controls = useMemo<OverviewViewState["controls"]>(() => ({
-    setOverviewMode: (next) => {
-      if (next === "fleet" && !latest.current.fleetShown) return FLEET_HIDDEN;
-      setStoredMode(next);
-      writeOverviewMode(next);
-      setNotice(undefined);
-      return undefined;
-    },
     setNeedsYouFilter: (on) => {
       setNeedsYouOnly(on);
       return undefined;
@@ -101,5 +85,5 @@ export function useOverviewView({ order, openAgent, pane, fleetShown }: {
     reportRefused: setNotice,
   }), []);
   const dismissNotice = useCallback(() => setNotice(undefined), []);
-  return { mode, needsYouOnly, notice, dismissNotice, controls };
+  return { needsYouOnly, notice, dismissNotice, controls };
 }

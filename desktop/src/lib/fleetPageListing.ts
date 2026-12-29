@@ -1,8 +1,8 @@
 /*
  * PRD #2737 (PR #2918 review) — what one listing of the deck shows of a page's presses, and what is kept of it on each
- * press. The press store (`fleetPresses.reconcile`, on every listing it is given, whether or not Fleet is drawn) and the
+ * press. The press store (`fleetPresses.reconcile`, on every listing it is given, whether or not its Brief is open) and the
  * frame (`FleetPage`, while it is drawn) both record a listing through {@link fleetPageListing}, so a press settled
- * while the user is away reads as it would have with Fleet open.
+ * while the user is away reads as it would have with it open.
  */
 import type { FleetDelivery } from "../types";
 import { fleetListedDelivered, fleetPageAnswers, type FleetPageAnswerable } from "./fleetPageAnswer";
@@ -44,8 +44,8 @@ function firstSentence(words: string): string {
 }
 
 export const FLEET_PAGE_SENDING: FleetPagePressStage = { stage: "sending", words: "", reason: "Sending: waiting for the deck's answer." };
-export const FLEET_PAGE_NOT_CONFIRMED: FleetPagePressStage = { stage: "not-confirmed", words: "Not confirmed", reason: "Not confirmed: the deck's answer was lost, so it may have reached the dispatcher. Check its pane before you press again." };
-const DELIVERED: FleetPagePressStage = { stage: "delivered", words: "", reason: "Delivered to the dispatcher." };
+export const FLEET_PAGE_NOT_CONFIRMED: FleetPagePressStage = { stage: "not-confirmed", words: "Not confirmed", reason: "Not confirmed: the deck's answer was lost, so it may have reached the agent. Check its terminal before you press again." };
+const DELIVERED: FleetPagePressStage = { stage: "delivered", words: "", reason: "Delivered to the agent." };
 
 /** The most characters a button's own words take: a page's button holds a line or two of them. */
 const BUTTON_WORDS_MAX = 120;
@@ -67,7 +67,7 @@ function capitalised(words: string): string {
 
 /** A waiting press: needs-you, with its short reason on the button, when only the user can clear the wait; else waiting, with no words. */
 function waitingStage(reason: string | undefined): FleetPagePressStage {
-  const full = typedWaitWords(reason, "the dispatcher");
+  const full = typedWaitWords(reason, "the agent");
   return reason !== undefined && NEEDS_YOU_REASONS.has(reason)
     ? { stage: "needs-you", words: capitalised(firstSentence(full).replace(/^Waiting: /, "")), reason: full }
     : { stage: "waiting", words: "", reason: full };
@@ -97,7 +97,7 @@ export function fleetPressTaken<T extends FleetPageListable & { sentAt?: number;
 /** Why a press or message the deck took was not sent after all, from its typed state as Check again heard it; `undefined` for any other state, and for none (an older daemon, or a deck that no longer holds it). */
 export function fleetTypedNotSent(typedState: string | undefined): string | undefined {
   if (typedState === "cancelled") return "Not sent: cancelled before anything was typed.";
-  return typedState === "failed" ? "Not sent: the deck could not deliver it. Check the dispatcher's pane before you send it again." : undefined;
+  return typedState === "failed" ? "Not sent: the deck could not deliver it. Check the agent's terminal before you send it again." : undefined;
 }
 
 /** Why a press was not sent, as its button says it: the reason given for it, cleaned as the deck's other text is. */
@@ -119,20 +119,20 @@ export function fleetPageListedStage(press: Pick<FleetPageListable, "answer" | "
     if (fleetListedDelivered(listed)) return DELIVERED;
     switch (listed.typedState) {
       case "waiting": return waitingStage(listed.waitReason);
-      case "typing": return { ...FLEET_PAGE_SENDING, reason: `Sending: ${typedStatus(listed, "the dispatcher")?.text ?? "Typing into its input box…"}` };
-      case "failed": return notSentStage(typedFailWords(listed.failReason, "the dispatcher"));
+      case "typing": return { ...FLEET_PAGE_SENDING, reason: `Sending: ${typedStatus(listed, "the agent")?.text ?? "Typing into its input box…"}` };
+      case "failed": return notSentStage(typedFailWords(listed.failReason, "the agent"));
       case "cancelled": return { stage: "not-sent", words: "Not sent: cancelled", reason: "Not sent: cancelled before anything was typed." };
       case "unconfirmed": {
-        const text = typedStatus(listed, "the dispatcher")?.text ?? "";
-        return text.startsWith("Not confirmed") ? { ...FLEET_PAGE_NOT_CONFIRMED, reason: text } : { ...FLEET_PAGE_NOT_CONFIRMED, reason: "Not confirmed: it was typed into the dispatcher's input box, but the deck could not confirm it was submitted. Check its pane." };
+        const text = typedStatus(listed, "the agent")?.text ?? "";
+        return text.startsWith("Not confirmed") ? { ...FLEET_PAGE_NOT_CONFIRMED, reason: text } : { ...FLEET_PAGE_NOT_CONFIRMED, reason: "Not confirmed: it was typed into the agent's input box, but the deck could not confirm it was submitted. Check its terminal." };
       }
       default: break;
     }
     if (listed.state === "not_delivered") return notSentStage(listed.detail ? refusedReason(listed.detail) : "Not sent.");
     if (listed.state === "uncertain") return FLEET_PAGE_NOT_CONFIRMED;
-    if (listed.state === "queued") return { stage: "waiting", words: "", reason: "Waiting in the dispatcher's inbox." };
+    if (listed.state === "queued") return { stage: "waiting", words: "", reason: "Waiting in the agent's inbox." };
     /* A state this build does not know, from a newer deck: the press is listed, so it is neither dropped nor settled. It reads as on its way, in the deck's own words where it has some, and its button sends nothing twice. */
-    const text = typedStatus(listed, "the dispatcher")?.text;
+    const text = typedStatus(listed, "the agent")?.text;
     return text ? { ...FLEET_PAGE_SENDING, reason: `Sending: ${text}` } : FLEET_PAGE_SENDING;
   }
   return undefined;
@@ -143,7 +143,7 @@ export function fleetPressMayArrive(press: Pick<FleetPageListable, "answer" | "s
   return press.answer !== "refused" && press.settled === undefined;
 }
 
-/** What a page press must carry for a listing to be recorded on it: the fields of the Fleet view's `FleetPageButtonPress` this reads and writes. */
+/** What a page press must carry for a listing to be recorded on it: the fields of the Brief tab's `FleetPageButtonPress` this reads and writes. */
 export interface FleetPageListable extends FleetPageAnswerable {
   answer: FleetPagePressAnswer;
   /** Why it was refused (`answer` `refused`), as given: cleaned where it is shown. */

@@ -1,6 +1,6 @@
 # The desktop app: the agent pane and its terminal
 
-Read this before you change what opens an agent's pane, which terminals are attached, or how a terminal gets its size. Keys, copy and paste are in [desktop-gui-terminal-keys.md](desktop-gui-terminal-keys.md).
+Read this before you change what opens an agent's pane, which terminals are attached, or how a terminal gets its size. Keys, copy and paste are in [desktop-gui-terminal-keys.md](desktop-gui-terminal-keys.md), and the **Brief** tab beside **Terminal** is in [fleet-view.md](fleet-view.md#the-brief-tab-prd-3014).
 
 An agent's pane opens over the Dashboard. `AgentPaneFrame` (`desktop/src/App.tsx`) is the dialog around it, and `AgentTile` (`desktop/src/components/AgentTile.tsx`) the pane itself. The Dashboard stays mounted beneath.
 

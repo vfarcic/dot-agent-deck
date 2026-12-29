@@ -63,7 +63,7 @@ Notify only when the user has something to do. A message they cannot act on teac
 
 Everything else stopped, each for a reason:
 
-- **"Done" and "abandoned".** The report reaches whoever dispatched the run, and the deck's Fleet view shows it. Nothing waits on the user.
+- **"Done" and "abandoned".** The report reaches whoever dispatched the run, and the Brief it keeps in the desktop app can show it. Nothing waits on the user.
 - **"Stuck".** The deck's idle-worker prompt already tells the orchestrator, which is the agent that can act on it.
 - **Questions marked "not blocking".** They go in the PR or the report, where the user reads them when they come back.
 - **Repeats.** A question still open is never sent again, however long the answer takes.

@@ -2,13 +2,13 @@
  * Issue #2620 — what a press says once the deck types it into the agent's
  * input box (or hands it to the agent's integration) instead of posting it to
  * the agent's inbox: the route it took, where it is now, why it waits, and
- * why it failed, in the words the Fleet view shows.
+ * why it failed, in the words the Brief shows.
  * The daemon's words come from `src/typed_delivery.rs` (`Route`,
  * `TypedState`, `WaitReason`, `FailReason`); a word this build does not know
  * reads as the plain state.
  */
 
-/** The typed-delivery fields of one press, as the Fleet listing carries them. */
+/** The typed-delivery fields of one press, as a Brief carries them. */
 export interface TypedLedger {
   route?: string;
   inboxReason?: string;
@@ -17,23 +17,6 @@ export interface TypedLedger {
   failReason?: string;
   typedText?: string;
 }
-
-/**
- * Issue #2620 — the line the deck adds under a press of a page's button
- * (`PRESS_VIEW_LINE` in `src/fleet_view_store.rs`, which a test reads), as the
- * fixture bridge delivers it. Which of the four lines goes out:
- * `fleetViewLines.ts`.
- */
-export const FLEET_PRESS_VIEW_LINE = "Before you do this, send the section holding this button again with a short line beside the button, such as Working on ..., using dot-agent-deck fleet send --sections <path>, where the file holds that section's HTML. What you send replaces the whole section, so copy the button into it unchanged: the deck shows the press's state on it. Then do the work, read the page again with dot-agent-deck fleet get, and send this section with the result together with every other section the outcome changed (where one of them holds another, only the outer one, with both changes); only then may you change or remove the button.";
-
-/** PRD #2737 — the line under a press of any other button (`PRESS_WHOLE_VIEW_LINE` there). */
-export const FLEET_PRESS_WHOLE_VIEW_LINE = "Before you do this, send the whole view again with a short line beside the button, such as Working on ..., using dot-agent-deck fleet send --file <path>. What you send replaces the whole view, so copy the button into it unchanged: the deck shows the press's state on it. Then do the work and send the whole view again with the result; only then may you change or remove the button.";
-
-/** PRD #2737 — the line under a message to a dispatcher with a page (`MESSAGE_VIEW_LINE` there). */
-export const FLEET_MESSAGE_VIEW_LINE = "Answer with dot-agent-deck fleet send --reply <text>, and update the sections it changes with dot-agent-deck fleet send --sections <path>.";
-
-/** PRD #2737 — the line under a message to a dispatcher whose view has no page, or that has none yet (`MESSAGE_WHOLE_VIEW_LINE` there). */
-export const FLEET_MESSAGE_WHOLE_VIEW_LINE = "Answer with dot-agent-deck fleet send --reply <text>, and if it changes the view, send the whole view again with dot-agent-deck fleet send --file <path>.";
 
 /**
  * How the press reached its agent, as a phrase; `undefined` for a press made
@@ -73,11 +56,11 @@ export function inboxReasonWords(reason: string | undefined): string {
 export function typedWaitWords(reason: string | undefined, who: string): string {
   switch (reason) {
     case "agent_busy": return `Waiting: ${who} is busy. It is sent when ${who} is idle.`;
-    case "agent_not_ready": return `Waiting: ${who} is at a prompt or a dialog in its pane. It is sent once that is answered.`;
-    case "input_not_empty": return "Waiting: you have text in its input box. Submit or clear it in its pane, and this is sent.";
+    case "agent_not_ready": return `Waiting: ${who} is at a prompt or a dialog in its terminal. It is sent once that is answered.`;
+    case "input_not_empty": return "Waiting: you have text in its input box. Submit or clear it in its terminal, and this is sent.";
     case "cannot_check_input": return `Waiting: the deck can't check yet that its input box is empty, and keeps trying. If it still can't after two minutes, it sends this to ${who}'s inbox instead.`;
-    case "paste_open": return "Waiting: a paste into its pane has not finished.";
-    case "cannot_type": return `Waiting: the deck can't type into ${who} right now. Check its pane.`;
+    case "paste_open": return "Waiting: a paste into its terminal has not finished.";
+    case "cannot_type": return `Waiting: the deck can't type into ${who} right now. Check its terminal.`;
     case "screen_not_recognised": return "Waiting: the deck doesn't recognise its screen yet, so it can't type into it.";
     case "behind_earlier": return `Waiting: behind an earlier press to ${who}.`;
     default: return "Waiting.";
@@ -88,9 +71,9 @@ export function typedWaitWords(reason: string | undefined, who: string): string 
 export function typedFailWords(reason: string | undefined, who: string): string {
   switch (reason) {
     case "agent_gone": return `Not sent: ${who} exited or was replaced before it was sent.`;
-    case "view_replaced": return "Not sent: the dispatcher sent a newer view first. Press again in the new view if you still want it.";
+    case "view_replaced": return "Not sent: the agent sent a newer view first. Press again in the new view if you still want it.";
     case "not_taken": return `Not sent: ${who} did not take it.`;
-    case "left_in_input": return "Not sent: the text was left in its input box. Check its pane.";
+    case "left_in_input": return "Not sent: the text was left in its input box. Check its terminal: if the box holds only that text, press Enter there to send it.";
     case "screen_not_recognised": return "Not sent: the deck doesn't recognise its screen, so it typed nothing. Press again and it goes to its inbox.";
     default: return "Not sent.";
   }
@@ -124,7 +107,7 @@ export function typedStatus(ledger: TypedLedger, who: string): TypedStatus | und
     case "typing": return { text: ledger.route === "native" ? `Handed to ${who}…` : handingToInbox(ledger) ? `Sending to ${who}'s inbox…` : "Typing into its input box…", cancellable: false };
     case "delivered": return { text: "Delivered", cancellable: false };
     // Ruling 8: a native press whose start the agent's integration cannot prove may have reached it, and is never sent again on its own.
-    case "unconfirmed": return { text: ledger.route === "native" ? `Not confirmed: it may have reached ${who}. Check its pane before you send it again.` : "Typed, not confirmed — check its pane", cancellable: false };
+    case "unconfirmed": return { text: ledger.route === "native" ? `Not confirmed: it may have reached ${who}. Check its terminal before you send it again.` : "Typed, not confirmed — check its terminal", cancellable: false };
     case "failed": return { text: typedFailWords(ledger.failReason, who), cancellable: false };
     case "cancelled": return { text: "Cancelled: nothing was sent", cancellable: false };
     default: return { text: ledger.typedState.replace(/_/g, " "), cancellable: false };
