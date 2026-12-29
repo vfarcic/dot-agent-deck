@@ -6986,7 +6986,7 @@ fn scripted_procs(
     })
 }
 
-/// Scenario: An agent was given 2 processors and 8Gi, and its sandbox answers what it uses. The line is about the 8Gi it was given. A sandbox that says it uses nothing, clearly more than the 8Gi, or more processors than it has shows no line, and a client is told each time the line goes or comes back.
+/// Scenario: An agent was given 2 processors and 8Gi, and its sandbox answers what it uses. The line is about the 8Gi it was given. A sandbox that says it uses nothing, or clearly more than the 8Gi, shows no line, one whose processors read as over the 2 shows 2, and a client is told each time the line goes or comes back.
 #[spec("substrate/memory/016")]
 #[test]
 fn memory_016_a_use_is_shown_against_the_size_the_agent_was_given() {
@@ -7026,7 +7026,8 @@ fn memory_016_a_use_is_shown_against_the_size_the_agent_was_given() {
     assert_eq!(read(2 * gib, 100), shown("Using 2Gi of 8Gi"));
     std::thread::sleep(Duration::from_millis(1100));
     let busy = read(2 * gib, 1_000_000);
-    assert_eq!(busy, (None, true), "more processors than it has");
+    // A share is taken over a moment, so a busy sandbox reads as over it.
+    assert_eq!(busy, shown("Using 2 CPU, 2Gi of 8Gi"));
 }
 
 /// Scenario: Two idle agents may sleep, and the sandbox of one of them answers no question. The other is put to sleep in the same look, before the deck gives up on the silent one.

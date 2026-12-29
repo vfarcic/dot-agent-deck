@@ -24019,7 +24019,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/memory/016 — The use is shown against the size the agent was given.
 - **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
 - **Agent:** none (scripted link).
-- **Asserts:** the limit is the size the deck gave; a sandbox that says it uses nothing, over a tenth more memory than that, or over a tenth more processors than it has shows no line; the link's watcher hears each time the line goes or comes back.
+- **Asserts:** the limit is the size the deck gave; a sandbox that says it uses nothing, or over a tenth more memory than that, shows no line, and one whose processors read as over what it has shows what it has; the link's watcher hears each time the line goes or comes back.
 - **Does not assert:** that the size is the sandbox's real limit (`substrate/kind/060`).
 - **Platform coverage:** Unix.
 

@@ -78,21 +78,19 @@ impl Reading {
     }
 
     /// It, against the `size` the deck gave the sandbox. `None` when that is
-    /// not known, or when it makes no sense: nothing used, or over a tenth
-    /// more than there is.
+    /// not known, or when it makes no sense: no memory used, or over a tenth
+    /// more than there is. A busy sandbox's processors read as over its own
+    /// now and then, as their share is taken over a moment: never shown as
+    /// more than it has.
     pub(crate) fn against(&self, size: &AgentSize) -> Option<SandboxUse> {
         let size = size.numbers();
         let memory_limit = u64::try_from(parse_bytes(&size.memory?).ok()?).ok()?;
         let cpus = u64::try_from(parse_cpu_millicores(&size.cpu?).ok()?).ok()?;
-        let over = |used: u64, limit: u64| used > limit.saturating_add(limit / 10);
-        if self.memory == 0
-            || over(self.memory, memory_limit)
-            || self.cpu_millis.is_some_and(|used| over(used, cpus))
-        {
+        if self.memory == 0 || self.memory > memory_limit.saturating_add(memory_limit / 10) {
             return None;
         }
         Some(SandboxUse {
-            cpu_millis: self.cpu_millis,
+            cpu_millis: self.cpu_millis.map(|used| used.min(cpus)),
             memory: self.memory,
             memory_limit,
         })
