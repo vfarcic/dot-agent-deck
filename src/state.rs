@@ -18136,15 +18136,15 @@ impl AppState {
         let at_startup_question = session.at_startup_question(event.agent_id.as_deref());
         // PRD #2905: the daemon draws a card for the agent it spawned once
         // the spawn returns, and the agent may have asked its startup question
-        // by then. That start says only that the agent began, so it does not
-        // take back a question the agent asked since.
-        let surfaced_at_question = event.is_card_surface_session_start()
-            && session.at_startup_question(
-                event
+        // or reported a running tool by then. That start says only that the
+        // agent began, so on a card that is this agent's already it takes
+        // nothing back.
+        let surfaced_after_a_report = event.is_card_surface_session_start()
+            && session.agent_id.is_some()
+            && session.agent_id.as_ref()
+                == event
                     .metadata
-                    .get(crate::event::SURFACED_AGENT_ID_METADATA_KEY)
-                    .map(String::as_str),
-            );
+                    .get(crate::event::SURFACED_AGENT_ID_METADATA_KEY);
         let mut asserted_status = match event.event_type {
             // Issue #714: still blocked and this frame proves no work — it is
             // journalled below like any other, but asserts no status.
@@ -18299,7 +18299,7 @@ impl AppState {
             {
                 false
             }
-            EventType::SessionStart if surfaced_at_question => false,
+            EventType::SessionStart if surfaced_after_a_report => false,
             EventType::SessionStart => {
                 session.status = SessionStatus::Idle;
                 session.active_tool = None;
@@ -28748,6 +28748,59 @@ mod tests {
                 client.sessions
             );
         }
+    }
+
+    /// Scenario: an agent reports its session and a running tool before the
+    /// daemon's start that draws its card reaches a client, as one whose first
+    /// hooks run at once does. The card stays Working on that tool, and the
+    /// start of another agent in the pane still settles it Idle.
+    #[test]
+    fn the_start_that_draws_a_card_takes_back_no_report_of_its_agent() {
+        let event = |event_type: EventType, secs: i64| {
+            let mut event = quota_event(event_type, secs);
+            event.session_id = "counted-worker".to_string();
+            event.pane_id = Some("2".to_string());
+            event.agent_id = Some("7".to_string());
+            event.metadata.clear();
+            event
+        };
+        let mut client = AppState::default();
+        client.register_pane("2".to_string());
+        client.apply_event(event(EventType::SessionStart, 0));
+        let mut tool = event(EventType::ToolStart, 1);
+        tool.tool_name = Some("Bash".to_string());
+        client.apply_event(tool);
+        let surfacing = |agent: &str| {
+            let mut start = event(EventType::SessionStart, 2);
+            start.session_id = placeholder_session_id("2");
+            start.agent_id = None;
+            start.metadata.insert(
+                crate::event::SESSION_START_ORIGIN_METADATA_KEY.to_string(),
+                crate::event::CARD_SURFACE_SESSION_START_ORIGIN.to_string(),
+            );
+            start.metadata.insert(
+                crate::event::SURFACED_AGENT_ID_METADATA_KEY.to_string(),
+                agent.to_string(),
+            );
+            start
+        };
+        client.apply_event(surfacing("7"));
+        let cards: Vec<_> = client.sessions.values().collect();
+        assert_eq!(cards.len(), 1, "{cards:#?}");
+        assert_eq!(cards[0].status, SessionStatus::Working);
+        assert_eq!(
+            cards[0].active_tool.as_ref().map(|tool| tool.name.as_str()),
+            Some("Bash")
+        );
+        client.apply_event(surfacing("8"));
+        assert!(
+            client
+                .sessions
+                .values()
+                .all(|card| card.status == SessionStatus::Idle),
+            "{:#?}",
+            client.sessions
+        );
     }
 
     /// PRD #2905: the question Claude Code and Codex ask before their session
