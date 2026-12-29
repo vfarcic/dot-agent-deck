@@ -732,21 +732,33 @@ pub fn config_gen_prompt_for(dir: &str, existing: &ExistingConfig) -> String {
     format!("{notice}{}", fill(&template, dir, &roles))
 }
 
-/// How the request's last step starts, as every deck but one in a cluster
-/// ends it.
+/// How the last sentence of the request's last step starts, for every deck
+/// but one in a cluster.
 const USE_IT: &str = "To use it, press Ctrl+d";
+
+/// What the reference part of the request ends with, before an example.
+const WORKED_EXAMPLE: &str = "### Worked Example";
+
+/// PRD #2662 M6: a role's sandbox size, which only a deck in a cluster has.
+const ROLE_SIZE: &str = "- **`size`** (optional) is how big the role's sandbox is: `size = { cpu = 4, memory = \"16Gi\" }`, with either of the two or both. Propose one only with evidence from this repository: what a build, a test suite or a service the role runs is documented or seen to need, or an earlier agent that ran out of memory. Give that reason beside the proposal; otherwise leave `size` out, and the role gets the deck's default. Never raise a size only to be safe.";
 
 /// PRD #2662: the request to an agent of a deck in a cluster, which works in
 /// its own clone of the repository: the deck starts a team from what is
-/// pushed.
+/// pushed, each role in a sandbox of its own ([`ROLE_SIZE`]).
 pub fn config_gen_prompt_in_a_clone() -> String {
     let body = config_gen_prompt_for(".", &ExistingConfig::Unknown);
-    let (body, _) = body.split_once(USE_IT).unwrap_or((&body, ""));
+    let body = body.replacen(
+        WORKED_EXAMPLE,
+        &format!("{ROLE_SIZE}\n\n{WORKED_EXAMPLE}"),
+        1,
+    );
+    let (before, step) = body.split_once(USE_IT).unwrap_or((&body, ""));
+    let (_, reference) = step.split_once('\n').unwrap_or((step, ""));
     format!(
-        "{body}It is only in this sandbox so far. Shall I commit it and push it?\" Push it to the \
+        "{before}It is only in this sandbox so far. Shall I commit it and push it?\" Push it to the \
          branch the user names, or to a new one, and only once they agree. Then tell them: \"To \
          use it, start a new agent from this repository and that branch, choose *A team from the \
-         repository* under Start, and review what it runs.\"\n"
+         repository* under Start, and review what it runs.\"\n{reference}"
     )
 }
 
@@ -1435,6 +1447,36 @@ mod tests {
             records.iter().all(|r| r.project_config_exists.is_none()),
             "answers that do not match the directories leave every record unknown"
         );
+    }
+
+    /// PRD #2662 M6: only a deck in a cluster asks for a role's size, once,
+    /// in the reference part, and as the project file takes it.
+    #[test]
+    fn only_a_deck_in_a_cluster_asks_for_a_role_size() {
+        let request = config_gen_prompt_in_a_clone();
+        assert_eq!(request.matches(ROLE_SIZE).count(), 1);
+        let at = |part: &str| request.find(part).unwrap();
+        assert!(at("### Orchestration Guidelines") < at(ROLE_SIZE));
+        assert!(at(ROLE_SIZE) < at(WORKED_EXAMPLE));
+        // The step before the reference is this deck's own, and what the
+        // steps refer to is there.
+        assert!(at("Shall I commit it and push it?") < at("### Orchestration Config Format"));
+        assert!(!request.contains(USE_IT));
+        assert!(request.contains(&render_roles_section(role_library())));
+        for existing in &ALL_EXISTING {
+            let other = config_gen_prompt_for(SENTINEL_DIR, existing);
+            assert!(!other.contains("size = {"), "{existing:?}");
+        }
+        let size = ROLE_SIZE
+            .split('`')
+            .find(|code| code.starts_with("size = "));
+        let config: crate::project_config::ProjectConfig = toml::from_str(&format!(
+            "[[orchestrations]]\n[[orchestrations.roles]]\nname = \"coder\"\ncommand = \"claude\"\n{}",
+            size.unwrap()
+        ))
+        .unwrap();
+        let size = config.orchestrations[0].roles[0].size.clone().unwrap();
+        assert!(size.cpu.is_some() && size.memory.is_some(), "{size:?}");
     }
 
     #[test]

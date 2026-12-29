@@ -117,6 +117,8 @@ Roles are yours to define; the deck imposes no fixed set. When it [generates a c
 | `release` | Runs the project's release/PR/merge workflow; never modifies code | `false` |
 | `researcher` | Investigates the codebase or external sources to gather context | `true` |
 
+On a deck in a Kubernetes cluster, the agent also proposes a [`size`](substrate-teams.md#how-big-each-sandbox-is) for a role when the repository shows that the role needs one, and tells you why.
+
 Each suggested `prompt_template` has the worker report to the orchestrator (opening with done, blocked or needs a decision) rather than ask you, stay on the branch its task names, and stage only the files it changed. A `release` role keeps `clear = false` because a release spans several tasks (open the PR, wait for CI, merge).
 
 ## Example orchestrations
