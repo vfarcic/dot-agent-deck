@@ -245,6 +245,11 @@ fn native_start(pid: u64) -> u64 {
         .unwrap()
 }
 
+/// How many checks in a row may go unanswered before the daemon counts as not
+/// answering at all. Each takes ten seconds or more, so this ends the test
+/// well before nextest's kill at three minutes, which would lose its message.
+const CHECKS: u32 = 5;
+
 fn check(f: &Fixture) {
     let mut human = f.connect();
     human.write("x\x7f");
@@ -264,61 +269,42 @@ fn check(f: &Fixture) {
         })
     };
     let mut sent = b"x\x7f\x07".to_vec();
-    if !settled() {
+    let mut checks = 1;
+    while !settled() {
         // The helper gives up on the daemon after two seconds
         // (`helper::EXCHANGE_BOUND`), so on a busy machine a check can end
-        // with no answer. The deck then checks again after a pause, or at once
-        // when the box is edited (`inbox/probe/010`). Only that is checked
-        // again here: a check the daemon answered that did not settle, or a
-        // helper connection the daemon refused, is a failure, whatever the
-        // load.
-        let refused = helper_refused(f);
+        // with no answer, and so can the next one. The deck then checks again
+        // after a pause, or at once when the box is edited
+        // (`inbox/probe/010`). Only that is checked again here: a check the
+        // daemon answered that did not settle, or a helper connection the
+        // daemon refused, is a failure, whatever the load.
+        let refused = f.helper_refused();
         assert!(
             !helper_answered(f) && refused.is_empty(),
-            "the real installed helper's empty observation must settle; refused: {refused:?}{}",
+            "check {checks} of the real installed helper must settle; refused: {refused:?}{}",
             common::load_context::failure_report()
         );
-        eprintln!("the daemon never answered the first helper: checking again");
+        assert!(
+            checks < CHECKS,
+            "the daemon answered none of {checks} checks{}",
+            common::load_context::failure_report()
+        );
+        eprintln!("the daemon never answered check {checks}: checking again");
+        checks += 1;
         human.write("x\x7f");
         sent.extend(b"x\x7f");
         f.expect(&sent);
         let reply = f.probe();
         assert_eq!(reply["composer_probe"]["outcome"], "written", "{reply}");
-        f.wait("helper-exited-2");
+        f.wait(&format!("helper-exited-{checks}"));
         sent.push(0x07);
         f.expect(&sent);
         assert!(
             !f.path("editor-started").exists(),
             "a checked empty box must skip the user's editor"
         );
-        assert!(
-            settled(),
-            "the real installed helper's second empty observation must settle"
-        );
     }
     f.stable(&sent);
-}
-
-/// The daemon's log lines refusing the helper this fixture's agent last
-/// started a connection, by their step: the observer's refusals and a
-/// capability the daemon withheld. Every hook of the agent asks for
-/// capabilities too and is refused as not the helper, so only a line naming
-/// the helper's own pid counts.
-fn helper_refused(f: &Fixture) -> Vec<String> {
-    let started = live::read_json(&f.path("helper-started"));
-    let peer = format!(
-        "peer_pid={}",
-        started["pid"].as_u64().expect("the helper's pid")
-    );
-    f.log_text()
-        .lines()
-        .filter(|line| {
-            (line.contains("editor helper connection refused")
-                || line.contains("editor helper capability withheld"))
-                && line.split_whitespace().any(|field| field == peer)
-        })
-        .map(str::to_owned)
-        .collect()
 }
 
 /// Whether the daemon answered an editor helper of this generation, whatever

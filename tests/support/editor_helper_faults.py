@@ -28,7 +28,10 @@ CASE, HELPER, ROOT = sys.argv[1:]
 ROOT = Path(ROOT)
 INSTANCE = Path(HELPER).parent
 LISTENER = socket.socket(fileno=3)
-TRACE = ROOT / "trace"
+# In memory, never on disk: the helper writes a line around each call it
+# makes, inside the second these cases time, and on a busy disk one such write
+# took two seconds. That is this script's instrument, not the helper.
+TRACE = Path(f"/proc/{os.getpid()}/fd/{os.memfd_create('trace')}")
 FIFO = ROOT / "pause"
 EXPORT = ROOT / "codex/editor/.tmpfault.md"
 EXPORT.parent.mkdir(parents=True)
@@ -625,7 +628,9 @@ elif CASE == "traced-editor":
     assert_exit_by_deadline()
     wait_unknown_check(peer)
 elif CASE in ("unread-peer", "half-frame"):
-    pad = 4 << 20
+    # Far more than the 4 KiB send buffer takes, so the send stops wherever the
+    # peer does, and little enough that the peer reads its half well inside D.
+    pad = 64 << 10
     os.environ["HALF"] = str(pad // 2)
     extra = {"DOT_AGENT_DECK_E2E_HELPER_SNDBUF": "4096",
              "DOT_AGENT_DECK_E2E_HELPER_PAD": str(pad)}

@@ -491,6 +491,9 @@ fn probe_046_attached_dashboard_shows_clears_and_retires_held_typing() {
     f.remove("pause-helper");
     pause.release();
     f.flag("resume-go");
+    // The held keys follow the helper's exit: wait for that first, for as long
+    // as a busy machine needs to run a child.
+    f.wait("helper-exited");
     f.expect(b"\x07VISIBLE-HELD");
     assert!(
         common::wait_until(WAIT, || !tui.snapshot_grid().contains(&checking)),
@@ -534,6 +537,16 @@ fn probe_046_attached_dashboard_shows_clears_and_retires_held_typing() {
         // This changes only the pending deadline, not admission or settlement.
         let recheck = dot_agent_deck::composer_probe::probe::NON_EMPTY_RECHECK.as_millis();
         f.control(&format!("schedule-advance:{recheck}"));
+    } else if trace.contains("armed None") {
+        // On a busy machine the helper gives up on the daemon after two
+        // seconds (`helper::EXCHANGE_BOUND`) and the check ends with no
+        // answer. A connection the daemon refused is a failure all the same.
+        let refused = f.helper_refused();
+        assert!(refused.is_empty(), "{refused:?}: {trace}");
+        assert_eq!(f.epoch().1, before.1, "an unanswered check saw nothing");
+        eprintln!("the daemon never answered the first helper: advancing its retry wait");
+        let retry = dot_agent_deck::composer_probe::probe::BACKOFF[0].as_millis();
+        f.control(&format!("schedule-advance:{retry}"));
     } else {
         assert!(
             trace.contains("read: Empty"),
