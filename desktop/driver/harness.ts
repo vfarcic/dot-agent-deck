@@ -354,9 +354,10 @@ export type DeckOptions = {
   /**
    * Issue #1356 — also start a second daemon, reached as a configured remote
    * deck through a loopback `sshd` this harness runs (see `FarDeck`), and open
-   * the window with All Decks selected.
+   * the window with All Decks selected. `"windows"` makes that sshd run the
+   * shared cmd.exe host fixture and refuse Unix socket forwarding.
    */
-  farDeck?: boolean;
+  farDeck?: boolean | "windows";
   /** Opt in before importing a login: redact its values and remove authentication at teardown. */
   privateEvidence?: readonly unknown[];
   /** A credentialed scenario's cancellation signal, such as node:test's timeout signal. */
@@ -471,7 +472,7 @@ export class Deck {
     try {
       if (options.daemonFirst) await deck.startDaemon();
       if (options.farDeck) {
-        deck.far = await FarDeck.start(deck.sandbox, deck.env);
+        deck.far = await FarDeck.start(deck.sandbox, deck.env, options.farDeck === "windows");
         deck.windowEnv = deck.far.windowEnv;
       }
       await deck.startWindow();
@@ -961,9 +962,6 @@ export class Deck {
     }
     await stopChild(this.driver);
     if (this.daemon) {
-      // `daemon stop` identifies the daemon by the peer pid of the sandbox
-      // socket it connects to, so it cannot reach any other deck on the box.
-      await run(paths.daemon, ["daemon", "stop", "--force"], this.env);
       await stopChild(this.daemon);
     }
     await this.far?.close();
@@ -987,7 +985,6 @@ export class Deck {
         if (!this.interrupted) await attempt(async () => this.session?.close());
         await attempt(() => stopChild(this.driver));
         if (this.daemon) {
-          await attempt(() => run(paths.daemon, ["daemon", "stop", "--force"], this.env));
           await attempt(() => stopChild(this.daemon));
         }
         await attempt(async () => this.far?.close());
@@ -1110,6 +1107,13 @@ export class Deck {
  * ephemeral loopback port, as the current user — the approach
  * `tests/e2e_remote_deck_transport.rs` (`fleet/observe/002`) takes.
  *
+ * The Windows variant keeps that real SSH hop, but has sshd run the cmd.exe
+ * shell fixture shared with `tests/e2e_remote_windows_host.rs`. The fixture's
+ * Windows binary relays `daemon proxy-stdio` to the far sandbox daemon; sshd
+ * refuses Unix socket forwarding. It exercises a Unix window driving a
+ * Windows host's transport choice, with a Unix daemon standing in for its
+ * named-pipe endpoint.
+ *
  * What that file could do and this one cannot is hand the tunnel a different
  * `ssh`: the app resolves its own from `SSH_PROGRAM_CANDIDATES`, and its
  * forced `StrictHostKeyChecking=yes` is anchored at `~/.ssh/known_hosts` —
@@ -1140,6 +1144,8 @@ export class FarDeck {
     join("far", "state", "daemon.log"),
     join("ssh", "sshd.log"),
     join("ssh", "sshd.out"),
+    join("ssh", "windows-host-commands"),
+    join("ssh", "unix-host-commands"),
   ];
 
   /** The far daemon's own environment: every socket, state dir and home its own. */
@@ -1154,13 +1160,15 @@ export class FarDeck {
   private readonly tools: { sshd: string; ssh: string; nssWrapper: string };
   private readonly far: string;
   private readonly ssh: string;
+  private readonly windows: boolean;
   private daemon?: ChildProcess;
   private sshd?: ChildProcess;
 
-  private constructor(sandbox: string, deckEnv: NodeJS.ProcessEnv, tools: { sshd: string; ssh: string; nssWrapper: string }) {
+  private constructor(sandbox: string, deckEnv: NodeJS.ProcessEnv, tools: { sshd: string; ssh: string; nssWrapper: string }, windows: boolean) {
     this.sandbox = sandbox;
     this.deckEnv = deckEnv;
     this.tools = tools;
+    this.windows = windows;
     this.far = join(sandbox, "far");
     this.ssh = join(sandbox, "ssh");
     this.project = join(this.far, "far-project");
@@ -1193,7 +1201,7 @@ export class FarDeck {
    * with All Decks selected, and prove the login the tunnel will make before
    * any window depends on it. Everything it started is stopped if it throws.
    */
-  static async start(sandbox: string, deckEnv: NodeJS.ProcessEnv): Promise<FarDeck> {
+  static async start(sandbox: string, deckEnv: NodeJS.ProcessEnv, windows = false): Promise<FarDeck> {
     const sshd = paths.sshd ?? firstAccessible(SSHD_CANDIDATES, constants.X_OK);
     const ssh = firstAccessible(SSH_CANDIDATES, constants.X_OK);
     const nssWrapper = paths.nssWrapper ?? firstAccessible(NSS_WRAPPER_CANDIDATES, constants.R_OK);
@@ -1205,9 +1213,11 @@ export class FarDeck {
           "DAD_DRIVER_NSS_WRAPPER; docs/develop/desktop-gui-driver-tier.md says how to get one without root)",
       );
     }
-    const far = new FarDeck(sandbox, deckEnv, { sshd, ssh, nssWrapper });
+    const far = new FarDeck(sandbox, deckEnv, { sshd, ssh, nssWrapper }, windows);
     try {
       await far.startDaemon();
+      if (windows) far.writeWindowsHost();
+      else far.writeUnixHost();
       const { port, clientKey } = await far.startSshd();
       await far.configureWindow(port, clientKey);
       await far.proveLogin(port, clientKey);
@@ -1269,7 +1279,8 @@ export class FarDeck {
           // denied the Unix-socket `-L` ("open failed") with this `no`, even
           // beside `AllowStreamLocalForwarding yes`.
           "AllowTcpForwarding yes",
-          "AllowStreamLocalForwarding yes",
+          `AllowStreamLocalForwarding ${this.windows ? "no" : "yes"}`,
+          `ForceCommand /usr/bin/python3 "${join(this.ssh, this.windows ? "windows-host.py" : "unix-host.py")}"`,
           "X11Forwarding no",
           "PrintMotd no",
           "LogLevel VERBOSE",
@@ -1347,7 +1358,10 @@ export class FarDeck {
         'host = "127.0.0.1"',
         `port = ${port}`,
         `key = ${JSON.stringify(clientKey)}`,
-        `socket = ${JSON.stringify(this.env.DOT_AGENT_DECK_ATTACH_SOCKET)}`,
+        ...(this.windows ? [
+          'platform = "windows-amd64"',
+          `windows_binary = ${JSON.stringify("C:\\Users\\deck\\scoop\\shims\\dot-agent-deck.exe")}`,
+        ] : [`socket = ${JSON.stringify(this.env.DOT_AGENT_DECK_ATTACH_SOCKET)}`]),
         `version = ${JSON.stringify(version)}`,
         'added_at = "2026-01-01T00:00:00Z"',
         "",
@@ -1376,7 +1390,8 @@ export class FarDeck {
    */
   private async proveLogin(port: number, clientKey: string): Promise<void> {
     const args = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=10"];
-    const { code, stderr } = await run(this.tools.ssh, [...args, "-p", String(port), "-i", clientKey, "--", "127.0.0.1", "true"], this.windowEnv);
+    const command = this.windows ? '"C:\\Users\\deck\\scoop\\shims\\dot-agent-deck.exe" daemon hello' : "true";
+    const { code, stderr } = await run(this.tools.ssh, [...args, "-p", String(port), "-i", clientKey, "--", "127.0.0.1", command], this.windowEnv);
     if (code !== 0) {
       // ssh's own stderr carries the reason this check exists for (an unknown
       // host key, a preload that did not load); the sshd log, the server's half.
@@ -1397,10 +1412,9 @@ export class FarDeck {
     await startAgent(this.env.DOT_AGENT_DECK_ATTACH_SOCKET as string, command, cwd, displayName);
   }
 
-  /** Stop the far daemon alone: peer-pid-scoped `daemon stop`, then its own child by pid. */
+  /** Stop the far daemon alone, by the pid recorded when it was launched. */
   async stopDaemon(): Promise<void> {
     if (!this.daemon) return;
-    await run(paths.daemon, ["daemon", "stop", "--force"], this.env);
     await stopChild(this.daemon);
     this.daemon = undefined;
   }
@@ -1422,26 +1436,90 @@ export class FarDeck {
     signalGroup("SIGKILL");
   }
 
-  /**
-   * The app's own `ssh` tunnel children. The app starts each in its own
-   * session, so a window that exits without closing its tunnels leaves them
-   * running — measured on the first run of `fleet_001`. Matched on the
-   * sandbox's own tunnel directory, which nothing outside this sandbox names.
-   */
-  private reapTunnels(): void {
-    const marker = `${join(this.sandbox, "run", "dot-agent-deck", "tunnels")}/`;
+  /** Live SSH clients whose argv names this sandbox's generated identity file. */
+  sshProcesses(): { pid: number; argv: string[] }[] {
+    const found: { pid: number; argv: string[] }[] = [];
+    const key = join(this.ssh, "clientkey");
     for (const entry of readdirSync("/proc")) {
       if (!/^\d+$/.test(entry)) continue;
       try {
-        if (readFileSync(join("/proc", entry, "cmdline"), "utf8").includes(marker)) process.kill(Number(entry), "SIGKILL");
+        const argv = readFileSync(join("/proc", entry, "cmdline"), "utf8").split("\0").filter(Boolean);
+        if (basename(argv[0] ?? "") === "ssh" && argv.includes(key)) found.push({ pid: Number(entry), argv });
       } catch {
         // Gone already, or not ours to read.
       }
     }
+    return found;
+  }
+
+  /** Command sessions the real SSH server ran, including short-lived probes. */
+  commands(): string[] {
+    const log = join(this.ssh, this.windows ? "windows-host-commands" : "unix-host-commands");
+    if (!existsSync(log)) return [];
+    return readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => (JSON.parse(line) as string[]).at(-1) ?? "");
+  }
+
+  private writeUnixHost(): void {
+    const isolated = Object.fromEntries(Object.entries(this.env).filter(([name]) =>
+      name === "HOME" || name.startsWith("XDG_") || name.startsWith("DOT_AGENT_DECK_"),
+    ));
+    writeFileSync(join(this.ssh, "unix-host.py"),
+      `import json, os\ncommand = os.environ.get("SSH_ORIGINAL_COMMAND", "")\n` +
+      `with open(${JSON.stringify(join(this.ssh, "unix-host-commands"))}, "a") as log:\n    log.write(json.dumps([command]) + "\\n")\n` +
+      `os.environ.update(${JSON.stringify(isolated)})\nos.execv("/bin/sh", ["sh", "-c", command])\n`,
+    );
+  }
+
+  /** Kill this window's SSH clients after reading back their sandbox-scoped argv. */
+  async killSshConnections(): Promise<void> {
+    const listing = await run("ps", ["-eo", "pid,args"], this.deckEnv);
+    if (listing.code !== 0) throw new Error(`cannot read back ssh processes: ${listing.stderr}`);
+    for (const { pid } of this.sshProcesses()) {
+      const line = listing.stdout.split("\n").find((line) => Number(line.trim().split(/\s+/, 1)[0]) === pid);
+      if (!line?.includes(join(this.ssh, "clientkey"))) continue;
+      try { process.kill(pid, "SIGKILL"); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
+    }
+  }
+
+  /** Keep new SSH commands unavailable until the test lets the host answer again. */
+  setUnavailable(unavailable: boolean): void {
+    const marker = join(this.ssh, "unavailable");
+    if (unavailable) writeFileSync(marker, "host unavailable\n");
+    else rmSync(marker, { force: true });
+  }
+
+  /** Reuse the CLI's cmd.exe fixture as this private sshd's remote shell. */
+  private writeWindowsHost(): void {
+    const values: Record<string, string | boolean | null> = {
+      PID_LOG: join(this.ssh, "windows-host-pids"),
+      COMMAND_LOG: join(this.ssh, "windows-host-commands"),
+      REMOTE_SOCKET: this.env.DOT_AGENT_DECK_ATTACH_SOCKET as string,
+      REMOTE_HOOK_SOCKET: this.env.DOT_AGENT_DECK_SOCKET as string,
+      DECK_BIN: paths.daemon,
+      OLD_DECK: false, POWERSHELL: false,
+      INSTALLED: "C:\\Users\\deck\\scoop\\shims\\dot-agent-deck.exe",
+      USERPROFILE: "C:\\Users\\deck",
+      DECK_VERSION: "1.2.3", ATTACH_PIPE: null,
+      FORWARD_THEN_REJECT: false, WHERE_UNAVAILABLE: false,
+    };
+    const definitions = Object.entries(values).map(([name, value]) =>
+      `${name} = ${value === null ? "None" : typeof value === "boolean" ? (value ? "True" : "False") : JSON.stringify(value)}`,
+    ).join("\n");
+    const isolated = Object.fromEntries(Object.entries(this.env).filter(([name]) =>
+      name === "HOME" || name.startsWith("XDG_") || name.startsWith("DOT_AGENT_DECK_"),
+    ));
+    const setup = `${definitions}\nos.environ.update(${JSON.stringify(isolated)})\n` +
+      `sys.argv = ["windows-host", os.environ.get("SSH_ORIGINAL_COMMAND", "")]\n` +
+      `if os.path.exists(${JSON.stringify(join(this.ssh, "unavailable"))}):\n    sys.exit(255)\n`;
+    const source = readFileSync(join(REPO_ROOT, "tests", "support", "windows_host.py"), "utf8");
+    if (!source.includes("import json, os, re, sys\n")) throw new Error("Windows-host fixture import changed");
+    writeFileSync(join(this.ssh, "windows-host.py"), source.replace("import json, os, re, sys\n", `import json, os, re, sys\n${setup}`));
   }
 
   async close(): Promise<void> {
-    this.reapTunnels();
+    await this.killSshConnections();
     await this.stopDaemon();
     await this.stopSshd();
   }

@@ -10922,7 +10922,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### remote/test/006 — A Windows host is reached over proxy-stdio, not an ssh tunnel.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
 - **Agent:** none; the `ssh-windows-host` stand-in plays a cmd.exe host whose `daemon proxy-stdio` execs this build's binary against a sandbox daemon.
-- **Asserts:** for a row with `platform = "windows-amd64"`, `remote test` runs `daemon proxy-stdio` on the host and never passes `-L`, reports Reachable, exits 0, names `dot-agent-deck connect sandbox` and says the desktop app cannot reach a Windows deck yet (#2829), does not promise the Dashboard, records no socket and keeps `platform`, and reaps the stand-in.
+- **Asserts:** for a row with `platform = "windows-amd64"`, `remote test` runs `daemon proxy-stdio` on the host and never passes `-L`, reports Reachable, exits 0, names `dot-agent-deck connect sandbox`, offers the deck on the desktop app's Dashboard without saying the app cannot reach Windows decks, records no socket and keeps `platform`, and reaps the stand-in.
 - **Does not assert:** a real Windows sshd's hand-off to cmd.exe, the Windows named-pipe relay, or the command line's cmd.exe quoting (PRD #164 item 4).
 - **Platform coverage:** mac+linux (needs Python 3).
 
@@ -20462,12 +20462,22 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 
 ##### desktop/fleet/001 — All Decks shows two real daemons apart, and one stopping is that deck's problem alone.
 
-- **Test:** `desktop/driver/fleet.test.ts`, `fleet_001`.
+- **Test:** `desktop/driver/fleet.test.ts`, `fleet_001`, `fleet_001_windows_terminal_lifecycle`, and `fleet_001_windows_reconnect`.
 - **Layer:** native Tauri/WebKitGTK driver (`tauri-driver` and `WebKitWebDriver` under Xvfb) against two real `daemon serve` processes. The second is reached as a remote deck through the app's own `ssh -N -L` tunnel to a loopback `sshd` the harness runs; the window runs under `nss_wrapper` so the app's strict host-key check reads the sandbox's `known_hosts`.
-- **Agent:** none; one `bash --noprofile --norc` per daemon, started over its attach socket. No credential.
+- **Agent:** shell stand-ins (`bash --noprofile --norc`, interactive in the Windows terminal cases), started over the sandbox daemons' attach sockets. No agent credential.
 - **Asserts:** both daemons give their agent the same id (required, not assumed); with All Decks selected the window shows two connected sections, each holding only its own deck's row, with both lamps connected and the deck counter at `2/2`; after the far daemon is stopped, its section stays, reads disconnected with a disconnected lamp and lists no agents, while the local deck keeps exactly its own row and its connected lamp, and the counter reads `1/2`.
-- **Does not assert:** three or more decks, a deck waiting to report, an unconfigured deck-list row, a deck coming back, New agent or a pane on the far deck, or a far deck on another machine; the far deck shares this machine's filesystem, so it says nothing about a window rendering a far host's paths.
+- **Windows host variant:** the same private sshd runs `tests/support/windows_host.py`, shared with the CLI cases, as its remote shell and refuses Unix socket forwarding. Its cmd.exe commands relay through this build's `daemon proxy-stdio` to the far sandbox daemon; the recorded deck has `platform = "windows-amd64"` and its Windows binary. The Windows variants assert a connected lamp and agent row, a terminal that returns computed typed answers, pane close/reopen preserving the shell's variable, removal without SSH clients left running while the remote daemon and agent remain alive, and SSH loss followed by a disconnected lamp and Reconnect restoring the same agent and terminal. The Unix control requires a live `-N -L` client and checks both live clients and the server's command-session log for an unwanted proxy-stdio invocation.
+- **Does not assert:** three or more decks, a real Windows OpenSSH server or named-pipe relay, Windows WebView2, New agent on the far deck, or the real agent CLIs. The far daemon shares this machine's filesystem, so these cases do not prove far-host path display.
 - **Platform coverage:** Linux WebKitGTK only. Needs a system `sshd` (`DAD_DRIVER_SSHD`) and `libnss_wrapper.so` (`DAD_DRIVER_NSS_WRAPPER`); the scenario fails naming whichever is missing.
+
+##### desktop/remote-windows/001 — Test connection in the real window succeeds for a Windows deck.
+
+- **Test:** `desktop/driver/fleet.test.ts`, `remote_windows_001`.
+- **Layer:** native Tauri/WebKitGTK driver against a real sandbox daemon through the shared cmd.exe host fixture and a private loopback sshd, as in `desktop/fleet/001`'s Windows variants. A browser mock would not exercise the desktop's native Test connection transport selection.
+- **Agent:** none; no agent credential.
+- **Asserts:** choosing the Windows deck in Daemons settings and pressing Test connection reports `reachable` and does not say the desktop app cannot use that deck.
+- **Does not assert:** the Windows app, a Windows named pipe or real cmd.exe; the CLI's success wording is covered by `remote/test/006`.
+- **Platform coverage:** Linux WebKitGTK only; the same sshd and nss_wrapper prerequisites as `desktop/fleet/001`.
 
 ##### desktop/add-deck/012 — Add a deck in the real window: the agent's pane opens, or the dialog goes back to the picker saying why.
 

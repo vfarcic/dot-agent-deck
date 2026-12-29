@@ -445,7 +445,7 @@ fn sandbox_row(fixture: &Fixture) -> toml::Value {
     registry["remotes"][0].clone()
 }
 
-/// Scenario: Register a deck recorded as a Windows host (`platform = "windows-amd64"`) and run remote test through an ssh stand-in that plays a cmd.exe host whose deck relays to a sandbox daemon. The test runs `daemon proxy-stdio` on the host instead of opening an ssh tunnel, reports Reachable, exits 0, says `dot-agent-deck connect` reaches the deck while the desktop app cannot reach a Windows deck yet, and records no socket.
+/// Scenario: Register a Windows deck and run remote test through a cmd.exe SSH stand-in backed by a sandbox daemon. The command reaches it over proxy-stdio, reports success and its Dashboard availability without saying the desktop app cannot use it, and records no Unix socket.
 #[spec("remote/test/006")]
 #[test]
 fn remote_test_006_a_windows_host_is_reached_over_proxy_stdio() {
@@ -457,12 +457,12 @@ fn remote_test_006_a_windows_host_is_reached_over_proxy_stdio() {
     assert!(text.contains("remote test sandbox: Reachable"), "{text}");
     assert!(text.contains("dot-agent-deck connect sandbox"), "{text}");
     assert!(
-        text.contains("the desktop app cannot reach a Windows deck yet (#2829)"),
-        "{text}"
+        !text.contains("the desktop app cannot reach a Windows deck"),
+        "a reachable Windows deck must not be described as unavailable in the desktop app\n{text}"
     );
     assert!(
-        !text.contains("is on the desktop app's Dashboard"),
-        "a Windows deck was promised on the desktop app's Dashboard\n{text}"
+        text.contains("sandbox is on the desktop app's Dashboard"),
+        "the Windows deck should be offered on the Dashboard\n{text}"
     );
     fixture.assert_proxy_stdio_transport(&text);
     let row = sandbox_row(&fixture);
