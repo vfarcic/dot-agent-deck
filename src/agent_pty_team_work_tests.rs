@@ -8,7 +8,7 @@ use std::path::Path;
 
 use spec::spec;
 
-use super::dispatch_lifecycle_tests::{Deck, deck, dispatch_single, spawn_cat};
+use super::dispatch_lifecycle_tests::{Deck, deck, dispatch_single, rows, spawn_cat};
 use super::report_tests::{Team, reply, team_on};
 use super::*;
 use crate::event::{WorkDoneDisposition, WorkDoneMode};
@@ -610,6 +610,8 @@ async fn restart_083_a_block_a_full_inbox_refused_is_told_once_there_is_room() {
     first.delegate_saved("write it");
     first.acknowledge();
     let registry = first.registry();
+    registry.inbox().keep_team_work();
+    let before = left_in(dir.path());
     let armed = registry
         .arm_outstanding_delegation(
             &first.worker_pane,
@@ -637,7 +639,15 @@ async fn restart_083_a_block_a_full_inbox_refused_is_told_once_there_is_room() {
     registry.inbox().post_owed_notices();
     assert_eq!(count(registry, &first.orch_pane, BLOCKED), 1);
 
-    let second = process(left.path());
+    let next = process(left.path());
+    let registry = next.registry();
+    assert_eq!(count(registry, &next.orch_pane, BLOCKED), 1);
+    let (pane, agent) = (&next.worker_pane, &next.worker);
+    registry.note_quota_block(pane, agent).unwrap();
+    registry.tell_of_a_block_on_carried_over_tasks(pane, agent);
+    assert_eq!(count(registry, &next.orch_pane, BLOCKED), 1);
+
+    let second = process(before.path());
     let registry = second.registry();
     let (pane, agent) = (&second.worker_pane, &second.worker);
     registry.note_quota_block(pane, agent).unwrap();
@@ -704,6 +714,99 @@ async fn restart_084_an_unread_message_without_room_is_kept_and_posted_later() {
     assert_eq!(ours(&team), posted);
     let again = reply(team.report_task(&task, "It is written.").await);
     assert_eq!(again.disposition, WorkDoneDisposition::AlreadyAccepted);
+}
+
+/// Scenario: An orchestrator's inbox is full when its worker ends with an open task, and a dispatcher's is full when a unit ends without a report and when another did not start and is closed. The deck saves what they were not told on its own. It restarts twice before there is room, and each is told once when there is, and not again after they read it.
+#[spec("substrate/restart/086")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_086_a_notice_a_full_inbox_refused_outlives_the_deck() {
+    // What `pane` is told of the subjects of this test, besides the fillers.
+    let told = |registry: &AgentPtyRegistry, pane: &str| {
+        let mut told = registry.inbox().bodies_for_test(pane);
+        told.retain(|(subject, _)| subject != "filler");
+        told
+    };
+    // The next processes find it full twice, then with room, then read.
+    let over_restarts = |dir: &Path, pane: &str, said: &[&str]| {
+        for step in 0..4 {
+            let next = deck();
+            let registry = &next.registry;
+            let agent = spawn_cat(registry, pane);
+            if step < 2 {
+                fill_deck(registry, pane, &agent);
+            }
+            crate::team_restore::restore_work(registry, dir, &[]);
+            registry.inbox().keep_team_work();
+            let got = told(registry, pane);
+            if step == 2 {
+                assert_eq!(got.len(), said.len(), "{got:?}");
+                for part in said {
+                    assert!(got.iter().any(|(_, body)| body.contains(part)), "{got:?}");
+                }
+                registry.inbox().test_take_acked(pane, &agent);
+                registry.inbox().keep_team_work();
+            } else {
+                assert!(got.is_empty(), "step {step}: {got:?}");
+            }
+            assert!(rows(&next).is_empty(), "told, not listed as undelivered");
+        }
+    };
+    // Only the inbox's own clock saves from here on.
+    let keep = |registry: &Arc<AgentPtyRegistry>| registry.inbox().spawn_ticker();
+    let saved = |dir: &Path, part: &str| {
+        let file = dir.join("team-work.json");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !std::fs::read_to_string(&file).unwrap().contains(part) {
+            assert!(std::time::Instant::now() < deadline, "{part} is not saved");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+
+    let dir = crate::test_temp::tempdir().unwrap();
+    let first = process(dir.path());
+    let task = first.delegate_saved("write it");
+    first.acknowledge();
+    let registry = first.registry();
+    fill(registry, &first.orch_pane, &first.orch);
+    let clock = keep(registry);
+    registry
+        .inbox()
+        .agent_exited(&first.worker_pane, &first.worker);
+    registry.inbox().post_owed_notices();
+    saved(dir.path(), "exited without");
+    let pane = first.orch_pane.clone();
+    clock.abort();
+    drop(first);
+    over_restarts(dir.path(), &pane, &[&task]);
+
+    let dir = crate::test_temp::tempdir().unwrap();
+    let (first, unit) = units(dir.path(), None).await;
+    let registry = &first.registry;
+    let boss = registry.pane_current_agent_id(BOSS).unwrap();
+    registry.inbox().test_take_acked(BOSS, &boss);
+    fill(registry, BOSS, &boss);
+    let to = crate::inbox::Recipient::bound(BOSS, &boss);
+    // It never ran, and is closed before its dispatcher heard of it.
+    registry.inbox().owe_telling(
+        to,
+        "dispatched unit did not start",
+        "The agent of the unit gadget did not start".into(),
+        vec![crate::inbox_hub::Told::Lost("77".into())],
+        true,
+    );
+    let clock = keep(registry);
+    let agent = registry.pane_current_agent_id(&unit).unwrap();
+    registry.mark_exited_for_test(&agent);
+    registry.tell_of_an_end_before_the_restore(&unit, &agent);
+    saved(dir.path(), "without reporting");
+    saved(dir.path(), "gadget did not start");
+    clock.abort();
+    drop(first);
+    over_restarts(
+        dir.path(),
+        BOSS,
+        &["without reporting", "gadget did not start"],
+    );
 }
 
 /// The seat of `role` in the team `o-1`, which the first one leads.

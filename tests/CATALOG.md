@@ -24629,6 +24629,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** how the deck learns of the end (`substrate/memory/018`, `019`).
 - **Platform coverage:** Unix.
 
+##### substrate/restart/086 — A notice a full inbox refused outlives the deck.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`), daemon processes in turn on one state directory.
+- **Agent:** none (`cat` stand-ins that keep their ids).
+- **Asserts:** with the recipient's inbox full, that a worker ended with an open task, that a unit ended without a report, and that another did not start are each saved without another change; after two restarts without room and one with it, each is told once, and not again once read; no recovery row is made for the unit.
+- **Does not assert:** a deck outside a cluster, which makes the row (`dispatch/return/011`).
+- **Platform coverage:** Unix.
+
 ##### substrate/restart/073 — A team from a repository goes on after its deck is killed.
 - **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, with the real CLI in each role's sandbox.
 - **Agent:** none; shells standing in for Pi.

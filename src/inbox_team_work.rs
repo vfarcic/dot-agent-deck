@@ -1,7 +1,8 @@
 //! PRD #2662 M9f: a cluster deck's open tasks, unread reports and first
-//! prompts, what its orchestrators have not read of a worker that did not
-//! start, is blocked or was stopped at its memory limit, and what its dispatched units reported, kept on its
-//! volume so a restart of the deck does not lose them.
+//! prompts, what its agents have not read of a worker or a unit that ended,
+//! did not start or is blocked, each notice a full inbox refused, and what
+//! its dispatched units came to, kept on its volume so a restart of the deck
+//! does not lose them.
 //!
 //! The agents of a cluster deck go on working while the deck restarts, but
 //! what joins them, the task ledger and the messages the inbox holds, is in
@@ -89,7 +90,8 @@ impl OpenTask {
 }
 
 /// What an orchestrator is told once in a notice of the deck's.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum Told {
     /// The worker that has this task is blocked.
     Blocked(String),
@@ -98,7 +100,7 @@ pub(crate) enum Told {
 }
 
 /// A report, or one of the deck's messages that are [`KEPT`], that its
-/// recipient has not confirmed, as it is posted.
+/// recipient has not confirmed, as it is posted, or a notice it is owed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct UnreadMessage {
     message_id: String,
@@ -118,6 +120,10 @@ pub(super) struct UnreadMessage {
     /// `work-done` again because the restart cut its answer off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     digest: Option<[u8; 32]>,
+    /// For a notice that was not posted yet: what it tells, which counts as
+    /// told once it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owed: Option<Vec<Told>>,
 }
 
 impl UnreadMessage {
@@ -137,6 +143,7 @@ impl UnreadMessage {
             preface: message.preface.clone(),
             report: None,
             digest: None,
+            owed: None,
         })
     }
 }
@@ -166,6 +173,59 @@ struct TeamWork {
 }
 
 impl HubState {
+    /// Owe `to` the notice `content`, which tells `tells` and is held in the
+    /// ledger as `report` once it is posted. [`InboxHub::post_owed_notices`]
+    /// posts it when there is room; until then every save has it, one at the
+    /// next [`InboxHub::tick`] included.
+    pub(super) fn owe(
+        &mut self,
+        to: Recipient,
+        content: Content,
+        report: Option<AcceptedReport>,
+        tells: Vec<Told>,
+    ) {
+        let id = MessageId::generate(self.inbox.deck());
+        self.unposted.push(UnreadMessage {
+            message_id: id.to_string(),
+            to,
+            from: content.from,
+            subject: content.subject,
+            body: content.body,
+            body_trust: content.body_trust,
+            spill_path: content.spill_path,
+            preface: content.preface,
+            report,
+            digest: None,
+            owed: Some(tells),
+        });
+    }
+
+    /// [`Self::owe`] each of [`Self::owed_notices`].
+    pub(super) fn hold_owed_notices(&mut self) {
+        for (to, subject, body) in std::mem::take(&mut self.owed_notices) {
+            self.owe(
+                to,
+                Content::from_deck(NOTICE_REASON, subject, body),
+                None,
+                Vec::new(),
+            );
+        }
+    }
+
+    fn note_told(&mut self, told: &Told) {
+        let _ = match told {
+            Told::Lost(agent) => {
+                self.told_failures.insert(agent.clone());
+                Ok(())
+            }
+            Told::Blocked(id) => self.guarded_section(|_, reports| {
+                if let Some(task) = reports.tasks.open_task_mut(id) {
+                    task.block_told = true;
+                }
+            }),
+        };
+    }
+
     /// Whether `told` was, or no longer needs to be.
     fn was_told(&self, told: &Told) -> bool {
         match told {
@@ -233,7 +293,8 @@ pub(crate) fn finished_units(dir: &Path) -> HashSet<String> {
 }
 
 /// The agents, each after its pane, whose units ended without a report, by
-/// the unit's id, as left in `dir`: their dispatchers were told.
+/// the unit's id, as left in `dir`: their dispatchers were told, or are owed
+/// the notice there.
 pub(crate) fn ended_units(dir: &Path) -> HashMap<String, Vec<(String, String)>> {
     let units = load(dir).unwrap_or_default().units.into_iter();
     units
@@ -304,8 +365,7 @@ impl InboxHub {
 
     /// Whether this deck keeps its open tasks and unread reports.
     pub(crate) fn keeps_team_work(&self) -> bool {
-        self.keeps_team_work
-            .load(std::sync::atomic::Ordering::Relaxed)
+        self.lock().keeps_team_work
     }
 
     /// Save task `id`, bound as `binding`, before it is posted: the post is
@@ -335,7 +395,8 @@ impl InboxHub {
 
     /// `None` when the report state is torn: what was written stays.
     fn team_work_now(&self) -> Option<TeamWork> {
-        let st = self.lock();
+        let mut st = self.lock();
+        st.hold_owed_notices();
         let work = st.guarded_read(|reports| {
             let tasks = reports.tasks.open().map(|(id, task)| OpenTask {
                 id: id.to_string(),
@@ -396,11 +457,13 @@ impl InboxHub {
                 })
             });
             let coming = st.coming_tasks.iter().cloned();
-            let unposted = st.unposted.iter().cloned();
+            // The next process says this one itself.
+            let unposted = st.unposted.iter();
+            let unposted = unposted.filter(|m| m.subject != UNCONFIRMED_SUBJECT);
             let unread = unread.chain(own.filter_map(UnreadMessage::of));
             let mut work = TeamWork {
                 tasks: tasks.chain(coming).collect(),
-                unread: unread.chain(unposted).collect(),
+                unread: unread.chain(unposted.cloned()).collect(),
                 units: units.collect(),
                 told_failures: st.told_failures.clone(),
             };
@@ -460,7 +523,7 @@ impl InboxHub {
                 continue;
             }
             if task.block_told {
-                self.note_told(&Told::Blocked(task.id.clone()));
+                self.lock().note_told(&Told::Blocked(task.id.clone()));
             }
             // The end of one that ended is all its orchestrator is told.
             if task.confirmed || ended(&pane, &agent) {
@@ -484,6 +547,7 @@ impl InboxHub {
         let mut st = self.lock();
         st.unposted.extend(unread.cloned());
         st.told_failures = left.told_failures.clone();
+        st.keeps_team_work = true;
         drop(st);
         self.post_unposted();
         let _ = self.lock().guarded_section(|_, reports| {
@@ -503,8 +567,6 @@ impl InboxHub {
             written: Some(left),
             unreadable,
         });
-        self.keeps_team_work
-            .store(true, std::sync::atomic::Ordering::Relaxed);
         self.keep_team_work();
         self.post_owed_notices();
     }
@@ -542,55 +604,20 @@ impl InboxHub {
         told: Vec<Told>,
         once: bool,
     ) -> bool {
-        let key = (to.clone(), body.clone());
-        let is_owed = |st: &HubState, told: &Told| {
-            let owed = st.owed_telling.get(&key);
-            owed.is_some_and(|owed| owed.iter().flatten().any(|owed| owed == told))
+        let settled = |st: &HubState| {
+            let owed = st.unposted.iter().filter(|notice| notice.to == to);
+            let owed: Vec<&Told> = owed.flat_map(|n| n.owed.iter().flatten()).collect();
+            told.iter().all(|t| owed.contains(&t) || st.was_told(t))
         };
-        let settled = |st: &HubState| told.iter().all(|t| is_owed(st, t) || st.was_told(t));
         let mut st = self.lock();
         if once && settled(&st) {
             return true;
         }
-        let owed = st.owed_telling.entry(key.clone()).or_default();
-        owed.push(told.clone());
-        st.owed_notices.push((to, subject, body));
+        let content = Content::from_deck(NOTICE_REASON, subject, body);
+        st.owe(to.clone(), content, None, told.clone());
         drop(st);
         self.post_owed_notices();
         settled(&self.lock())
-    }
-
-    /// The notice with `body` that `to` was owed is `posted`, or never will
-    /// be.
-    pub(super) fn told(&self, to: Recipient, body: String, posted: bool) {
-        use std::collections::hash_map::Entry;
-        let mut st = self.lock();
-        let Entry::Occupied(mut owed) = st.owed_telling.entry((to, body)) else {
-            return;
-        };
-        let told = owed.get_mut().pop().unwrap_or_default();
-        if owed.get().is_empty() {
-            owed.remove();
-        }
-        drop(st);
-        for told in told.iter().filter(|_| posted) {
-            self.note_told(told);
-        }
-    }
-
-    fn note_told(&self, told: &Told) {
-        let mut st = self.lock();
-        let _ = match told {
-            Told::Lost(agent) => {
-                st.told_failures.insert(agent.clone());
-                Ok(())
-            }
-            Told::Blocked(id) => st.guarded_section(|_, reports| {
-                if let Some(task) = reports.tasks.open_task_mut(id) {
-                    task.block_told = true;
-                }
-            }),
-        };
     }
 
     /// Forget what was told of agents other than `agents`.
@@ -598,7 +625,8 @@ impl InboxHub {
         self.lock().told_failures.retain(|id| agents.contains(id));
     }
 
-    /// Post each message from before the restart there is room for now.
+    /// Post each owed notice, and each message from before the restart, that
+    /// there is room for now.
     pub(super) fn post_unposted(&self) {
         let ids: Vec<String> = {
             let st = self.lock();
@@ -631,68 +659,77 @@ impl InboxHub {
             preface: unread.preface,
             provenance: report.as_ref().map(|report| report.provenance.clone()),
         };
-        let posted = st.guarded_section(|st, reports| {
-            let gone = to.agent_id.as_deref().is_some_and(|agent| {
-                let live = st.live_agent.as_ref();
-                live.is_some_and(|live| !live(&to.pane_id, agent))
-            });
+        let first = unread.owed.is_some();
+        let gone = to.agent_id.as_deref().is_some_and(|agent| {
+            let live = st.live_agent.as_ref();
+            live.is_some_and(|live| !live(&to.pane_id, agent))
+        });
+        let post = |st: &mut HubState| {
             if gone {
                 return Err(PostError::RecipientGone {
                     pane_id: to.pane_id.clone(),
                 });
             }
-            if let Some(report) = &report
-                && let (Some(task), Some(digest)) = (&report.task_id, unread.digest)
-            {
-                let binding = TaskBinding {
-                    worker_pane: report.producer.pane_id.clone(),
-                    worker_agent: report.producer.agent_id.clone(),
-                    instance: None,
-                    role: report.producer.role.clone().unwrap_or_default(),
-                    orchestrator: Some(to.clone()),
-                    arm_id: None,
-                    seq: None,
-                };
-                if reports.tasks.bind(task, binding).is_ok() {
-                    let _ = reports.tasks.settle(
-                        task,
-                        Tombstone::Reported {
-                            report_id: report.report_id.clone(),
-                            digest: Some(digest),
-                            destination: Destination::Inbox,
-                        },
-                    );
-                }
+            let now = Instant::now();
+            // Its inbox had room for one that was posted before the restart.
+            if first {
+                return st.inbox.post_direct(now, to.clone(), content);
             }
             st.inbox.reserve_reply()?;
-            let posted = st
-                .inbox
-                .post_reserved_reply(Instant::now(), to.clone(), content);
-            match posted {
-                Ok(id) => {
-                    if let Some(report) = report {
-                        reports.accepted.insert(id.to_string(), report);
-                    }
-                    Ok(())
-                }
-                Err(e) => {
-                    st.inbox.release_reply();
-                    Err(e)
-                }
+            let posted = st.inbox.post_reserved_reply(now, to.clone(), content);
+            if posted.is_err() {
+                st.inbox.release_reply();
             }
-        });
+            posted
+        };
+        let posted = match report {
+            // Also while the report state is torn.
+            None => Ok(post(&mut st)),
+            Some(report) => st.guarded_section(|st, reports| {
+                if let (false, Some(task), Some(digest)) = (gone, &report.task_id, unread.digest) {
+                    let binding = TaskBinding {
+                        worker_pane: report.producer.pane_id.clone(),
+                        worker_agent: report.producer.agent_id.clone(),
+                        instance: None,
+                        role: report.producer.role.clone().unwrap_or_default(),
+                        orchestrator: Some(to.clone()),
+                        arm_id: None,
+                        seq: None,
+                    };
+                    if reports.tasks.bind(task, binding).is_ok() {
+                        let _ = reports.tasks.settle(
+                            task,
+                            Tombstone::Reported {
+                                report_id: report.report_id.clone(),
+                                digest: Some(digest),
+                                destination: Destination::Inbox,
+                            },
+                        );
+                    }
+                }
+                let id = post(st)?;
+                reports.accepted.insert(id.to_string(), report);
+                Ok(id)
+            }),
+        };
         if matches!(&posted, Ok(Err(why)) if why.is_for_room()) {
             st.unposted.insert(at, again);
             return;
         }
+        if matches!(posted, Ok(Ok(_))) {
+            for told in unread.owed.iter().flatten() {
+                st.note_told(told);
+            }
+            drain_events(&mut st);
+        }
         drop(st);
         match posted {
-            Ok(Ok(())) => match &to.agent_id {
+            Ok(Ok(_)) => match &to.agent_id {
                 Some(agent) => self.dispatch_agent(&to.pane_id, agent),
                 None => self.dispatch_pane(&to.pane_id),
             },
             Ok(Err(e)) => {
-                tracing::warn!(message_id = %unread.message_id, error = %e, "a message could not be posted again after the restart");
+                tracing::warn!(message_id = %unread.message_id, error = %e, "inbox: could not post an owed notice, or a message from before the restart");
             }
             Err(_) => self.lock().log_torn_once("restore_team_work"),
         }

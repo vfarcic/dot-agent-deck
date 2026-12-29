@@ -615,20 +615,20 @@ struct HubState {
     /// PRD #1666 S5: delegated tasks not yet acknowledged, by message id.
     delegates: HashMap<String, DelegateWatch>,
     /// Notices a state change owes — recipient, subject, body — posted once
-    /// the lock is released ([`InboxHub::post_owed_notices`]). One a full
-    /// inbox or deck refused stays here until it is posted or its recipient
-    /// is gone (PR #1735 fifth review, N3).
+    /// the lock is released ([`InboxHub::post_owed_notices`]), or saved with
+    /// the team's work before that.
     owed_notices: Vec<(Recipient, &'static str, String)>,
-    /// PRD #2662 M9h: what each of [`Self::owed_notices`] with this recipient
-    /// and body tells, noted once it is posted ([`InboxHub::owe_telling`]).
-    owed_telling: HashMap<(Recipient, String), Vec<Vec<team_work::Told>>>,
     /// PRD #2662 M9h: the workers that did not start whose orchestrator was
     /// told, by agent id.
     told_failures: std::collections::BTreeSet<String>,
-    /// PRD #2662 M9h: messages from before the deck restarted that their
-    /// recipient's inbox had no room for, posted and kept as
-    /// [`Self::owed_notices`] are.
+    /// Owed notices, and PRD #2662 M9h: messages from before the deck
+    /// restarted, that are not posted yet. One a full inbox or deck refused
+    /// stays here until it is posted or its recipient is gone (PR #1735 fifth
+    /// review, N3).
     unposted: Vec<team_work::UnreadMessage>,
+    /// PRD #2662 M9f: whether this deck keeps its open tasks and unread
+    /// reports ([`InboxHub::restore_team_work`]).
+    keeps_team_work: bool,
     /// PRD #2662 M9f: tasks saved and about to be posted
     /// ([`InboxHub::save_coming_task`]).
     coming_tasks: Vec<team_work::OpenTask>,
@@ -905,8 +905,6 @@ pub struct InboxHub {
     /// reports ([`Self::restore_team_work`]); `None` on any other deck. Taken
     /// before the hub's lock, never under it.
     team_work: Mutex<Option<team_work::TeamWorkFile>>,
-    /// Whether [`Self::team_work`] is set, read without waiting for a write.
-    keeps_team_work: std::sync::atomic::AtomicBool,
     /// Whether the deck stops ([`Self::note_stopping`]).
     stopping: std::sync::atomic::AtomicBool,
     /// Woken whenever a deadline may have moved, so the ticker re-plans.
@@ -1092,7 +1090,7 @@ impl InboxHub {
                 broadcast: None,
                 delegates: HashMap::new(),
                 owed_notices: Vec::new(),
-                owed_telling: HashMap::new(),
+                keeps_team_work: false,
                 told_failures: Default::default(),
                 unposted: Vec::new(),
                 coming_tasks: Vec::new(),
@@ -1148,7 +1146,6 @@ impl InboxHub {
             spill_manifest: Mutex::new(None),
             state_dir: Mutex::new(None),
             team_work: Mutex::new(None),
-            keeps_team_work: std::sync::atomic::AtomicBool::new(false),
             stopping: std::sync::atomic::AtomicBool::new(false),
             changed: Arc::new(Notify::new()),
             clock_io: std::sync::Mutex::new(ClockIo::default()),
@@ -2639,12 +2636,17 @@ impl InboxHub {
     }
 
     /// Post every notice a state change has owed since the last call.
+    ///
+    /// PR #1735 fifth review (N3): a notice a full inbox or deck refuses is
+    /// still owed. It is tried again — on the next acknowledgement or fetch,
+    /// which make room, or at the latest after [`OWED_NOTICE_RETRY`] — until
+    /// it is posted or its recipient is gone.
     pub fn post_owed_notices(&self) {
-        let (owed, cards, sink) = {
+        let (cards, sink) = {
             let mut st = self.lock();
             st.owed_retry_at = None;
+            st.hold_owed_notices();
             (
-                std::mem::take(&mut st.owed_notices),
                 std::mem::take(&mut st.owed_card_notices),
                 st.card_notice_sink.clone(),
             )
@@ -2655,29 +2657,8 @@ impl InboxHub {
             }
         }
         self.post_unposted();
-        // PR #1735 fifth review (N3): a notice a full inbox or deck refuses
-        // is still owed. It stays owed and is tried again — on the next
-        // acknowledgement or fetch, which make room, or at the latest after
-        // [`OWED_NOTICE_RETRY`] — until it is posted or its recipient is gone.
-        let mut still_owed = Vec::new();
-        for (to, subject, body) in owed {
-            let pane_id = to.pane_id.clone();
-            match self.post_notice(to.clone(), subject, body.clone()) {
-                Ok(_) => self.told(to, body, true),
-                Err(error) if error.is_for_room() => {
-                    debug!(pane_id = %pane_id, subject, "inbox: an owed notice waits for room");
-                    still_owed.push((to, subject, body));
-                }
-                Err(error) => {
-                    warn!(pane_id = %pane_id, %error, subject, "inbox: could not post an owed notice");
-                    self.told(to, body, false);
-                }
-            }
-        }
         let mut st = self.lock();
-        if !still_owed.is_empty() || !st.unposted.is_empty() {
-            still_owed.append(&mut st.owed_notices);
-            st.owed_notices = still_owed;
+        if !st.unposted.is_empty() {
             st.owed_retry_at = Some(Instant::now() + OWED_NOTICE_RETRY);
             drop(st);
             self.changed.notify_one();
@@ -3445,6 +3426,13 @@ impl InboxHub {
             self.record_spills(st);
         }
         self.post_owed_notices();
+        let owes = {
+            let st = self.lock();
+            st.keeps_team_work && !st.unposted.is_empty()
+        };
+        if owes && !self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+            off_the_executor(|| self.keep_team_work());
+        }
         self.dispatch_all();
     }
 
@@ -5777,15 +5765,14 @@ fn walk_exited_tasks(
                 // One that never ran is told of once, this task or none: the
                 // notice is kept over a restart of the deck, and counts as
                 // told once it is posted.
-                let subject = if st.never_ran.is_some() {
-                    let key = (orchestrator.clone(), body.clone());
+                if st.never_ran.is_some() {
                     let told = vec![team_work::Told::Lost(agent_id.to_string())];
-                    st.owed_telling.entry(key).or_default().push(told);
-                    team_work::NOT_STARTED
+                    let content = Content::from_deck(NOTICE_REASON, team_work::NOT_STARTED, body);
+                    st.owe(orchestrator, content, None, told);
                 } else {
-                    UNDELIVERED_SUBJECT
-                };
-                st.owed_notices.push((orchestrator, subject, body));
+                    st.owed_notices
+                        .push((orchestrator, UNDELIVERED_SUBJECT, body));
+                }
             }
             TaskDelivery::Acknowledged | TaskDelivery::Ended if kind == ExitKind::Natural => {
                 match exited.iter_mut().find(|(to, _)| *to == orchestrator) {
