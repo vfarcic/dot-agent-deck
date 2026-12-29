@@ -2337,8 +2337,17 @@ jobs:
         run: |
           fsutil usn createjournal m=268435456 a=33554432 C:
           fsutil usn queryjournal C:
+          $start = ((fsutil usn queryjournal C: | Select-String 'Next Usn') -split ': ')[1].Trim()
           $PSNativeCommandUseErrorActionPreference = $false
           try { ./.github/scripts/windows-desktop-smoke.ps1 -Installer dist-desktop/dot-agent-deck-desktop-windows-amd64.exe -Version 0.0.0-windows-desktop-check.52415288737 } catch { Write-Host $_ }
           Write-Host '== journal'
-          fsutil usn readjournal C: csv | Select-String -SimpleMatch 'dot-agent-deck' | ForEach-Object { $_.Line }
+          $rows = fsutil usn readjournal C: csv startusn=$start | Where-Object { $_ -match '^\d+,' }
+          $ids = $rows | Where-Object { $_ -match '"dot-agent-deck\.(exe|old-)' } | ForEach-Object { ($_ -split ',')[7] } | Sort-Object -Unique
+          Write-Host "ids $ids"
+          $hits = $rows | Where-Object { $ids -contains ($_ -split ',')[7] -or $_ -match 'Hard link' }
+          $hits
+          Write-Host '== folders'
+          $hits | ForEach-Object { ($_ -split ',')[8] } | Sort-Object -Unique | ForEach-Object { "$_ $(fsutil file queryFileNameById C:\ 0x$_)" }
+          Write-Host '== records around each link'
+          for ($i = 0; $i -lt $rows.Count; $i++) { if ($rows[$i] -match 'Hard link' -and $ids -contains ($rows[$i] -split ',')[7]) { $rows[([Math]::Max(0, $i - 25))..([Math]::Min($rows.Count - 1, $i + 10))]; '--' } }
           exit 0
