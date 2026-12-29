@@ -9,6 +9,7 @@
  */
 
 import { pageElements } from "./agentPage";
+import { FLEET_LIMITS, FLEET_TOO_LONG } from "./fleetLimits";
 import { FLEET_PAGE_ACTION, FLEET_PAGE_MARKS, FLEET_PAGE_MARKS_CSS, FLEET_PAGE_MAX_DECISION, FLEET_PAGE_MAX_TEXT, FLEET_PAGE_READY, FLEET_PAGE_UPDATE, fleetPageBridge, fleetPageTitle, type FleetPageTheme } from "./fleetPage";
 
 /** The event a page's document gets once the agent's next version, or the app's new theme, is in it. */
@@ -22,13 +23,25 @@ export const AGENT_PAGE_UPDATED = "deck-update";
 const OWN = "data-deck-own";
 
 /**
+ * Declares `endOf(text, most)`: where the first `most` characters of a text
+ * end, or -1 when it has no more. In code points, as the app and the daemon
+ * count, and by index, as the page may have replaced a string's own methods.
+ */
+const END_OF = `function endOf(text, most) {
+    if (text.length <= most) return -1;
+    var at = 0;
+    for (var points = 0; at < text.length; points++) {
+      if (points === most) return at;
+      at += text[at] >= "\\uD800" && text[at] <= "\\uDBFF" && text[at + 1] >= "\\uDC00" && text[at + 1] <= "\\uDFFF" ? 2 : 1;
+    }
+    return -1;
+  }`;
+
+/**
  * `deck.send(text, { decision })`. First in the document, so what it uses is
  * the engine's own whatever the page replaces later, and `deck` cannot be
  * replaced. The answer is always one of three, so a form has one place to
  * react: it never rejects, whatever it is given.
- *
- * `long`: a decision is counted in code points, as everywhere (`FLEET_PAGE_MAX_DECISION`).
- * By index, as the page may have replaced a string's own iterator.
  */
 export const AGENT_PAGE_SEND = `(function () {
   "use strict";
@@ -42,15 +55,7 @@ export const AGENT_PAGE_SEND = `(function () {
     waiting = null;
     answer(said.status === "refused" ? refused(said.reason) : { status: said.status });
   });
-  function long(decision) {
-    if (decision.length > ${2 * FLEET_PAGE_MAX_DECISION}) return true;
-    var points = 0;
-    for (var i = 0; i < decision.length; i++) {
-      if (decision[i] >= "\\uD800" && decision[i] <= "\\uDBFF" && decision[i + 1] >= "\\uDC00" && decision[i + 1] <= "\\uDFFF") i++;
-      points++;
-    }
-    return points > ${FLEET_PAGE_MAX_DECISION};
-  }
+  ${END_OF}
   function send(text, options) {
     return new Later(function (answer) {
       var decision;
@@ -60,8 +65,8 @@ export const AGENT_PAGE_SEND = `(function () {
         return answer(refused("The options of this call could not be read."));
       }
       if (typeof text !== "string") return answer(refused("The text to send must be a string."));
-      if (text.length > ${FLEET_PAGE_MAX_TEXT}) return answer(refused("This text is too long to send."));
-      if (decision !== undefined && (typeof decision !== "string" || decision === "" || long(decision))) return answer(refused("A decision must be a string of 1 to ${FLEET_PAGE_MAX_DECISION} characters."));
+      if (endOf(text, ${FLEET_LIMITS.sentText}) !== -1) return answer(refused(${JSON.stringify(FLEET_TOO_LONG)}));
+      if (decision !== undefined && (typeof decision !== "string" || decision === "" || endOf(decision, ${FLEET_PAGE_MAX_DECISION}) !== -1)) return answer(refused("A decision must be a string of 1 to ${FLEET_PAGE_MAX_DECISION} characters."));
       if (waiting !== null) return answer(refused("The user has not answered the page's last question yet."));
       waiting = { id: ++count, answer: answer };
       try {
@@ -78,12 +83,18 @@ export const AGENT_PAGE_SEND = `(function () {
 
 /** The bridge, for a document that is a view's own and has the page's scripts in it. */
 export const AGENT_PAGE_BRIDGE = fleetPageBridge({
-  /* What a press, a link and readiness come to. Where the pointer is and how tall the page is are the frame's business, and would count against the messages a page may send. */
-  post: `function post(message) {
+  /* What a press, a link and readiness come to. A text longer than may be sent goes as its beginning, marked as cut, so the app can say why: whole, it could be longer than a message may be, which ends the page. Where the pointer is and how tall the page is are the frame's business, and would count against the messages a page may send. */
+  post: `${END_OF}
+  function post(message) {
     var said = null;
     if (message.type === "${FLEET_PAGE_READY}") said = { type: "ready" };
     else if (message.type === "${FLEET_PAGE_ACTION}" && message.kind === "open") said = { type: "open", address: message.url.slice(0, ${FLEET_PAGE_MAX_TEXT} + 1) };
-    else if (message.type === "${FLEET_PAGE_ACTION}" && message.early !== true) said = { type: "send", text: message.text.slice(0, ${FLEET_PAGE_MAX_TEXT} + 1), decision: message.decision || undefined };
+    else if (message.type === "${FLEET_PAGE_ACTION}" && message.early !== true) {
+      var end = endOf(message.text, ${FLEET_LIMITS.sentText});
+      said = end === -1
+        ? { type: "send", text: message.text, decision: message.decision || undefined, key: message.key || undefined }
+        : { type: "send", text: message.text.slice(0, end), decision: message.decision || undefined, cut: true };
+    }
     if (said !== null) window.ipc.postMessage(JSON.stringify(said));
   }
   var old = null;`,

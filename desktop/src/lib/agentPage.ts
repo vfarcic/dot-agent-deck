@@ -17,9 +17,10 @@ import { fleetLeadingCommandProblem, fleetTypedProblem } from "./fleetLimits";
 /** Where a page is drawn, in CSS pixels of the app's document. */
 export interface AgentPageBounds { x: number; y: number; width: number; height: number }
 
-/** A text a page asks to send, and the decision it says the text answers. */
-export interface AgentPageRequest { text: string; decision?: string }
-export type AgentPageSendResult = { ok: true } | { ok: false; reason: string };
+/** A text a page asks to send, the decision it says the text answers, and the key of the button it says was pressed. */
+export interface AgentPageRequest { text: string; decision?: string; key?: string }
+/** `told`: what the page hears in place of `reason`, where that is about what the deck shows outside the page. */
+export type AgentPageSendResult = { ok: true } | { ok: false; reason: string; told?: string };
 export type AgentPageSendCallback = (request: AgentPageRequest) => Promise<AgentPageSendResult>;
 
 export type AgentPageEndReason = "unresponsive" | "flooded" | "message-too-long" | "too-much-memory" | "crashed" | "unprotected";
@@ -130,7 +131,8 @@ export function agentPageNeedsNative(node: { component?: unknown; html?: unknown
 export type AgentPageAsk =
   | { kind: "ready" }
   /** `id`: the call to answer, for one made with `deck.send`. */
-  | { kind: "send"; id?: number; request: AgentPageRequest }
+  /** `cut`: the text is only the beginning of one too long to send. */
+  | { kind: "send"; id?: number; cut?: true; request: AgentPageRequest }
   | { kind: "open"; address: string };
 
 /** One message of a page, or `undefined` for what is not one of the bridge's. */
@@ -142,7 +144,7 @@ export function agentPageAsk(message: string): AgentPageAsk | undefined {
     return undefined;
   }
   if (typeof read !== "object" || read === null) return undefined;
-  const { type, id, text, decision, address } = read as Record<string, unknown>;
+  const { type, id, text, decision, key, cut, address } = read as Record<string, unknown>;
   if (type === "ready") return { kind: "ready" };
   if (type === "open" && typeof address === "string") return { kind: "open", address };
   if (type !== "send" || typeof text !== "string") return undefined;
@@ -151,7 +153,8 @@ export function agentPageAsk(message: string): AgentPageAsk | undefined {
   return {
     kind: "send",
     ...(typeof id === "number" && Number.isSafeInteger(id) ? { id } : {}),
-    request: { text, ...(named ? { decision } : {}) },
+    ...(cut === true ? { cut } : {}),
+    request: { text, ...(named ? { decision } : {}), ...(typeof key === "string" && key !== "" ? { key } : {}) },
   };
 }
 
@@ -184,10 +187,15 @@ export interface AgentPagePress { key: string; text: string; decision?: string }
  * name, or under none, to get past a decision that is held. A text no button
  * declares is the script's own, and only there is its word for the decision
  * taken.
+ *
+ * Several buttons may declare the same text and decision. The page's word for
+ * which of those was pressed is taken, as each is the user's to press; its word
+ * for any other button is not.
  */
 export function agentPagePress(html: string, request: AgentPageRequest): AgentPagePress {
   const buttons = fleetPageButtons(html).filter((button) => button.text === request.text);
-  const button = buttons.find((one) => one.decision === request.decision) ?? buttons[0];
+  const like = buttons.filter((one) => one.decision === request.decision);
+  const button = like.find((one) => one.key === request.key) ?? like[0] ?? buttons[0];
   const { key, decision } = button ?? { key: `${OWN_KEY}${request.text}`, decision: request.decision };
   return { key, text: request.text, ...(decision !== undefined ? { decision } : {}) };
 }

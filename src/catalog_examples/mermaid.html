@@ -3,4 +3,5 @@
 <script>
 mermaid.initialize({ startOnLoad: false, theme: document.documentElement.classList.contains("deck-dark") ? "dark" : "default" });
 mermaid.run();
+document.addEventListener("deck-update", () => mermaid.run());
 </script>

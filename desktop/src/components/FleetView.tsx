@@ -6,7 +6,7 @@ import { exactTextString } from "../lib/exactText";
 import { cardStatusClass, cardStatusLabel } from "../lib/statusWords";
 import { checkedRefLabels, isCommitUrl, openableReference, referenceView } from "../lib/checkedReferences";
 import { DISPLAY_LIMITS, clampAfter, clampText, codePointPrefix, displayActivity, displayText, displayTitle, domIdentity, quotedText, sanitizeText } from "../lib/displayText";
-import { agentPageNeedsNative, agentPageOwnPress, agentPageSend, type AgentPagePlace } from "../lib/agentPage";
+import { agentPageNeedsNative, agentPageOwnPress, agentPageSend, type AgentPagePlace, type AgentPageSendCallback } from "../lib/agentPage";
 import { appAgentPageNative } from "../lib/agentPageApp";
 import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, FLEET_TOO_LONG, fleetLeadingCommandProblem, fleetProse, fleetTypedProblem } from "../lib/fleetLimits";
 import { FLEET_PAGE_MAX_DECISION, FLEET_PAGE_MAX_TEXT, FLEET_PAGE_PREVIEW, fleetPageButtons, fleetPageMessage, fleetPageChoiceButton, fleetPagePressed, fleetPageSends, fleetPageTarget, fleetPageTargetKey, fleetPageTargetKeyValid, fleetPageTooLarge, isFleetPage, type FleetPageButton, type FleetPageButtonAt, type FleetPageChoice } from "../lib/fleetPage";
@@ -289,6 +289,9 @@ export const FLEET_CONTROL_UNCERTAIN = "Not confirmed: the deck's answer did not
 
 /** Issue #2620 — the same for a press that went the typed way: Check again settles it. */
 export const FLEET_CONTROL_UNCERTAIN_TYPED = "Not confirmed: the deck's answer did not arrive, so this may have been sent. If it was, it shows below as sent and the button stays pressed until the agent sends an updated view. Check again asks the deck about this same press and sends nothing.";
+
+/** PRD #3038 — what a page with scripts hears of either: it can show no more than this, and the whole of it is under the page. */
+const FLEET_PAGE_UNCERTAIN_TOLD = "Not confirmed: this may have been sent. See the note under this page.";
 
 /** Issue #2620 — the label of the Check again an unconfirmed press offers: it asks the deck about that same press by its request id and sends nothing (review D1). What follows it is the text the press sent. */
 const FLEET_SEND_AGAIN = "Check again";
@@ -1988,7 +1991,11 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
       reportRefusal(now.controls.openWebPage?.(message.url) ?? Promise.resolve(FLEET_CANNOT_OPEN_PAGE), answer);
   };
   /* A text a page with scripts asked to send, which the user has read in full and confirmed in the deck's own question (`AgentPageHost`): that question says why it was not sent. */
-  const sendAsked = agentPageSend(html, ({ key, text, decision }) => pressNow.current(key, text, decision, false, true));
+  const sendAsked: AgentPageSendCallback = async (request) => {
+    const result = await agentPageSend(html, ({ key, text, decision }) => pressNow.current(key, text, decision, false, true))(request);
+    const uncertain = !result.ok && (result.reason === FLEET_CONTROL_UNCERTAIN || result.reason === FLEET_CONTROL_UNCERTAIN_TYPED);
+    return uncertain ? { ...result, told: FLEET_PAGE_UNCERTAIN_TOLD } : result;
+  };
   /* A place such a page asked to open, and the user agreed to. */
   const openAsked = async (place: AgentPagePlace): Promise<string | undefined> => {
     const { controls, dispatcher } = latest.current;

@@ -17,7 +17,7 @@ interface View {
 
 /** A question of the page's before the user. */
 type Question = { view: View; /** Its number, so the next one is a panel of its own and is read from the start. */ count: number } & (
-  | { kind: "send"; id?: number; request: AgentPageRequest; /** The user pressed Send. */ sending: boolean }
+  | { kind: "send"; id?: number; cut?: true; request: AgentPageRequest; /** The user pressed Send. */ sending: boolean }
   | { kind: "open"; address: string; place: AgentPagePlace | string }
 );
 
@@ -32,35 +32,64 @@ function boundsOf(slot: HTMLElement): AgentPageBounds {
 /** The app's notices drawn over the pane a page is in (`overlayLayers.test.ts` lists what is). A dialog hides the page instead. */
 const COVERS = [".toast-stack", ".trust-waiting-marker"];
 
-/** The least height, in CSS pixels, a page is still of use in. */
-const LEAST_HEIGHT = 96;
+/** The least width and height, in CSS pixels, a page is still of use in. */
+const LEAST_SIZE = 96;
 
-/** What the app's notices leave of the page's place: the heights they take from its top and its bottom, and whether enough is left to show the page in. */
-interface Room { top: number; bottom: number; fits: boolean }
+/** What is left of the page's place to show it in: what is taken from each side of it, and whether the rest is enough. If not, `noticed` says whether it would be without the app's notices. */
+interface Room { top: number; right: number; bottom: number; left: number; fits: boolean; noticed: boolean }
 
-const ALL_ROOM: Room = { top: 0, bottom: 0, fits: true };
+const ALL_ROOM: Room = { top: 0, right: 0, bottom: 0, left: 0, fits: true, noticed: false };
+
+type Sides = Pick<DOMRect, "top" | "right" | "bottom" | "left">;
+
+const bigEnough = ({ top, right, bottom, left }: Sides) => bottom - top >= LEAST_SIZE && right - left >= LEAST_SIZE;
+
+/** What is to be seen of `place`: the part inside the window and inside each element around it that clips what is in it. The native view is clipped by none of them. */
+function seenOf(place: HTMLElement): Sides {
+  let { top, right, bottom, left } = place.getBoundingClientRect();
+  const within = (clip: Sides, across: boolean, down: boolean) => {
+    if (across) [left, right] = [Math.max(left, clip.left), Math.min(right, clip.right)];
+    if (down) [top, bottom] = [Math.max(top, clip.top), Math.min(bottom, clip.bottom)];
+  };
+  within({ top: 0, left: 0, right: window.innerWidth, bottom: window.innerHeight }, true, true);
+  for (let around = place.parentElement; around !== null && around !== document.body; around = around.parentElement) {
+    const { overflowX, overflowY, position } = getComputedStyle(around);
+    const clips = (overflow: string) => overflow !== "" && overflow !== "visible";
+    if (clips(overflowX) || clips(overflowY)) within(around.getBoundingClientRect(), clips(overflowX), clips(overflowY));
+    /* What is around a fixed element does not clip it. */
+    if (position === "fixed") break;
+  }
+  return { top, right: Math.max(left, right), bottom: Math.max(top, bottom), left };
+}
 
 /** A native view is drawn over a notice, whatever its `z-index`, so the page gives up the whole width at the height of one: above it or below it, whichever leaves more. */
 function roomIn(place: HTMLElement): Room {
   const box = place.getBoundingClientRect();
-  let { top, bottom } = box;
+  const seen = seenOf(place);
+  const { right, left } = seen;
+  let { top, bottom } = seen;
   for (const cover of document.querySelectorAll(COVERS.join())) {
     const over = cover.getBoundingClientRect();
     if (over.width <= 0 || over.height <= 0 || over.right <= box.left || over.left >= box.right || over.bottom <= top || over.top >= bottom) continue;
     if (over.top - top >= bottom - over.bottom) bottom = Math.max(top, Math.floor(over.top));
     else top = Math.min(bottom, Math.ceil(over.bottom));
   }
-  if (top === box.top && bottom === box.bottom) return ALL_ROOM;
-  return { top: top - box.top, bottom: box.bottom - bottom, fits: bottom - top >= LEAST_HEIGHT };
+  if (top === box.top && right === box.right && bottom === box.bottom && left === box.left) return ALL_ROOM;
+  const fits = bigEnough({ top, right, bottom, left });
+  return { top: top - box.top, right: box.right - right, bottom: box.bottom - bottom, left: left - box.left, fits, noticed: !fits && bigEnough(seen) };
 }
 
-/** `slot`'s place as the native view is given it: without what a notice covers, also before the layout has made way for that. */
+/** `slot`'s place as the native view is given it: without what is not to be seen or a notice covers, also before the layout has made way for that. */
 function clearOf(place: HTMLElement, room: Room, slot: HTMLElement): AgentPageBounds {
   const bounds = boundsOf(slot);
   if (room === ALL_ROOM) return bounds;
   const box = place.getBoundingClientRect();
-  const y = Math.max(bounds.y, box.top + room.top);
-  return { ...bounds, y, height: Math.max(0, Math.min(bounds.y + bounds.height, box.bottom - room.bottom) - y) };
+  const [x, y] = [Math.max(bounds.x, box.left + room.left), Math.max(bounds.y, box.top + room.top)];
+  return {
+    x, y,
+    width: Math.max(0, Math.min(bounds.x + bounds.width, box.right - room.right) - x),
+    height: Math.max(0, Math.min(bounds.y + bounds.height, box.bottom - room.bottom) - y),
+  };
 }
 
 function sameBounds(a: AgentPageBounds | undefined, b: AgentPageBounds): boolean {
@@ -79,8 +108,9 @@ function quietly(call: Promise<unknown> | undefined) {
  * asks the user about what the page asks for.
  *
  * The native view covers everything the app draws under it, and is not clipped
- * by what this element is in. So the caller sets `obscured` while a dialog,
- * menu or popover is open over it, and gives this a place that does not scroll.
+ * by what this element is in. So it is given only the part of its place that is
+ * to be seen (`seenOf`), and the caller sets `obscured` while a dialog, menu or
+ * popover is open over it, and gives this a place that does not scroll.
  *
  * Another `page.key` is another page: its view is opened anew. The same key
  * with other HTML is that page's next version, and is merged into the open
@@ -112,11 +142,11 @@ export function AgentPageHost({ page, visible, obscured, native, onSend, onOpen,
   /* The user answered a question the page asked, so the keyboard goes back to the page. */
   const goBack = useRef(false);
   asked.current = question;
-  /* What the app's notices over the place leave of it. */
+  /* What of the place is left to show the page in. */
   const [room, setRoom] = useState(ALL_ROOM);
   const measure = useCallback((): Room => {
     const next = place.current ? roomIn(place.current) : ALL_ROOM;
-    setRoom((was) => (was.top === next.top && was.bottom === next.bottom && was.fits === next.fits ? was : next));
+    setRoom((was) => ((Object.keys(next) as (keyof Room)[]).every((side) => was[side] === next[side]) ? was : next));
     return next;
   }, []);
   const uncovered = visible && !obscured;
@@ -172,7 +202,7 @@ export function AgentPageHost({ page, visible, obscured, native, onSend, onOpen,
         if (asked.current !== undefined) return answer(of, id, { status: "refused", reason: "The user has not answered the page's last question yet." });
         if (ask.kind === "open" && now.current.onOpen === undefined) return;
         const next: Question = ask.kind === "send"
-          ? { view: of, count: ++count.current, kind: "send", ...(id !== undefined ? { id } : {}), request: ask.request, sending: false }
+          ? { view: of, count: ++count.current, kind: "send", ...(id !== undefined ? { id } : {}), ...(ask.cut ? { cut: ask.cut } : {}), request: ask.request, sending: false }
           : { view: of, count: ++count.current, kind: "open", address: ask.address, place: agentPagePlace(ask.address) };
         asked.current = next;
         setQuestion(next);
@@ -297,7 +327,7 @@ export function AgentPageHost({ page, visible, obscured, native, onSend, onOpen,
     } catch (error) {
       result = { ok: false, reason: `This could not be sent: ${error instanceof Error ? error.message : String(error)}` };
     }
-    answer(of.view, of.id, result.ok ? { status: "sent" } : { status: "refused", reason: result.reason });
+    answer(of.view, of.id, result.ok ? { status: "sent" } : { status: "refused", reason: result.told ?? result.reason });
     if (result.ok && asked.current === of) done();
     return result;
   };
@@ -317,7 +347,7 @@ export function AgentPageHost({ page, visible, obscured, native, onSend, onOpen,
         </button>
       )}
       <div ref={slot} className="agent-page-slot">
-        {question?.kind === "send" && <AgentPageSend key={question.count} request={question.request} onSend={() => send(question)} onCancel={done} />}
+        {question?.kind === "send" && <AgentPageSend key={question.count} request={question.request} cut={question.cut} onSend={() => send(question)} onCancel={done} />}
         {question?.kind === "open" && (typeof question.place === "string"
           ? <AgentPageOpen key={question.count} address={question.address} problem={question.place} onOpen={async () => undefined} onCancel={done} />
           : <AgentPageOpen
@@ -327,7 +357,9 @@ export function AgentPageHost({ page, visible, obscured, native, onSend, onOpen,
               onOpen={() => go(question, question.place as AgentPagePlace)}
               onCancel={done}
             />)}
-        {uncovered && !room.fits && !asks && <p role="note" className="agent-page-notice">A notice of the app takes this page&apos;s place. The page comes back once the notice is gone.</p>}
+        {uncovered && !room.fits && !asks && <p role="note" className="agent-page-notice">{room.noticed
+          ? <>A notice of the app takes this page&apos;s place. The page comes back once the notice is gone.</>
+          : <>There is too little room to show this page. Make the window larger, or zoom out.</>}</p>}
         {notice && (
           <div role="alert" className="agent-page-notice">
             <p>{notice.text}</p>

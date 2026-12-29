@@ -21670,6 +21670,7 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 
 ##### desktop/agent-page/010 — App overlays and inactive tabs hide the native page.
 - **Connected Brief:** `agent-page-brief.test.tsx` switches Terminal/Brief, registers a shared-stack overlay and separately mounts each of the thirteen actual dialogs named by the connection plan. Each hides the connected native page and restores that same page on unmount. `overlayLayers.test.ts` also inventories those dialogs and guards their dialog-layer registration. The two RED overlap cases mount the app's actual page-still-running toast and actual pending-approval marker, require visible room reserved for each, and require hiding when a toast leaves too little room; rectangles are measured fixtures. The native companion `agent_page_peers` in `desktop/driver/agent-page.test.ts` uses the real Brief, the app's page-left notice and the engine's layout rectangles, with a tall toast stack as the overlap fixture.
+- **Clipping:** `agent-page-host.test.tsx` gives the page a place that reaches past the pane that clips it and past the window: the native view gets only the part to be seen, and is hidden with the reason when less than a usable size is left. The native companion `agent_page_small` opens the real Brief in a window of 1024 by 680 with receipts and warnings, zooms the app up to 300% and back, and at each step has the page report its own extent from a real pointer press; the warnings' text is a layout fixture.
 - **Overlay inventory control:** `desktop/src/hooks/overlayLayers.test.ts` enumerates selectors whose app stylesheet z-index is above the pane: the shared dialog backdrop (hide), notices and the approval marker (reserve overlapping height). A new layer above the pane or a non-numeric z-index requires the inventory to be reconsidered. It does not measure overlap or prove Brief passes the obscured signal.
 
 - **Layer:** desktop jsdom (`desktop/src/components/agent-page-host.test.tsx`), injected native boundary.
@@ -21722,7 +21723,7 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 
 - **Layer:** desktop jsdom (`desktop/src/lib/agent-page-bridge.test.ts`), the page's document in a frame that runs its scripts.
 - **Agent:** none; the native side's `window.ipc` is a stand-in.
-- **Asserts:** the function is there before the page's first script; the exact text and decision leave once under the call's number; an answer to another call is ignored; sent, cancelled and refused with a reason settle the promise; a missing, long or second text and a bad decision are refused in the page without a message to the deck; a decision is counted in characters and not in a string's units, here and where the app reads the message.
+- **Asserts:** the function is there before the page's first script; the exact text and decision leave once under the call's number; an answer to another call is ignored; sent, cancelled and refused with a reason settle the promise; a missing, long or second text and a bad decision are refused in the page without a message to the deck; a text and a decision are counted in characters and not in a string's units, also in a page that replaced the string's methods; a button's text over the limit reaches the deck as its beginning, marked as cut.
 - **Does not assert:** the crate carrying either message (`desktop/agent-page/tests/engine`), or the user's answer (023).
 - **Platform coverage:** browser-independent script behavior.
 
@@ -21738,7 +21739,7 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 
 - **Layer:** desktop jsdom (`desktop/src/lib/agent-page-bridge.test.ts`).
 - **Agent:** none.
-- **Asserts:** a declared prompt with its decision, a deck link and a web link become requests; a link the page's script handles, a link within the page and a `javascript:` link do not.
+- **Asserts:** a declared prompt with its decision and its button's key, a deck link and a web link become requests; of two buttons that send the same text, the key is the pressed one's; a link the page's script handles, a link within the page and a `javascript:` link do not.
 - **Does not assert:** a real press (`desktop/driver/agent-page.test.ts` makes one), or what the deck does with a request (024, 026).
 - **Platform coverage:** browser-independent script behavior.
 
@@ -21778,7 +21779,7 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 
 - **Layer:** desktop jsdom (`desktop/src/components/agent-page-asks.test.tsx`), injected native boundary, controlled clock.
 - **Agent:** none.
-- **Asserts:** sent, cancelled and refused under the call that asked; a second or hidden request is refused with a reason; a question that follows another has a reading time of its own; the keyboard goes back to the page after an answer.
+- **Asserts:** sent, cancelled and refused under the call that asked; a second or hidden request is refused with a reason; a question that follows another has a reading time of its own; a text cut for its length is said to be only the beginning and has no Send; the keyboard goes back to the page after an answer.
 - **Does not assert:** a native view taking the keyboard.
 - **Platform coverage:** browser-independent React behavior.
 
@@ -21799,11 +21800,11 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 - **Platform coverage:** browser-independent React behavior.
 
 ##### desktop/agent-page/026 — A text the user sends reaches the press path checked and exact.
-- **Connected Brief:** `agent-page-brief.test.tsx` confirms exact form text through the real shell and pagePress, renders typed/inbox receipts from a daemon listing, blocks another answer to a held decision, displays an uncertain or refused send in the question, and cancels without sending. Duplicate text remains held in the same and next version, when moved to a declared button, and after app restart. Form retries go through the deck's confirm step in the same view, next version, replacement agent and fresh app, and a form's decision is held after an app restart. Checked agent targets and confirmed web addresses reach the app's actual opening controls, and an opener refusal remains visible to the user. Native boundary events and backend responses are injected; this does not assert daemon delivery or native text retention.
+- **Connected Brief:** `agent-page-brief.test.tsx` confirms exact form text through the real shell and pagePress, renders typed/inbox receipts from a daemon listing, blocks another answer to a held decision, displays an uncertain or refused send in the question, and cancels without sending. Duplicate text remains held in the same and next version, when moved to a declared button, and after app restart. Form retries go through the deck's confirm step in the same view, next version, replacement agent and fresh app, and a form's decision is held after an app restart. Checked agent targets and confirmed web addresses reach the app's actual opening controls, and an opener refusal remains visible to the user. Two independent buttons with the same text keep their own marks and holds. After an uncertain send the page hears a short reason of its own, while the question and the dock keep the whole one. Native boundary events and backend responses are injected; this does not assert daemon delivery or native text retention.
 
 - **Layer:** desktop jsdom (`desktop/src/components/agent-page-asks.test.tsx`).
 - **Agent:** none.
-- **Asserts:** a text a button declares takes that button's key and decision from the app's own copy, whatever a script says; blank, long, hidden-character and command-leading texts stop ahead of the press path; its refusal comes back in its words.
+- **Asserts:** a text a button declares takes that button's key and decision from the app's own copy, whatever a script says; the page's word for which button was pressed counts only among buttons of that copy with the same text and decision; blank, long, hidden-character and command-leading texts stop ahead of the press path; its refusal comes back in its words.
 - **Does not assert:** the Brief tab's press path itself; `agent-page-brief.test.tsx` covers it.
 - **Platform coverage:** browser-independent behavior.
 
@@ -21811,7 +21812,7 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 
 - **Layer:** desktop browser (`desktop/e2e/agent-page.spec.ts`), the page's document under the view's policy and sandbox.
 - **Agent:** none; the native side's `window.ipc` is a stand-in.
-- **Asserts:** after a merge the new state shows, typing goes on at the caret, the script's drawing stays and its script has run once; a real click on a declared button reaches the deck; the policy blocks nothing of the deck's.
+- **Asserts:** after a merge the new state shows, typing goes on at the caret, the script's drawing stays and its script has run once; a real click on the second of two declared buttons with the same text reaches the deck under its own key; the policy blocks nothing of the deck's.
 - **Does not assert:** the native view and its other protections.
 - **Platform coverage:** Chromium and WebKit.
 
@@ -21843,7 +21844,7 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 
 - **Layer:** desktop browser (`desktop/e2e/catalog-examples.spec.ts`), the example files `brief catalog --catalog-version 4` prints, in the page's document under the view's policy.
 - **Agent:** none; the native side's `window.ipc` is a stand-in.
-- **Asserts:** the form beside a diagram draws its Mermaid steps and asks the deck to send exactly the typed answer and its decision; with a diagram that cannot be read, or a library that is not there, the form still sends; the Mermaid, Chart.js and D3 examples each draw with the version in `desktop/package.json`; the printed example view sends several answers as one text and nothing when none is chosen; no example logs an error. `the_script_catalog_prints_its_examples_whole` in `src/fleet_view.rs` checks that the catalog prints these files and has one for each bundled library.
+- **Asserts:** the form beside a diagram draws its Mermaid steps and asks the deck to send exactly the typed answer and its decision; with a diagram that cannot be read, or a library that is not there, the form still sends; the Mermaid, Chart.js and D3 examples each draw with the version in `desktop/package.json`; the printed example view sends several answers as one text and nothing when none is chosen; after a section update with the same scripts each drawing shows the new content and each form still sends; the colour and the quoted label the catalog tells agents to write draw; no example logs an error. `the_script_catalog_prints_its_examples_whole` in `src/fleet_view.rs` checks that the catalog prints these files and has one for each bundled library.
 - **Does not assert:** the native view, or that a model copies the examples (`desktop/agent-page/028`).
 - **Platform coverage:** Chromium and WebKit.
 

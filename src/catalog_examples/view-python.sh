@@ -1,4 +1,4 @@
-python3 - <<'PY'
+python3 -I - <<'PY'
 import datetime, json
 now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 json.dump([

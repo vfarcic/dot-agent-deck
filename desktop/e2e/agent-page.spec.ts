@@ -23,10 +23,11 @@ const POLICY = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsaf
 
 const page = (state: string) => `<!doctype html><title>Plan</title><section id="state"><p>${state}</p></section>
   <section id="ask"><textarea id="note"></textarea></section><div id="drawing"></div>
+  <button id="stay" data-fleet-prompt="Ship it">Ship the other</button>
   <button id="go" data-fleet-prompt="Ship it">Ship</button>
   <script>window.runs = (window.runs || 0) + 1; document.getElementById("drawing").innerHTML = "<svg width='20' height='20'><rect width='20' height='20'/></svg>";</script>`;
 
-/// Scenario: serve a page with scripts under the deck's policy, type half a sentence into it and tell it a new version with another state. The new state is shown, the typed text and the caret stay where they were, the script's drawing stays and the script has run once; the page's button still reaches the deck.
+/// Scenario: serve a page with scripts under the deck's policy, type half a sentence into it and tell it a new version with another state. The new state is shown, the typed text and the caret stay where they were, the script's drawing stays and the script has run once; of two buttons that send the same text, the one that is pressed reaches the deck by its name.
 test("desktop/agent-page/027: a new version of a page with scripts keeps the caret, the drawing and its one run", async ({ page: view, context }) => {
   const { outputFiles } = await build({ entryPoints: [source], bundle: true, write: false, format: "iife", globalName: "documents" });
   const maker = await context.newPage();
@@ -62,6 +63,6 @@ test("desktop/agent-page/027: a new version of a page with scripts keeps the car
   await expect(view.locator("#drawing rect")).toHaveCount(1);
   expect(await view.evaluate(() => (window as unknown as Viewed).runs)).toBe(1);
   await view.locator("#go").click();
-  await expect.poll(() => view.evaluate(() => (window as unknown as Viewed).said.map((text) => JSON.parse(text) as Record<string, unknown>).filter(({ type }) => type === "send"))).toEqual([{ type: "send", text: "Ship it" }]);
+  await expect.poll(() => view.evaluate(() => (window as unknown as Viewed).said.map((text) => JSON.parse(text) as Record<string, unknown>).filter(({ type }) => type === "send"))).toEqual([{ type: "send", text: "Ship it", key: "#go" }]);
   expect(blocked).toEqual([]);
 });

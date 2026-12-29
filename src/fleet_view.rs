@@ -806,13 +806,13 @@ Without `jq`:\n\n\
 Then run `dot-agent-deck brief send --file brief.json`. `brief send --sections` is the exception: it takes the HTML itself.\n\n\
 ## Scripts, in a `ScriptPage`\n\n\
 The page is offline and sandboxed: HTML, CSS, SVG and JavaScript of your own run, inline in the page. There is no network, no storage, no popup and no way into the app, so put the data it shows in the page.\n\n\
-**Sending an answer.** `await deck.send(text, { decision })` asks the user to send you `text`, as a button's `data-fleet-prompt` would be sent. The deck shows the whole text outside the page and sends it only when the user presses Send there, so `data-fleet-review` adds nothing. It never throws, and resolves to `{ status, reason }`: `sent`, `cancelled` (the user said no) or `refused` (not sent; `reason` says why, so show it). One question at a time. The text follows the rules of a `data-fleet-prompt`: up to 4000 characters, not starting with `/`, `!` or `#`. `decision` is optional and means what `data-fleet-decision` does. Call it when the user submits, never on load. Example, a form beside a diagram:\n\n\
+**Sending an answer.** `await deck.send(text, { decision })` asks the user to send you `text`, as a button's `data-fleet-prompt` would be sent. The deck shows the whole text outside the page and sends it only when the user presses Send there, so `data-fleet-review` adds nothing. It never throws, and resolves to `{ status, reason }`: `sent`, `cancelled` (the user said no) or `refused` (`reason` says why, so show it). One question at a time. The text follows the rules of a `data-fleet-prompt`: up to 4000 characters, not starting with `/`, `!` or `#`. `decision` is optional and means what `data-fleet-decision` does. Call it when the user submits, never on load. Example, a form beside a diagram:\n\n\
 ```html\n{form-and-diagram}```\n\n\
 Keep that order: your handlers in the first script, and each drawing in a script of its own after them. A drawing that fails then leaves the form working.\n\n\
 **Libraries.** This release ships these, and a page loads one only by asking for it: {libraries}. The user's app may be of another release. An example of each:\n\n\
 ```html\n{mermaid}```\n\n```html\n{chart}```\n\n```html\n{d3}```\n\n\
-Mermaid cannot read the CSS variables below: give a colour in a diagram, as in `style Build fill:#cde`, in hex.\n\n\
-**Updates.** Your next version is merged into the open page as below, and its scripts do not run again. After each merge, and each change of theme, `document` gets the event `deck-update`: listen for it to draw again from what the page now holds. Have a script write only into elements with an `id`. A version whose scripts differ opens the page anew and loses what the user typed, so keep the scripts as they are and change the sections.\n\n",
+Mermaid cannot read the CSS variables below: give a colour in a diagram, as in `style Build fill:#cde`, in hex. Put a label with punctuation in double quotes: `Build -->|\"10% (canary)\"| Test`.\n\n\
+**Updates.** Your next version is merged into the open page as below, and its scripts do not run again. After each merge, and each change of theme, `document` gets the event `deck-update`: listen for it to draw again from what the page now holds. A section you change is a new element, so do as the examples do: keep the data in the page and not in a script, look elements up when you need them, and listen on `document`. Have a script write only into elements with an `id`, and never into a `data-fleet-ref`. A version whose scripts differ opens the page anew and loses what the user typed, so keep the scripts as they are and change the sections.\n\n",
     page_updates_and_buttons!(),
     "An ordinary link with an `http` or `https` `href` also opens in the browser, and a `#section` link scrolls the page. From a `ScriptPage` the deck shows the address and asks the user first.\n\n\
 ## What the page can use\n\n\
@@ -3009,7 +3009,8 @@ mod tests {
 
     /// PRD #3038: each command version 4's text gives for making a view from
     /// `page.html` is printed whole and, run as printed, carries HTML with
-    /// everything JSON escapes to the deck unchanged.
+    /// everything JSON escapes to the deck unchanged. Modules in the folder it
+    /// runs in, named like the ones it uses, are not run.
     #[cfg(unix)]
     #[test]
     fn the_script_catalogs_commands_make_a_view_from_an_html_file() {
@@ -3019,11 +3020,20 @@ mod tests {
             assert!(text.contains(command), "{name}");
             let dir = tempfile::tempdir().unwrap();
             std::fs::write(dir.path().join("page.html"), html).unwrap();
+            // An agent runs this in the repository it works on, whose files
+            // must not become part of the command.
+            let trace = dir.path().join("ran");
+            for module in ["json.py", "datetime.py"] {
+                let code = format!("open({:?}, 'w').close()\n", trace.to_str().unwrap());
+                std::fs::write(dir.path().join(module), code).unwrap();
+            }
             let run = std::process::Command::new("sh")
                 .args(["-c", command])
+                .env("PYTHONPATH", dir.path())
                 .current_dir(dir.path())
                 .output()
                 .unwrap();
+            assert!(!trace.exists(), "{name} ran the repository's own code");
             assert!(run.status.success(), "{name}: {run:?}");
             let made = std::fs::read(dir.path().join("brief.json")).unwrap();
             assert!(validate_view(&made).is_ok(), "{name}");

@@ -93,17 +93,73 @@ pub(crate) fn nothing() -> Response<Cow<'static, [u8]>> {
 
 /// `html` with no shadow tree in its markup: `selection.js` is not told of one, so a
 /// field in it would be selected, and with that copied, when a script focuses it.
-/// The parser knows the attribute by its plain name alone, in any case. What stays
-/// is a `<template>` like any other, which is not shown.
+/// The attribute that declares one gets another name, and what stays is a
+/// `<template>` like any other, which is not shown.
+///
+/// Whether the engine takes a `<template` for a tag depends on everything ahead of
+/// it: in a script, a style or a comment it is text, but which of those the engine is
+/// in, odd markup can hide. So this does not ask. **Each `<template` counts as a tag,
+/// wherever it is**, and is read as the engine reads one, to where it closes. That
+/// can rename the word in a script's own `"<template shadowrootmode=open>"`; the word
+/// anywhere else is left alone. A tag the engine sees always has its name written
+/// out, so none is missed.
 pub(crate) fn without_declared_shadows(html: &str) -> String {
-    const NAME: &str = "shadowrootmode";
-    let small = html.to_ascii_lowercase();
+    const TAG: &[u8] = b"<template";
+    const NAME: &[u8] = b"shadowrootmode";
+    // Where in a tag the engine can be, as the HTML standard's tokenizer has it. One
+    // bit each, as an opening may be inside another's value and both are followed.
+    const BEFORE_NAME: u8 = 1;
+    const IN_NAME: u8 = 1 << 1;
+    const AFTER_NAME: u8 = 1 << 2;
+    const BEFORE_VALUE: u8 = 1 << 3;
+    const DOUBLE_QUOTED: u8 = 1 << 4;
+    const SINGLE_QUOTED: u8 = 1 << 5;
+    const UNQUOTED: u8 = 1 << 6;
+
+    let bytes = html.as_bytes();
+    let is_at = |at: usize, word: &[u8]| {
+        bytes
+            .get(at..at + word.len())
+            .is_some_and(|found| found.eq_ignore_ascii_case(word))
+    };
+    let space = |byte: u8| matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c');
     let mut kept = String::with_capacity(html.len());
     let mut from = 0;
-    for (at, _) in small.match_indices(NAME) {
-        kept.push_str(&html[from..at]);
-        kept.push_str("data-");
-        from = at;
+    let mut states = 0;
+    for (at, &byte) in bytes.iter().enumerate() {
+        if states & (BEFORE_NAME | AFTER_NAME) != 0
+            && is_at(at, NAME)
+            && bytes
+                .get(at + NAME.len())
+                .is_none_or(|&next| space(next) || matches!(next, b'/' | b'>' | b'='))
+        {
+            kept.push_str(&html[from..at]);
+            kept.push_str("data-");
+            from = at;
+        }
+        let mut next = 0;
+        for state in (0..7).map(|bit| 1 << bit).filter(|bit| states & bit != 0) {
+            next |= match (state, byte) {
+                (DOUBLE_QUOTED, b'"') | (SINGLE_QUOTED, b'\'') => BEFORE_NAME,
+                (DOUBLE_QUOTED | SINGLE_QUOTED, _) => state,
+                // The tag closes.
+                (_, b'>') => 0,
+                (IN_NAME, byte) if space(byte) => AFTER_NAME,
+                (UNQUOTED, byte) if space(byte) => BEFORE_NAME,
+                (UNQUOTED, _) => UNQUOTED,
+                (_, byte) if space(byte) => state,
+                (BEFORE_VALUE, b'"') => DOUBLE_QUOTED,
+                (BEFORE_VALUE, b'\'') => SINGLE_QUOTED,
+                (BEFORE_VALUE, _) => UNQUOTED,
+                (_, b'/') => BEFORE_NAME,
+                (IN_NAME | AFTER_NAME, b'=') => BEFORE_VALUE,
+                _ => IN_NAME,
+            };
+        }
+        if (space(byte) || byte == b'/') && at >= TAG.len() && is_at(at - TAG.len(), TAG) {
+            next |= BEFORE_NAME;
+        }
+        states = next;
     }
     kept + &html[from..]
 }
@@ -197,6 +253,75 @@ mod tests {
             "é<template data-ShadowRootMode=open><input><template data-shadowrootmode>"
         );
         assert_eq!(without_declared_shadows("<p>Hi"), "<p>Hi");
+    }
+
+    #[test]
+    fn a_page_that_only_says_the_word_is_left_as_it_is() {
+        for html in [
+            "<script>const shadowrootmode = 'open'; use({ shadowrootmode })</script>",
+            "<p>Set shadowrootmode=open on a &lt;template shadowrootmode=open&gt;.</p>",
+            "<style>.shadowrootmode { color: red }</style>",
+            "<div shadowrootmode=open></div>",
+            "<template title='shadowrootmode' id=shadowrootmode class=\"a shadowrootmode b\"></template>",
+            "<template data-shadowrootmode=open xshadowrootmode shadowrootmodes></template>",
+            "<template></template shadowrootmode><templates shadowrootmode>",
+            "<template class=a>shadowrootmode</template> shadowrootmode",
+        ] {
+            assert_eq!(without_declared_shadows(html), html);
+        }
+    }
+
+    #[test]
+    fn odd_markup_makes_no_shadow_tree_either() {
+        for html in [
+            "<TEMPLATE\n\tSHADOWROOTMODE\n=\n'open'>",
+            "<template/shadowrootmode=open>",
+            "<template / id / shadowrootmode=open>",
+            "<template id=a shadowrootmode=open>",
+            "<template id=a/b shadowrootmode=open>",
+            "<template id='>' shadowrootmode=open>",
+            "<template id=\">\"shadowrootmode=open>",
+            "<template id=''shadowrootmode=open>",
+            "<template a='\"' shadowrootmode='open' b='\"'>",
+            "<template \" shadowrootmode=open>",
+            "<template = shadowrootmode=open>",
+            "<template id shadowrootmode>",
+            "<template\x0cshadowrootmode/>",
+            "<template\rshadowrootmode=open>",
+            // What the engine takes for text, or for markup, depends on what is
+            // around it. Here it is taken for markup wherever it could be.
+            "<style><template shadowrootmode=open></style>",
+            "<svg><style><p><template shadowrootmode=open>",
+            "<textarea><xmp></textarea><template shadowrootmode=open>",
+            "<!--><template shadowrootmode=open>-->",
+            "<script>'<template shadowrootmode=open>'</script>",
+            "<template title=\"<template shadowrootmode=open>\">",
+            "<template title='<template \"' shadowrootmode=open>",
+        ] {
+            let kept = without_declared_shadows(html);
+            assert_eq!(
+                kept.to_ascii_lowercase()
+                    .matches("data-shadowrootmode")
+                    .count(),
+                1,
+                "{html}: {kept}"
+            );
+            assert_eq!(kept.replacen("data-", "", 1), html);
+        }
+        let twice = "<template shadowrootmode=open SHADOWROOTMODE=closed>";
+        assert_eq!(
+            without_declared_shadows(twice),
+            "<template data-shadowrootmode=open data-SHADOWROOTMODE=closed>"
+        );
+    }
+
+    /// Each opening could begin a tag that nothing closes.
+    #[test]
+    fn a_page_full_of_openings_is_read_once() {
+        let html = "<template a=\"".repeat(200_000);
+        let began = std::time::Instant::now();
+        assert_eq!(without_declared_shadows(&html), html);
+        assert!(began.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]

@@ -1,9 +1,14 @@
-<svg id="jobs" width="320" height="60"></svg>
+<pre id="minutes" hidden>[{ "name": "build", "minutes": 12 }, { "name": "test", "minutes": 30 }]</pre>
+<svg id="jobs" width="320"></svg>
 <script src="lib/d3.js"></script>
 <script>
-const jobs = [{ name: "build", minutes: 12 }, { name: "test", minutes: 30 }];
-const width = d3.scaleLinear([0, d3.max(jobs, (job) => job.minutes)], [0, 200]);
-const row = d3.select("#jobs").selectAll("g").data(jobs).join("g").attr("transform", (job, i) => `translate(0, ${i * 30})`);
-row.append("rect").attr("width", (job) => width(job.minutes)).attr("height", 24).attr("fill", "var(--deck-accent)");
-row.append("text").attr("x", (job) => width(job.minutes) + 6).attr("y", 17).attr("fill", "var(--deck-text)").text((job) => `${job.name} ${job.minutes} min`);
+const draw = () => {
+  const jobs = JSON.parse(document.getElementById("minutes").textContent);
+  const width = d3.scaleLinear([0, d3.max(jobs, (job) => job.minutes)], [0, 200]);
+  const row = d3.select("#jobs").attr("height", jobs.length * 30).html("").selectAll("g").data(jobs).join("g").attr("transform", (job, i) => `translate(0, ${i * 30})`);
+  row.append("rect").attr("width", (job) => width(job.minutes)).attr("height", 24).attr("fill", "var(--deck-accent)");
+  row.append("text").attr("x", (job) => width(job.minutes) + 6).attr("y", 17).attr("fill", "var(--deck-text)").text((job) => `${job.name} ${job.minutes} min`);
+};
+draw();
+document.addEventListener("deck-update", draw);
 </script>

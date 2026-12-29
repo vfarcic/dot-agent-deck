@@ -85,6 +85,7 @@ For diagrams and charts, the app brings the Mermaid, Chart.js and D3 libraries, 
 | The page is gone while a dialog or menu is open | The page makes way for it. | Close the dialog or menu; the page comes back as you left it. |
 | A smaller page beside a notice | The page makes room for the notice. | Nothing, or dismiss the notice. |
 | **A notice of the app takes this page's place** | Too little room is left to show the page. | Dismiss the notice, or make the window larger. |
+| **There is too little room to show this page** | The window is too small for the page at this zoom. | Make the window larger, or zoom out. |
 | **This page stopped responding**, **used too much memory** (more than 1.5 GB), **sent too many messages at once** or **crashed** | The deck closed the page, so it cannot slow down the app or your machine. The agent keeps running. | Press **Reload**. If it happens again, tell the agent in its terminal. What you typed is gone. |
 | **Too many pages with scripts are open** | At most four can be open at once, and a page being closed counts until it has ended. | Wait a moment, then press **Reload**. |
 | A notice that a closed page **may still be running** | The deck could not stop it yet, and keeps trying. | Nothing; if the notice stays, quit the app and open it again. |
@@ -141,7 +142,12 @@ A part your app cannot draw reads "This part needs a newer version of the app.";
 - **Opening one:** a pull request, issue or CI page opens in your browser, and an agent opens its pane. If the deck has not checked it, nothing opens and Brief says why.
 - **An ordinary link** opens in your browser, and shows its address before you press it. Only `http` and `https` links open.
 
-The badges are the deck's own checks, not the agent's words, so where the two disagree, trust the badge. The deck keeps them current until the agent sends another page or stops. Nothing in a page is loaded from the network.
+The deck keeps the badges current until the agent sends another page or stops. How far to trust one depends on the page:
+
+- **On a page of only text and buttons**, a badge is the deck's own check, not the agent's words. Where the two disagree, trust the badge.
+- **On a page with [forms, filters, diagrams or charts](#forms-filters-diagrams-and-charts)**, the page can change a badge after the deck filled it in. Before you act on one, open the link and check on GitHub; for an agent, look at the Dashboard. You can tell such a page by its buttons: each one that sends asks you first, with **The page asks to send this text**.
+
+Nothing in a page is loaded from the network.
 
 ## When a press is not confirmed
 

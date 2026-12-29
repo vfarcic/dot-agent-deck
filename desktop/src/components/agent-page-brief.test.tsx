@@ -190,6 +190,41 @@ describe("desktop/agent-page — a page with scripts in the Brief", () => {
     expect(app.question()!.textContent).toContain("Nothing was sent");
   });
 
+  /// Scenario: the deck's answer to a form's text is lost. The page, which can show only what it is told, gets a short reason that is true inside it; the deck's own question and its line under the page keep the whole one.
+  it("tells the page of an unconfirmed send in words of its own", async () => {
+    const send = vi.fn(async (_control: { text: string }): Promise<undefined> => { throw new FleetControlUnanswered("no answer"); });
+    const app = await brief(undefined, send);
+    await app.says({ type: "send", id: 1, text: "Roll out to 10%" });
+    await app.press("Send");
+    const { status, reason } = app.answers().at(-1)!;
+    expect(status).toBe("refused");
+    expect(reason).toMatch(/^Not confirmed: .*may have been sent/);
+    expect(reason).not.toMatch(/below|button|Check again/);
+    expect(reason!.length).toBeLessThan(120);
+    expect(app.question()!.textContent).toContain("Check again asks the deck about this same press");
+    await app.press("Cancel");
+    expect(document.querySelector(".fleet-dock")!.textContent).toContain("Check again asks the deck about this same press");
+  });
+
+  /// Scenario: a page has two independent buttons with the same text. The user presses the second, then the first while the second's press may still arrive: each press is its own button's, both go out, and pressing the second again sends nothing.
+  it("keeps two independent buttons with the same text apart", async () => {
+    const html = '<button id="one" data-fleet-prompt="Retry">1</button><button id="two" data-fleet-prompt="Retry">2</button><script></script>';
+    const app = await brief([{ id: "page", component: "ScriptPage", html }]);
+    const stages = () => (pages.native.tell.mock.calls.map(([, told]) => told as { type: string; stages: { key: string }[] }).filter(({ type }) => type === "marks").at(-1)!).stages.map(({ key }) => key);
+    await app.says({ type: "send", text: "Retry", key: "#two" });
+    await app.press("Send");
+    expect(app.send).toHaveBeenCalledTimes(1);
+    expect(stages()).toEqual(["#two"]);
+    await app.says({ type: "send", text: "Retry", key: "#one" });
+    await app.press("Send");
+    expect(app.send).toHaveBeenCalledTimes(2);
+    expect(stages().sort()).toEqual(["#one", "#two"]);
+    await app.says({ type: "send", text: "Retry", key: "#two" });
+    await app.press("Send");
+    expect(app.send).toHaveBeenCalledTimes(2);
+    expect(app.question()!.textContent).toContain("Nothing was sent");
+  });
+
   /// Scenario: a form's first send is refused by the deck. Its exact reason remains in the deck's question, and Cancel closes it without trying another send.
   it("keeps the deck's refusal in the form's question", async () => {
     const send = vi.fn(async (_control: { text: string }): Promise<undefined> => { throw new Error("the agent's terminal is gone"); });

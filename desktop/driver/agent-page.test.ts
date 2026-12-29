@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { type Deck, waitFor, withDeck } from "./harness.ts";
@@ -226,6 +226,80 @@ test("agent_page_brief a scripted form and diagram in the real Brief send throug
     assert.equal(scroll.page, layout.page, "scrolling the other components leaves the native slot still");
     assert.equal(scroll.dock, layout.dock, "the dock stays outside that scroll area");
     if (process.env.DAD_DRIVER_DISPLAY_CAPTURE) await promisify(execFile)(process.env.DAD_DRIVER_DISPLAY_CAPTURE_BIN ?? "import", ["-window", "root", process.env.DAD_DRIVER_DISPLAY_CAPTURE], { env: deck.env });
+  });
+});
+
+/** A page that a press anywhere on makes ask to send where the engine drew it: its own extent, in the display's pixels. */
+const EXTENT = (zoom: number) => `<!doctype html><style>body{margin:0;background:#ff00ff}</style><p id="size">Extent at ${zoom}</p><script>
+  addEventListener("mousedown", (press) => deck.send(JSON.stringify({ left: Math.round(press.screenX - press.clientX * ${zoom}), top: Math.round(press.screenY - press.clientY * ${zoom}), width: Math.round(innerWidth * ${zoom}), height: Math.round(innerHeight * ${zoom}) })));
+</script>`;
+
+/// Scenario: a Brief with a page of its own, receipts in its dock and warnings above it is open in the app's smallest window, and the app is zoomed step by step to 300%. At each step a press of the display's pointer has the page say where the engine drew it: that is inside what is to be seen of the Brief, so it covers none of the deck's lines around it. Where too little is left, the page is hidden and the deck says so; at 100% it is back.
+test("agent_page_small the native page stays inside a small, zoomed Brief (desktop/agent-page/010)", async () => {
+  await withScriptBrief("agent-page-small", async (deck, view) => {
+    const zoom = (to: number) => deck.session.execute("return window.__TAURI_INTERNALS__.invoke('desktop_set_zoom', { level: arguments[0] })", [to]);
+    const cancel = async () => {
+      await deck.session.execute("Array.from(document.querySelectorAll(arguments[0] + ' button')).find((button) => button.textContent.trim() === 'Cancel').click()", [`${PANE} .agent-page-question`]);
+      await waitFor("the question to go", async () => await deck.session.find(`${PANE} .agent-page-question`) === null);
+    };
+    const publish = async (level: number) => {
+      const next = view(1) as { updateComponents?: { components: { id: string; component: string; html?: string }[] } }[];
+      next[1].updateComponents!.components = [{ id: "root", component: "ScriptPage", html: EXTENT(level) }];
+      rmSync(join(deck.project, "published"), { force: true });
+      writeFileSync(join(deck.project, "page.json"), JSON.stringify(next));
+      await waitFor("the agent to publish the page for this zoom", async () => existsSync(join(deck.project, "published")));
+    };
+    /** In CSS pixels: the page's slot, what is to be seen of the Brief, whether the page is shown, and what the deck says in its place. */
+    const layout = () => deck.session.execute<{ slot: Box; seen: Box; shown: boolean; says: string }>(`
+      const box = (r) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+      const slot = box(document.querySelector('.agent-page-slot').getBoundingClientRect()), seen = box(document.querySelector('.agent-brief').getBoundingClientRect());
+      return { slot, seen: { left: Math.max(0, seen.left), top: Math.max(0, seen.top), right: Math.min(innerWidth, seen.right), bottom: Math.min(innerHeight, seen.bottom) },
+        shown: document.querySelector('.agent-page-enter') !== null, says: document.querySelector('.agent-page-slot').textContent };`);
+    type Box = { left: number; top: number; right: number; bottom: number };
+
+    await deck.session.setWindowRect({ width: 1024, height: 680 });
+    const window = await deck.session.windowRect();
+    // The warnings' text is a layout fixture; their place, their style and the dock's receipts are the app's own.
+    await deck.session.execute(`for (const [name, text] of [["fleet-restart-lost", "Not confirmed: the agent stopped before this press was confirmed. "], ["fleet-sent", "Check the agent's terminal first. "]]) {
+      const warning = document.createElement("div"); warning.className = name; warning.textContent = text.repeat(3);
+      document.querySelector(".fleet-dispatcher.has-native-page").prepend(warning);
+    }`);
+    const seen: string[] = [], wrong: string[] = [];
+    for (const level of [1, 1.25, 1.5, 2, 3, 1]) {
+      await zoom(level);
+      await publish(level);
+      await pause(1_500);
+      const at = await layout();
+      if (process.env.DAD_DRIVER_DISPLAY_CAPTURE) await promisify(execFile)(process.env.DAD_DRIVER_DISPLAY_CAPTURE_BIN ?? "import", ["-window", "root", process.env.DAD_DRIVER_DISPLAY_CAPTURE.replace(/\.png$/, `-small-${seen.length}.png`)], { env: deck.env });
+      if (!at.shown) {
+        seen.push(`${level}: hidden, ${JSON.stringify(at)}`);
+        if (!/too little room/i.test(at.says)) wrong.push(`the deck does not say why the page is not there: ${seen.at(-1)}`);
+        continue;
+      }
+      if (Math.min(at.slot.bottom, at.seen.bottom) - Math.max(at.slot.top, at.seen.top) < 16) {
+        seen.push(`${level}: shown, ${JSON.stringify(at)}`);
+        wrong.push(`the native page is shown where nothing is to be seen of its place: ${seen.at(-1)}`);
+        continue;
+      }
+      const inside = { x: (Math.max(at.slot.left, at.seen.left) + Math.min(at.slot.right, at.seen.right)) / 2, y: Math.max(at.slot.top, at.seen.top) + 8 };
+      await waitFor("the press to reach the page", async () => {
+        await deck.onScreen({ press: { x: Math.round(inside.x * level), y: Math.round(inside.y * level) } });
+        return waitFor("the page's question", async () => (await deck.session.find(`${PANE} .agent-page-question-text`)) !== null, 2_000).then(() => true, () => false);
+      });
+      const { left, top, width, height } = JSON.parse(await questionText(deck)) as { left: number; top: number; width: number; height: number };
+      const native = { left: left - window.x, top: top - window.y, right: left - window.x + width, bottom: top - window.y + height };
+      const place = Object.fromEntries(Object.entries(at.seen).map(([side, edge]) => [side, edge * level])) as unknown as Box;
+      seen.push(`${level}: native ${JSON.stringify(native)}, to be seen ${JSON.stringify(place)}, slot ${JSON.stringify(at.slot)}`);
+      // Answered at 100%, a text stays in the dock as its receipt.
+      if (level === 1) await answerQuestion(deck, "Send");
+      else await cancel();
+      const over = 2;
+      if (native.left < place.left - over || native.top < place.top - over || native.right > place.right + over || native.bottom > place.bottom + over) wrong.push(`the native page leaves the Brief: ${seen.at(-1)}`);
+      if (width < 90 * level || height < 90 * level) wrong.push(`what is shown is of no use: ${seen.at(-1)}`);
+    }
+    console.log(seen.join("\n"));
+    assert.deepEqual(wrong, []);
+    assert.ok(seen[0].startsWith("1: native") && seen.at(-1)!.startsWith("1: native"), "the page is shown at 100%, also after the zoom");
   });
 });
 

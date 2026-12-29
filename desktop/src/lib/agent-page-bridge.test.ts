@@ -125,11 +125,41 @@ describe("desktop/agent-page — the deck's side of a page with scripts", () => 
       <script>document.getElementById("own").onclick = () => false;</script>`);
     for (const id of ["go b", "pr", "web", "own", "part", "script"]) await page.press(`#${id}`);
     expect(page.asks()).toEqual([
-      { kind: "send", request: { text: "Ship it", decision: "release" } },
+      { kind: "send", request: { text: "Ship it", decision: "release", key: "#go" } },
       { kind: "open", address: "pr:12" },
       { kind: "open", address: "https://example.com/a?b=c" },
     ]);
     expect(page.document.getElementById("go")!.title).toBe("Ship it");
+  });
+
+  /// Scenario: press the second of two buttons that send the same text, once with ids and once without. The deck hears which of them was pressed, as it does from a page without scripts.
+  it("desktop/agent-page/018: a press says which of two like buttons it was", async () => {
+    const page = open(`<button id="one" data-fleet-prompt="Retry">1</button><button id="two" data-fleet-prompt="Retry">2</button>
+      <p><button data-fleet-prompt="Skip">3</button><button class="last" data-fleet-prompt="Skip">4</button></p><script></script>`);
+    await page.press("#two");
+    await page.press(".last");
+    expect(page.asks()).toEqual([
+      { kind: "send", request: { text: "Retry", key: "#two" } },
+      { kind: "send", request: { text: "Skip", key: "~pSkip.1" } },
+    ]);
+  });
+
+  /// Scenario: a page sends 4000 emoji, each two units of a string, and then one more, with deck.send and with a button. The deck counts characters as people do: the first goes out whole. The longer one is refused by deck.send with the reason, and a button's reaches the deck marked as cut, never as though it were all; replacing the string's own methods changes neither.
+  it.each([["a page", ""], ["a page that replaced built-ins", `String.prototype[Symbol.iterator] = () => [][Symbol.iterator](); String.prototype.codePointAt = String.prototype.charCodeAt = () => 0; Array.from = () => [];`]])("desktop/agent-page/016: a text is counted in characters, by %s", async (_who, spoil) => {
+    const [most, over] = ["🚢".repeat(4000), "🚢".repeat(4001)];
+    const page = open(`<button id="most" data-fleet-prompt="${most}">1</button><button id="over" data-fleet-prompt="${over}">2</button><script>${spoil}</script>`);
+    await page.press("#most");
+    await page.press("#over");
+    expect(page.asks()).toEqual([
+      { kind: "send", request: { text: most, key: "#most" } },
+      { kind: "send", cut: true, request: { text: most } },
+    ]);
+    const before = page.said.length;
+    expect(await page.window.deck.send(over)).toMatchObject({ status: "refused", reason: expect.stringContaining("4000 characters") });
+    expect(await page.window.deck.send("a".repeat(4001))).toMatchObject({ status: "refused", reason: expect.stringContaining("4000 characters") });
+    expect(page.said).toHaveLength(before);
+    void page.window.deck.send(most);
+    expect(page.asks().at(-1)).toEqual({ kind: "send", id: 1, request: { text: most } });
   });
 
   /// Scenario: the deck sends its marks to a page with scripts. A checked badge is filled, the pressed button shows its stage, and the other buttons of a held decision are marked held.

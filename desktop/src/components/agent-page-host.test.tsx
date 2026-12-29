@@ -125,6 +125,27 @@ describe("desktop/agent-page — the native page host", () => {
     expect(host.native.open).toHaveBeenCalledTimes(1);
   });
 
+  /// Scenario: the page's place reaches past the pane that clips it, at the bottom and on the right, and past the window. The native view, which nothing clips, is given only what is to be seen; with too little left it is hidden and the app says why, and it comes back with the room.
+  it("desktop/agent-page/010: the native view stays inside what is to be seen of its place", async () => {
+    const pane = { x: 10, y: 10, width: 500, height: 400 };
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return DOMRect.fromRect(this === document.querySelector(".clipping-pane") ? pane : { x: 40, y: 200, width: 600, height: 700 });
+    });
+    const host = await draw();
+    host.container.className = "clipping-pane";
+    host.container.style.overflow = "hidden";
+    await waitFor(() => expect(host.native.setBounds).toHaveBeenLastCalledWith("native-1", { x: 40, y: 200, width: 470, height: 210 }));
+    expect(host.native.setVisible).toHaveBeenLastCalledWith("native-1", true);
+    pane.height = 240;
+    await waitFor(() => expect(host.native.setVisible).toHaveBeenLastCalledWith("native-1", false));
+    expect(host.container.textContent).toMatch(/too little room/i);
+    pane.height = 2000;
+    await waitFor(() => expect(host.native.setVisible).toHaveBeenLastCalledWith("native-1", true));
+    expect(host.native.setBounds).toHaveBeenLastCalledWith("native-1", { x: 40, y: 200, width: 470, height: window.innerHeight - 200 });
+    pane.width = 60;
+    await waitFor(() => expect(host.native.setVisible).toHaveBeenLastCalledWith("native-1", false));
+  });
+
   /// Scenario: an inactive tab initially contains a page. No native view is shown until that tab becomes visible.
   it("desktop/agent-page/010: an initially hidden page does not flash into view", async () => {
     const host = await draw({ visible: false });

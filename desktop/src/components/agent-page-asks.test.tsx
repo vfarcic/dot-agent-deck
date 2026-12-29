@@ -266,6 +266,29 @@ describe("desktop/agent-page — from the user's Send to the app's press path", 
     expect(agentPagePress(HTML, { text: "Mine", decision: "d" })).toEqual({ key: "~sMine", text: "Mine", decision: "d" });
   });
 
+  /// Scenario: a page names the button it says was pressed. Where the deck's own copy has that button with the same text and decision, the press is that button's; a name with another text or decision, or of no button, counts for nothing.
+  it("desktop/agent-page/026: a button's name counts only where the deck's own copy agrees", () => {
+    const html = `<button id="a" data-fleet-prompt="Retry">1</button><button id="b" data-fleet-prompt="Retry">2</button>
+      <button id="c" data-fleet-prompt="Yes" data-fleet-decision="one">3</button><button id="d" data-fleet-prompt="Yes" data-fleet-decision="two">4</button><script></script>`;
+    expect(agentPagePress(html, { text: "Retry", key: "#b" })).toEqual({ key: "#b", text: "Retry" });
+    expect(agentPagePress(html, { text: "Retry", key: "#gone" })).toEqual({ key: "#a", text: "Retry" });
+    expect(agentPagePress(html, { text: "Yes", decision: "one", key: "#d" })).toEqual({ key: "#c", text: "Yes", decision: "one" });
+    expect(agentPagePress(html, { text: "Yes", key: "#d" })).toEqual({ key: "#c", text: "Yes", decision: "one" });
+    expect(agentPagePress(html, { text: "Mine", key: "#a" })).toEqual({ key: "~sMine", text: "Mine" });
+  });
+
+  /// Scenario: press a button whose text a script made longer than a message may be. The deck's question says that only the beginning is shown and why it cannot be sent, and offers no Send.
+  it("desktop/agent-page/023: a text too long to send is never shown as though it were all", async () => {
+    const page = await draw();
+    await page.says({ type: "send", text: "The beginning", cut: true });
+    await read();
+    const question = screen.getByRole("dialog");
+    expect(question.textContent).toMatch(/begins/);
+    expect(question.textContent).toContain("longer than 4000 characters");
+    expect(within(question).getByRole("button", { name: "Send" })).toBeDisabled();
+    expect(page.onSend).not.toHaveBeenCalled();
+  });
+
   /// Scenario: the user sends texts that are blank, too long, hide a character or start as a command. None reaches the press path, whichever way the deck would deliver it; a plain text does, exactly, and the path's refusal comes back in its words.
   it("desktop/agent-page/026: every text is checked ahead of the press path", async () => {
     const press = vi.fn((): string | undefined => undefined);

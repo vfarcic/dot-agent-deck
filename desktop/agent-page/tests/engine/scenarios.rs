@@ -286,6 +286,12 @@ pub const SCENARIOS: &[Scenario] = &[
     scenario("chart_js_draws_offline", chart, &[], &[]),
     scenario("d3_draws_offline", d3, &[], &[]),
     scenario("the_libraries_draw_large_diagrams", libraries, &[], &[]),
+    scenario(
+        "a_script_that_names_a_protected_attribute_runs",
+        names_the_attribute,
+        &[],
+        &[],
+    ),
     // A page that says too much.
     scenario(
         "a_flooding_page_is_ended",
@@ -1137,6 +1143,17 @@ fn libraries(run: &Run) -> Vec<String> {
     let drew = stage.first_message(id);
     assert!(drew.starts_with("drew"), "{drew}");
     seen
+}
+
+/// A script and a text with the name of the attribute the deck takes out of a
+/// page's markup on Linux (`policy.rs`).
+fn names_the_attribute(run: &Run) -> Vec<String> {
+    let draw = r#"<p id=text>Set shadowrootmode to open.</p><script>const shadowrootmode = 'open';
+async function draw() { return [shadowrootmode, 'shadowrootmode', document.getElementById('text').textContent].join(', '); }</script>"#;
+    let mut stage = Stage::new();
+    let id = drawing(run, &mut stage, &[], draw);
+    let drew = stage.first_message(id);
+    Vec::from_iter((drew != "open, shadowrootmode, Set shadowrootmode to open.").then_some(drew))
 }
 
 // ---- A page that says too much

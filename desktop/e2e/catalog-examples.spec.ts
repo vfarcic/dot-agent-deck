@@ -25,7 +25,7 @@ const LIBRARIES = new Map([...read("src/page_libraries.rs").matchAll(/package: "
 
 type Sent = { type: string; id?: number; text?: string; decision?: string };
 type Viewed = Window & { said: string[]; tell(told: unknown): void };
-type Documents = { agentPageDocument(html: string, theme: unknown): string };
+type Documents = { agentPageDocument(html: string, theme: unknown, version?: boolean): string };
 
 /** Shows `html` as the native view would. Answers what went wrong in it, what it asked to send, and a way to answer that. */
 async function show(view: Page, html: string) {
@@ -33,10 +33,12 @@ async function show(view: Page, html: string) {
   const maker = await view.context().newPage();
   await maker.goto("about:blank");
   await maker.evaluate(`${outputFiles[0].text}; window.documents = documents;`);
-  const body = await maker.evaluate(
-    (source) => (window as unknown as { documents: Documents }).documents.agentPageDocument(source, { dark: false, vars: [["--deck-accent", "#336699"], ["--deck-text", "#111111"]] }),
-    html,
+  const make = (html: string, version: boolean) => maker.evaluate(
+    ([source, version]) => (window as unknown as { documents: Documents }).documents.agentPageDocument(source as string, { dark: false, vars: [["--deck-accent", "#336699"], ["--deck-text", "#111111"]] }, version as boolean),
+    [html, version] as const,
   );
+  const body = await make(html, false);
+  let holds = html;
   const wrong: string[] = [];
   view.on("pageerror", (error) => wrong.push(error.message));
   view.on("console", (message) => { if (message.type() === "error") wrong.push(message.text()); });
@@ -58,6 +60,14 @@ async function show(view: Page, html: string) {
     wrong,
     asked: () => view.evaluate(() => (window as unknown as Viewed).said.map((text) => JSON.parse(text) as Sent).filter(({ type }) => type === "send")),
     answer: (told: unknown) => view.evaluate((told) => (window as unknown as Viewed).tell(told), told),
+    /** The agent's next version of the page: the same one with `was` replaced, merged into the open page as the native view merges it. */
+    async update(was: string, is: string) {
+      const next = holds.replace(was, () => is);
+      expect(next).not.toBe(holds);
+      const told = { type: "page", before: await make(holds, true), html: await make(next, true) };
+      holds = next;
+      await view.evaluate((told) => (window as unknown as Viewed).tell(told), told);
+    },
   };
 }
 
@@ -71,7 +81,7 @@ async function drawn(view: Page, selector: string, labels: string[]) {
   expect(box!.height).toBeGreaterThan(10);
 }
 
-/// Scenario: open the catalog's form beside a diagram as an agent would send it. The diagram is drawn; typing 30 and pressing Send asks the deck to send exactly that answer under its decision, and the page then shows what came of it.
+/// Scenario: open the catalog's form beside a diagram as an agent would send it. The diagram is drawn; typing 30 and pressing Send asks the deck to send exactly that answer under its decision, and the page then shows what came of it. The agent then changes the diagram and the form: the new diagram is drawn, and the new form sends too.
 test("desktop/agent-page/033: the catalog's form beside a diagram draws and sends", async ({ page }) => {
   const shown = await show(page, example("form-and-diagram.html"));
   await drawn(page, "#flow", ["Write", "Archive", "Delete"]);
@@ -81,6 +91,17 @@ test("desktop/agent-page/033: the catalog's form beside a diagram draws and send
   const [{ id }] = await shown.asked();
   await shown.answer({ type: "answer", id, status: "refused", reason: "The deck is busy." });
   await expect(page.locator("#said")).toHaveText("The deck is busy.");
+  // A later version of the page, whose scripts are the same, changes both parts.
+  await shown.update("Write --> Archive --> Delete", "Write --> Compress --> Drop");
+  await drawn(page, "#flow", ["Write", "Compress", "Drop"]);
+  await shown.update('value="14"', 'value="21"');
+  await expect(page.locator("#days")).toHaveValue("21");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect.poll(shown.asked).toHaveLength(2);
+  const again = (await shown.asked())[1];
+  expect(again).toMatchObject({ text: "Keep 21 days of logs", decision: "log-retention" });
+  await shown.answer({ type: "answer", id: again.id, status: "sent" });
+  await expect(page.locator("#said")).toHaveText("Sent.");
   expect(shown.wrong).toEqual([]);
 });
 
@@ -99,10 +120,23 @@ for (const [what, change] of [
   });
 }
 
-/// Scenario: open the catalog's Mermaid, Chart.js and D3 examples, each on a page of its own. Each draws with the bundled library: the diagram's steps, ink on the chart's canvas, and a labelled bar for each job.
+/// Scenario: open the catalog's Mermaid, Chart.js and D3 examples, each on a page of its own. Each draws with the bundled library: the diagram's steps, ink on the chart's canvas, and a labelled bar for each job. The agent then sends other data with the same scripts, and each draws that.
 test("desktop/agent-page/033: the catalog's Mermaid example draws", async ({ page }) => {
   const shown = await show(page, example("mermaid.html"));
   await drawn(page, "#stages", ["Build", "Test", "Release"]);
+  await shown.update("Build --> Test --> Release", "Plan --> Ship");
+  await drawn(page, "#stages", ["Plan", "Ship"]);
+  await expect(page.locator("#stages svg")).toHaveCount(1);
+  expect(shown.wrong).toEqual([]);
+});
+
+/// Scenario: label an arrow the way the catalog says to when the label has punctuation, with text that Mermaid otherwise reads as a shape. The diagram is drawn with the whole label.
+test("desktop/agent-page/033: a diagram takes the quoted label the catalog tells agents to write", async ({ page }) => {
+  const label = /`Build -->\|\\"([^"\\]+)\\"\| Test`/.exec(read("src/fleet_view.rs"))?.[1];
+  expect(label, "the catalog shows a quoted label").toBeDefined();
+  expect(label).toMatch(/[{}%/]/);
+  const shown = await show(page, example("mermaid.html").replace("Build --> Test", `Build -->|"${label}"| Test`));
+  await drawn(page, "#stages", ["Build", label!, "Release"]);
   expect(shown.wrong).toEqual([]);
 });
 
@@ -124,6 +158,15 @@ test("desktop/agent-page/033: the catalog's Chart.js example draws", async ({ pa
     return ink / (data.length / 4);
   })).toBeGreaterThan(0.05);
   expect((await page.locator("#runs").boundingBox())!.height).toBeGreaterThan(200);
+  const bars = () => page.evaluate(() => {
+    const { data } = (window as unknown as { Chart: { getChart(id: string): { data: { datasets: { data: unknown }[] } } } }).Chart.getChart("runs");
+    return data.datasets[0].data;
+  });
+  expect(await bars()).toEqual({ Mon: 4, Tue: 1 });
+  const before = await page.locator("#runs").screenshot();
+  await shown.update('"Tue": 1', '"Tue": 9, "Wed": 2');
+  expect(await bars()).toEqual({ Mon: 4, Tue: 9, Wed: 2 });
+  await expect.poll(async () => (await page.locator("#runs").screenshot()).equals(before)).toBe(false);
   expect(shown.wrong).toEqual([]);
 });
 
@@ -132,6 +175,10 @@ test("desktop/agent-page/033: the catalog's D3 example draws", async ({ page }) 
   await expect(page.locator("#jobs text")).toHaveText(["build 12 min", "test 30 min"]);
   const widths = await page.locator("#jobs rect").evaluateAll((bars) => bars.map((bar) => bar.getBoundingClientRect().width));
   expect(widths.map(Math.round)).toEqual([80, 200]);
+  await shown.update('"minutes": 12 }', '"minutes": 15 }, { "name": "lint", "minutes": 3 }');
+  await expect(page.locator("#jobs text")).toHaveText(["build 15 min", "lint 3 min", "test 30 min"]);
+  await expect(page.locator("#jobs rect")).toHaveCount(3);
+  expect((await page.locator("#jobs").boundingBox())!.height).toBe(90);
   expect(shown.wrong).toEqual([]);
 });
 
@@ -150,5 +197,12 @@ test("desktop/agent-page/033: the catalog's example view sends several answers a
   await page.getByRole("button", { name: "Fix these" }).click();
   await expect(page.locator("#said")).toHaveText("Choose at least one.");
   expect(await shown.asked()).toHaveLength(1);
+  // The agent's next version asks about other tests: the whole form is a new element.
+  await shown.update('<label><input type="checkbox" value="menu_005"> menu_005, failed 1 of 20 runs</label>', '<label><input type="checkbox" value="save_007"> save_007, failed 2 of 20 runs</label>');
+  await page.getByLabel(/login_002/).uncheck();
+  await page.getByLabel(/save_007/).check();
+  await page.getByRole("button", { name: "Fix these" }).click();
+  await expect.poll(shown.asked).toHaveLength(2);
+  expect((await shown.asked())[1]).toMatchObject({ text: "Fix the flaky tests sync_011, save_007", decision: "flaky-tests" });
   expect(shown.wrong).toEqual([]);
 });
