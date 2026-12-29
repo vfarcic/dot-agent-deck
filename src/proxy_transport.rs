@@ -86,6 +86,10 @@ const CLOSE_GRACE: Duration = Duration::from_secs(2);
 #[cfg(unix)]
 const TERMINATE_GRACE: Duration = Duration::from_millis(500);
 
+/// How often a child is looked at when no signal announced its exit.
+#[cfg(unix)]
+const EXIT_POLL: Duration = Duration::from_secs(1);
+
 /// The most of a child's stderr kept. The rest is read and dropped, so a noisy
 /// peer cannot block the child on a full pipe.
 const STDERR_CAP: usize = 16 * 1024;
@@ -448,15 +452,19 @@ impl Supervisor {
             ended,
         } = self;
         let _live = Live(&inner.live);
-        let stderr = tokio::spawn(read_stderr(stderr));
+        // Held to the end, when it stops what ssh started.
+        #[cfg(windows)]
+        let tree = crate::platform::proc::ProbeJob::adopt_pid(child.id(), "ssh to a deck");
+        let mut stderr = Captured::new(stderr);
         let mut closing = inner.closing.subscribe();
         let login_over = tokio::time::sleep(LOGIN_SLOT_MAX);
         tokio::pin!(login_over);
         let mut deadline: Option<tokio::time::Instant> = None;
         let mut closed = false;
-        let status = loop {
+        let by_itself = loop {
             tokio::select! {
-                status = child.wait() => break status.ok().and_then(|status| status.code()),
+                () = exited(&mut child) => break true,
+                () = stderr.read_to_end(), if !stderr.ended => {}
                 // An error is the reader dropping unread, which ends no login.
                 first = &mut on_first_byte, if login.is_some() && !on_first_byte.is_terminated() => {
                     if first.is_ok() {
@@ -467,30 +475,69 @@ impl Supervisor {
                 _ = &mut on_writer_dropped, if deadline.is_none() => {
                     deadline = Some(tokio::time::Instant::now() + CLOSE_GRACE);
                 }
-                () = until(deadline), if deadline.is_some() => {
-                    terminate(&mut child).await;
-                    break None;
-                }
+                () = until(deadline), if deadline.is_some() => break false,
                 () = asked_to_close(&mut closing) => {
                     closed = true;
-                    terminate(&mut child).await;
-                    break None;
+                    break false;
                 }
             }
         };
+        if by_itself {
+            // A helper ssh started may still hold its stderr open.
+            let _ = tokio::time::timeout(SETTLE / 10, stderr.read_to_end()).await;
+        } else {
+            #[cfg(unix)]
+            {
+                signal_group(&child, libc::SIGTERM);
+                let _ = tokio::time::timeout(TERMINATE_GRACE, exited(&mut child)).await;
+            }
+        }
+        // Whatever ssh started ends with it, and closes its end of stderr. Only
+        // then is ssh reaped, which gives up the id that names its group.
+        #[cfg(unix)]
+        signal_group(&child, libc::SIGKILL);
+        #[cfg(windows)]
+        drop(tree);
+        #[cfg(not(unix))]
+        let _ = child.start_kill();
+        let status = child.wait().await.ok().and_then(|status| status.code());
         drop(login);
-        // A helper ssh started may still hold its stderr open.
-        let stderr = tokio::time::timeout(SETTLE / 10, stderr)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default();
         let _ = ended.send(Ended {
-            status,
-            stderr,
+            status: status.filter(|_| by_itself),
+            stderr: stderr.text(),
             closed,
         });
     }
+}
+
+/// Resolves once `child` has exited. On Unix it is left unreaped, so that its id
+/// still names its process group and no other.
+#[cfg(unix)]
+async fn exited(child: &mut Child) {
+    use tokio::signal::unix::{SignalKind, signal};
+    // Listening before the first look, so that no exit falls between.
+    let mut child_ended = signal(SignalKind::child()).ok();
+    while let Some(pid) = child.id() {
+        // An error says that something else reaped it.
+        if crate::remote::exited_unreaped(pid).unwrap_or(true) {
+            return;
+        }
+        tokio::select! {
+            Some(()) = async {
+                match child_ended.as_mut() {
+                    Some(ended) => ended.recv().await,
+                    None => None,
+                }
+            } => {}
+            // For a process whose signal handler another library replaced.
+            () = tokio::time::sleep(EXIT_POLL) => {}
+        }
+    }
+}
+
+#[cfg(not(unix))]
+async fn exited(child: &mut Child) {
+    let _ = child.wait().await;
 }
 
 async fn asked_to_close(closing: &mut watch::Receiver<bool>) {
@@ -504,47 +551,56 @@ async fn until(deadline: Option<tokio::time::Instant>) {
     }
 }
 
-/// End `child` and reap it.
-async fn terminate(child: &mut Child) {
-    #[cfg(unix)]
-    {
-        // The child is its own group's leader and is not reaped yet, so the id
-        // still names its group.
-        if let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()) {
-            signal_group(pid, libc::SIGTERM);
-            if tokio::time::timeout(TERMINATE_GRACE, child.wait())
-                .await
-                .is_ok()
-            {
-                return;
-            }
-            signal_group(pid, libc::SIGKILL);
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = child.start_kill();
-    let _ = child.wait().await;
-}
-
+/// Send `signal` to the process group `child` leads. Nothing is sent once
+/// `child` has been reaped, by this process or by anything else in it.
 #[cfg(unix)]
-fn signal_group(pid: i32, signal: i32) {
-    // SAFETY: `killpg(2)` touches no memory. `pid` leads the group this module
-    // created for it and has not been reaped, so the id cannot name another.
-    unsafe { libc::killpg(pid, signal) };
+fn signal_group(child: &Child, signal: i32) {
+    let Some(pid) = child.id() else { return };
+    if crate::remote::exited_unreaped(pid).is_err() {
+        return;
+    }
+    if let Ok(group) = i32::try_from(pid) {
+        // SAFETY: `killpg(2)` touches no memory. `child` leads the group this
+        // module created for it and is running or an unreaped zombie, so the id
+        // cannot name another.
+        unsafe { libc::killpg(group, signal) };
+    }
 }
 
-/// Read all of `stderr`, keeping the first [`STDERR_CAP`] bytes.
-async fn read_stderr(mut stderr: ChildStderr) -> String {
-    let mut kept = Vec::new();
-    let mut chunk = [0u8; 4096];
-    while let Ok(n) = stderr.read(&mut chunk).await {
-        if n == 0 {
-            break;
+/// The first [`STDERR_CAP`] bytes of a child's stderr.
+struct Captured {
+    stderr: ChildStderr,
+    kept: Vec<u8>,
+    /// Every process that held the other end has closed it.
+    ended: bool,
+}
+
+impl Captured {
+    fn new(stderr: ChildStderr) -> Self {
+        Self {
+            stderr,
+            kept: Vec::new(),
+            ended: false,
         }
-        let room = STDERR_CAP.saturating_sub(kept.len());
-        kept.extend_from_slice(&chunk[..n.min(room)]);
     }
-    String::from_utf8_lossy(&kept).into_owned()
+
+    /// Read until the end. What was read is kept when this is dropped earlier.
+    async fn read_to_end(&mut self) {
+        let mut chunk = [0u8; 4096];
+        while !self.ended {
+            match self.stderr.read(&mut chunk).await {
+                Ok(0) | Err(_) => self.ended = true,
+                Ok(n) => {
+                    let room = STDERR_CAP.saturating_sub(self.kept.len());
+                    self.kept.extend_from_slice(&chunk[..n.min(room)]);
+                }
+            }
+        }
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.kept).into_owned()
+    }
 }
 
 /// The child's stdout. Closing without a byte is an error that says why; after
@@ -767,14 +823,95 @@ mod tests {
         deck.close(Duration::from_secs(20)).await;
         assert_eq!(deck.live(), 0);
         for pid in std::fs::read_to_string(pids).unwrap().lines() {
-            let state = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-            assert!(
-                state.is_empty() || state.contains(") Z "),
-                "the helper {pid} outlived the app: {state}"
-            );
+            assert!(ended(pid).await, "the helper {pid} outlived the app");
         }
         let error = deck.connect().await.expect_err("the app is exiting");
         assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
+    }
+
+    /// Scenario: ssh reports why it failed and exits while a helper it started
+    /// keeps its stderr open. The reason still reaches the reader, the helper is
+    /// ended, and nothing of this process holds the other end of that stderr.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_helper_that_outlives_ssh_is_ended_and_its_stderr_let_go() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let pids = dir.path().join("pids");
+        let deck = connector(
+            dir.path(),
+            "helper.invalid",
+            &format!(
+                "(trap '' TERM HUP; exec sleep 60) >&- <&- & echo $! >> '{}'\n\
+                 echo 'Permission denied (publickey).' >&2; exit 255",
+                pids.display()
+            ),
+        );
+        let before = open_pipes();
+        let error = refusal(&deck).await;
+        assert!(
+            error.to_string().contains("Permission denied"),
+            "the reason is lost: {error}"
+        );
+        assert!(all_reaped(&deck, Duration::from_secs(20)).await);
+        let pid = std::fs::read_to_string(pids).unwrap();
+        assert!(ended(pid.trim()).await, "the helper {pid} still runs");
+        assert_eq!(
+            open_pipes(),
+            before,
+            "a pipe of the connection is left open"
+        );
+    }
+
+    /// Scenario: the same with a helper in a session of its own, which the deck
+    /// does not end. The connection is over all the same, and its stderr is let go.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_helper_that_left_the_group_holds_nothing_up() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let deck = connector(
+            dir.path(),
+            "session.invalid",
+            "setsid sleep 5 >&- <&- & sleep 0.2; echo 'Permission denied (publickey).' >&2; exit 255",
+        );
+        let before = open_pipes();
+        let error = refusal(&deck).await;
+        assert!(error.to_string().contains("Permission denied"), "{error}");
+        assert!(all_reaped(&deck, Duration::from_secs(4)).await);
+        assert_eq!(
+            open_pipes(),
+            before,
+            "a pipe of the connection is left open"
+        );
+    }
+
+    /// Whether the process `pid`, which has been sent its signal, ends. The kernel
+    /// does that in its own time, a moment later on a busy machine.
+    async fn ended(pid: &str) -> bool {
+        let gone = async {
+            loop {
+                let state =
+                    std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+                if state.is_empty() || state.contains(") Z ") {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), gone)
+            .await
+            .is_ok()
+    }
+
+    /// How many pipes this process has open.
+    #[cfg(target_os = "linux")]
+    fn open_pipes() -> usize {
+        std::fs::read_dir("/proc/self/fd")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+            .filter(|target| target.to_string_lossy().starts_with("pipe:"))
+            .count()
     }
 
     /// A connection that never reached a daemon says why on its first read, in

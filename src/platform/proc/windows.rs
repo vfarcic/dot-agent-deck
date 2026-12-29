@@ -451,8 +451,14 @@ impl ProbeJob {
     /// Adopt `child` right after it was spawned. [`AgentProcessGroup::adopt`]
     /// has the window this leaves and what a failed adoption means.
     pub(crate) fn adopt(child: &std::process::Child, phase: &'static str) -> Self {
+        Self::adopt_pid(Some(child.id()), phase)
+    }
+
+    /// [`Self::adopt`] for a child of another library, by the id it has while
+    /// its handle is held open.
+    pub(crate) fn adopt_pid(pid: Option<u32>, phase: &'static str) -> Self {
         Self {
-            group: AgentProcessGroup::ready_with(None).adopting(Some(child.id())),
+            group: AgentProcessGroup::ready_with(None).adopting(pid),
             phase,
             released: false,
         }
