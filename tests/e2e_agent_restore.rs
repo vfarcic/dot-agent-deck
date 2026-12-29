@@ -89,9 +89,22 @@ def write_json(path, value):
     os.replace(tmp, path)
 # Registry agent ids restart in each daemon; pane ids distinguish both launches.
 write_json(os.path.join(root, 'restore-argv-' + pane + '.json'), record)
+def fork_reporting():
+    # Forks a child that reports itself in a file. The parent goes on only once
+    # the child has closed the pipe, after writing that file: a parent that
+    # reported its session first could be stopped, and the child with it,
+    # before the child had written anything.
+    done, report = os.pipe()
+    if os.fork() == 0:
+        os.close(done)
+        return report
+    os.close(report)
+    os.read(done, 1)
+    os.close(done)
+    return None
 if os.path.exists(os.path.join(root, 'survive-stop')):
-    child = os.fork()
-    if child == 0:
+    report = fork_reporting()
+    if report is not None:
         # Keep the old launch's session, but escape the group shutdown kills.
         os.setpgid(0, 0)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -102,11 +115,12 @@ if os.path.exists(os.path.join(root, 'survive-stop')):
             os.close(fd)
         write_json(os.path.join(root, 'survivor.json'),
                    {'pid':os.getpid(), 'sid':os.getsid(0)})
+        os.close(report)
         while True:
             time.sleep(0.1)
 if os.path.exists(os.path.join(root, 'ignore-term-child')):
-    child = os.fork()
-    if child == 0:
+    report = fork_reporting()
+    if report is not None:
         # Stays in the launch's process group, and ignores SIGTERM.
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGHUP, signal.SIG_IGN)
@@ -116,6 +130,7 @@ if os.path.exists(os.path.join(root, 'ignore-term-child')):
             os.close(fd)
         write_json(os.path.join(root, 'term-survivor.json'),
                    {'pid':os.getpid(), 'sid':os.getsid(0)})
+        os.close(report)
         while True:
             time.sleep(0.1)
 while os.path.exists(os.path.join(root, 'hold-start')):
@@ -7244,13 +7259,20 @@ impl Decks {
     /// the daemon journalled its conversation. The dispatch's reply can reach
     /// its caller before the stand-in has written its start record, so this
     /// waits for the record rather than reading [`Self::starts`] at the
-    /// reply.
+    /// reply. The dispatch's `opened` line, which makes the agent a unit's,
+    /// can be written after the conversation: a daemon stopped before then
+    /// can lose it, and the work is listed as a plain agent's.
     fn wait_dispatched_start(&self) -> Value {
         common::wait_until(common::child_boot_budget(), || !self.starts().is_empty());
         let starts = self.starts();
         assert_eq!(starts.len(), 1, "single unit started once: {starts:?}");
         let started = self.wait_start(&string(&starts[0], "pane"));
-        self.wait_journaled(&string(&started, "agent"), &started);
+        let agent = string(&started, "agent");
+        self.wait_journaled(&agent, &started);
+        let work = self.attempt(&agent)["work"].clone();
+        journal::wait_for(&self.state, "the dispatch's opened line", |lines| {
+            journal::find(lines, "opened", |line| line["work"] == work).cloned()
+        });
         started
     }
 
@@ -10274,7 +10296,16 @@ fn journal_restore_031_a_survivor_in_an_unknown_conversation_fences_its_kind() {
             r#"#!/usr/bin/env python3
 import json, os, signal, time
 root = {root}
-if os.path.exists(os.path.join(root, 'survive-early')) and os.fork() == 0:
+if not os.path.exists(os.path.join(root, 'survive-early')):
+    raise SystemExit
+# The launch goes on only once the child has reported itself and closed the
+# pipe, or the launch could be stopped before the child left its group.
+done, report = os.pipe()
+if os.fork():
+    os.close(report)
+    os.read(done, 1)
+else:
+    os.close(done)
     os.setpgid(0, 0)
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
@@ -10286,6 +10317,7 @@ if os.path.exists(os.path.join(root, 'survive-early')) and os.fork() == 0:
     with open(tmp, 'w') as f:
         json.dump({{'pid': os.getpid(), 'sid': os.getsid(0)}}, f)
     os.replace(tmp, os.path.join(root, 'early-survivor.json'))
+    os.close(report)
     while True:
         time.sleep(0.1)
 "#,
