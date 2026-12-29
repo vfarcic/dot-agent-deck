@@ -127,19 +127,29 @@ pub(crate) fn endpoint_in(dir: &Path) -> PathBuf {
     }
 }
 
+/// The longest name a scratch directory may have. A Unix socket's path must stay
+/// under 104 bytes on macOS, whose temp folder takes 49 of them and `/s` two.
+/// Checked on every platform, because Linux has room to spare and would let a
+/// name through that fails to bind on macOS only.
+const MAX_SCRATCH_NAME: usize = 52;
+
 /// An [`endpoint_in`] a fresh temp directory, plus the directory itself so the
-/// caller can clean it up. Keep `tag` short: macOS's temp folder is about 50
-/// bytes long and a socket's path must stay under its 104, or the bind fails.
+/// caller can clean it up. `tag` may take up to 25 bytes ([`MAX_SCRATCH_NAME`]).
 pub(crate) fn scratch_socket(tag: &str) -> (PathBuf, PathBuf) {
-    // The clock alone can give two calls in a row one name on Windows.
+    // The process and the call tell this directory from the others in use. The
+    // clock tells it from one that an earlier process with this id left behind.
     static CALLS: AtomicUsize = AtomicUsize::new(0);
     let call = CALLS.fetch_add(1, Ordering::Relaxed);
-    let unique = std::time::SystemTime::now()
+    let clock = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
-        .as_nanos();
-    let dir =
-        std::env::temp_dir().join(format!("dad-{tag}-{}-{unique}-{call}", std::process::id()));
+        .as_nanos() as u32;
+    let name = format!("dad-{tag}-{:x}-{call:x}-{clock:x}", std::process::id());
+    assert!(
+        name.len() <= MAX_SCRATCH_NAME,
+        "{name} is too long for a socket's directory on macOS: shorten the tag"
+    );
+    let dir = std::env::temp_dir().join(name);
     std::fs::create_dir_all(&dir).expect("create the scratch dir");
     let socket = endpoint_in(&dir);
     (dir, socket)

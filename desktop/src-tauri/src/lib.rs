@@ -5669,8 +5669,12 @@ mod tests {
     /// socketless row can contribute no key to either set, because
     /// `EndpointIdentity` is derived from a `RemoteEndpoint` and that row cannot
     /// build one.
+    ///
+    /// Not on Windows: an app there reaches a deck without a socket path (PRD
+    /// #2829), so it has no deck this could be said of. The tests in
+    /// `settings.rs` state that rule.
+    #[cfg(not(windows))]
     #[tokio::test]
-    #[cfg_attr(windows, ignore = "an app on Windows needs no socket to reach a deck")]
     async fn a_deck_with_no_socket_gets_no_watcher_and_no_tunnel() {
         use crate::settings::{EndpointId, RemoteEndpointSettings};
         use dot_agent_deck::remote_tunnel::Hostname;

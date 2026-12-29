@@ -4651,8 +4651,10 @@ mod tests {
     /// stores them together — a reader that got the two from different saves
     /// could show an unconfigured group for a deck that had just gained an
     /// address, beside the real group its new watcher emits.
+    ///
+    /// An app on Windows connects to that deck without a socket path (PRD
+    /// #2829), so there it is in both sets and nothing is unconfigured.
     #[test]
-    #[cfg_attr(windows, ignore = "an app on Windows needs no socket to reach a deck")]
     fn the_wire_fleet_carries_the_unaddressed_deck_and_the_observed_set_does_not() {
         use crate::settings::{EndpointId, EndpointSettings, RemoteEndpointSettings, Selection};
         use dot_agent_deck::remote_tunnel::{Hostname, RemoteAttachAddress};
@@ -4688,9 +4690,10 @@ mod tests {
                 "the local deck, the two with an address, and the one without — the \
                  denominator the overview header states: {wire:?}"
             );
-            assert!(
+            assert_eq!(
                 wire.contains(&unconfigured_deck_id(&halfway)),
-                "the unaddressed deck is a member of the fleet: {wire:?}"
+                !cfg!(windows),
+                "a deck with no address is in the fleet as an unconfigured one: {wire:?}"
             );
             assert_eq!(
                 wire[0],
@@ -4699,11 +4702,16 @@ mod tests {
             );
             assert_eq!(
                 observed_decks().len(),
-                3,
-                "while the set that gets a watcher, a tunnel and a handshake is unchanged"
+                if cfg!(windows) { 4 } else { 3 },
+                "while the set that gets a watcher, a transport and a handshake holds \
+                 only the decks this app can reach"
             );
 
             let stated = unconfigured_fleet();
+            if cfg!(windows) {
+                assert!(stated.is_empty(), "nothing is unconfigured: {stated:?}");
+                return;
+            }
             assert_eq!(stated.len(), 1, "one deck to render as unconfigured");
             assert_eq!(stated[0].deck_id, unconfigured_deck_id(&halfway));
             assert_eq!(stated[0].label, "relay.example.com");
@@ -4723,7 +4731,6 @@ mod tests {
     /// connectable deck, a named socketless one, a remote with no usable name
     /// (no `name` at all) and the local deck (never one).
     #[test]
-    #[cfg_attr(windows, ignore = "an app on Windows needs no socket to reach a deck")]
     fn the_wire_fleet_carries_each_remote_deck_s_name() {
         use crate::settings::{EndpointId, EndpointSettings, RemoteEndpointSettings, Selection};
         use dot_agent_deck::deck_list::DeckName;
@@ -4778,19 +4785,28 @@ mod tests {
                 .filter(|(kind, _, _)| *kind == "remote")
                 .map(|(_, label, name)| (label.as_str(), name.as_deref()))
                 .collect();
+            // An app on Windows connects to the socketless deck too (PRD #2829).
+            let mut connectable = vec![
+                ("build-box.example.com", Some("build-box")),
+                ("plain.example.com", None),
+            ];
+            let mut socketless = vec![("relay.example.com", Some("relay"))];
+            if cfg!(windows) {
+                connectable.append(&mut socketless);
+            }
             assert_eq!(
-                remote,
-                [
-                    ("build-box.example.com", Some("build-box")),
-                    ("plain.example.com", None),
-                ],
+                remote, connectable,
                 "the label stays the address; the name rides beside it"
             );
 
             let unconfigured = unconfigured_fleet();
-            assert_eq!(unconfigured.len(), 1);
-            assert_eq!(unconfigured[0].label, "relay.example.com");
-            assert_eq!(unconfigured[0].name.as_deref(), Some("relay"));
+            assert_eq!(
+                unconfigured
+                    .iter()
+                    .map(|deck| (deck.label.as_str(), deck.name.as_deref()))
+                    .collect::<Vec<_>>(),
+                socketless
+            );
 
             let json = serde_json::to_value(observed_fleet_decks()).expect("serializes");
             let names: Vec<_> = json
@@ -4971,8 +4987,10 @@ mod tests {
     /// The other fallback: a row that exists and has no socket path yet — the
     /// state M6 made a first-class answer so a half-configured deck is
     /// something the UI can explain rather than a save that refuses.
+    ///
+    /// An app on Windows needs no socket path (PRD #2829): it talks to that deck
+    /// and has nothing to explain.
     #[test]
-    #[cfg_attr(windows, ignore = "an app on Windows needs no socket to reach a deck")]
     fn a_row_with_no_socket_path_falls_back_with_its_own_reason() {
         use crate::settings::{
             DesktopSettings, EndpointId, EndpointSettings, RemoteEndpointSettings, Selection,
@@ -4994,6 +5012,10 @@ mod tests {
         let (kind, _, fallback) =
             with_selection(&half_configured, || selection_fields(&selected_endpoint()));
 
+        if cfg!(windows) {
+            assert_eq!((kind, fallback), ("remote", None));
+            return;
+        }
         assert_eq!(kind, "local");
         let reason = fallback.expect("a socket-less row must be reported");
         assert!(
