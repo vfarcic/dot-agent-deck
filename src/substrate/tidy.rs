@@ -25,9 +25,9 @@ use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use super::actors;
 use super::cluster_deck::DeckKind;
-use super::cluster_state::{ClusterState, SavedAgent, SavedHost};
+use super::cluster_state::{ClusterState, SavedAgent};
 use super::control::RemovalSpace;
-use super::removal::{self, DeleteError, Listing, Pending};
+use super::removal::{self, DeleteError, Listing, Pending, SHOWN};
 use crate::agent_pty::AgentPtyRegistry;
 use crate::cluster_deck_cli::outside_name;
 use crate::deck_list::hide_credentials;
@@ -83,7 +83,7 @@ trait Space: Send {
 struct Deck<'a> {
     atespace: &'a str,
     /// What the name of each sandbox it made starts with
-    /// ([`actors::owner_prefix`]).
+    /// ([`removal::Own::prefix`]).
     prefix: &'a str,
     /// The template of its current image and default size, which stays warm.
     default_template: &'a str,
@@ -201,9 +201,6 @@ async fn note_answered(settled: Pending) {
         tracing::warn!(error = %e, "substrate: a deletion Substrate answered was not noted");
     }
 }
-
-/// The most sandboxes one sentence names, or that get one each.
-const SHOWN: usize = 5;
 
 /// How a person keeps what the look would delete.
 const HOW_TO_PUT_IT_BACK: &str = "stop the deck without uninstalling it, put the right list back \
@@ -470,15 +467,7 @@ async fn look_now(registry: &Arc<AgentPtyRegistry>, named: &mut Named) -> Vec<St
         control,
         atespace: resolved.atespace.clone(),
     };
-    let known = || {
-        let agents = state.agents().into_iter();
-        agents
-            .filter_map(|agent| match agent.host {
-                SavedHost::Actor { name } => Some(name),
-                SavedHost::Direct { .. } => None,
-            })
-            .collect()
-    };
+    let known = || state.actors();
     let deck = Deck {
         atespace: &resolved.atespace,
         prefix: &actors::owner_prefix(registry.inbox().deck().as_str()),

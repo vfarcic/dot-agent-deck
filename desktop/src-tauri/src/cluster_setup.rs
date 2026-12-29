@@ -942,6 +942,7 @@ mod tests {
             atespace: atespace.into(),
             deleted,
             left,
+            kept: Vec::new(),
         };
         let emptied = deleted(3, Vec::new());
         let stuck = deleted(
@@ -974,6 +975,7 @@ mod tests {
                     done(RemoveStep::Forget, "deleted its keys and this entry".into()),
                 ],
                 RemoveOutcome::Removed {
+                    kept: None,
                     owner: owner::remove_commands(&target, "k7m2q4xa", None),
                 },
             ),
@@ -1156,6 +1158,7 @@ mod tests {
                     "kubectl ate delete actor-template {NAME} -a dot-agent-deck-k7m2q4xa"
                 )),
             }],
+            kept: Vec::new(),
         };
         let shown = ManagedDto::from(manage::Finished {
             text: manage::RemoveOutcome::Incomplete {
@@ -1521,6 +1524,7 @@ mod tests {
                 why: "refused".into(),
                 command: Some("kubectl ate delete actor a-1 -a dot-agent-deck-k7m2q4xa".into()),
             }],
+            kept: Vec::new(),
         };
         // The release the deck's workload names is another chart's.
         helm_says("shop");

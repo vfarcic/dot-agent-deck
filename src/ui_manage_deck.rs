@@ -1365,9 +1365,14 @@ mod tests {
             }
         }
         let turn = crate::substrate::removal::sweep_turn().await;
-        let removal =
-            crate::substrate::removal::sweep(&turn, &mut Refusing, "dot-agent-deck-k7m2q4xa", &[])
-                .await;
+        let removal = crate::substrate::removal::sweep(
+            &turn,
+            &mut Refusing,
+            "dot-agent-deck-k7m2q4xa",
+            &Default::default(),
+            &[],
+        )
+        .await;
         let sent = serde_json::to_string(&removal).unwrap();
         assert!(!sent.contains("glpat"), "the deck's answer: {sent}");
         let mut ui = opened(
@@ -1435,6 +1440,7 @@ mod tests {
                 &crate::substrate::removal::sweep_turn().await,
                 &mut listed,
                 "dot-agent-deck-k7m2q4xa",
+                &Default::default(),
                 &[],
             )
             .await

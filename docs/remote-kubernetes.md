@@ -162,7 +162,7 @@ It works for decks in clusters. For a deck on a server you reach over ssh, run t
 
 ## Remove a deck in a cluster
 
-Removing a deck deletes every one of its agents and their sandboxes, uninstalls the deck and deletes its keys and this computer's entry for it, after one confirmation. Nothing is saved first. Your credential Secrets, the namespace and branches on the remote are not deleted. Remove it this way rather than with `helm uninstall`, which leaves its agents running in the cluster with nothing to clean them up.
+Removing a deck deletes every one of its agents and their sandboxes, uninstalls the deck and deletes its keys and this computer's entry for it, after one confirmation. Nothing is saved first. Your credential Secrets, the namespace, branches on the remote and sandboxes the deck did not make are not deleted. Remove it this way rather than with `helm uninstall`, which leaves its agents running in the cluster with nothing to clean them up.
 
 - **Desktop app:** on the Dashboard, open the deck's **⋯** menu and choose **Remove deck**. The dialog names the deck and how many agents it has; **Remove deck** (or `Enter`) removes it, and each step is shown as it runs: checking your access, deleting the agents, uninstalling the deck, deleting its keys and this entry. The deck then leaves the Dashboard within a few seconds.
 - **TUI:** attached to the deck, press `D` (**Remove deck**). The confirmation names the same things, `Enter` removes it, and the same steps are shown. Once the deck is gone, `Enter` closes the TUI.
@@ -171,6 +171,8 @@ Removing a deck deletes every one of its agents and their sandboxes, uninstalls 
 From an agent's pane, removing or upgrading a deck in a cluster and changing its credentials are refused, with a message asking the agent to ask you to do it.
 
 Once you confirm, the deck starts no more agents, and its Substrate settings read **Being removed** in both clients. When it ends, it prints the commands a Substrate owner runs to finish. Keep them: they cannot be printed again once the deck and its keys are deleted.
+
+**When the deck's atespace holds a sandbox the deck did not make**, such as another deck's, or one it made before its storage was lost, that sandbox stays, and so do the agent templates, which it may need. The removal still finishes, and the result names each one with the command that deletes it. If another deck uses them, leave them, and leave out steps 2 and 4 of the Substrate owner's commands, which are for the whole atespace. If nothing does, a Substrate owner deletes the sandboxes, then the templates, and then runs every step.
 
 When something stops it, nothing after that step runs, and running Remove again carries on from where it stopped:
 

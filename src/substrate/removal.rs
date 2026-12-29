@@ -6,9 +6,16 @@
 //! a removal starts, the deck notes it on its volume and starts nothing
 //! again: no new agent, no dispatch, and no sandbox or template for a start
 //! that was already under way ([`begin_create`] refuses it). It then ends its
-//! agents and deletes everything left in its atespace, sleeping agents and
+//! agents and deletes everything of its own left in its atespace, sleeping agents and
 //! the templates with the snapshots they own included, and answers what is
 //! left and why ([`DeckRemoval`]).
+//!
+//! **What another deck made stays.** Each deck has an atespace of its own,
+//! but nothing in Substrate enforces that. A sandbox this deck did not make
+//! ([`Own`], the test of the hourly look too) is kept and named, and while
+//! one is there every template is kept, since it may need one
+//! ([`DeckRemoval::kept`]). That does not hold the removal up: it is complete
+//! once nothing of this deck's own is left.
 //!
 //! **A create that got no answer counts as left.** Each create is noted on
 //! the deck's volume before it is sent ([`UNANSWERED_FILE`]) and the note is
@@ -413,7 +420,8 @@ pub struct Left {
     pub command: Option<String>,
 }
 
-/// What a removal did: [`Self::complete`] once the atespace is empty.
+/// What a removal did: [`Self::complete`] once nothing of the deck's own is
+/// left in the atespace.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeckRemoval {
     /// The atespace the deck's sandboxes were in.
@@ -424,10 +432,14 @@ pub struct DeckRemoval {
     /// is left and no create of it is unanswered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<Left>,
+    /// What the deck did not make, or another deck's sandbox may need, and so
+    /// did not delete. It does not make the removal incomplete.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<Left>,
 }
 
 impl DeckRemoval {
-    /// Whether nothing is left: the client may uninstall the deck.
+    /// Whether nothing of the deck's own is left: the client may uninstall it.
     pub fn complete(&self) -> bool {
         self.left.is_empty()
     }
@@ -435,6 +447,10 @@ impl DeckRemoval {
     /// One line for a person: done, or how much is left.
     pub fn headline(&self) -> String {
         match self.left.len() {
+            0 if !self.kept.is_empty() => format!(
+                "The deck deleted its agents ({} in all) and left the sandboxes it did not make, with the agent templates.",
+                self.deleted
+            ),
             0 => format!(
                 "The deck deleted its agents and templates ({} in all); nothing it made is left in its atespace.",
                 self.deleted
@@ -451,24 +467,68 @@ impl DeckRemoval {
     /// in it is pointed at the cluster of `target`, the deck that was
     /// removed ([`Target::pointed`]).
     pub fn render(&self, target: &Target) -> String {
-        let mut text = self.headline();
-        let mut hidden = false;
-        for left in &self.left {
-            text.push_str(&format!(
-                "\n- {}: {}",
-                hide_credentials(&left.what),
-                target.pointed(&left.why)
-            ));
-            if let Some(command) = &left.command {
-                let command = target.pointed(command);
-                hidden |= command.contains(HIDDEN_CREDENTIAL);
-                text.push_str(&format!("\n  {command}"));
-            }
-        }
-        if hidden {
-            text.push_str(&format!("\n{}", hidden_words()));
+        let mut text = format!("{}{}", self.headline(), listed(&self.left, target));
+        if let Some(kept) = self.render_kept(target) {
+            text.push_str(&format!("\n{kept}"));
         }
         text
+    }
+
+    /// What the deck did not delete because it is not its own, why, and what
+    /// a person does next; `None` when there is nothing.
+    pub fn render_kept(&self, target: &Target) -> Option<String> {
+        (!self.kept.is_empty()).then(|| {
+            format!(
+                "Still in {}, because this deck did not make it:{}\n{KEPT_NEXT}",
+                outside_name(&self.atespace),
+                listed(&self.kept, target)
+            )
+        })
+    }
+}
+
+/// What a person does about what a removal kept. The steps are those of
+/// [`crate::cluster_deck_cli::owner::remove_commands`].
+const KEPT_NEXT: &str = "If another deck uses a sandbox above, leave them all, and leave out steps 2 and 4 of the Substrate owner's commands: they are for the whole atespace. If nothing uses them, a Substrate owner deletes the sandboxes first, then the templates, and then runs every step.";
+
+/// Each of `left` on a line with its reason and command, and what to do with
+/// a part a command hides.
+fn listed(left: &[Left], target: &Target) -> String {
+    let mut text = String::new();
+    let mut hidden = false;
+    for left in left {
+        text.push_str(&format!(
+            "\n- {}: {}",
+            hide_credentials(&left.what),
+            target.pointed(&left.why)
+        ));
+        if let Some(command) = &left.command {
+            let command = target.pointed(command);
+            hidden |= command.contains(HIDDEN_CREDENTIAL);
+            text.push_str(&format!("\n  {command}"));
+        }
+    }
+    if hidden {
+        text.push_str(&format!("\n{}", hidden_words()));
+    }
+    text
+}
+
+/// How a deck tells its own sandboxes from another's in its atespace, for a
+/// removal and for the hourly look ([`super::tidy`]).
+#[derive(Debug, Clone, Default)]
+pub struct Own {
+    /// What the name of each sandbox it makes starts with
+    /// ([`super::actors::owner_prefix`]).
+    pub prefix: String,
+    /// The sandboxes its actor map holds, whatever their names.
+    pub known: BTreeSet<String>,
+}
+
+impl Own {
+    /// Whether the deck made the sandbox `name`.
+    pub fn made(&self, name: &str) -> bool {
+        self.known.contains(name) || name.starts_with(&self.prefix)
     }
 }
 
@@ -500,6 +560,11 @@ pub trait Atespace {
     async fn actors(&mut self) -> Result<Vec<String>, Listing>;
     /// Delete the actor `name`; one already gone is not an error.
     async fn delete_actor(&mut self, name: &str) -> Result<(), DeleteError>;
+    /// The names of the actors that are a listed template's warm-up, which
+    /// Substrate made; none where nothing makes them.
+    async fn warm_ups(&mut self) -> Result<BTreeSet<String>, Listing> {
+        Ok(BTreeSet::new())
+    }
     /// The names of every actor template in it.
     async fn templates(&mut self) -> Result<Vec<String>, Listing>;
     /// Delete the template `name` and the snapshot it owns; one already gone
@@ -566,6 +631,7 @@ pub(crate) fn unreachable(atespace: String, why: &str) -> DeckRemoval {
             ),
             command: Some(owner_list("actors", &atespace)),
         }],
+        kept: Vec::new(),
         atespace,
         deleted: 0,
     }
@@ -589,8 +655,9 @@ fn unanswered_left(pending: &Pending, atespace: &str) -> Left {
     }
 }
 
-/// Delete everything in `atespace`: the actors, then the templates, which
-/// Substrate keeps while an actor uses them. An object counts as deleted
+/// Delete everything in `atespace` but what another deck made ([`Own`]): the
+/// actors, then the templates, which Substrate keeps while an actor uses
+/// them, and which all stay while another deck's actor is there. An object counts as deleted
 /// only once a listing no longer shows it. `unanswered` are the creates with
 /// no answer, one entry each: each is left until its object is listed and
 /// deleted, once for each entry, or the atespace is gone. A deck that never created anything there
@@ -599,15 +666,17 @@ pub async fn sweep(
     _turn: &SweepTurn,
     space: &mut impl Atespace,
     atespace: &str,
+    own: &Own,
     unanswered: &[Pending],
 ) -> DeckRemoval {
-    sweep_within(space, atespace, unanswered, SETTLE).await
+    sweep_within(space, atespace, own, unanswered, SETTLE).await
 }
 
 /// [`sweep`] within `settle`.
 async fn sweep_within(
     space: &mut impl Atespace,
     atespace: &str,
+    own: &Own,
     unanswered: &[Pending],
     settle: Settle,
 ) -> DeckRemoval {
@@ -616,6 +685,7 @@ async fn sweep_within(
         atespace: atespace.to_string(),
         deleted: 0,
         left: Vec::new(),
+        kept: Vec::new(),
     };
     let mut gone = false;
     let mut settled = Vec::new();
@@ -625,6 +695,14 @@ async fn sweep_within(
         for pending in unanswered.iter().filter(|p| p.kind == kind) {
             *waiting.entry(pending).or_default() += 1;
         }
+        // Another deck's sandbox keeps every template, also one a create of
+        // this deck's may still make.
+        if kind == CreateKind::Template && !removal.kept.is_empty() {
+            if !matches!(space.templates().await, Ok(listed) if listed.is_empty()) {
+                removal.kept.push(templates_kept(atespace));
+            }
+            continue;
+        }
         // A sandbox that could not be deleted keeps its template.
         if !removal.left.is_empty() {
             removal
@@ -632,11 +710,12 @@ async fn sweep_within(
                 .extend(waiting.keys().map(|p| unanswered_left(p, atespace)));
             continue;
         }
-        match empty(space, kind, atespace, settle).await {
+        match empty(space, kind, atespace, own, settle).await {
             Emptied::Absent => {
                 gone = true;
                 settle_all(unanswered);
                 removal.left.clear();
+                removal.kept.clear();
                 break;
             }
             Emptied::Unlisted(_)
@@ -662,7 +741,9 @@ async fn sweep_within(
                 deleted,
                 left,
                 seen,
+                others,
             } => {
+                removal.kept.extend(others_kept(&others, atespace));
                 removal.deleted += u32::try_from(deleted.len()).unwrap_or(u32::MAX);
                 settled.extend(deleted.iter().map(|name| Pending {
                     kind,
@@ -701,21 +782,58 @@ enum Emptied {
     /// It could not be listed, for this reason.
     Unlisted(String),
     /// `deleted` were listed, deleted, and then no longer listed; `left`
-    /// could not be deleted; `seen` is every name a listing showed.
+    /// could not be deleted; `seen` is every name a listing showed; `others`
+    /// are another deck's, which were not asked to go.
     Done {
         deleted: BTreeSet<String>,
         left: Vec<Left>,
         seen: BTreeSet<String>,
+        others: BTreeSet<String>,
     },
 }
 
-/// List and delete every `kind` in `atespace` until a listing shows none,
+/// How many of another deck's sandboxes a removal and the hourly look name.
+pub(super) const SHOWN: usize = 5;
+
+/// The sandboxes `others`, which another deck made, as a removal names them.
+fn others_kept(others: &BTreeSet<String>, atespace: &str) -> Vec<Left> {
+    let why = "another deck may use it";
+    let mut kept: Vec<Left> = others
+        .iter()
+        .take(SHOWN)
+        .map(|name| object_left(CreateKind::Actor, name, atespace, why))
+        .collect();
+    if others.len() > SHOWN {
+        kept.push(Left {
+            what: format!("{} more sandboxes", others.len() - SHOWN),
+            why: "another deck may use them; list them all with".to_string(),
+            command: Some(owner_list("actors", atespace)),
+        });
+    }
+    kept
+}
+
+/// The templates of `atespace`, which stay with another deck's sandboxes.
+fn templates_kept(atespace: &str) -> Left {
+    Left {
+        what: "the agent templates".to_string(),
+        why: format!(
+            "a sandbox above may need one. `kubectl ate delete actor-template <name> -a {}` deletes one; list them with",
+            word(atespace)
+        ),
+        command: Some(owner_list("actor-templates", atespace)),
+    }
+}
+
+/// List and delete every `kind` in `atespace`, but another deck's sandboxes
+/// ([`Own`]) and, beside one, the templates' warm-ups, until a listing shows none,
 /// or shows only what Substrate refused to delete, or `settle`'s limit is
 /// reached while Substrate is still busy with some.
 async fn empty(
     space: &mut impl Atespace,
     kind: CreateKind,
     atespace: &str,
+    own: &Own,
     settle: Settle,
 ) -> Emptied {
     let deadline = tokio::time::Instant::now() + settle.limit;
@@ -725,11 +843,14 @@ async fn empty(
     let mut busy: std::collections::BTreeMap<String, String> = Default::default();
     loop {
         let listed = match kind {
-            CreateKind::Actor => space.actors().await,
-            CreateKind::Template => space.templates().await,
+            CreateKind::Actor => actors_and_others(space, own).await,
+            CreateKind::Template => space
+                .templates()
+                .await
+                .map(|names| (names.into_iter().collect(), BTreeSet::new())),
         };
-        let listed: BTreeSet<String> = match listed {
-            Ok(names) => names.into_iter().collect(),
+        let (listed, others): (BTreeSet<String>, BTreeSet<String>) = match listed {
+            Ok(listed) => listed,
             Err(Listing::Absent) => return Emptied::Absent,
             Err(Listing::Failed(why)) if seen.is_empty() => return Emptied::Unlisted(why),
             Err(Listing::Failed(why)) => {
@@ -750,6 +871,7 @@ async fn empty(
                     deleted: BTreeSet::new(),
                     left,
                     seen,
+                    others: BTreeSet::new(),
                 };
             }
         };
@@ -768,6 +890,7 @@ async fn empty(
                 deleted,
                 left: left_of(kind, atespace, &refused),
                 seen,
+                others,
             };
         }
         if tokio::time::Instant::now() >= deadline {
@@ -794,6 +917,7 @@ async fn empty(
                 deleted,
                 left,
                 seen,
+                others,
             };
         }
         let mut waiting = false;
@@ -828,6 +952,28 @@ async fn empty(
     }
 }
 
+/// The actors a removal deletes, and the ones another deck made. A template's
+/// warm-up goes with its template, so beside another deck's actor, which
+/// keeps the templates, it is neither.
+async fn actors_and_others(
+    space: &mut impl Atespace,
+    own: &Own,
+) -> Result<(BTreeSet<String>, BTreeSet<String>), Listing> {
+    let listed = space.actors().await?.into_iter();
+    let (mut going, rest): (BTreeSet<String>, BTreeSet<String>) =
+        listed.partition(|name| own.made(name));
+    if rest.is_empty() {
+        return Ok((going, rest));
+    }
+    let warm_ups = space.warm_ups().await?;
+    let (warm, others): (BTreeSet<String>, BTreeSet<String>) =
+        rest.into_iter().partition(|name| warm_ups.contains(name));
+    if others.is_empty() {
+        going.extend(warm);
+    }
+    Ok((going, others))
+}
+
 /// What is left of `refused`, each with its reason and the owner's command.
 fn left_of(kind: CreateKind, atespace: &str, refused: &[(String, String)]) -> Vec<Left> {
     refused
@@ -845,6 +991,7 @@ fn settle_all(unanswered: &[Pending]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spec::spec;
     use std::collections::BTreeMap;
 
     /// A stand-in atespace: actors and templates by name, each with the
@@ -891,6 +1038,10 @@ mod tests {
                 }
             }
         }
+        async fn warm_ups(&mut self) -> Result<BTreeSet<String>, Listing> {
+            let templates = self.templates.keys();
+            Ok(templates.map(|name| format!("warm-up-of-{name}")).collect())
+        }
         async fn templates(&mut self) -> Result<Vec<String>, Listing> {
             if let Some(why) = &self.list_fails {
                 return Err(why.clone());
@@ -932,7 +1083,76 @@ mod tests {
             limit: Duration::from_millis(200),
             poll: Duration::from_millis(1),
         };
-        sweep_within(space, atespace, unanswered, settle).await
+        sweep_within(space, atespace, &Own::default(), unanswered, settle).await
+    }
+
+    /// Scenario: A deck is removed whose atespace also holds two sandboxes of another deck, a template and its warm-up. The deck's own agents go, listed under its prefix or only in its actor map; the other deck's sandboxes, the template and the warm-up stay. The removal is complete, also with a template create that was never answered, and says what it kept, why, the command for each and what to do next. Once the other sandboxes are gone, removing again deletes the rest.
+    #[spec("substrate/removal/001")]
+    #[tokio::test]
+    async fn removal_001_another_decks_sandboxes_and_every_template_stay() {
+        let mut s = space(
+            &[
+                ("dabc-p1-x", None),
+                ("old-name", None),
+                ("dxyz-p1-x", None),
+                ("dxyz-p2-x", None),
+                ("warm-up-of-t-1", None),
+            ],
+            &["t-1"],
+        );
+        let own = Own {
+            prefix: "dabc-".into(),
+            known: ["old-name".to_string()].into(),
+        };
+        let settle = Settle {
+            limit: Duration::from_millis(200),
+            poll: Duration::from_millis(1),
+        };
+        let pending = [Pending::template("t-2")];
+        let removal = sweep_within(&mut s, "ns-a", &own, &pending, settle).await;
+        let stay: Vec<&String> = s.actors.keys().collect();
+        assert_eq!(stay, ["dxyz-p1-x", "dxyz-p2-x", "warm-up-of-t-1"]);
+        assert!(s.templates.contains_key("t-1"));
+        assert!(removal.complete(), "{removal:?}");
+        assert_eq!(removal.deleted, 2);
+        let said = removal.render(&target("prod"));
+        assert!(!said.contains("nothing it made is left"), "{said}");
+        for part in [
+            "the sandbox dxyz-p1-x: another deck may use it",
+            "delete actor dxyz-p2-x -a ns-a",
+            "the agent templates: a sandbox above may need one",
+            "leave out steps 2 and 4",
+        ] {
+            assert!(said.contains(part), "{part:?} in {said}");
+        }
+        assert!(!said.contains("warm-up-of-t-1"), "{said}");
+
+        s.actors.retain(|name, _| !name.starts_with("dxyz-"));
+        let again = sweep_within(&mut s, "ns-a", &own, &[], settle).await;
+        assert!(again.complete() && again.kept.is_empty(), "{again:?}");
+        assert!(s.actors.is_empty() && s.templates.is_empty());
+    }
+
+    /// Scenario: While another deck's sandbox is in the atespace, Substrate refuses to delete one of the removed deck's own. The removal is incomplete and names both, each with its reason.
+    #[spec("substrate/removal/002")]
+    #[tokio::test]
+    async fn removal_002_an_own_sandbox_that_stays_still_holds_the_removal_up() {
+        let mut s = space(&[("dabc-p1-x", Some("no")), ("dxyz-p1-x", None)], &["t-1"]);
+        let own = Own {
+            prefix: "dabc-".into(),
+            known: BTreeSet::new(),
+        };
+        let settle = Settle {
+            limit: Duration::from_millis(200),
+            poll: Duration::from_millis(1),
+        };
+        let removal = sweep_within(&mut s, "ns-a", &own, &[], settle).await;
+        assert!(!removal.complete());
+        assert_eq!(removal.left.len(), 1, "{removal:?}");
+        assert!(removal.left[0].what.contains("dabc-p1-x"));
+        assert!(removal.kept[0].what.contains("dxyz-p1-x"));
+        assert_eq!(s.actors.len(), 2);
+        assert!(s.templates.contains_key("t-1"));
     }
 
     fn space(actors: &[(&str, Option<&str>)], templates: &[&str]) -> Space {
@@ -1016,7 +1236,7 @@ mod tests {
             limit: Duration::from_millis(20),
             poll: Duration::from_millis(5),
         };
-        answers.push(sweep_within(&mut Busy, "ns-a", &[], settle).await);
+        answers.push(sweep_within(&mut Busy, "ns-a", &Own::default(), &[], settle).await);
         #[cfg(unix)]
         answers.push(unreachable(NAME.into(), &format!("{NAME}: refused")));
         for answer in answers {
@@ -1241,7 +1461,7 @@ mod tests {
             async move {
                 let turn = sweep_turn().await;
                 let creates = turn.wait_for_creates(CREATE_WAIT).await;
-                sweep(&turn, &mut space, "ns-a", &creates).await
+                sweep(&turn, &mut space, "ns-a", &Own::default(), &creates).await
             }
         };
         let (first, second) = tokio::join!(removal(), removal());
@@ -1296,7 +1516,7 @@ mod tests {
             limit: Duration::from_millis(50),
             poll: Duration::from_millis(5),
         };
-        let removal = sweep_within(&mut s, "ns-a", &[], settle).await;
+        let removal = sweep_within(&mut s, "ns-a", &Own::default(), &[], settle).await;
         assert!(!removal.complete());
         assert_eq!(removal.left.len(), 1, "{removal:?}");
         assert!(

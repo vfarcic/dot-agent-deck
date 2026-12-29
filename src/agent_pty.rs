@@ -17362,6 +17362,8 @@ impl AgentPtyRegistry {
         // it goes on deleting, and starts nothing.
         if crate::substrate::removal::marked(state.dir()) {
             crate::substrate::removal::resume();
+            // Read before the closes, which take agents out of the map.
+            let known = state.actors();
             for saved in state.agents() {
                 let removed = crate::substrate::launch::remove_left_host(&registry, &saved);
                 // What did not start is not listed again either.
@@ -17376,9 +17378,11 @@ impl AgentPtyRegistry {
                     let turn = crate::substrate::removal::sweep_turn().await;
                     let unanswered = turn.unanswered();
                     let removal =
-                        crate::daemon_protocol::sweep_deck(&turn, &sweeping, &unanswered).await;
+                        crate::daemon_protocol::sweep_deck(&turn, &sweeping, known, &unanswered)
+                            .await;
                     tracing::info!(
                         left = removal.left.len(),
+                        kept = removal.kept.len(),
                         deleted = removal.deleted,
                         "removing the deck: carried on after a restart"
                     );

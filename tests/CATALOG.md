@@ -24030,6 +24030,22 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a real suspend.
 - **Platform coverage:** Unix.
 
+#### substrate/removal
+
+##### substrate/removal/001 — Another deck's sandboxes, and every template, stay.
+- **Layer:** L0 unit (`src/substrate/removal.rs`), against a stand-in atespace.
+- **Agent:** none.
+- **Asserts:** the removal deletes the sandboxes with the deck's prefix or in its actor map; two with another prefix, the template and its warm-up stay; it is complete, also with an unanswered template create, and names what it kept with why, the command for each and the owner's steps to leave out; once the others are gone, removing again deletes the rest.
+- **Does not assert:** a real cluster (`substrate/kind/048` covers a deck alone in its atespace).
+- **Platform coverage:** all.
+
+##### substrate/removal/002 — A sandbox of the deck's own that stays still holds the removal up.
+- **Layer:** L0 unit (`src/substrate/removal.rs`), against a stand-in atespace.
+- **Agent:** none.
+- **Asserts:** with one of its own sandboxes refused and another deck's beside it, the removal is incomplete, and lists each under its own reason; no template is deleted.
+- **Does not assert:** a real cluster.
+- **Platform coverage:** all.
+
 #### substrate/restart
 
 ##### substrate/restart/001 — A newer saved format stops startup before writing.
@@ -25019,6 +25035,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** at 40x10 Remove deck, Upgrade and Apply say to make the window bigger, offer no button to go on, and Enter does nothing, before the first frame too; at 80x24 each shows its whole warning and its button.
 - **Does not assert:** a real terminal's resize, or the desktop app, which has none of the three.
 - **Platform coverage:** mac+linux.
+
+##### cluster/setup/097 — A removal that kept another deck's sandbox finishes and says so.
+- **Layer:** L1 (`src/cluster_setup/manage.rs`), against stand-in `kubectl` and `helm`.
+- **Agent:** none.
+- **Asserts:** the release is uninstalled and the entry forgotten; the result names the sandbox, why it stayed, and which of the Substrate owner's steps to leave out, before those steps; a deck from a repository names it too.
+- **Does not assert:** which sandboxes are kept (`substrate/removal/001`).
+- **Platform coverage:** Unix.
 
 ## Desktop decks in clusters (PRD #2662)
 

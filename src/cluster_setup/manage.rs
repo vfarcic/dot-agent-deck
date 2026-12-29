@@ -548,7 +548,7 @@ pub fn remove_confirmation(name: &str, agents: Option<usize>) -> String {
 pub enum RemoveStep {
     /// How it was installed, and whether this user may uninstall it.
     Access,
-    /// The deck deletes its agents and everything in its atespace.
+    /// The deck deletes its agents and everything of its own in its atespace.
     Agents,
     /// `helm uninstall`.
     Uninstall,
@@ -571,8 +571,9 @@ impl RemoveStep {
 /// What a removal ended with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoveOutcome {
-    /// Removed; `owner` is what a Substrate owner runs now.
-    Removed { owner: String },
+    /// Removed; `owner` is what a Substrate owner runs now, and `kept` what
+    /// the deck left because it did not make it.
+    Removed { kept: Option<String>, owner: String },
     /// The deck of `target` could not delete everything: the install stays.
     Incomplete {
         removal: DeckRemoval,
@@ -598,7 +599,10 @@ impl RemoveOutcome {
     /// What a person reads.
     pub fn render(&self) -> String {
         match self {
-            Self::Removed { owner } => format!("{NOT_DELETED}\n\n{owner}"),
+            Self::Removed { kept, owner } => match kept {
+                Some(kept) => format!("{NOT_DELETED}\n\n{kept}\n\n{owner}"),
+                None => format!("{NOT_DELETED}\n\n{owner}"),
+            },
             Self::Incomplete { removal, target } => format!(
                 "{}\nThe deck stays installed until nothing is left.",
                 removal.render(target)
@@ -739,12 +743,14 @@ pub fn remove(
         return Ok(RemoveOutcome::Incomplete { removal, target });
     }
     done(progress, RemoveStep::Agents, removal.headline());
+    let kept = removal.render_kept(&target);
     let InstalledBy::Helm { release } = installed else {
         return Ok(RemoveOutcome::FromRepository {
             message: format!(
-                "{name}'s agents are deleted and it starts no more. It was installed from a repository ({by}): remove it there, then press Remove again to clear its keys and this entry.",
+                "{name}'s agents are deleted and it starts no more. It was installed from a repository ({by}): remove it there, then press Remove again to clear its keys and this entry.{kept}",
                 name = shown_field(&entry.name),
                 by = installed.label(),
+                kept = kept.map(|kept| format!("\n\n{kept}")).unwrap_or_default(),
             ),
         });
     };
@@ -770,6 +776,7 @@ pub fn remove(
         Err(why) => return failed(progress, RemoveStep::Forget, why),
     }
     Ok(RemoveOutcome::Removed {
+        kept,
         owner: owner::remove_commands(&target, &entry.id, None),
     })
 }
@@ -1804,6 +1811,7 @@ mod order_tests {
     use super::*;
     use crate::substrate::removal::Left;
     use serde_json::json;
+    use spec::spec;
     use std::os::unix::fs::PermissionsExt;
 
     const KUBECTL: &str = r#"#!/bin/bash
@@ -2026,6 +2034,7 @@ echo "the stand-in helm refuses: $*" >&2; exit 3
             atespace: "dot-agent-deck-k7m2q4xa".into(),
             deleted: 3,
             left: Vec::new(),
+            kept: Vec::new(),
         }
     }
 
@@ -2084,6 +2093,42 @@ echo "the stand-in helm refuses: $*" >&2; exit 3
         assert!(at("helm uninstall team-deck") < at(" delete secret "));
         assert!(calls[at("helm uninstall")].contains("--wait"), "{calls:#?}");
         assert!(!cluster.listed());
+    }
+
+    /// Scenario: The deck deleted its own agents and kept another deck's sandbox. Its Helm release is uninstalled and it is forgotten all the same, and the result names that sandbox, says why it stayed, and says which of the Substrate owner's steps to leave out, before those steps. A deck installed from a repository says it too.
+    #[spec("cluster/setup/097")]
+    #[test]
+    fn setup_097_a_removal_that_kept_another_decks_sandbox_finishes_and_says_so() {
+        let kept = || DeckRemoval {
+            kept: vec![Left {
+                what: "the sandbox dxyz-p1-c".into(),
+                why: "another deck may use it".into(),
+                command: Some(
+                    "kubectl ate delete actor dxyz-p1-c -a dot-agent-deck-k7m2q4xa".into(),
+                ),
+            }],
+            ..emptied()
+        };
+        let cluster = Cluster::with("helm");
+        let (outcome, _) = cluster.remove(Ok(kept()));
+        let outcome = outcome.unwrap();
+        assert!(outcome.forgotten() && !cluster.listed(), "{outcome:?}");
+        assert!(uninstalled(&cluster.calls()));
+        let said = outcome.render();
+        let at = |part: &str| {
+            said.find(part)
+                .unwrap_or_else(|| panic!("{part:?} in {said}"))
+        };
+        assert!(
+            at("the sandbox dxyz-p1-c: another deck may use it") < at("leave out steps 2 and 4")
+        );
+        assert!(at("leave out steps 2 and 4") < at("# 1. What is left"));
+        assert!(at("# 2. The atespace") < at("# 4. Remove the entry for atespace"));
+
+        let cluster = Cluster::with("argo");
+        let (outcome, _) = cluster.remove(Ok(kept()));
+        let said = outcome.unwrap().render();
+        assert!(said.contains("the sandbox dxyz-p1-c"), "{said}");
     }
 
     /// A removal that stopped after the uninstall, before its keys and entry

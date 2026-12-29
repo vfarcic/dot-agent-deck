@@ -784,6 +784,16 @@ impl super::removal::Atespace for RemovalSpace {
         self.delete_actor_with(name, None).await
     }
 
+    /// Substrate names a template's warm-up actor after the template's UID.
+    async fn warm_ups(
+        &mut self,
+    ) -> Result<std::collections::BTreeSet<String>, super::removal::Listing> {
+        let templates = self.every_template().await?.into_iter();
+        Ok(templates
+            .filter_map(|t| t.metadata.map(|m| m.uid))
+            .collect())
+    }
+
     async fn templates(&mut self) -> Result<Vec<String>, super::removal::Listing> {
         let templates = self.every_template().await?.into_iter();
         Ok(templates

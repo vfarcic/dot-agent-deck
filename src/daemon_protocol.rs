@@ -8833,6 +8833,8 @@ async fn remove_deck(
     // Another client's removal, or the one a restart carried on, ends first.
     let turn = removal::sweep_turn().await;
     let unanswered = turn.wait_for_creates(removal::CREATE_WAIT).await;
+    // Read before the closes, which take agents out of the map.
+    let known = cluster.actors();
     for record in registry.agent_records() {
         let (outcome, hold) = stop_agent_request(
             &record.id,
@@ -8849,19 +8851,22 @@ async fn remove_deck(
         drop(hold);
     }
     AttachResponse {
-        deck_removal: Some(sweep_deck(&turn, registry, &unanswered).await),
+        deck_removal: Some(sweep_deck(&turn, registry, known, &unanswered).await),
         ..AttachResponse::ok()
     }
 }
 
-/// PRD #2662 M9e: empty this deck's atespace ([`crate::substrate::removal::sweep`]),
-/// counting `unanswered` creates as left. `turn` is this sweep's.
+/// PRD #2662 M9e: empty this deck's atespace of what is its own
+/// ([`crate::substrate::removal::sweep`]), the sandboxes `known` from its
+/// actor map included, counting `unanswered` creates as left. `turn` is this
+/// sweep's.
 pub(crate) async fn sweep_deck(
     turn: &crate::substrate::removal::SweepTurn,
     registry: &AgentPtyRegistry,
+    known: std::collections::BTreeSet<String>,
     unanswered: &[crate::substrate::removal::Pending],
 ) -> crate::substrate::removal::DeckRemoval {
-    use crate::substrate::removal::sweep;
+    use crate::substrate::removal::{Own, sweep};
     // Only a cluster deck, which runs on unix, reaches Substrate's control API.
     #[cfg(unix)]
     use crate::substrate::removal::{DeckRemoval, unreachable};
@@ -8882,7 +8887,13 @@ pub(crate) async fn sweep_deck(
                         control,
                         atespace: atespace.clone(),
                     };
-                    sweep(turn, &mut space, &atespace, unanswered).await
+                    let own = Own {
+                        prefix: crate::substrate::actors::owner_prefix(
+                            registry.inbox().deck().as_str(),
+                        ),
+                        known,
+                    };
+                    sweep(turn, &mut space, &atespace, &own, unanswered).await
                 }
                 // A deck that never created anything in its atespace, such as
                 // one installed before the Substrate owner's step, has
@@ -8892,6 +8903,7 @@ pub(crate) async fn sweep_deck(
                         atespace,
                         deleted: 0,
                         left: Vec::new(),
+                        kept: Vec::new(),
                     }
                 }
                 Err(why) => unreachable(atespace, &why),
@@ -8907,7 +8919,12 @@ pub(crate) async fn sweep_deck(
                 let (actors, templates) = crate::substrate::test_hooks::atespace_objects();
                 StandInAtespace { actors, templates }
             };
-            sweep(turn, &mut space, "", unanswered).await
+            // No other deck is in it: every name is this deck's.
+            let own = Own {
+                known,
+                ..Own::default()
+            };
+            sweep(turn, &mut space, "", &own, unanswered).await
         }
     }
 }

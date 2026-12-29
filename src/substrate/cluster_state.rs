@@ -679,6 +679,17 @@ impl ClusterState {
         self.lock_agents().values().cloned().collect()
     }
 
+    /// The names of the sandboxes in the map, an agent's that is closing
+    /// included.
+    pub fn actors(&self) -> std::collections::BTreeSet<String> {
+        let agents = self.lock_agents();
+        let names = agents.values().filter_map(|agent| match &agent.host {
+            SavedHost::Actor { name } => Some(name.clone()),
+            SavedHost::Direct { .. } => None,
+        });
+        names.collect()
+    }
+
     /// Keep `agent`, replacing any entry of its session key, on disk before
     /// this returns.
     pub fn save(&self, agent: SavedAgent) -> std::io::Result<()> {
