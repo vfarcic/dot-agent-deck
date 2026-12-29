@@ -25,7 +25,7 @@ test("icons_001 zooming in does not thicken the strokes of the line icons", asyn
       "the pane's terminal to attach",
     );
 
-    const before = await drawnIcons(deck);
+    const before = await settledIcons(deck);
 
     // By keyboard, as a person zooms. No click may follow: WebKitWebDriver
     // places pointer events without the zoom.
@@ -34,7 +34,7 @@ test("icons_001 zooming in does not thicken the strokes of the line icons", asyn
       await waitFor(`the page to be zoomed to ${level}`, async () =>
         Math.abs((await deck.session.execute<number>("return window.devicePixelRatio")) - level) < 0.01);
     }
-    const after = new Map((await drawnIcons(deck)).map((icon) => [icon.key, icon]));
+    const after = new Map((await settledIcons(deck)).map((icon) => [icon.key, icon]));
 
     // The zoomed layout can drop or cover an icon, so only those drawn at both levels compare.
     const both = before.flatMap((icon) => {
@@ -55,6 +55,22 @@ test("icons_001 zooming in does not thicken the strokes of the line icons", asyn
     }
   });
 });
+
+/**
+ * The icons once the window holds still: two measurements in a row agree. The
+ * layout goes on settling after a zoom, and an icon that moves between the
+ * screenshot and the reading of its position is measured beside itself.
+ */
+async function settledIcons(deck: Deck): Promise<Icon[]> {
+  let last = "";
+  return waitFor("the icons to hold still", async () => {
+    const icons = await drawnIcons(deck);
+    const now = JSON.stringify(icons);
+    const settled = icons.length > 0 && now === last;
+    last = now;
+    return settled ? icons : undefined;
+  });
+}
 
 /**
  * Every line icon a person can see in the window, measured on a screenshot:
