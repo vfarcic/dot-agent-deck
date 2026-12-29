@@ -7195,7 +7195,9 @@ impl PaneWriter {
                     }
                     deck_line_starts(ctx)?;
                     match admitted.as_ref().map(|admitted| admitted()) {
-                        Some(TypedAdmission::Lapsed) => Err(DeckLineRefusal::AdmissionLost),
+                        Some(TypedAdmission::Lapsed | TypedAdmission::MovedByOutput) => {
+                            Err(DeckLineRefusal::AdmissionLost)
+                        }
                         Some(TypedAdmission::Contended) => Err(DeckLineRefusal::AdmissionContended),
                         Some(TypedAdmission::Holds) | None => Ok(()),
                     }
@@ -7778,6 +7780,13 @@ pub(crate) enum DeckLineRefusal {
 pub enum TypedAdmission {
     /// The press is still admitted as it was when the driver admitted it.
     Holds,
+    /// Issue #2997: it moved, but only on what the pane's output showed after
+    /// the press's first byte
+    /// ([`crate::state::AppState::doorbell_admission_holds_past_output`]): where
+    /// a Codex's status is read off its output, the echo of the press's own
+    /// paste does that. Enough for the Enter once the input box is read to hold
+    /// exactly the pasted text, and lapsed otherwise.
+    MovedByOutput,
     /// It is not: the agent moved on, or a Fleet view was replaced.
     Lapsed,
     /// What it reads was locked at that instant, so it could not tell; it

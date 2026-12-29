@@ -582,6 +582,200 @@ fn codex_composer(grid: &Grid) -> Option<Composer> {
     })
 }
 
+/// What Codex's input box shows of a text the deck pasted into it (issue
+/// #2997).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PastedText {
+    /// The box shows that text and nothing else, with the cursor after it, or
+    /// `[Pasted Content N chars]` alone, `N` being its number of characters.
+    Exact,
+    /// It shows something else, or part of the text.
+    Other,
+    /// The box can't be read against the text: Codex scrolled it, the pane is
+    /// narrower than the measurements cover, or the text has characters that
+    /// take no cell of their own.
+    Unreadable,
+}
+
+/// The blank Codex keeps at the right of its box, where it draws the arrows of
+/// a box it scrolled.
+const CODEX_RIGHT_MARGIN: u16 = 1;
+
+/// The longest paste, in characters, Codex shows as it is.
+const CODEX_PASTE_SHOWN: usize = 1000;
+
+/// Read Codex's input box against `text`, pasted into it with line breaks as
+/// LF and no blanks at its end (issue #2997, measured on 0.180.0 at 40 × 100
+/// and 24 × 80).
+///
+/// Codex starts a row at each line break, a blank line included, and wraps a
+/// longer line at a blank, which the row's end replaces, or inside a word. So
+/// a row's end is a line break unless the next word didn't fit on the row.
+/// What the screen can't tell is how many blanks stood at a row's end, and
+/// whether a line that happens to fill its row ended there. A tab takes one
+/// blank cell. A paste of more than 1000 characters shows as `[Pasted Content
+/// N chars]`: only its length is read.
+pub fn codex_box_against(grid: &Grid, text: &str) -> PastedText {
+    use unicode_width::UnicodeWidthChar;
+    if grid.cols < CODEX_PROFILE.min_cols {
+        return PastedText::Unreadable;
+    }
+    let Some(prompt_row) = (0..grid.rows)
+        .rev()
+        .find(|&r| codex_glyph(grid, r).is_some_and(|c| c.bold && !c.dim && !c.inverse))
+    else {
+        return PastedText::Other;
+    };
+    let chars = text.chars().count();
+    if codex_box_shows(grid, prompt_row, text)
+        || (chars > CODEX_PASTE_SHOWN
+            && codex_box_shows(grid, prompt_row, &format!("[Pasted Content {chars} chars]")))
+    {
+        return PastedText::Exact;
+    }
+    let scrolled = (prompt_row..grid.rows).any(|r| {
+        grid.cell(r, grid.cols - CODEX_RIGHT_MARGIN)
+            .is_some_and(|c| matches!(c.text.as_str(), "↑" | "↓"))
+    });
+    let unmeasured = text
+        .chars()
+        .any(|c| !matches!(c, '\n' | '\t') && c.width().unwrap_or(0) == 0);
+    if scrolled || unmeasured {
+        PastedText::Unreadable
+    } else {
+        PastedText::Other
+    }
+}
+
+/// Whether the box at `prompt_row` shows exactly `text`
+/// ([`codex_box_against`]).
+fn codex_box_shows(grid: &Grid, prompt_row: u16, text: &str) -> bool {
+    use unicode_width::UnicodeWidthStr;
+    let blank = [' ', '\t'];
+    let width = grid.cols - CODEX_INDENT - CODEX_RIGHT_MARGIN;
+    let mut rest = text;
+    let mut row = prompt_row;
+    loop {
+        if row >= grid.rows
+            || (row > prompt_row
+                && (0..CODEX_INDENT).any(|c| grid.cell(row, c).is_none_or(|cell| !undrawn(cell))))
+        {
+            return false;
+        }
+        let drawn = grid.cells[row as usize]
+            .iter()
+            .skip(CODEX_INDENT as usize)
+            .filter(|cell| !undrawn(cell));
+        if drawn.clone().any(|cell| cell.dim || cell.inverse) {
+            return false;
+        }
+        let cells = drawn_extent(grid, row).saturating_sub(CODEX_INDENT);
+        let Some(after) = after_drawn(rest, &codex_box_row(grid, row)) else {
+            return false;
+        };
+        let next = after.trim_start_matches(blank);
+        // A line that fills its row leaves the cursor, and Codex a blank row
+        // for it, on the next.
+        let filled = cells == width;
+        if next.is_empty() {
+            let cursor = if filled {
+                (row + 1, CODEX_INDENT)
+            } else {
+                (row, CODEX_INDENT + cells)
+            };
+            return !text.is_empty()
+                && grid.cursor == cursor
+                && codex_box_ends(grid, cursor.0, row);
+        }
+        if let Some(line) = next.strip_prefix('\n') {
+            rest = line;
+            let blank_line = line.trim_start_matches(blank).starts_with('\n');
+            if filled
+                && drawn_extent(grid, row + 1) == 0
+                && (!blank_line || drawn_extent(grid, row + 2) == 0)
+            {
+                row += 1;
+            }
+        } else {
+            let gap = after.chars().count() - next.chars().count();
+            let word = next.split_whitespace().next().unwrap_or_default();
+            if cells as usize + gap + word.width() <= width as usize {
+                return false;
+            }
+            rest = next;
+        }
+        row += 1;
+    }
+}
+
+/// Whether `cell` shows no character. Its colours don't count, unlike in
+/// [`GridCell::blank`]: Codex tints its whole box once the terminal has told
+/// it its colours.
+fn undrawn(cell: &GridCell) -> bool {
+    cell.text.trim().is_empty()
+}
+
+/// The column just past the last character on `row`, a wide one's second cell
+/// included; 0 for a row with none, or past the screen.
+fn drawn_extent(grid: &Grid, row: u16) -> u16 {
+    use unicode_width::UnicodeWidthStr;
+    let Some(cells) = grid.cells.get(row as usize) else {
+        return 0;
+    };
+    cells
+        .iter()
+        .rposition(|cell| !undrawn(cell))
+        .map_or(0, |last| (last + cells[last].text.width().max(1)) as u16)
+}
+
+/// The text Codex drew on `row` of its box: a wide character once, trailing
+/// blanks removed.
+fn codex_box_row(grid: &Grid, row: u16) -> String {
+    use unicode_width::UnicodeWidthStr;
+    let mut text = String::new();
+    let mut col = CODEX_INDENT;
+    while let Some(cell) = grid.cell(row, col) {
+        text.push_str(cell.shown());
+        col += if cell.text.width() == 2 { 2 } else { 1 };
+    }
+    text.truncate(text.trim_end().len());
+    text
+}
+
+/// What is left of `text` after the characters `drawn` shows of it, a tab
+/// drawn as a blank; `None` when `drawn` isn't its start.
+fn after_drawn<'t>(text: &'t str, drawn: &str) -> Option<&'t str> {
+    let mut rest = text.chars();
+    for shown in drawn.chars() {
+        let typed = rest.next()?;
+        if typed != shown && !(typed == '\t' && shown == ' ') {
+            return None;
+        }
+    }
+    Some(rest.as_str())
+}
+
+/// Whether Codex's box ends at `last`, or at the blank row `cursor_row` below
+/// it where the cursor stands: a blank row follows, or the rule Codex draws
+/// from edge to edge where the terminal didn't tell it its colours, then at
+/// most one block of rows (its status line), and nothing after that starts where the box's text
+/// does.
+fn codex_box_ends(grid: &Grid, cursor_row: u16, last: u16) -> bool {
+    let blank = |r: u16| drawn_extent(grid, r) == 0;
+    if cursor_row > last && !blank(cursor_row) {
+        return false;
+    }
+    if cursor_row + 1 < grid.rows && !blank(cursor_row + 1) && !claude_rule(grid, cursor_row + 1) {
+        return false;
+    }
+    let status = (cursor_row + 1..grid.rows).find(|&r| !blank(r));
+    let below = status.and_then(|s| (s..grid.rows).find(|&r| blank(r)));
+    below.is_none_or(|below| {
+        (below..grid.rows)
+            .all(|r| blank(r) || (0..=CODEX_INDENT).all(|c| grid.cell(r, c).is_some_and(undrawn)))
+    })
+}
+
 /// The ready screen: the composer, and `? for shortcuts` on the last drawn
 /// row, which Codex hid while its composer held text in the measurements.
 fn codex_ready(grid: &Grid) -> bool {

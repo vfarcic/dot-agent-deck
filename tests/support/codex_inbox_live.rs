@@ -146,6 +146,20 @@ impl Codex {
     /// [`Self::with_hooks`], with `pane_env` added to the environment Codex,
     /// and so each of its hooks, is started with.
     pub fn with_pane_env(folder_dialog: bool, hooks_on: bool, pane_env: &[(&str, &str)]) -> Self {
+        Self::launched(folder_dialog, hooks_on, pane_env, None, |_, flags| {
+            format!("exec codex {flags}")
+        })
+    }
+
+    /// [`Self::with_pane_env`], recorded as an agent of `kind` and started
+    /// with the command `launch` makes of Codex's folder and its flags.
+    pub fn launched(
+        folder_dialog: bool,
+        hooks_on: bool,
+        pane_env: &[(&str, &str)],
+        kind: Option<&str>,
+        launch: impl Fn(&std::path::Path, &str) -> String,
+    ) -> Self {
         let deck = common::TuiDeck::builder()
             .with_pty_size(180, 50)
             .with_imported_codex_credentials()
@@ -189,10 +203,11 @@ impl Codex {
             config.as_table_mut().unwrap().remove("projects");
             std::fs::write(config_path, toml::to_string(&config).unwrap()).unwrap();
         }
-        let command = common::capability_export_command(&format!(
-            "exec codex --model {} --sandbox workspace-write --ask-for-approval never -c 'sandbox_workspace_write.network_access=true' -c 'model_reasoning_effort=\"low\"'",
+        let flags = format!(
+            "--model {} --sandbox workspace-write --ask-for-approval never -c 'sandbox_workspace_write.network_access=true' -c 'model_reasoning_effort=\"low\"'",
             common::codex_test_model()
-        ));
+        );
+        let command = common::capability_export_command(&launch(&project_dir(&deck), &flags));
         let mut env = vec![
             json!(["CODEX_HOME", deck.home_dir().join(".codex")]),
             json!(["DOT_AGENT_DECK_PANE_ID", "codex-inbox-live"]),
@@ -201,7 +216,7 @@ impl Codex {
         let reply = inbox::attach(
             &deck,
             json!({"op":"start-agent", "command":command,
-            "agent_type":"codex", "cwd":project_dir(&deck), "rows":40,"cols":140,
+            "agent_type":"codex", "client_seeded_kind":kind, "cwd":project_dir(&deck), "rows":40,"cols":140,
             "display_name":"codex-inbox-live", "env":env}),
         );
         assert_eq!(reply["ok"], true, "wrapped Codex spawn: {reply}");

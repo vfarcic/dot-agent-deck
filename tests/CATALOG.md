@@ -20440,6 +20440,15 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** a real agent or a real devbox, macOS, a start the daemon refuses (`desktop/add-deck/002`), or the agent's own output in the dialog, which it does not show.
 - **Platform coverage:** Linux WebKitGTK only.
 
+##### desktop/icons/001 — Zooming in does not thicken the strokes of the line icons.
+
+- **Test:** `desktop/driver/icons.test.ts`, `icons_001`.
+- **Layer:** native Tauri/WebKitGTK driver against a real `daemon serve`, with the page zoomed by the app's own Ctrl+= keys (issue #3065).
+- **Agent:** none; one `bash --noprofile --norc` started over the attach socket. No credential.
+- **Asserts:** with the agent's pane open, each line icon visible at both 100% and 250% (the Terminal and Brief tabs' icons among them) is two and a half times as wide at 250%, and the share of its box that is inked, measured on a screenshot, stays within a quarter of its share at 100%.
+- **Does not assert:** the levels between 100% and 250%, below 100% or at 300%, a display scale above 1, icons on other screens, the check on a pressed Brief button (`desktop/fleet-view/029`), or the icons a Brief page draws for itself.
+- **Platform coverage:** Linux WebKitGTK only.
+
 ## Desktop configuration generation scenarios
 
 These desktop Rust and Vitest tests live outside the root Rust spec scanner, as do the native desktop scenarios below.
@@ -21106,6 +21115,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** a wrapped pane, whose mode its wrapper reports; a mode that changes after the Enter was queued; what the card shows.
 - **Platform coverage:** mac+linux.
 
+##### fleet-view/typed/034 — A message reaches a Codex however it was started, and only when its box holds exactly that message.
+- **Layer:** L2 (`tests/e2e_inbox_codex_doorbell.rs`): the real daemon, wrapper and PTY with a scripted Codex, started as `codex`, `cd <dir> && codex` and `codex -C <dir>`; fast (`tests/doorbell_screen_profiles.rs`): what Codex 0.180.0 drew for 50 pasted texts, replayed for its tinted box and for the one it draws between two rules; lane 2 (`tests/e2e_inbox_codex_live.rs`): the real Codex on its cheap model.
+- **Agent:** none, a scripted Codex, and real Codex.
+- **Asserts:** one line, several lines with a blank one, a wrapped line and a text shown as `[Pasted Content N chars]` are each typed as one paste and one Enter and become one exact turn, for each way of starting; after a hook, a dialog or another text in the box no Enter follows and the press ends left_in_input; a person's draft is never joined, and their keys typed during the press are a turn of their own; each recorded box reads as its own text and as no other recorded one; real Codex started with `cd` and with `-C` acts on a message of several lines and on one of over 1000 characters.
+- **Does not assert:** how many blanks stood where a row wrapped, or what is behind a `[Pasted Content N chars]` of the same length, which the screen doesn't show; a text too tall for the box in a real Codex; a dialog Codex opens between the deck's last read and the Enter; a page's button pressed in the desktop app; Windows.
+- **Platform coverage:** mac+linux.
+
 #### fleet-view/control
 
 ##### fleet-view/control/001 — A PromptButton sends its exact text once and tracks acknowledgement.
@@ -21307,7 +21323,7 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 ##### desktop/fleet-view/029 — Item details and message work in narrow and wide browsers.
 - **Layer:** desktop Playwright (`desktop/e2e/fleet-view.spec.ts`), production bundle and existing Fleet fixture pushes.
 - **Agent:** none.
-- **Asserts:** at 375 and 1440 pixels, an Item's summary and the deck's message field are visible; details begin hidden, expand and collapse; pressing one action keeps its sibling's x and y coordinates unchanged while marking the press and disabling the sibling; the document has no horizontal overflow.
+- **Asserts:** at 375 and 1440 pixels, an Item's summary and the deck's message field are visible; details begin hidden, expand and collapse; pressing one action keeps its sibling's x and y coordinates unchanged while marking the press with a check drawn in 3-unit strokes and disabling the sibling; the document has no horizontal overflow.
 - **Does not assert:** native Tauri webviews or message delivery.
 - **Platform coverage:** Chromium and WebKit browser projects.
 

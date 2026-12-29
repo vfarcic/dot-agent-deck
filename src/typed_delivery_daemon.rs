@@ -30,6 +30,7 @@
 //! state ([`crate::typed_delivery::TypedLedger`]).
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -721,6 +722,13 @@ fn turn_unfinished(
 /// that started and ended in between), and a Fleet control's view
 /// (`view_id`) is still the dispatcher's current one.
 ///
+/// Issue #2997: for a wrapped Codex it also says when the admission moved only
+/// on output since the press's first byte
+/// ([`TypedAdmission::MovedByOutput`]). `epoch` is left at the pane's event
+/// epoch of the last read that found the press admitted, so at the Enter's:
+/// the turn the press starts is counted from there, not from before the
+/// paste, whose echo can read as a turn.
+///
 /// It never waits: it takes one `try_` snapshot of the deck's state and of
 /// the Fleet views, and a lock held at that instant reads
 /// [`TypedAdmission::Contended`]. The typing task asks again after an async
@@ -733,7 +741,10 @@ fn admission_check(
     agent_id: &str,
     admission: crate::state::DoorbellAdmission,
     view_id: Option<String>,
+    epoch: Arc<AtomicU64>,
 ) -> crate::agent_pty::TypedAdmissionCheck {
+    // Taken here: the check itself waits on no registry lock.
+    let codex = registry.wrapped_codex_doorbell(pane_id, agent_id);
     let registry = Arc::clone(registry);
     let state = Arc::clone(state);
     let (pane, agent) = (pane_id.to_string(), agent_id.to_string());
@@ -745,18 +756,23 @@ fn admission_check(
             &agent,
             &admission,
             view_id.as_deref(),
+            codex.as_deref(),
+            &epoch,
         )
     })
 }
 
 /// One non-blocking read of what [`admission_check`] checks.
-fn admission_snapshot(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn admission_snapshot(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
     pane_id: &str,
     agent_id: &str,
     admission: &crate::state::DoorbellAdmission,
     view_id: Option<&str>,
+    codex: Option<&crate::doorbell_generation::GenerationDoorbell>,
+    epoch: &AtomicU64,
 ) -> TypedAdmission {
     if let Some(view) = view_id {
         match crate::fleet_view_store::try_current_view_id(registry, pane_id, agent_id) {
@@ -768,14 +784,23 @@ fn admission_snapshot(
     let Ok(state) = state.try_read() else {
         return TypedAdmission::Contended;
     };
-    if state
+    let read = if state
         .doorbell_admission(agent_id, pane_id)
         .is_some_and(|now| admission.still_holds(&now))
     {
         TypedAdmission::Holds
+    } else if codex
+        .and_then(|codex| codex.press_first_byte_at())
+        .is_some_and(|first_byte| {
+            state.doorbell_admission_holds_past_output(admission, agent_id, pane_id, first_byte)
+        })
+    {
+        TypedAdmission::MovedByOutput
     } else {
-        TypedAdmission::Lapsed
-    }
+        return TypedAdmission::Lapsed;
+    };
+    epoch.store(state.pane_event_epoch(pane_id), Ordering::SeqCst);
+    read
 }
 
 /// Issue #2620: one admission decision for a generation's oldest waiting
@@ -1075,6 +1100,7 @@ async fn drive_one(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(key.clone());
+    let epoch = Arc::new(AtomicU64::new(read.epoch));
     let admitted = admission_check(
         registry,
         state,
@@ -1082,6 +1108,7 @@ async fn drive_one(
         &agent,
         admission,
         first.view_id.clone(),
+        Arc::clone(&epoch),
     );
     let registry = Arc::clone(registry);
     let typing = Arc::clone(typing);
@@ -1089,7 +1116,6 @@ async fn drive_one(
     let text = first.text.clone();
     let view_id = first.view_id.clone();
     let hooked = read.hooked;
-    let epoch = read.epoch;
     tokio::spawn(async move {
         let outcome = registry
             .type_press(&pane, &agent, &id, &text, hooked, admitted)
@@ -1098,10 +1124,14 @@ async fn drive_one(
         match outcome {
             TypeOutcome::NotTyped(reason) => store.back_to_waiting(&id, reason),
             TypeOutcome::Gone => store.finish(&id, TypedState::Failed, Some(FailReason::AgentGone)),
-            // The admission still held at the Enter, so `epoch` is the one
-            // the turn the press started is counted from.
-            TypeOutcome::Submitted => store.submitted(&id, TypedState::Delivered, epoch),
-            TypeOutcome::Unconfirmed => store.submitted(&id, TypedState::Unconfirmed, epoch),
+            // `epoch` is the Enter's, which the turn the press started is
+            // counted from.
+            TypeOutcome::Submitted => {
+                store.submitted(&id, TypedState::Delivered, epoch.load(Ordering::SeqCst))
+            }
+            TypeOutcome::Unconfirmed => {
+                store.submitted(&id, TypedState::Unconfirmed, epoch.load(Ordering::SeqCst))
+            }
             TypeOutcome::LeftInInput => {
                 store.finish(&id, TypedState::Failed, Some(FailReason::LeftInInput))
             }
@@ -2469,7 +2499,15 @@ mod tests {
             Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
         let admission =
             crate::state::DoorbellAdmission::for_test(0, crate::state::ReadinessLevel::Ready);
-        let check = super::admission_check(&registry, &state, "p", "a", admission, None);
+        let check = super::admission_check(
+            &registry,
+            &state,
+            "p",
+            "a",
+            admission,
+            None,
+            Default::default(),
+        );
         assert_eq!(
             check(),
             TypedAdmission::Lapsed,
@@ -2487,6 +2525,7 @@ mod tests {
             "a",
             admission,
             Some("view-1".to_string()),
+            Default::default(),
         );
         assert_eq!(control(), TypedAdmission::Lapsed, "no such view");
         let store = registry.fleet_views().hold_for_test();
