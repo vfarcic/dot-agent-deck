@@ -8153,10 +8153,10 @@ fn docs_screenshot_substrate_use() {
     let done = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+            common::wait_until(std::time::Duration::from_secs(300), || {
                 sandbox_uses(&host, 23, ticks());
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
+                done.load(std::sync::atomic::Ordering::SeqCst)
+            });
         });
         capture(&deck, "substrate-use", |grid| {
             words(grid).contains("Using 1.3 CPU, 2.3Gi of 4Gi")

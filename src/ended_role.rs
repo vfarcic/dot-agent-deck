@@ -270,6 +270,7 @@ pub struct PaneEnding {
 mod tests {
     use super::*;
     use crate::inbox_display::TerminationSource;
+    use spec::spec;
 
     fn role(termination: Option<PaneTermination>) -> EndedRole {
         EndedRole {
@@ -426,7 +427,7 @@ mod tests {
     }
 
     /// Scenario: A team's coder is stopped at its memory limit. Where its card and the desktop's row say how a role ended, both say the sentence for it, without the marks around text from outside the deck, and not that its command exited or its link was lost.
-    #[spec::spec("substrate/memory/008")]
+    #[spec("substrate/memory/008")]
     #[test]
     fn memory_008_a_role_whose_sandbox_ended_says_how() {
         use crate::agent_pty::{LinkView, PlacementView};
