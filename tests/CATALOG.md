@@ -23897,7 +23897,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/start/033 — An orchestrator hears why a worker had no room, and starts one again itself.
 - **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, with a stand-in for a cluster that has no room.
 - **Agent:** none: shells.
-- **Asserts:** an on-demand worker that was given a task and did not start is told of once, with why, marked as from outside the deck, that nothing of the task was done, and that the orchestrator may start a new one itself; with room again the same delegate starts a worker, which gets the task.
+- **Asserts:** an on-demand worker that was given a task and did not start is told of once, with why, marked as from outside the deck, that nothing of the task was done, and that the orchestrator may start a new one itself; the unread message outlives a restart of the deck under its own id, and once confirmed no restart brings a second one; with room again the same delegate starts a worker, which gets the task.
 - **Does not assert:** a team that starts all its roles at once, whose worker is not started again alone.
 - **Platform coverage:** linux.
 

@@ -496,32 +496,34 @@ fn start_030_the_tui_closes_the_roles_that_did_not_start() {
     }
 }
 
-/// Scenario: The cluster has no room when the orchestrator of an on-demand team delegates to its coder. The orchestrator gets one message about the task: that the worker did not start and why, with Substrate's words marked as from outside the deck, that nothing of the task was done, and that it may delegate it again itself. With room again it runs the same command, with no person, and a new worker gets the task.
+/// Scenario: The cluster has no room when the orchestrator of an on-demand team delegates to its coder. The orchestrator gets one message about the task: that the worker did not start and why, with Substrate's words marked as from outside the deck, that nothing of the task was done, and that it may delegate it again itself. The deck is killed and started again before the orchestrator read it, and the same message waits; once it confirmed the message, another restart brings no second one. With room again it runs the same command, with no person, and a new worker gets the task.
 #[spec("substrate/start/033")]
 #[test]
 fn start_033_an_orchestrator_starts_again_itself_a_worker_that_had_no_room() {
     let (words, file) = ("no worker has 4 free CPU after a second", "no-room");
-    let deck = deck_with(Some(file));
-    let socket = &deck.socket;
+    let mut deck = deck_with(Some(file));
+    let socket = &deck.socket.clone();
     let team = project_file("Write it.", "");
     let team = team.replace("name = \"feature\"", "name = \"feature\"\non_demand = true");
     commit(&deck, &team);
     let team = approved(socket);
-    let lead = id(&start(socket, &from(), &team, "lead"));
-    let mut lead = Pane::of(socket, &lead);
+    let lead_id = id(&start(socket, &from(), &team, "lead"));
+    let mut lead = Pane::of(socket, &lead_id);
     lead.shows("AT:", LIMIT);
     std::fs::write(deck.root.join(file), words).unwrap();
     let delegate = "\"$DOT_AGENT_DECK_EXE\" delegate --to coder --task ONE-2662";
     lead.runs(delegate, "SENT");
     let about_it = || {
         let mail = messages(socket, "lead").into_iter();
-        let texts = mail.map(|m| m["text"].as_str().unwrap_or_default().to_string());
-        texts
-            .filter(|text| text.contains("coder-1") && !text.contains("## Instances"))
-            .collect::<Vec<_>>()
+        mail.filter(|m| {
+            let text = m["text"].as_str().unwrap_or_default();
+            text.contains("coder-1") && !text.contains("## Instances")
+        })
+        .collect::<Vec<_>>()
     };
     assert!(wait(|| !about_it().is_empty()), "{}", deck.log());
-    let said = about_it().remove(0);
+    let first = about_it().remove(0);
+    let said = first["text"].as_str().unwrap();
     for part in [
         "did not start",
         dot_agent_deck::untrusted_text::mark_substrate_text(&format!(
@@ -538,6 +540,20 @@ fn start_033_an_orchestrator_starts_again_itself_a_worker_that_had_no_room() {
     let twice = || about_it().len() > 1;
     let moment = std::time::Duration::from_millis(500);
     assert!(!common::wait_until(moment, twice), "{:?}", about_it());
+
+    deck.replace(libc::SIGKILL, false);
+    assert!(wait(|| !about_it().is_empty()), "it was lost");
+    assert!(!common::wait_until(moment, twice), "{:?}", about_it());
+    assert_eq!(about_it()[0]["id"], first["id"]);
+    lead = Pane::of(socket, &lead_id);
+    lead.runs("\"$DOT_AGENT_DECK_EXE\" inbox fetch", "TAKEN");
+    let ack = format!("ack {}", first["id"].as_str().unwrap());
+    lead.runs(&format!("\"$DOT_AGENT_DECK_EXE\" {ack}"), "READ");
+    deck.replace(libc::SIGKILL, false);
+    lead = Pane::of(socket, &lead_id);
+    lead.runs("\"$DOT_AGENT_DECK_EXE\" inbox list", "LISTED");
+    let again = || about_it().iter().any(|m| m["id"] != first["id"]);
+    assert!(!common::wait_until(moment, again), "{:?}", about_it());
 
     std::fs::remove_file(deck.root.join(file)).unwrap();
     lead.runs(delegate, "AGAIN");

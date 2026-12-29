@@ -5774,8 +5774,18 @@ fn walk_exited_tasks(
                     &task.binding.role,
                     exiting_termination(st, pane_id, agent_id),
                 );
-                st.owed_notices
-                    .push((orchestrator, UNDELIVERED_SUBJECT, body));
+                // One that never ran is told of once, this task or none: the
+                // notice is kept over a restart of the deck, and counts as
+                // told once it is posted.
+                let subject = if st.never_ran.is_some() {
+                    let key = (orchestrator.clone(), body.clone());
+                    let told = vec![team_work::Told::Lost(agent_id.to_string())];
+                    st.owed_telling.entry(key).or_default().push(told);
+                    team_work::NOT_STARTED
+                } else {
+                    UNDELIVERED_SUBJECT
+                };
+                st.owed_notices.push((orchestrator, subject, body));
             }
             TaskDelivery::Acknowledged | TaskDelivery::Ended if kind == ExitKind::Natural => {
                 match exited.iter_mut().find(|(to, _)| *to == orchestrator) {
