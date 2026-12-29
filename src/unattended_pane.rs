@@ -16,7 +16,7 @@
 //! own settings file is never written. It is set by pane rather than by agent
 //! type, so a role started through a launcher (`devbox run -- claude`) is
 //! covered too. Codex, OpenCode and Pi showed no use of the name when this was
-//! written; Devin was not checked.
+//! written.
 
 use crate::agent_pty::TabMembership;
 use crate::hook_provenance::InstanceOrigin;

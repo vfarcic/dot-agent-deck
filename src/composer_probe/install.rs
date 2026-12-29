@@ -110,7 +110,7 @@ pub enum PaneClass {
     /// An undeclared command that isn't a shell and that no agent is
     /// recognised in (R5 §10.3).
     Wrapper,
-    /// An agent the probe doesn't cover (OpenCode, Pi, Devin).
+    /// An agent the probe doesn't cover (OpenCode, Pi).
     Unprobed,
     /// A shell, or no command at all (the user's shell). Never installed.
     Shell,

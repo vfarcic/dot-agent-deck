@@ -1,7 +1,8 @@
 #![cfg(all(feature = "e2e", unix))]
 
 //! Lane-1 restore coverage: every agent here is a fixture executable, never
-//! a real agent. Non-resumable fixtures use Devin's registry capabilities.
+//! a real agent. Pi stands in for an agent the deck cannot
+//! resume ([`WITHOUT_RESUME`]).
 //! The CLI is run both outside panes and by the managed stand-in itself;
 //! attach JSON and inbox bodies are the same public seams the clients use.
 //! Test 015 extends that fixture with a real PTY-attached TUI and vt100 grid.
@@ -208,6 +209,13 @@ struct Decks {
     _scratch: tempfile::TempDir,
 }
 
+/// Every daemon here takes Pi, which no test in this file runs as itself, for
+/// an agent the deck cannot resume. See [`cannot_resume`].
+const WITHOUT_RESUME: (&str, &str) = (
+    dot_agent_deck::agent_registry::without_resume_for_test::ENV,
+    "pi",
+);
+
 fn daemon(state: &Path, path: &str) -> common::DaemonProc {
     daemon_with(state, path, &[])
 }
@@ -218,6 +226,7 @@ fn daemon_with(state: &Path, path: &str, extra: &[(&str, &str)]) -> common::Daem
         ("PATH", path),
         // These Stage 3 fixtures exercise the person's manual restore path.
         ("DOT_AGENT_DECK_AUTO_RESTORE", "off"),
+        WITHOUT_RESUME,
     ];
     env.extend_from_slice(extra);
     inbox::daemon_unbound(&env)
@@ -1322,10 +1331,10 @@ fn journal_restore_198_an_idle_clear_worker_notice_matches_its_forecast() {
     );
 }
 
-/// Scenario: An idle clear-on-delegate Devin worker has no conversation resume support. Forecast Stop and then restart automatically: the worker must not block Stop and both the forecast and returned-worker notice must explain clear-worker.
+/// Scenario: An idle clear-on-delegate worker is an agent the deck cannot resume. Forecast Stop and then restart automatically: the worker must not block Stop and both the forecast and returned-worker notice must explain clear-worker.
 #[spec("journal/restore/198")]
 #[test]
-fn journal_restore_198_idle_clear_devin_loses_nothing_at_forecast_and_outcome() {
+fn journal_restore_198_idle_clear_worker_loses_nothing_at_forecast_and_outcome() {
     let mut decks = Decks::start();
     let (_, worker) = decks.start_team(true);
     let id = string(&worker, "agent");
@@ -1360,7 +1369,7 @@ fn journal_restore_198_idle_clear_devin_loses_nothing_at_forecast_and_outcome() 
             && comes_back["reason"] == "clear-worker"
             && outcome["reason"] == "clear-worker"
             && notice.contains("This worker starts fresh for each task and was between tasks"),
-        "idle clear Devin must not block Stop and must say clear-worker in forecast and outcome; forecast: {comes_back}; outcome: {outcome}; notice: {notice}"
+        "an idle clear worker must not block Stop and must say clear-worker in forecast and outcome; forecast: {comes_back}; outcome: {outcome}; notice: {notice}"
     );
 }
 
@@ -4608,6 +4617,7 @@ fn automatic_daemon(state: &Path, path: &str, extra: &[(&str, &str)]) -> common:
     let mut env = vec![
         ("DOT_AGENT_DECK_STATE_DIR", state.to_str().unwrap()),
         ("PATH", path),
+        WITHOUT_RESUME,
     ];
     env.extend_from_slice(extra);
     inbox::daemon_unbound(&env)
@@ -5222,7 +5232,7 @@ fn explicit_stop_restores_again(team: bool) {
     );
 }
 
-/// Scenario: A dispatched synthetic Devin unit that cannot resume is automatically started fresh in its worktree, and the CLI list explains the start over and its reason with the TUI's words. It receives neither its saved task nor a restart note until a person invokes Send saved task, which sends that task once.
+/// Scenario: A dispatched synthetic unit whose agent the deck cannot resume is automatically started fresh in its worktree, and the CLI list explains the start over and its reason with the TUI's words. It receives neither its saved task nor a restart note until a person invokes Send saved task, which sends that task once.
 #[spec("journal/restore/104")]
 #[test]
 fn journal_restore_104_start_over_holds_the_saved_task_until_a_person_sends_it() {
@@ -6171,18 +6181,20 @@ fn launch_record_paths(state: &Path) -> Vec<PathBuf> {
 }
 
 fn cannot_resume(decks: &Decks, attempt: &str) -> String {
-    let spec = dot_agent_deck::agent_registry::spec(&dot_agent_deck::event::AgentType::Devin);
+    let _stand_in = dot_agent_deck::agent_registry::without_resume_for_test::stand_in(
+        dot_agent_deck::event::AgentType::Pi,
+    );
+    let spec = dot_agent_deck::agent_registry::spec(&dot_agent_deck::event::AgentType::Pi);
     assert!(
         spec.resume.is_none() && spec.fresh_start.is_some(),
-        "non-resumable fixture requires Devin to have a fresh start and no ResumeSpec; choose another stand-in if Devin becomes resumable"
+        "the non-resumable fixture requires a fresh start and no ResumeSpec"
     );
-    // Devin has no prompt grammar row: even --model counts as a possible
-    // task. Keep the successful control bare, with the same synthetic script
+    // Keep the successful control bare, with the same synthetic script
     // and Claude hook ingress; explicit task cases add a positional argument.
-    std::fs::copy(decks.bin.join("claude"), decks.bin.join("devin")).unwrap();
-    let command = common::capability_export_command("exec devin");
+    std::fs::copy(decks.bin.join("claude"), decks.bin.join("pi")).unwrap();
+    let command = common::capability_export_command("exec pi");
     edit_launch(decks, attempt, |record| {
-        record["agent_type"] = json!("devin");
+        record["agent_type"] = json!("pi");
         record["command"] = json!(command);
     });
     command
@@ -6347,7 +6359,7 @@ fn prompt_is_manual(wrapper: bool) {
     );
 }
 
-/// Scenario: A synthetic Devin launched with a bare command starts over once, then its daemon crashes inside the guard window. Attaching a TUI with its saved pane starts the saved shell but never restarts that held agent; after its launch evidence is removed, a snapshot-originated StartAgent modeling the TUI's failed deferral read is also refused and points at Interrupted work.
+/// Scenario: A synthetic agent the deck cannot resume, launched with a bare command, starts over once, then its daemon crashes inside the guard window. Attaching a TUI with its saved pane starts the saved shell but never restarts that held agent; after its launch evidence is removed, a snapshot-originated StartAgent modeling the TUI's failed deferral read is also refused and points at Interrupted work.
 #[spec("journal/restore/117")]
 #[test]
 fn journal_restore_117_tui_snapshot_does_not_restart_a_held_agent() {
@@ -6391,7 +6403,7 @@ fn journal_restore_117_tui_snapshot_does_not_restart_a_held_agent() {
     let reply = inbox::attach(
         &decks.live,
         json!({"op":"start-agent", "command":command, "cwd":decks.repo,
-            "display_name":"held-snapshot-replay-117", "agent_type":"devin",
+            "display_name":"held-snapshot-replay-117", "agent_type":"pi",
             "rows":40, "cols":140, "from_snapshot":true,
             "env":[["DOT_AGENT_DECK_PANE_ID", "held-snapshot-replay-117"]]}),
     );
@@ -6448,7 +6460,7 @@ fn journal_restore_118_tui_snapshot_does_not_start_over_a_failed_resume() {
     decks.item_for(&attempt);
 }
 
-/// Scenario: A non-resumable synthetic Devin with a bare command belongs to an older run excluded at first adoption, while the newest conversation returns and an agent without a launch record is left out with a reason. The TUI's saved workspace includes both excluded agents and starts its shell, leaving both agents listed even when the missing record prevents joining the saved pane to its interrupted item.
+/// Scenario: A non-resumable synthetic agent with a bare command belongs to an older run excluded at first adoption, while the newest conversation returns and an agent without a launch record is left out with a reason. The TUI's saved workspace includes both excluded agents and starts its shell, leaving both agents listed even when the missing record prevents joining the saved pane to its interrupted item.
 #[spec("journal/restore/119")]
 #[test]
 fn journal_restore_119_tui_snapshot_leaves_a_nonresumable_interrupted_item_alone() {
@@ -6759,14 +6771,14 @@ fn adoption_boot(boot_time: &str) {
     );
 }
 
-/// Scenario: An older launch record for a non-resumable synthetic Devin has no process identity. Automatic start over leaves it listed with an unknown-process reason instead of creating a potentially concurrent agent; manual Start over remains available.
+/// Scenario: An older launch record for a non-resumable synthetic agent has no process identity. Automatic start over leaves it listed with an unknown-process reason instead of creating a potentially concurrent agent; manual Start over remains available.
 #[spec("journal/restore/126")]
 #[test]
 fn journal_restore_126_automatic_start_over_requires_the_old_process_identity() {
     unproven_process(false);
 }
 
-/// Scenario: A non-resumable synthetic Devin's interrupted record has a pid and start value, but the process probe cannot determine whether that process is gone. Automatic start over refuses with an unknown-process reason and keeps the manual action available.
+/// Scenario: A non-resumable synthetic agent's interrupted record has a pid and start value, but the process probe cannot determine whether that process is gone. Automatic start over refuses with an unknown-process reason and keeps the manual action available.
 #[spec("journal/restore/127")]
 #[test]
 fn journal_restore_127_automatic_start_over_refuses_an_unknown_process_probe() {
@@ -6809,7 +6821,7 @@ fn unproven_process(unknown_probe: bool) {
     );
 }
 
-/// Scenario: Restart two non-resumable synthetic Devin agents, one with a positional task in its launch command and one with bare exec devin. Only the bare command starts over, waiting without an inbox message; the task-bearing command stays interrupted with command-prompt and never executes again.
+/// Scenario: Restart two non-resumable synthetic agents, one with a positional task in its launch command and one with a bare command. Only the bare command starts over, waiting without an inbox message; the task-bearing command stays interrupted with command-prompt and never executes again.
 #[spec("journal/restore/130")]
 #[test]
 fn journal_restore_130_automatic_start_over_does_not_replay_a_command_prompt() {
@@ -6829,8 +6841,8 @@ fn journal_restore_130_automatic_start_over_does_not_replay_a_command_prompt() {
     let bare_attempt = string(&decks.attempt(&string(&bare, "agent")), "attempt");
     let tasked_attempt = string(&decks.attempt(&string(&tasked, "agent")), "attempt");
     for (attempt, command) in [
-        (&bare_attempt, "exec devin".to_string()),
-        (&tasked_attempt, format!("exec devin '{prompt}'")),
+        (&bare_attempt, "exec pi".to_string()),
+        (&tasked_attempt, format!("exec pi '{prompt}'")),
     ] {
         cannot_resume(&decks, attempt);
         edit_launch(&decks, attempt, |record| {
@@ -6874,7 +6886,7 @@ fn journal_restore_130_automatic_start_over_does_not_replay_a_command_prompt() {
     assert_eq!(common::agent_records_on(&decks.live.attach_socket).len(), 1);
 }
 
-/// Scenario: Hold a non-resumable synthetic Devin's automatic start over after its first eligibility check, remove the old process identity from its launch record, then release it. The fresh check refuses old-process-unknown, keeps the item interrupted and starts nothing.
+/// Scenario: Hold a non-resumable synthetic agent's automatic start over after its first eligibility check, remove the old process identity from its launch record, then release it. The fresh check refuses old-process-unknown, keeps the item interrupted and starts nothing.
 #[spec("journal/restore/131")]
 #[test]
 fn journal_restore_131_automatic_start_over_rechecks_the_old_process_identity() {
@@ -7321,6 +7333,8 @@ impl Decks {
             .env("DOT_AGENT_DECK_ATTACH_SOCKET", &self.live.attach_socket)
             .env("DOT_AGENT_DECK_STATE_DIR", &self.state)
             .env("DOT_AGENT_DECK_EXPERIMENTAL", "0")
+            // `daemon forecast` reads the launch records in this process.
+            .env(WITHOUT_RESUME.0, WITHOUT_RESUME.1)
             .stdin(Stdio::null())
             .current_dir(&self.repo)
             .output()
@@ -8016,7 +8030,7 @@ fn plain_shell_conversation_is_not_restored(by_name: bool) {
     );
 }
 
-/// Scenario: Forecast two non-resumable synthetic Devin agents, one carrying a stale previous launch's warning, then restart automatically. For each, the forecast's promise to start over must agree with whether startup claims and starts it; the ordinary unwarned agent is the control.
+/// Scenario: Forecast two non-resumable synthetic agents, one carrying a stale previous launch's warning, then restart automatically. For each, the forecast's promise to start over must agree with whether startup claims and starts it; the ordinary unwarned agent is the control.
 #[spec("journal/restore/156")]
 #[test]
 fn journal_restore_156_a_stale_warning_keeps_forecast_and_plan_in_agreement() {
@@ -8024,7 +8038,7 @@ fn journal_restore_156_a_stale_warning_keeps_forecast_and_plan_in_agreement() {
     decks.restart_auto(&[]);
     decks.auto_status("settled");
     let mut cases = Vec::new();
-    for (name, warned) in [("devin-control-149", false), ("devin-stale-149", true)] {
+    for (name, warned) in [("control-149", false), ("stale-149", true)] {
         let original = decks.start_pane_with(name, &decks.folder(name), &decks.command());
         let id = string(&original, "agent");
         let attempt = string(&decks.attempt(&id), "attempt");
@@ -8059,7 +8073,7 @@ fn journal_restore_156_a_stale_warning_keeps_forecast_and_plan_in_agreement() {
         if !warned {
             assert!(
                 promised && claimed && started_over,
-                "control: an unwarned Devin starts over: {forecast}; {status}"
+                "control: an unwarned agent starts over: {forecast}; {status}"
             );
         }
         assert_eq!(

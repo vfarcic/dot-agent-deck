@@ -42,7 +42,6 @@ One of the two answers must be recorded. Otherwise an interactive Claude Code st
 | Codex (`codex_scratch_login`) | `tokens.refresh_token` set to `""`. Removing the member makes Codex fail with ``missing field `refresh_token` ``. An API-key login is copied unchanged |
 | OpenCode (`opencode_scratch_auth`) | each OAuth entry with `refresh` set to `""`, and left out when it would not last the run; API-key entries unchanged. Not measured to authenticate from such an OAuth copy |
 | Pi (`pi_scratch_login`) | the provider's entry without its refresh keys |
-| Devin | `credentials.toml` unchanged; whether it holds a refresh token has not been examined |
 | Antigravity (`tests/support/antigravity_live.rs`) | the token file unchanged; whether it holds a refresh token has not been examined |
 
 The access token therefore has to outlast the test: a copy is refused when it expires within an hour (`SCRATCH_LOGIN_RUN_MARGIN`) or, for an OAuth login, when no expiry can be read. The refusal says how to refresh your own login. Three host variables reach a deck that a test launches, and so its agents: `PATH`, `ANTHROPIC_API_KEY` and `GEMINI_API_KEY` (`INHERIT_PASS`). `without_agent_credentials()` removes the keys.

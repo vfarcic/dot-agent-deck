@@ -94,8 +94,8 @@ use crate::agent_hook_config::{InstallMode, KeptDeckEntry};
 /// (finding #14).
 const HOOK_COMMAND_SUFFIX: &str = "hook --agent codex";
 
-/// The interpreter every Codex hook command is quoted for. Unlike Devin's,
-/// this one genuinely follows the host: Codex's hooks engine runs the command
+/// The interpreter every Codex hook command is quoted for. It
+/// follows the host: Codex's hooks engine runs the command
 /// through `%COMSPEC%`/`cmd.exe /C` on Windows and `$SHELL`/`/bin/sh -lc`
 /// elsewhere, and `codex_home` honours `$CODEX_HOME` on every platform, so the
 /// Windows arm is reachable. See `agent_hook_config::HookShell`.
@@ -354,8 +354,8 @@ fn command_is_deck_install(command: &str, binary_path: &str) -> bool {
 /// **What it claims is any install of the deck, not only this one** (PRD
 /// #1487, [`command_is_deck_install`]): a different still-valid install's
 /// handler is consolidated into the one this install keeps, rather than left
-/// beside it as issue #730 had it. The logic is shared with the Claude and Devin
-/// writers — `agent_hook_config::consolidate_deck_handlers_in_place`.
+/// beside it as issue #730 had it. The logic is shared with the Claude
+/// writer — `agent_hook_config::consolidate_deck_handlers_in_place`.
 fn refresh_deck_rule_in_place(rules: &mut Vec<Value>, command: &str, binary_path: &str) -> bool {
     crate::agent_hook_config::consolidate_deck_handlers_in_place(rules, command, |cmd| {
         command_is_deck_install(cmd, binary_path)
@@ -449,13 +449,9 @@ fn install_impl(
     // binary, or a sibling an automatic install kept), exactly as for any
     // command the install writes, and Codex otherwise holds it for review.
     //
-    // An event key left empty is NOT dropped by this INSTALL sweep, while
-    // Devin's install sweep does drop it. (Both adapters' `uninstall` drop
-    // emptied keys; the asymmetry is install-side only.) It is pre-existing on
-    // both sides and left deliberately: each adapter keeps the shape its own
-    // users' files already have, and nothing here is a reason to rewrite more of
-    // a third-party file than the deck put there. Do not "fix" one into the
-    // other without deciding which is right.
+    // An event key left empty is NOT dropped by this INSTALL sweep, though
+    // `uninstall` drops it: nothing here is a reason to rewrite more of a
+    // third-party file than the deck put there.
     let keys: Vec<String> = hooks.keys().cloned().collect();
     for key in keys {
         if CODEX_HOOK_EVENTS.contains(&key.as_str()) {
@@ -470,7 +466,6 @@ fn install_impl(
                 binary_path,
                 HOOK_COMMAND_SUFFIX,
                 HOOK_SHELL,
-                crate::agent_hook_config::EmptiedRule::KeepInterior,
             );
         }
     }
@@ -3097,11 +3092,8 @@ mod tests {
     /// that is a real behaviour change, and the half no test on a POSIX box can
     /// observe through the emitted string.
     ///
-    /// Paired with `devin_hooks_manage`'s opposite assertion, this is what keeps
-    /// the two writers from being collapsed into one answer: on Linux both
-    /// spellings emit identical bytes, so setting this to `Posix` would revert
-    /// #734 for the only writer that can reach Windows while every other test in
-    /// the workspace stayed green.
+    /// On Linux both spellings emit identical bytes, so setting this to `Posix`
+    /// would revert #734 while every other test in the workspace stayed green.
     #[test]
     fn hook_commands_are_quoted_for_the_shell_codex_will_use() {
         assert_eq!(
@@ -3777,9 +3769,8 @@ mod tests {
     /// real Codex config — model choice, auth references, hook-trust records and
     /// anything they hand-wrote — so a `File::create` default of 0644 (under a
     /// typical 022 umask) or 0664 (under 002) would expose it to every local
-    /// account the first time the deck installed or trusted its hooks. Mirrors
-    /// `devin_hooks_manage::tests::install_never_widens_config_permissions`
-    /// (#360), for the copy that kept the bug (#382).
+    /// account the first time the deck installed or trusted its hooks
+    /// (#360, #382).
     #[cfg(unix)]
     #[test]
     fn install_and_trust_never_widen_config_permissions() {

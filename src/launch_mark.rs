@@ -538,8 +538,8 @@ mod tests {
         }
         assert_eq!(shim_mark("claude", &[], None, None), None);
         assert_eq!(shim_mark("claude", &[], Some("  "), None), None);
-        assert_eq!(shim_mark("devin", &[], Some("tok"), None), None);
-        assert_eq!(launch_evidence(&AgentType::Devin, Some("tok"), None), None);
+        assert_eq!(shim_mark("some-agent", &[], Some("tok"), None), None);
+        assert_eq!(launch_evidence(&AgentType::None, Some("tok"), None), None);
         assert_eq!(launch_evidence(&AgentType::ClaudeCode, None, None), None);
     }
 
@@ -673,7 +673,11 @@ mod tests {
         let mut check = LaunchCheck::Awaiting;
         assert!(!check.observe(Some(&claude), &claude, None, within));
         assert!(!check.observe(Some(&claude), &AgentType::Codex, Some(false), within));
-        assert!(!check.observe(None, &AgentType::Devin, Some(false), within));
+        {
+            use crate::agent_registry::without_resume_for_test::stand_in;
+            let _cannot_resume = stand_in(AgentType::OpenCode);
+            assert!(!check.observe(None, &AgentType::OpenCode, Some(false), within));
+        }
         assert_eq!(check, LaunchCheck::Awaiting);
         assert!(check.observe(Some(&claude), &claude, Some(false), within));
         assert_eq!(check.warning(), Some(OUTSIDE_LAUNCHER_REASON));

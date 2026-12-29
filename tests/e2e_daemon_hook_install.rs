@@ -8,7 +8,7 @@
 //! `externalBin`) as a sibling of its own executable and spawns it as `daemon
 //! serve` by absolute path (`daemon_bridge::resolve_daemon_executable`, then
 //! `spawn_daemon_serve_detached_with_exe`). Until this issue that subcommand ran
-//! only the Codex and Devin installers; Claude Code and OpenCode were installed
+//! only the Codex installer; Claude Code and OpenCode were installed
 //! from `run_tui_session` alone, so a desktop-only user — no CLI deck, so no TUI
 //! ever launched — got no Claude Code hooks at all. Measured against the
 //! v0.42.0 `.deb`'s sidecar in a scratch `HOME`: `~/.claude/` present,

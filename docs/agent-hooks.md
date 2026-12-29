@@ -11,7 +11,6 @@ Whenever the TUI or the daemon starts, it installs the hooks for each agent it d
 | Claude Code | `~/.claude` exists | Hook entries in `~/.claude/settings.json`. The `StopFailure` hook (for **Error** and **Blocked**) and `PostToolUseFailure` only when `claude --version` reports 2.1.78 or newer. |
 | OpenCode | `$XDG_CONFIG_HOME/opencode` (default `~/.config/opencode`), `~/.opencode` or `$OPENCODE_CONFIG_DIR` exists, and every time the deck starts an OpenCode agent | The plugin `plugin/dot-agent-deck.js` in `$XDG_CONFIG_HOME/opencode` (and in `$OPENCODE_CONFIG_DIR` when it exists), plus `dot-agent-deck-tui.js` and `plugins/dot-agent-deck-tui/` for OpenCode's interface. See [OpenCode 1.x and 2.x](#opencode-1x-and-2x). |
 | Codex | `codex` is on the daemon's `PATH` | Hooks in `$CODEX_HOME/hooks.json` (default `~/.codex`), and trust for those hooks. |
-| Devin | `devin` is on the daemon's `PATH` | Hook entries in `$XDG_CONFIG_HOME/devin/config.json` (default `~/.config/devin/config.json`). |
 | Antigravity | `agy` is on the daemon's `PATH` | A hook named `dot-agent-deck` in `~/.gemini/config/hooks.json`, which the Antigravity app and IDE read too. It does nothing in an `agy` started outside the deck. See [Antigravity CLI](#antigravity-cli). |
 | Pi | Every time the deck starts a Pi pane | A bundled extension; nothing to install. |
 
@@ -20,7 +19,7 @@ The deck changes only its own entries; your hooks and their order are left alone
 ## When the deck installs or repairs them
 
 - **When the TUI or the daemon starts**, for each agent it detects. The desktop app does the same when it starts its daemon.
-- **Before it starts an agent**, from either client or a scheduled task. OpenCode's plugin is installed or repaired every time; if it cannot be written, the agent's card says so. For Claude Code, Codex, Devin and Antigravity, hooks are installed when they call no copy of the deck or a deleted one, so an agent you set up after the deck started gets its hooks without a restart. A hook a newer agent version supports is added at the next deck start or by `dot-agent-deck hooks refresh`.
+- **Before it starts an agent**, from either client or a scheduled task. OpenCode's plugin is installed or repaired every time; if it cannot be written, the agent's card says so. For Claude Code, Codex and Antigravity, hooks are installed when they call no copy of the deck or a deleted one, so an agent you set up after the deck started gets its hooks without a restart. A hook a newer agent version supports is added at the next deck start or by `dot-agent-deck hooks refresh`.
 
 The deck recognises the agent by the agent type a role declares, or else by the command's name, so a launcher such as `devbox run claude` with no declared type is not checked before it starts ([Declaring the agent behind a launcher command](orchestration-config.md#declaring-the-agent-behind-a-launcher-command)).
 
@@ -53,7 +52,6 @@ For example after installing an agent for the first time or after moving the bin
 dot-agent-deck hooks install                    # Claude Code (the default)
 dot-agent-deck hooks install --agent opencode
 dot-agent-deck hooks install --agent codex
-dot-agent-deck hooks install --agent devin
 dot-agent-deck hooks install --agent antigravity
 dot-agent-deck hooks uninstall --agent <agent>  # remove them
 ```

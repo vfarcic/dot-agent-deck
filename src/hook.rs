@@ -512,17 +512,6 @@ pub(crate) fn hook_payload_event(agent: &str, input: &str) -> Option<AgentEvent>
                 question_agent_version(&AgentType::Codex)
             })
         }
-        // Devin CLI ships a Claude-Code-compatible hooks engine too, so its
-        // command hooks POST the SAME stdin JSON shape ([`ClaudeCodeHookInput`])
-        // and reuse the whole ingestion path, only stamping
-        // [`AgentType::Devin`]. Its `exec` tool carries a plain-string
-        // `command`, which the `extract_tool_detail` `"exec"` arm sharpens.
-        "devin" => {
-            let hook_input: ClaudeCodeHookInput = serde_json::from_str(input).ok()?;
-            build_event_typed_with_version(hook_input, AgentType::Devin, &|| {
-                question_agent_version(&AgentType::Devin)
-            })
-        }
         // PRD #211: Antigravity's payloads are camelCase and name their own
         // events; see [`antigravity_hook_event`].
         "antigravity" => antigravity_hook_event(input),
@@ -694,7 +683,7 @@ pub fn handle_hook(agent: &str) -> ExitCode {
     // prints nothing: the question is answered in Claude Code itself. Every
     // permission question but a plan approval is held, whatever its channel
     // (issue #2901).
-    if !matches!(agent, "opencode" | "codex" | "devin") && is_held_claude_question(&event) {
+    if !matches!(agent, "opencode" | "codex") && is_held_claude_question(&event) {
         exit_when_orphaned();
         hold_question(&event, Some(CLAUDE_HOLD_DEADLINE));
         return ExitCode::SUCCESS;
@@ -1266,7 +1255,7 @@ enum UnheldSend {
 }
 
 /// PRD #1631 (audit A9): send `event` — a question the deck answers by keys
-/// (Codex, Devin, Claude Code's plan approval) or an agent's own "answered"
+/// (Codex, Claude Code's plan approval) or an agent's own "answered"
 /// report (OpenCode's `permission.replied` / `question.replied` /
 /// `question.rejected`) — as an unheld `question` message carrying this pane's
 /// hook token, and wait up to `wait` for the daemon's one reply line.
@@ -1753,10 +1742,6 @@ fn map_event_type(hook_event_name: &str) -> Option<EventType> {
         "StopFailure" => Some(EventType::Error),
         "PreCompact" => Some(EventType::Compacting),
         "PostCompact" => Some(EventType::Thinking),
-        // Devin's spelling of the post-compaction event. Devin fires ONLY the
-        // post event (it has no `PreCompact`), so this is the sole compaction
-        // signal a Devin session produces.
-        "PostCompaction" => Some(EventType::Thinking),
         "SubagentStart" => Some(EventType::SubagentStart),
         "SubagentStop" => Some(EventType::SubagentStop),
         // PRD #1631: Codex fires `Interrupt` when a turn is interrupted — after
@@ -1849,16 +1834,10 @@ fn extract_tool_detail(tool_name: Option<&str>, tool_input: Option<&Value>) -> O
             codex_patch_path(patch)
                 .unwrap_or_else(|| truncate(patch.lines().next().unwrap_or(patch), 120))
         }
-        // Devin's shell tool is named `exec` and — like Claude's `Bash` — carries
-        // a plain-string `command`. Unlike the arms above this one FALLS THROUGH
-        // to the generic first-string extraction when `command` is absent: only
-        // the tool NAME is documented, so a shape we guessed wrong must still
-        // yield a useful detail rather than none. Devin's other tools (`read`,
-        // `edit`, `grep`, …) are left to the generic branch for the same reason.
         // PRD #211: Antigravity's tools, as measured on `agy` 1.5.9
         // (`run_command {CommandLine}`, `write_file` / `read_file {Path}`) and
         // as its docs name the others. An unexpected shape falls through to
-        // the first string, as `exec` does.
+        // the first string.
         "run_command"
         | "write_file"
         | "read_file"
@@ -2043,7 +2022,7 @@ fn build_event_typed_with_version(
     // "this hook fired inside a subagent" — Claude Code (its hook-input schema
     // says so, and that it is absent on the main thread) and Codex
     // (`thread_spawn_subagent_hook_context` sets it for a thread-spawned
-    // subagent and nothing else). Devin's hook input carries no such field.
+    // subagent and nothing else).
     //
     // Issue #1678: an EMPTY id is still a subagent's — the key's presence is
     // the attribution, and the main thread sends no key at all. Dropping it
@@ -2187,7 +2166,7 @@ fn build_event_typed_with_version(
     // value is ever forwarded — every other `source` value stays dropped.
     //
     // Also gated on `agent_type == AgentType::ClaudeCode`, since this
-    // builder is shared by the Codex/Devin/default hook arms (all decode
+    // builder is shared by the Codex/default hook arms (all decode
     // the same `ClaudeCodeHookInput`) and this feature is Claude-Code only.
     // Defense-in-depth: the consumer-side check in
     // `orchestrator_remit_pane_latest_clear_session_start` (`src/ui.rs`) is
@@ -2403,7 +2382,6 @@ fn build_event_typed_with_version(
 /// - Codex `PermissionRequest` → [`crate::question::codex_permission_request`];
 ///   Codex `PreToolUse` of `request_user_input` →
 ///   [`crate::question::codex_request_user_input`].
-/// - Devin `PermissionRequest` → [`crate::question::devin_permission_request`].
 ///
 /// Probe the version when building a question, not for ordinary status events.
 #[allow(clippy::too_many_arguments)]
@@ -2448,13 +2426,6 @@ fn hook_question(
         (AgentType::Codex, "PreToolUse") if tool_name == Some("request_user_input") => {
             crate::question::codex_request_user_input(tool_use_id, tool_input, now, version_probe())
         }
-        (AgentType::Devin, "PermissionRequest") => Some(crate::question::devin_permission_request(
-            id(),
-            tool_name?,
-            tool_detail,
-            now,
-            version_probe(),
-        )),
         _ => None,
     }
 }
@@ -4780,11 +4751,6 @@ mod tests {
                 "apply_patch",
                 serde_json::json!({"command": "*** Add File: notes.txt\n+hello"}),
                 "notes.txt".to_string(),
-            ),
-            (
-                "exec",
-                serde_json::json!({"command": "make\nmake test"}),
-                "make".to_string(),
             ),
         ];
         for (tool, input, expected) in cases {
@@ -7284,11 +7250,6 @@ mod tests {
             );
         }
 
-        // Devin's hook input has no such field; a future one of unknown meaning
-        // must not start suppressing its card's status.
-        let devin = build_event_typed(payload("a7c1".into()), AgentType::Devin).unwrap();
-        assert!(!devin.is_from_subagent());
-
         // Issue #1678: an empty id is a subagent's still — the key's presence
         // is the attribution — and the tracker, not the hook, refuses to key on
         // it.
@@ -7813,26 +7774,6 @@ mod question_tests {
                 "Codex {version:?}"
             );
         }
-    }
-
-    /// Scenario: Devin's docs-derived permission table lists its eight options on the keys channel.
-    /// A newer minor turns the channel unsupported.
-    #[spec("question/detect/009")]
-    #[test]
-    fn question_detect_009_devin_permission_is_docs_derived() {
-        let payload = serde_json::json!({
-            "session_id": "devin-1",
-            "hook_event_name": "PermissionRequest",
-            "tool_name": "exec",
-            "tool_input": {"command": "rm -rf build"},
-        });
-        let q = question_for(AgentType::Devin, &payload);
-        assert_eq!(q.channel, AnswerChannel::Keys);
-        assert_eq!(q.questions[0].options.len(), 8);
-        assert_eq!(labels(&q, 0)[0], "Allow once");
-        assert_eq!(labels(&q, 0)[7], "Deny");
-        let newer = question_for_version(AgentType::Devin, &payload, Some((3000, 12, 0)));
-        assert_eq!(newer.channel, AnswerChannel::Unsupported);
     }
 
     /// Scenario: A Pi extension's `select`, `confirm` and `input` dialogs, as

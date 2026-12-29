@@ -46,7 +46,6 @@ If you grep for skips instead, keep all three parts of the command above: nextes
 | Codex | `~/.codex/auth.json` only, never `OPENAI_API_KEY` or a `CODEX_HOME`. On a key-only machine: `printenv OPENAI_API_KEY \| codex login --with-api-key` | one real turn | `gpt-5.6-luna` on a ChatGPT login, otherwise `gpt-5-nano`; `DOT_AGENT_DECK_CODEX_TEST_MODEL` |
 | OpenCode | its `auth.json`, or `ANTHROPIC_API_KEY` when the test model is `anthropic/…` | one real turn | `anthropic/claude-haiku-4-5-20251001`; `DOT_AGENT_DECK_OPENCODE_TEST_MODEL` |
 | Pi | the model's provider entry in `~/.pi/agent/auth.json`, or `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` for a model of the `openai` / `anthropic` provider | one real turn | `openai-codex/gpt-5.6-luna`, a ChatGPT login; `DOT_AGENT_DECK_PI_TEST_MODEL` as `<provider>/<model>` |
-| Devin | `devin auth login`, which needs a browser or a pasted token; there is no API-key path | that you are logged in; no turn, because Devin bills each one | none |
 | Antigravity (`agy`) | its token file under `~/.gemini/antigravity-cli/`, or `GEMINI_API_KEY` | that `agy models` lists the test model | `gemini-4-hydrogen-low`; `DOT_AGENT_DECK_ANTIGRAVITY_TEST_MODEL` |
 
 - **A login must last another hour.** The Claude, Codex, OpenCode and Pi checks refuse an OAuth access token that expires sooner, because the test's copy cannot refresh it. The message names the command that refreshes your own login.

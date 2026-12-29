@@ -55,7 +55,6 @@ For a button you pressed before you restarted the app, or in another window, the
 | --- | --- | --- |
 | Claude Code, Codex, OpenCode | Permission prompts, questions, and an exhausted usage limit or credit | A few questions Claude Code asks as it starts |
 | Antigravity | Permission prompts and trusting a folder | An exhausted usage limit |
-| Devin | Permission prompts | Trusting a folder as it starts, and an exhausted usage limit |
 | Pi | Dialogs that other Pi extensions show; Pi asks for no permissions of its own | An exhausted usage limit |
 | A plain shell, or an agent without the deck's hooks | Nothing: it reports no status | Anything it asks |
 
@@ -139,7 +138,6 @@ A press goes in once the agent is idle, one per turn, in order. Until then it re
 | --- | --- |
 | Claude Code, Codex, Antigravity | Typed into its input box and submitted, once the box is empty. Submit or clear text you left there. |
 | OpenCode, Pi | Sent as your message through the deck's integration; its input box is left alone. |
-| Devin | Sent to its inbox. Ask it in its terminal to run `dot-agent-deck inbox fetch`. |
 | An agent the deck can't identify, such as one behind a launcher script | Sent to its inbox. Declare `agent = "claude"` (or another) in the role ([Declaring the agent behind a launcher command](orchestration-config.md#declaring-the-agent-behind-a-launcher-command)). |
 | Claude Code started with `--ax-screen-reader` | Sent to its inbox. Start it without that option to have presses typed. |
 
@@ -184,7 +182,6 @@ dot-agent-deck brief send --sections changed.html
 What some agents need:
 
 - **Codex** in its `workspace-write` sandbox needs network access for `brief send`: start it with `-c "sandbox_workspace_write.network_access=true"` ([Codex as a role or worker](troubleshooting-agents.md#codex-as-a-role-or-worker-allow-sandbox-network-access)).
-- **Devin** sees the deck's request only when you ask it in its terminal to run `dot-agent-deck inbox fetch` ([Which agents wake for messages](orchestration-delivery.md#which-agents-wake-for-messages)).
 - **Antigravity** gets the request too, but has not been checked composing a Brief.
 - An agent whose own sandbox stops it running `dot-agent-deck` cannot send a Brief.
 

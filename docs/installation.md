@@ -261,7 +261,7 @@ DOT Deck learns each agent's status from hooks it installs into the agent's own 
 
 ```bash
 dot-agent-deck hooks install                    # Claude Code (the default)
-dot-agent-deck hooks install --agent opencode   # also codex, devin, antigravity
+dot-agent-deck hooks install --agent opencode   # also codex, antigravity
 dot-agent-deck hooks refresh                    # check and update every installed agent's hooks
 ```
 
@@ -383,7 +383,7 @@ dot-agent-deck daemon stop --force   # stops managed agents and strands live orc
 
 ```bash
 dot-agent-deck daemon stop                     # add --force if it refuses and you accept losing the agents
-for agent in claude-code opencode codex devin antigravity; do
+for agent in claude-code opencode codex antigravity; do
   dot-agent-deck hooks uninstall --agent "$agent"
 done
 brew uninstall dot-agent-deck                  # Homebrew; or delete the downloaded binary, or `nix profile remove`

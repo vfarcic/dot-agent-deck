@@ -51,10 +51,9 @@ What a host must provide before DOT Deck (`dot-agent-deck`) can register it with
   | OpenCode | `npm install -g opencode-ai` for OpenCode 1.x, or `npm install -g @opencode/cli` for OpenCode 2 |
   | Pi | `npm install -g @earendil-works/pi-coding-agent` |
   | Codex | `npm install -g @openai/codex` |
-  | Devin | the vendor's install instructions; `devin` must end up on `PATH` |
   | Antigravity | `curl -fsSL https://antigravity.google/cli/install.sh \| bash`, then run `agy` once over `ssh` to sign in ([Antigravity CLI](agent-hooks.md#antigravity-cli)) |
 
-  The daemon takes `PATH` from your interactive login shell, so directories added in `~/.bashrc` or `~/.zshrc` are found ([A bare command fails to spawn](troubleshooting-agents.md#a-bare-command-like-claude-opencode-pi-codex-devin-or-agy-fails-to-spawn)).
+  The daemon takes `PATH` from your interactive login shell, so directories added in `~/.bashrc` or `~/.zshrc` are found ([A bare command fails to spawn](troubleshooting-agents.md#a-bare-command-like-claude-opencode-pi-codex-or-agy-fails-to-spawn)).
 
 - Optional: `bash`, `timeout`, `head` and `od` for `remote doctor`'s `ForwardBound` check, and root for its `sshd -T` checks; without them those report `UNKNOWN`.
 

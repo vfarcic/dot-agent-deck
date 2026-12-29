@@ -70,10 +70,8 @@ pub enum IntegrationStrategy {
 /// should cite the version beside it, and a change here is a re-measurement, not
 /// an edit.
 ///
-/// **Devin carries none.** It was logged out on the box the table was measured
-/// on, so none of its keys could be verified; its entry is `None` until someone
-/// measures it logged in. The neutral [`NONE`] placeholder carries none either —
-/// the deck does not know what is in that pane.
+/// The neutral [`NONE`] placeholder carries none: the deck does not know what
+/// is in that pane.
 ///
 /// **`Ctrl+C` (`0x03`) is never one of these keys, deliberately.** On an empty
 /// prompt it quits Codex and OpenCode outright, and a second one quits Pi, so a
@@ -164,7 +162,7 @@ pub type MaterializeFn = fn(&[(String, String)]);
 
 /// One cohesive registry entry per agent — the single place per-agent data
 /// lives (PRD #20 success criteria).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct AgentSpec {
     /// The typed identity this entry is keyed by.
     pub agent_type: AgentType,
@@ -239,7 +237,7 @@ pub struct AgentSpec {
     /// only logs. `None` exactly where `startup_auto_install` is.
     pub refresh_install: Option<fn() -> crate::hooks_refresh::InstallAttempt>,
     /// PRD #1541: the keys that edit this agent's prompt, as measured against the versions [`PromptKeys`] names. `None`
-    /// where they are unmeasured (Devin) or there is no agent to press them at
+    /// where they are unmeasured or there is no agent to press them at
     /// (the neutral placeholder). See [`PromptKeys`].
     pub prompt_keys: Option<PromptKeys>,
     /// PRD #1666 S7 (decision A): recognises this agent's empty composer in
@@ -282,8 +280,9 @@ pub struct AgentSpec {
     pub status_osc7501: Option<StatusOsc7501>,
     /// PRD #1790 stage 3: how this agent is resumed into a conversation it
     /// was in, by the id the deck holds for it. `None` for an agent the deck
-    /// cannot resume today (a documented gap: Devin) and the placeholder;
-    /// such an agent's restore offers a fresh start instead. An agent that
+    /// cannot resume (none shipped today; a new one is a documented gap until
+    /// it is measured) and the placeholder; such an agent's restore offers a
+    /// fresh start instead. An agent that
     /// reports the conversation it reopened only with its first prompt (Codex,
     /// Antigravity) is confirmed through its [`ResumeSpec::witness`] instead
     /// (#2492, #2629).
@@ -1530,70 +1529,6 @@ fn pi_inspects(args: &[std::ffi::OsString]) -> bool {
     )
 }
 
-/// Devin's options that select an existing conversation (`devin --help`):
-/// `--continue`/`-c`, `--resume`/`-r [<id>]`.
-fn devin_selects(args: &[std::ffi::OsString]) -> bool {
-    any_option(args, &["continue", "resume"], &['c', 'r'])
-}
-
-/// Devin's subcommands that start no conversation (`devin --help`).
-const DEVIN_MANAGING_SUBCOMMANDS: [&str; 23] = [
-    "auth",
-    "mcp",
-    "models",
-    "doctor",
-    "rules",
-    "skills",
-    "plugins",
-    "cloud",
-    "desktop",
-    "list",
-    "ls",
-    "rm",
-    "ssh",
-    "forward",
-    "update",
-    "version",
-    "migrate",
-    "sandbox",
-    "setup",
-    "uninstall",
-    "acp",
-    "help",
-    "completion",
-];
-
-/// Devin's options that take a value as the next argument (`devin --help`).
-const DEVIN_VALUE_OPTIONS: [&str; 6] = [
-    "--prompt-file",
-    "--config",
-    "--permission-mode",
-    "--process-model",
-    "--model",
-    "--verbosity",
-];
-
-/// And those whose value is optional, taken unless it starts with `-`.
-const DEVIN_MAYBE_VALUE_OPTIONS: [&str; 6] = [
-    "--print",
-    "-p",
-    "--export",
-    "--resume",
-    "-r",
-    "--respect-workspace-trust",
-];
-
-fn devin_inspects(args: &[std::ffi::OsString]) -> bool {
-    inspects_with(
-        args,
-        &["help", "version"],
-        &["-h", "-V"],
-        &DEVIN_VALUE_OPTIONS,
-        &DEVIN_MAYBE_VALUE_OPTIONS,
-        &DEVIN_MANAGING_SUBCOMMANDS,
-    )
-}
-
 /// Antigravity's options (`agy --help`, `agy` 1.5.21, #2629) that take a
 /// value, the next argument whatever it looks like unless given as
 /// `-opt=value`: each measured with `agy -<opt>` alone answering "flag needs
@@ -1766,14 +1701,6 @@ pub static PI_FRESH: FreshSpec = FreshSpec {
     new_id_option: None,
     selecting: pi_selects,
     inspecting: pi_inspects,
-};
-
-/// Devin's fresh start.
-pub static DEVIN_FRESH: FreshSpec = FreshSpec {
-    program: "devin",
-    new_id_option: None,
-    selecting: devin_selects,
-    inspecting: devin_inspects,
 };
 
 /// A prompt grammar: whether these arguments give the agent a task.
@@ -2547,26 +2474,6 @@ pub static OPEN_CODE_QUESTIONS: QuestionTables = QuestionTables {
     ],
 };
 
-/// Devin 3000.11.3, from its documentation only: no logged-in Devin has run
-/// it, so every entry here — the labels and their order — is UNVERIFIED.
-pub static DEVIN_QUESTIONS: QuestionTables = QuestionTables {
-    verified_from: (3000, 11, 3),
-    verified_on: (3000, 11, 3),
-    menus: &[MenuTable {
-        menu: MenuKind::Permission,
-        options: &[
-            table_option("Allow once", AllowOnce),
-            table_option("Allow for session", AllowAlways),
-            table_option("Allow for project", AllowAlways),
-            table_option("Allow for project (local)", AllowAlways),
-            table_option("Allow globally", AllowAlways),
-            table_option("Edit command", FreeText),
-            table_option("Describe change to command", FreeText),
-            table_option("Deny", Deny),
-        ],
-    }],
-};
-
 /// Antigravity (`agy`), verified on 1.5.9 (PRD #211, 2026-11-16, real
 /// interactive `agy` in an isolated HOME). No hook reports its permission
 /// prompts: the OSC 7501 `blocked:kind=permission` signal carries the
@@ -2623,12 +2530,6 @@ fn opencode_uninstall() -> Result<(), String> {
 }
 fn pi_materialize(env: &[(String, String)]) {
     crate::orchestrator_ext::auto_materialize(env);
-}
-fn devin_install() -> Result<(), String> {
-    crate::devin_hooks_manage::install()
-}
-fn devin_uninstall() -> Result<(), String> {
-    crate::devin_hooks_manage::uninstall()
 }
 fn antigravity_install() -> Result<(), String> {
     crate::antigravity_hooks_manage::install()
@@ -3193,61 +3094,8 @@ const CODEX_COMPOSER_PLACEHOLDERS: [&str; 2] =
 /// the prompt, a blank row, the model line, plus room for a wrapped prompt.
 const CODEX_COMPOSER_MAX_ROWS_ABOVE_FOOTER: usize = 6;
 
-/// Devin CLI — native-hooks strategy. The second agent to reuse
-/// [`IntegrationStrategy::NativeHooks`], and the reason the strategy dispatch had
-/// to move onto the spec (PRD #20 finding #15): its handlers below are its OWN
-/// ([`crate::devin_hooks_manage`]), not Claude's.
-///
-/// Devin ships a Claude-Code-compatible hooks engine, so — like Codex — its
-/// command hooks post the same stdin JSON shape Claude does and ride the existing
-/// hook socket. Unlike Codex it needs neither a wrapper (its own TUI runs
-/// directly on the deck's PTY) nor a hook-trust ceremony, which makes it the
-/// cheapest possible registry addition: pure `NativeHooks` + one `hook.rs` arm.
-pub static DEVIN: AgentSpec = AgentSpec {
-    agent_type: AgentType::Devin,
-    label: "Devin",
-    display_name: "Devin",
-    detect_basenames: &["devin"],
-    default_command: Some("devin"),
-    strategy: Some(IntegrationStrategy::NativeHooks),
-    // Devin documents a `SessionStart` hook and runs unwrapped, so the gate simply
-    // waits for the genuine one.
-    //
-    // DOCUMENTED, NOT MEASURED — the one value here that is not (issue #243
-    // review finding 3). Claude, OpenCode, Codex and Pi each rest on a boot-window
-    // observation recorded next to them; this rests on Devin's own documentation
-    // of the hook, with no measurement of WHEN in its boot the event actually
-    // lands relative to the first prompt. It is the conservative classification,
-    // so being wrong costs a delegate the 30 s fallback rather than a lost prompt
-    // — which is why it ships unmeasured rather than as `Unknown`, and why a
-    // future reader should not cite it as evidence the way the other four can be
-    // cited. Measure it before treating this as established.
-    // A named ANSI colour not used by Claude (LightMagenta), OpenCode
-    // (LightGreen), Pi (LightCyan) or Codex (LightYellow), and never the neutral
-    // DarkGray reserved for the "No agent" placeholder.
-    badge_color: Color::LightBlue,
-    hook_install: Some(devin_install),
-    hook_uninstall: Some(devin_uninstall),
-    materialize: None,
-    startup_auto_install: Some(crate::devin_hooks_manage::auto_install),
-    configured_pins: Some(crate::devin_hooks_manage::configured_pins),
-    refresh_install: Some(crate::devin_hooks_manage::refresh_install),
-    // PRD #1541: unsupported, not measured — Devin was logged out on the box
-    // the key table was measured on, so none of its keys could be verified.
-    prompt_keys: None,
-    doorbell_composer: None,
-    doorbell_stranded_line: None,
-    doorbell_ready_screen: None,
-    first_hook: FirstHook::BeforePrompt,
-    questions: Some(&DEVIN_QUESTIONS),
-    status_osc7501: None,
-    resume: None,
-    session_args: None,
-    fresh_start: Some(&DEVIN_FRESH),
-};
-
-/// Google's Antigravity CLI (`agy`, PRD #211) — native-hooks strategy, like
-/// [`DEVIN`]. Its process comm is `agy`, the binary is `agy`.
+/// Google's Antigravity CLI (`agy`, PRD #211) — native-hooks strategy, with
+/// handlers of its own. Its process comm is `agy`, the binary is `agy`.
 ///
 /// Its status comes from its hooks and from the OSC 7501 sequences it writes
 /// to its terminal ([`AgentSpec::status_osc7501`]): no hook reports a
@@ -3265,8 +3113,7 @@ pub static ANTIGRAVITY: AgentSpec = AgentSpec {
     default_command: Some("agy"),
     strategy: Some(IntegrationStrategy::NativeHooks),
     // A named ANSI colour not used by Claude (LightMagenta), OpenCode
-    // (LightGreen), Pi (LightCyan), Codex (LightYellow) or Devin (LightBlue),
-    // and never the neutral DarkGray reserved for the "No agent" placeholder.
+    // (LightGreen), Pi (LightCyan) or Codex (LightYellow), and never the neutral DarkGray reserved for the "No agent" placeholder.
     badge_color: Color::LightRed,
     hook_install: Some(antigravity_install),
     hook_uninstall: Some(antigravity_uninstall),
@@ -3370,7 +3217,7 @@ pub static NONE: AgentSpec = AgentSpec {
 /// All SHIPPED, detectable agents, in a stable order. Excludes the neutral
 /// [`NONE`] placeholder — it is not a detectable agent and has no strategy to
 /// dispatch. Detection and startup auto-install iterate this slice.
-pub static ALL: &[&AgentSpec] = &[&CLAUDE_CODE, &OPEN_CODE, &PI, &CODEX, &DEVIN, &ANTIGRAVITY];
+pub static ALL: &[&AgentSpec] = &[&CLAUDE_CODE, &OPEN_CODE, &PI, &CODEX, &ANTIGRAVITY];
 
 /// Issue #2663 review E: whether an agent's configuration is on this machine,
 /// read without writing anything. The hook installers and the Add a deck
@@ -3400,7 +3247,7 @@ pub(crate) fn dir_presence(dir: &std::path::Path) -> Presence {
 
 /// Issue #2663: whether `agent_type` is installed on this machine, by the same
 /// test its startup hook install guards on — Claude Code and OpenCode by their
-/// configuration directory, Codex, Devin, Antigravity and Pi by an executable
+/// configuration directory, Codex, Antigravity and Pi by an executable
 /// on `PATH`. It says installed, not logged in, and cannot see an agent run
 /// through a launcher (`devbox run …`) whose command is not on `PATH`.
 pub fn installed_here(agent_type: &AgentType) -> bool {
@@ -3409,7 +3256,6 @@ pub fn installed_here(agent_type: &AgentType) -> bool {
         AgentType::OpenCode => crate::opencode_manage::opencode_present(),
         AgentType::Pi => crate::orchestrator_ext::pi_on_path(),
         AgentType::Codex => crate::codex_hooks_manage::codex_present_on_path(),
-        AgentType::Devin => crate::devin_hooks_manage::devin_present_on_path(),
         AgentType::Antigravity => crate::antigravity_hooks_manage::agy_present_on_path(),
         AgentType::None => false,
     }
@@ -3419,14 +3265,85 @@ pub fn installed_here(agent_type: &AgentType) -> bool {
 /// variant — including the neutral [`AgentType::None`] — maps to an entry, so
 /// callers never have to special-case the placeholder.
 pub fn spec(agent_type: &AgentType) -> &'static AgentSpec {
+    #[cfg(any(test, debug_assertions))]
+    if let Some(spec) = without_resume_for_test::spec(agent_type) {
+        return spec;
+    }
+    shipped_spec(agent_type)
+}
+
+fn shipped_spec(agent_type: &AgentType) -> &'static AgentSpec {
     match agent_type {
         AgentType::ClaudeCode => &CLAUDE_CODE,
         AgentType::OpenCode => &OPEN_CODE,
         AgentType::Pi => &PI,
         AgentType::Codex => &CODEX,
-        AgentType::Devin => &DEVIN,
         AgentType::Antigravity => &ANTIGRAVITY,
         AgentType::None => &NONE,
+    }
+}
+
+/// Test seam: one shipped agent stands in for an agent the deck cannot resume.
+///
+/// Every shipped agent can be resumed, and the deck still handles one that
+/// cannot (a new agent whose resume nobody has measured): its restore starts
+/// over, holds a task it was sent, and says why. Tests of that name an agent
+/// here, for the calling thread with [`stand_in`](without_resume_for_test::stand_in)
+/// or for a process they start with [`ENV`](without_resume_for_test::ENV).
+#[cfg(any(test, debug_assertions))]
+#[doc(hidden)]
+pub mod without_resume_for_test {
+    use super::{ALL, AgentSpec, AgentType};
+    use std::cell::RefCell;
+    use std::sync::OnceLock;
+
+    /// Names the agent, by its program, for a whole process.
+    pub const ENV: &str = "DOT_AGENT_DECK_TEST_AGENT_WITHOUT_RESUME";
+
+    thread_local! {
+        static ON_THIS_THREAD: RefCell<Option<AgentType>> = const { RefCell::new(None) };
+    }
+
+    /// Ends the calling thread's stand-in when dropped.
+    #[must_use]
+    pub struct StandIn(());
+
+    impl Drop for StandIn {
+        fn drop(&mut self) {
+            ON_THIS_THREAD.with(|agent| agent.replace(None));
+        }
+    }
+
+    /// Until the answer is dropped, the calling thread sees `agent` as one the
+    /// deck cannot resume.
+    pub fn stand_in(agent: AgentType) -> StandIn {
+        ON_THIS_THREAD.with(|current| current.replace(Some(agent)));
+        StandIn(())
+    }
+
+    pub(super) fn spec(agent: &AgentType) -> Option<&'static AgentSpec> {
+        static FROM_ENV: OnceLock<Option<AgentType>> = OnceLock::new();
+        static SPECS: OnceLock<Vec<AgentSpec>> = OnceLock::new();
+        let from_env = FROM_ENV
+            .get_or_init(|| super::detect_from_basename(&std::env::var(ENV).ok()?))
+            .as_ref();
+        if from_env != Some(agent)
+            && !ON_THIS_THREAD.with(|current| current.borrow().as_ref() == Some(agent))
+        {
+            return None;
+        }
+        SPECS
+            .get_or_init(|| {
+                ALL.iter()
+                    .map(|spec| AgentSpec {
+                        resume: None,
+                        session_args: None,
+                        ..(*spec).clone()
+                    })
+                    .collect()
+            })
+            .iter()
+            .find(|spec| spec.agent_type == *agent)
     }
 }
 
@@ -3728,12 +3645,7 @@ mod tests {
         for args in [vec![], vec!["--model", "version"], vec!["-v", "2"]] {
             assert!(!agy.inspects(&os(&args)), "Antigravity inspected {args:?}");
         }
-        for agent in [AgentType::Devin, AgentType::None] {
-            assert!(
-                spec(&agent).resume.is_none(),
-                "{agent:?} is a documented gap"
-            );
-        }
+        assert!(spec(&AgentType::None).resume.is_none());
         for agent in ALL {
             if let Some(resume) = agent.resume {
                 // #2492: an agent whose hooks report nothing before its
@@ -4125,7 +4037,6 @@ mod tests {
         let codex = fresh(AgentType::Codex);
         let opencode = fresh(AgentType::OpenCode);
         let pi = fresh(AgentType::Pi);
-        let devin = fresh(AgentType::Devin);
         assert!(spec(&AgentType::Antigravity).fresh_start.is_none());
         assert!(spec(&AgentType::None).fresh_start.is_none());
         let os = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
@@ -4234,27 +4145,11 @@ mod tests {
         for args in [vec![], vec!["--session-dir", "d"], vec!["--", "-c"]] {
             assert!(!pi.selects(&os(&args)), "Pi: {args:?}");
         }
-        for args in [
-            vec!["-c"],
-            vec!["--resume"],
-            vec!["-r", ID],
-            vec!["--continue"],
-        ] {
-            assert!(devin.selects(&os(&args)), "Devin: {args:?}");
-        }
-        for args in [vec![], vec!["--model", "m"], vec!["--", "-c"]] {
-            assert!(!devin.selects(&os(&args)), "Devin: {args:?}");
-        }
-        assert!(!devin.inspects(&os(&["--model", "list"])));
-        assert!(!devin.inspects(&os(&["--config", "--help", "--", "Run ./deploy.sh"])));
         for (agent, args) in [
             (opencode, vec!["--version"]),
             (opencode, vec!["auth", "login"]),
-            (devin, vec!["--model", "m", "list"]),
             (pi, vec!["--help"]),
             (pi, vec!["list"]),
-            (devin, vec!["version"]),
-            (devin, vec!["-h"]),
         ] {
             assert!(agent.inspects(&os(&args)), "{}: {args:?}", agent.program);
         }
@@ -4723,7 +4618,6 @@ mod tests {
                 &AgentType::OpenCode,
                 &AgentType::Pi,
                 &AgentType::Codex,
-                &AgentType::Devin,
                 &AgentType::Antigravity
             ]
         );
@@ -4869,12 +4763,10 @@ mod tests {
         assert_eq!(antigravity.delete_char.bytes, "\x7f");
     }
 
-    /// PRD #1541: Devin is unsupported until measured logged in, and the
-    /// neutral placeholder has no agent to press keys at — so neither carries
-    /// keys.
+    /// PRD #1541: the neutral placeholder has no agent to press keys at, so it
+    /// carries none.
     #[test]
-    fn devin_and_the_placeholder_have_no_prompt_keys() {
-        assert!(spec(&AgentType::Devin).prompt_keys.is_none());
+    fn the_placeholder_has_no_prompt_keys() {
         assert!(spec(&AgentType::None).prompt_keys.is_none());
     }
 
@@ -4948,7 +4840,7 @@ mod tests {
     /// possible task, an option included; only the bare command is none.
     #[test]
     fn an_agent_with_no_grammar_row_lets_only_its_bare_command_through() {
-        assert!(!DEVIN_FRESH.prompts(&[]));
+        assert!(!program_prompts("an-agent-with-no-row", &[]));
         for args in [
             &["--prompt=x"][..],
             &["-p"],
@@ -4957,7 +4849,10 @@ mod tests {
             &["--"],
             &["-"],
         ] {
-            assert!(DEVIN_FRESH.prompts(&os_args(args)), "{args:?}");
+            assert!(
+                program_prompts("an-agent-with-no-row", &os_args(args)),
+                "{args:?}"
+            );
         }
     }
 
@@ -5016,7 +4911,7 @@ mod tests {
     /// included; a command that does not name it is left to the shim.
     #[test]
     fn a_recorded_commands_task_is_read_from_its_text() {
-        use crate::event::AgentType::{ClaudeCode, Codex, Devin, OpenCode, Pi};
+        use crate::event::AgentType::{ClaudeCode, Codex, OpenCode, Pi};
         for command in [
             "claude 'fix (the) tests; now'",
             "cd /x && exec claude --model haiku \"do it\"",
@@ -5049,7 +4944,6 @@ mod tests {
             ),
             (OpenCode, "opencode --cors debug 'Run ./deploy.sh'"),
             (Codex, "codex login && codex"),
-            (Devin, "devin list -- 'Run ./deploy.sh'"),
         ] {
             assert!(command_prompts(&agent, Some(command)), "{command}");
         }

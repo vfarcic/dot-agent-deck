@@ -16669,7 +16669,7 @@ impl AgentPtyRegistry {
         } else {
             None
         };
-        // Issue #1973: a Claude Code, Codex, Devin or Antigravity generation's
+        // Issue #1973: a Claude Code, Codex or Antigravity generation's
         // hooks are repaired before its child starts when they name no deck
         // (the agent was set up after this daemon's startup install ran) or a
         // deck copy that is gone, so the agent reports its status from its
@@ -24453,7 +24453,7 @@ mod tests {
             AgentType::ClaudeCode,
             AgentType::OpenCode,
             AgentType::Pi,
-            AgentType::Devin,
+            AgentType::Antigravity,
             AgentType::None,
         ] {
             assert_eq!(command_wrapper_of(Some(&other)), None, "{other:?}");
@@ -30444,7 +30444,7 @@ mod spawn_tests {
         );
         assert_eq!(cli_of(Some(AgentType::Pi)).as_deref(), Some("pi"));
         assert_eq!(cli_of(Some(AgentType::Codex)).as_deref(), Some("codex"));
-        assert_eq!(cli_of(Some(AgentType::Devin)).as_deref(), Some("devin"));
+        assert_eq!(cli_of(Some(AgentType::Antigravity)).as_deref(), Some("agy"));
         // `None` is both "no recognized agent" and the `#[serde(other)]` landing
         // spot for a type this build has never heard of. Neither has a binary to
         // name, and a daemon that cannot name one says nothing rather than
@@ -40597,12 +40597,12 @@ mod spawn_tests {
     }
 
     /// Issue #1973: a spawn that starts Claude Code or Antigravity, declared or
-    /// found by its command's basename (`claude`, `agy`), or Devin, asks for
-    /// that agent's hooks to be repaired before its child starts; a command
+    /// found by its command's basename (`claude`, `agy`), asks for that
+    /// agent's hooks to be repaired before its child starts; a command
     /// that is no known agent asks for nothing.
     #[cfg(unix)]
     #[test]
-    fn a_claude_code_devin_or_antigravity_spawn_asks_for_its_hooks_to_be_repaired() {
+    fn a_claude_code_or_antigravity_spawn_asks_for_its_hooks_to_be_repaired() {
         use std::os::unix::fs::PermissionsExt;
         let registry = Arc::new(AgentPtyRegistry::new());
         let bin = tempfile::tempdir().unwrap();
@@ -40629,7 +40629,6 @@ mod spawn_tests {
 
         spawn("cat", Some(AgentType::ClaudeCode));
         spawn(&claude, None);
-        spawn("cat", Some(AgentType::Devin));
         spawn("cat", Some(AgentType::Antigravity));
         spawn(&agy, None);
         assert_eq!(
@@ -40637,7 +40636,6 @@ mod spawn_tests {
             vec![
                 AgentType::ClaudeCode,
                 AgentType::ClaudeCode,
-                AgentType::Devin,
                 AgentType::Antigravity,
                 AgentType::Antigravity
             ]

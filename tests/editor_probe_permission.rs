@@ -160,7 +160,7 @@ fn doorbell_053_permission_needs_the_header_a_verified_record_and_the_root() {
         Inert(NoEditorRecord)
     );
     // An agent with no facts.
-    for agent in [AgentType::OpenCode, AgentType::Pi, AgentType::Devin] {
+    for agent in [AgentType::OpenCode, AgentType::Pi] {
         assert_eq!(
             permission(&records, &[], &agent, known("2.1.310").as_ref(), Bound),
             Inert(UnsupportedAgent),

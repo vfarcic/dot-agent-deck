@@ -360,7 +360,7 @@ fn doorbell_053_every_release_of_an_agent_gets_its_facts() {
     assert_eq!(NoGo::AgentNotSupported.clause(), "agent_not_supported");
 }
 
-/// Scenario: Ask about Claude Code releases nobody measured (a patch, a minor, a major, an older one, a pre-release and a build-tagged one) and about agents with no facts, in a table that has Claude Code's facts. Each Claude Code release gets Claude Code's facts and is Go; OpenCode, Pi and Devin are agent_not_supported whatever release they latch.
+/// Scenario: Ask about Claude Code releases nobody measured (a patch, a minor, a major, an older one, a pre-release and a build-tagged one) and about agents with no facts, in a table that has Claude Code's facts. Each Claude Code release gets Claude Code's facts and is Go; OpenCode and Pi are agent_not_supported whatever release they latch.
 #[spec("inbox/doorbell/053")]
 #[test]
 fn doorbell_053_claude_releases_get_claudes_facts_and_other_agents_none() {
@@ -379,7 +379,7 @@ fn doorbell_053_claude_releases_get_claudes_facts_and_other_agents_none() {
             "{release}"
         );
     }
-    for agent in [AgentType::OpenCode, AgentType::Pi, AgentType::Devin] {
+    for agent in [AgentType::OpenCode, AgentType::Pi] {
         for latch in [known("2.1.310"), LatchedRelease::Unseen] {
             assert_eq!(
                 no_go(&activation(&facts, &agent, &latch)),

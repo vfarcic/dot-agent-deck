@@ -1,5 +1,5 @@
-//! The `PATH` shim that switches on Codex's and Devin's own telemetry at the
-//! moment they really start, however they are started.
+//! The `PATH` shim that switches on Codex's own telemetry at the moment it
+//! really starts, however it is started.
 //!
 //! With telemetry on, the daemon writes a small `sh` script per agent —
 //! each of [`PROGRAMS`] — into a directory of its own ([`install`]) and puts
@@ -113,7 +113,19 @@ pub const SUBCOMMAND: &str = "__telemetry-shim";
 /// The programs the shim stands in front of. OpenCode and Pi only for a
 /// Start over's fresh-start check (audit B3), and Antigravity's `agy` only
 /// for a restore's resume (#2629): the shim adds nothing to them otherwise.
-pub const PROGRAMS: [&str; 6] = ["agy", "claude", "codex", "devin", "opencode", "pi"];
+pub const PROGRAMS: [&str; 5] = ["agy", "claude", "codex", "opencode", "pi"];
+
+/// Programs an earlier deck's shim stood in front of. Devin support is gone
+/// (issue #2641), but a pane started before the upgrade keeps that deck's
+/// `devin` shim on its `PATH`, and it runs whichever deck is installed now. So
+/// the entrypoint still takes these names and runs the real program with
+/// nothing added, and [`install`] removes their shims.
+const RETIRED_PROGRAMS: [&str; 1] = ["devin"];
+
+/// Every name a shim, this deck's or an earlier one's, may have been made for.
+pub fn shimmed_programs() -> impl Iterator<Item = &'static str> {
+    PROGRAMS.into_iter().chain(RETIRED_PROGRAMS)
+}
 
 /// PRD #1790 stage 3: the program a restore spawn asks to resume, by the
 /// name the shim stands in front of ([`crate::agent_registry::ResumeSpec`]).
@@ -224,9 +236,8 @@ pub fn is_resume_token(token: &str) -> bool {
 pub const DIR_NAME: &str = "bin";
 
 /// The deck's run id, in the environment of every agent the deck started a
-/// run for, shim or not: what a Devin's per-run configuration is named for, so
-/// the daemon removes it when the run ends, and what a tool the agent runs
-/// joins its spans to the run by when `OTEL_RESOURCE_ATTRIBUTES` was removed
+/// run for, shim or not: what a tool the agent runs joins its spans to the run
+/// by when `OTEL_RESOURCE_ATTRIBUTES` was removed
 /// on the way (issue #1893). Blank for an agent the deck started no run for,
 /// so one inherited from another deck's agent does not pass through (#1902).
 pub const RUN_ID_ENV: &str = "DOT_AGENT_DECK_TELEMETRY_RUN_ID";
@@ -281,6 +292,12 @@ pub fn install(config_dir: &Path, deck: &str) -> std::io::Result<PathBuf> {
         file.write_all(script(deck, dir_str, name).as_bytes())?;
         file.sync_all()?;
         std::fs::rename(&staged, dir.join(name))?;
+    }
+    for name in RETIRED_PROGRAMS {
+        let retired = dir.join(name);
+        if is_shim_file(&retired) {
+            let _ = std::fs::remove_file(&retired);
+        }
     }
     Ok(dir)
 }
@@ -432,7 +449,7 @@ pub fn run_if_invoked() -> Option<ExitCode> {
         return Some(ExitCode::from(2));
     };
     let name = name.to_string_lossy().into_owned();
-    if dashes != "--" || !PROGRAMS.contains(&name.as_str()) {
+    if dashes != "--" || !shimmed_programs().any(|program| program == name) {
         eprintln!("dot-agent-deck: {SUBCOMMAND}: expected <program> <dir> -- <args>");
         return Some(ExitCode::from(2));
     }
@@ -546,7 +563,6 @@ impl Decided {
                 resume: &resume,
                 fresh: &fresh,
             },
-            std::process::id(),
         );
         let (why, code) = match plan {
             Ok(plan) => {
@@ -709,8 +725,7 @@ enum Refused {
 
 /// The shim's plan for `name` called with `args`, with `PATH` = `path`,
 /// [`GUARD_ENV`] = `guard` and the environment `env` — `None` when it cannot
-/// be read exactly, which adds nothing; the program will have process id
-/// `pid`. A resume request is read from `env` ([`plan_with`]).
+/// be read exactly, which adds nothing. A resume request is read from `env` ([`plan_with`]).
 #[cfg(all(unix, test))]
 fn plan(
     name: &str,
@@ -719,7 +734,6 @@ fn plan(
     path: Option<&OsStr>,
     guard: Option<&OsStr>,
     env: Option<&EnvMap>,
-    pid: u32,
 ) -> Result<Plan, Refused> {
     let resume = env.map(ResumeRequest::from_env).unwrap_or_default();
     let fresh = env.map(ResumeRequest::fresh_from_env).unwrap_or_default();
@@ -734,7 +748,6 @@ fn plan(
             resume: &resume,
             fresh: &fresh,
         },
-        pid,
     )
 }
 
@@ -756,7 +769,6 @@ fn plan_with(
     guard: Option<&OsStr>,
     env: Option<&EnvMap>,
     requests: &Requests<'_>,
-    pid: u32,
 ) -> Result<Plan, Refused> {
     let resume = requests.resume;
     let shimmed = guard.map(|g| g.to_string_lossy().into_owned());
@@ -823,7 +835,7 @@ fn plan_with(
                 && !is_passthrough(env)
                 && is_certain() =>
         {
-            additions(name, dir, &args, env, pid)
+            additions(name, &args, env)
         }
         _ => Vec::new(),
     };
@@ -1620,24 +1632,9 @@ pub(crate) mod test_seams {
 
 /// The arguments the deck puts in front of `name`'s own `args`, or none —
 /// whatever goes wrong deciding them, a panic included, is "none".
-fn additions(name: &str, dir: &Path, args: &[OsString], env: &EnvMap, pid: u32) -> Vec<String> {
+fn additions(name: &str, args: &[OsString], env: &EnvMap) -> Vec<String> {
     let decide = || match name {
         "codex" => super::launch::codex_args(args, env),
-        "devin" => {
-            // A nested Devin's file is named for the run it was started
-            // from, whose end removes it (PRD #1858).
-            let run_id = super::config::non_empty(env, super::nested::PARENT_RUN_ID_ENV)
-                .or_else(|| super::config::non_empty(env, RUN_ID_ENV));
-            let (Some(run_id), Some(config_dir)) = (run_id, dir.parent()) else {
-                return Vec::new();
-            };
-            let run = super::launch::DevinRun {
-                run_id,
-                config_dir,
-                pid,
-            };
-            super::launch::devin_args(args, env, &run).unwrap_or_default()
-        }
         _ => Vec::new(),
     };
     let quiet = std::panic::take_hook();
@@ -1714,7 +1711,7 @@ pub(crate) fn agent_program_of(pid: u32) -> Option<PathBuf> {
 /// What a file says of itself to [`read_script`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Script {
-    /// A deck's shim script, for this program of [`PROGRAMS`].
+    /// A deck's shim script, for this program of [`shimmed_programs`].
     Shim(&'static str),
     /// Not a shim script.
     Other,
@@ -1740,8 +1737,7 @@ pub fn read_script(path: &Path) -> Script {
             .is_some_and(|line| line.starts_with(MARKER.as_bytes()));
     match (is_shim_script(&head), marked) {
         (false, false) => Script::Other,
-        (true, true) => PROGRAMS
-            .into_iter()
+        (true, true) => shimmed_programs()
             .find(|name| {
                 let call = format!(" {SUBCOMMAND} {name} ");
                 head.split(|b| *b == b'\n').any(|line| {
@@ -1909,8 +1905,8 @@ fn is_nix_store_path(canonical: &Path) -> bool {
     canonical.starts_with("/nix/store/")
 }
 
-/// Whether `text`, a script, names neither `HOME` (which `CODEX_HOME` and
-/// `XDG_CONFIG_HOME` contain) nor an `OTEL_` variable, the configuration the
+/// Whether `text`, a script, names neither `HOME` (which `CODEX_HOME`
+/// contains) nor an `OTEL_` variable, the configuration the
 /// decision reads. A check of the text, not of what the script does: a name
 /// the script computes or splits, and a script that runs another one that
 /// sets them, are not caught.
@@ -2807,7 +2803,6 @@ mod tests {
                 vec!["--agent", "debug", "--prompt", "x"],
             ),
             ("pi-option", "pi", vec!["--prompt=do it"]),
-            ("devin-option", "devin", vec!["--model", "x"]),
             ("claude-print", "claude", vec!["-p", "do it"]),
         ] {
             assert_eq!(
@@ -3316,16 +3311,15 @@ mod tests {
                 Some(&self.path()),
                 None,
                 Some(env),
-                42,
             )
         }
     }
 
-    /// Scenario: Install the launch shim and inspect its directory and scripts. Claude, Codex and Devin scripts are present with owner-only permissions.
+    /// Scenario: Install the launch shim and inspect its directory and scripts. Claude and Codex scripts are present with owner-only permissions.
     #[test]
     fn the_shim_directory_and_its_scripts_are_owner_only() {
         let f = fixture();
-        for name in ["claude", "codex", "devin"] {
+        for name in ["claude", "codex"] {
             assert!(f.shim.join(name).is_file(), "missing {name} shim");
         }
         assert_eq!(f.shim, f.telemetry.join(DIR_NAME));
@@ -3451,8 +3445,7 @@ mod tests {
                 Vec::new(),
                 Some(&only_shim),
                 None,
-                Some(&f.env(&[])),
-                1
+                Some(&f.env(&[]))
             ),
             Err(Refused::NotFound)
         );
@@ -3550,6 +3543,32 @@ mod tests {
         assert_eq!(args[4..], ["--model", "m", c, set]);
     }
 
+    /// Issue #2641: a pane started before Devin support went keeps an earlier
+    /// deck's `devin` script on its `PATH`. The script still runs the real
+    /// program with its arguments as they came, a restart's install takes the
+    /// script away, and a file of that name which is no deck's shim stays.
+    #[test]
+    fn a_retired_programs_shim_runs_it_unchanged_and_is_removed_by_an_install() {
+        let f = fixture();
+        assert!(!f.shim.join("devin").exists(), "none is written any more");
+        executable(&f.real.join("devin"));
+        let old = script("/deck", f.shim.to_str().unwrap(), "devin");
+        crate::test_isolation::write_script(f.shim.join("devin"), &old).unwrap();
+        std::fs::set_permissions(f.shim.join("devin"), std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+        assert_eq!(read_script(&f.shim.join("devin")), Script::Shim("devin"));
+        let plan = f.plan("devin", &["--yolo", "a b"], &f.env(&[])).unwrap();
+        assert_eq!(plan.program, f.real.join("devin"));
+        assert_eq!(plan.args, os(&["--yolo", "a b"]));
+        assert!(plan.remove_env.is_empty());
+
+        install(&f.telemetry, "/deck").unwrap();
+        assert!(!f.shim.join("devin").exists());
+        std::fs::write(f.shim.join("devin"), "#!/bin/sh\nexit 0\n").unwrap();
+        install(&f.telemetry, "/deck").unwrap();
+        assert!(f.shim.join("devin").exists(), "not a deck's shim");
+    }
+
     /// Every way the decision declines runs the program with its own
     /// arguments, unchanged.
     #[test]
@@ -3586,16 +3605,8 @@ mod tests {
         ] {
             unchanged("codex", f.plan("codex", &args, &f.env(pairs)));
         }
-        for pairs in [
-            &[("OTEL_SDK_DISABLED", "true")][..],
-            &[(RUN_ID_ENV, "")][..],
-            &[(RUN_ID_ENV, "../../etc")][..],
-            &[("OTEL_EXPORTER_OTLP_ENDPOINT", "http://c?token=1")][..],
-        ] {
-            unchanged("devin", f.plan("devin", &args, &f.env(pairs)));
-        }
         // The guard: this program was shimmed further up its process tree.
-        let guard = OsString::from("devin:codex");
+        let guard = OsString::from("claude:codex");
         assert_eq!(
             without_set_env(plan(
                 "codex",
@@ -3603,8 +3614,7 @@ mod tests {
                 os(&args),
                 Some(&f.path()),
                 Some(&guard),
-                Some(&f.env(&[])),
-                1
+                Some(&f.env(&[]))
             )),
             Ok(Plan {
                 program: f.real.join("codex"),
@@ -3613,49 +3623,16 @@ mod tests {
                 set_env: Vec::new(),
             })
         );
-        // A failure inside the decision: Devin's file cannot be written.
-        std::fs::write(f.telemetry.join(format!("devin-{RUN}-42.json")), "taken").unwrap();
-        unchanged("devin", f.plan("devin", &args, &f.env(&[])));
     }
 
     #[test]
     fn the_guard_names_only_what_was_shimmed() {
-        let f = fixture();
         let codex_shimmed = OsString::from("codex");
-        let devin = plan(
-            "devin",
-            &f.shim,
-            Vec::new(),
-            Some(&f.path()),
-            Some(&codex_shimmed),
-            Some(&f.env(&[])),
-            1,
-        )
-        .unwrap();
-        assert_eq!(devin.args[0], "--config", "a Devin run by Codex is shimmed");
         assert_eq!(guarded(None, "codex"), "codex");
         assert_eq!(guarded(Some(OsStr::new("")), "codex"), "codex");
-        assert_eq!(guarded(Some(&codex_shimmed), "devin"), "codex:devin");
+        assert_eq!(guarded(Some(&codex_shimmed), "claude"), "codex:claude");
     }
 
-    #[test]
-    fn devin_gets_a_config_named_for_the_run_and_the_process() {
-        let f = fixture();
-        let plan = f.plan("devin", &["--yolo"], &f.env(&[])).unwrap();
-        let config = f.telemetry.join(format!("devin-{RUN}-42.json"));
-        assert_eq!(
-            plan.args,
-            [
-                OsString::from("--config"),
-                config.clone().into_os_string(),
-                OsString::from("--yolo")
-            ]
-        );
-        assert!(config.is_file());
-        super::super::launch::remove_run_config_files(&f.telemetry, RUN);
-        assert!(!config.exists(), "the daemon removes it with the run");
-        assert!(f.shim.join("devin").exists(), "and leaves the shim alone");
-    }
     /// Two deck installations on one `PATH`, and a shim script copied or
     /// hard-linked outside its directory: each is passed over, so the real
     /// program is found and nothing runs the shim again.
@@ -3685,7 +3662,7 @@ mod tests {
             resolve("codex", Some(&path), &f.shim),
             Some(f.real.join("codex"))
         );
-        assert!(is_shim_script(script("/d", "/x", "devin").as_bytes()));
+        assert!(is_shim_script(script("/d", "/x", "pi").as_bytes()));
         assert!(!is_shim_script(b"#!/bin/sh\nexec codex \"$@\"\n"));
     }
 
@@ -3800,7 +3777,6 @@ mod tests {
                         Some(&path),
                         None,
                         Some(&env),
-                        1,
                     )
                     .map(|plan| plan.args)
                 };
@@ -3894,7 +3870,6 @@ mod tests {
                 Some(&f.path()),
                 Some(guard),
                 Some(&f.env(&[])),
-                1,
             )
         };
         assert!(run(&hops(MAX_HOPS - 1)).is_ok());
@@ -3997,7 +3972,6 @@ mod tests {
         let args = ["exec"];
         let gets = |name: &str| f.plan(name, &args, &f.env(&[])).unwrap().args.len() > args.len();
         assert!(gets("codex"), "a native program");
-        assert!(gets("devin"), "Devin's too");
         let wrapper = f.real.join("codex");
         npm_codex(root, &wrapper);
         assert!(gets("codex"), "npm's Codex launcher");
@@ -4030,15 +4004,13 @@ mod tests {
             std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
             assert!(!gets("codex"), "{what}");
         }
-        npm_codex(root, &f.real.join("devin"));
-        assert!(!gets("devin"), "npm's Codex launcher is Codex's only");
         executable(&wrapper);
         std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o111)).unwrap();
         if std::fs::File::open(&wrapper).is_err() {
             assert!(!gets("codex"), "unreadable");
         }
         std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let inexact = plan("codex", &f.shim, os(&args), Some(&f.path()), None, None, 1);
+        let inexact = plan("codex", &f.shim, os(&args), Some(&f.path()), None, None);
         assert_eq!(
             inexact,
             Ok(Plan {
@@ -4125,7 +4097,6 @@ mod tests {
             ("opencode", vec!["--continue"]),
             ("opencode", vec!["--session", "ses_1"]),
             ("pi", vec!["--resume"]),
-            ("devin", vec!["-r", NEW_ID]),
         ] {
             let f = fixture();
             let planned = f.plan(program, &args, &fresh(program, "fresh-3")).unwrap();
@@ -4156,8 +4127,8 @@ mod tests {
             .plan("codex", &["--model", "x"], &fresh("codex", "fresh-4"))
             .unwrap();
         assert_eq!(again.args, os(&["--model", "x"]));
-        // Codex, OpenCode, Pi and Devin: applied with no new arguments.
-        for program in ["codex", "opencode", "pi", "devin"] {
+        // Codex, OpenCode and Pi: applied with no new arguments.
+        for program in ["codex", "opencode", "pi"] {
             let f = fixture();
             let planned = f.plan(program, &[], &fresh(program, "fresh-5")).unwrap();
             assert!(planned.args.is_empty(), "{program}: {planned:?}");

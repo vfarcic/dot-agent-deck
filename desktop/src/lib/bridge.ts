@@ -343,7 +343,7 @@ export interface DesktopAgentDto {
   agentType: AgentTypeId;
   /**
    * The binary the agent registry says this type runs — `claude`, `opencode`,
-   * `pi`, `codex`, `devin` (PRD #745). `agentType` above is the wire IDENTITY
+   * `pi`, `codex`, `agy` (PRD #745). `agentType` above is the wire IDENTITY
    * and is not a name anybody types: rendering it showed Claude Code as
    * `claude_code`, OpenCode as `open_code`, and `codex` correctly only by
    * coincidence.

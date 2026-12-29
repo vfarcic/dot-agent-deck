@@ -331,7 +331,6 @@ fn deck(more: &[(&str, &str)]) -> Daemon {
             .expect("keep Codex's app server");
         for (name, program, first) in [
             ("claude", Program::Claude, ""),
-            ("devin", Program::Claude, ""),
             (
                 "codex",
                 Program::Codex,
@@ -1303,7 +1302,10 @@ fn git(dir: &Path, args: &[&str]) -> String {
 #[spec("journal/windows-restore/008")]
 #[test]
 fn windows_restore_008_a_saved_task_is_sent_after_the_restart() {
-    let mut daemon = deck(&[]);
+    let mut daemon = deck(&[(
+        dot_agent_deck::agent_registry::without_resume_for_test::ENV,
+        "pi",
+    )]);
     let unit = Unit::dispatch(&daemon);
     let saved = unit.saved_task();
     daemon.stop();
@@ -1313,8 +1315,8 @@ fn windows_restore_008_a_saved_task_is_sent_after_the_restart() {
             .as_str()
             .is_some_and(|cwd| identity(Path::new(cwd)) == worktree);
         if here {
-            record["agent_type"] = json!("devin");
-            record["command"] = json!("devin");
+            record["agent_type"] = json!("pi");
+            record["command"] = json!("pi");
         }
         here
     });

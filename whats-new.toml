@@ -32,6 +32,12 @@ version = "unreleased"
 
 [[release.entry]]
 kind = "removed"
+text = "Support for the Devin agent is removed. A devin command still runs in a pane, but its card shows no status."
+page = "getting-started"
+instead = "Claude Code, OpenCode, Pi, Codex or Antigravity."
+
+[[release.entry]]
+kind = "removed"
 text = "The desktop Dashboard's Fleet view is removed, with its message box and the replies above it."
 page = "brief"
 instead = "Open an agent and choose Brief for its page; write to the agent in its terminal."

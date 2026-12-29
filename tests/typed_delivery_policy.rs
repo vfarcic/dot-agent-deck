@@ -66,11 +66,11 @@ fn typed_006_transient_probe_failure_waits_with_a_reason() {
     assert_eq!(admit(&facts), Admission::Type);
 }
 
-/// Scenario: Resolve delivery for Devin and unidentified agents, which lack an input signal or a native user-turn integration. They use the inbox route instead of waiting forever, while agents with a usable input-box signal use typing.
+/// Scenario: Resolve delivery for unidentified agents, which lack an input signal and a native user-turn integration. They use the inbox route instead of waiting forever, while agents with a usable input-box signal use typing.
 #[test]
 #[spec("fleet-view/typed/006")]
 fn typed_006_agents_without_an_input_signal_use_the_inbox() {
-    for agent in [Some(AgentType::Devin), Some(AgentType::None), None] {
+    for agent in [Some(AgentType::None), None] {
         assert_eq!(route_for(agent.clone()), Route::Inbox, "agent {agent:?}");
     }
     for agent in [

@@ -2734,14 +2734,13 @@ mod tests {
         assert!(covers("tests/daemon_protocol.rs", false));
         assert!(covers("src/dispatch.rs", false));
 
-        // The six converted in the same commit that widened this rule, and a
+        // Those converted in the same commit that widened this rule, and a
         // name that does not exist yet — the whole point of a directory rule is
         // that a new file under `tests/` inherits it without being listed.
         assert!(covers("tests/rehydration.rs", false));
         assert!(covers("tests/pane_close.rs", false));
         assert!(covers("tests/codex_hooks_safety.rs", false));
         assert!(covers("tests/features.rs", false));
-        assert!(covers("tests/devin_hook_ingestion.rs", false));
         assert!(covers("tests/codex_hook_ingestion.rs", false));
         assert!(covers("tests/some_future_suite.rs", false));
 

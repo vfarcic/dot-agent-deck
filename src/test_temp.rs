@@ -123,10 +123,10 @@ fn private_base() -> Option<PathBuf> {
 // These two run once more in every crate that `#[path]`-includes this file —
 // `tests/assemble_changelog.rs`, `tests/codex_hook_ingestion.rs`,
 // `tests/codex_hooks_safety.rs`, `tests/daemon_protocol.rs`,
-// `tests/devin_hook_ingestion.rs`, `tests/features.rs`,
+// `tests/features.rs`,
 // `tests/hook_rule_identification.rs`, `tests/pane_close.rs`,
-// `tests/rehydration.rs` and `tests/worktree_reclaim.rs`, ten of them as of
-// #474. That is the whole cost of sharing the module this way — two extra
+// `tests/rehydration.rs` and `tests/worktree_reclaim.rs`, nine of them as of
+// #2641. That is the whole cost of sharing the module this way — two extra
 // fast-tier executions per crate, against the ~530 that pulling
 // `tests/common/lib.rs` in would have duplicated. Measured across the six added
 // at once: 2,315 → 2,327.
