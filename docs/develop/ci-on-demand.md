@@ -1,6 +1,6 @@
 # Running the CI matrix on demand
 
-Read this page to run `ci.yml` on GitHub's runners for a pushed branch, to find the run a dispatch started, or to learn where the macOS and Windows jobs run. The last two sections are for whoever changes the `build-macos` job.
+Read this page to run `ci.yml` on GitHub's runners for a pushed branch, to find the run a dispatch started, or to learn where the macOS and Windows jobs run. The sections from "Why `build-macos` is one job" on are for whoever changes that job.
 
 **A dispatch replaces no local gate.** It runs a commit you have pushed, and CLAUDE.md rule 2's gates come before that commit. It covers no uncommitted change, no real-agent test ([`e2e-lanes.md`](e2e-lanes.md#why-lane-2-is-not-in-ci)) and no recording. Do not use it as a check after each edit: a warm local clippy takes seconds and a run takes tens of minutes.
 
@@ -100,3 +100,12 @@ Issue #2848 joined a clippy job and two test partitions into one job, because ma
 Apple's linker prints `__eh_frame section too large (max 16MB) to encode dwarf unwind offsets in compact unwind table` for a binary whose `__eh_frame` passes 16 MB (issue #2847). On 2026-12-15 that was one binary, the main crate's unit tests at 21.8 MB. The next largest was the desktop crate's unit tests at 11.7 MB, and the released binary had 3.2 MB.
 
 **It is accepted for that binary only**, by a `cfg_attr` at the top of `src/lib.rs`, so any other binary that reaches the limit still prints the note. The cost is slower unwinding in tests that panic, at most about 0.1 s each. Using 256 codegen units, with or without debug info, did not shrink the section. Splitting the main crate would.
+
+## Why `build-macos` runs six tests at once
+
+Issue #3076 raised `--test-threads` from nextest's one per core, which is three there, to six. Most tests of this tier wait on timers and PTYs: at three, a run of about 890 seconds used about 950 seconds of CPU out of the 2,700 the machine had.
+
+- **What each count took,** on one runner with one build (run 52512849315): 893 and 872 s at three, 695 s at four, 566 and 593 s at six, 445 s at nine. Six more runs at six, with the weights below, took 520 to 574 s with no failure and no retry (run 52537087502).
+- **Why not nine:** the tests that compute instead of waiting slow down with every added slot, and each has a 180 s limit. A slower runner would then turn a green run red, and a red here blocks a release.
+- **The recorded-replay binaries count as two slots** on macOS (the last override in `.config/nextest.toml`), because they compute for their whole run. A new test that does the same belongs in that filter.
+- **A test that fails only here may be one that needs a quiet machine.** Fix its timing, as for any flaky test; do not lower the count for it.
