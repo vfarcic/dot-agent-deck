@@ -1858,10 +1858,6 @@ fn extract_tool_detail(tool_name: Option<&str>, tool_input: Option<&Value>) -> O
                 None => truncate(input.values().find_map(|v| v.as_str())?, 80),
             }
         }
-        "exec" => match input.get("command").and_then(|v| v.as_str()) {
-            Some(cmd) => truncate(cmd.lines().next().unwrap_or(cmd), 120),
-            None => truncate(input.values().find_map(|v| v.as_str())?, 80),
-        },
         _ => {
             // First string-valued key
             let val = input.values().find_map(|v| v.as_str())?;

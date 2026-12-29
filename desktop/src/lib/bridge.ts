@@ -1,4 +1,4 @@
-import { createFixtureFleet, briefScene, fixtureBrief, FIXTURE_BRIEF_AGENT, DOCS_TRUST_CHANGE, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, nextFixtureAgentId, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
+import { createFixtureFleet, briefScene, fixtureBrief, FIXTURE_BRIEF_AGENT, DOCS_TRUST_CHANGE, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_CANNOT_RESUME, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, nextFixtureAgentId, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
 import { crowdedNewAgentDirectory, crowdedNewAgentOrchestrations } from "../data/fixtureCrowded";
 import { actionErrorFrom, LaunchCleanupError, startDaemonErrorFrom } from "./actionError";
 import { PartialSettingsSaveError, partialSettingsSave } from "./settingsError";
@@ -1729,10 +1729,11 @@ const FIXTURE_PASTED_PATH_REFUSAL = "enter an absolute directory path, without c
  */
 const fixtureForecast = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("forecast") === "1";
 
-function fixtureComesBack(agent: Pick<AgentSession, "agentType" | "restoreWarning">): { kind: "conversation" | "start_over" | "none"; reason?: string } {
+function fixtureComesBack(agent: Pick<AgentSession, "agentType" | "displayName" | "restoreWarning">): { kind: "conversation" | "start_over" | "none"; reason?: string } {
   /* PRD #1790 Stage 4: an orchestration's roles come back in their team like any other agent. */
   /* PRD #1790 PR C: an agent its tile warns about, for the same reason. */
   if (agent.restoreWarning) return { kind: "none", reason: "outside-launcher" };
+  if (agent.displayName === FIXTURE_CANNOT_RESUME) return { kind: "start_over", reason: "agent-cannot-resume" };
   const agentType = agent.agentType;
   if (agentType === "claude_code" || agentType === "codex" || agentType === "open_code" || agentType === "pi") return { kind: "conversation" };
   if (agentType === undefined || agentType === "none") return { kind: "none", reason: "default-shell" };

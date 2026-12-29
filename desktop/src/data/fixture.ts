@@ -1471,6 +1471,9 @@ function upgradeIncompatibleDeck(): DeckSnapshot {
  * agents running (Upgrade asks before stopping them), and the refused remote
  * deck above.
  */
+/** The forecast scene's agent that cannot be resumed. Every agent the deck supports can be, so the scene marks one by name. */
+export const FIXTURE_CANNOT_RESUME = "Flaky test hunt";
+
 /**
  * PRD #1790 — the remote deck's agents in the forecast scene (`forecast=1`):
  * a Claude Code, which comes back with its conversation, and a Pi standing
@@ -1488,7 +1491,7 @@ function forecastRemoteAgents(): AgentSession[] {
   }
   return [
     { ...remoteAgents[0], ...standalone, role: "Claude code", cli: "claude", ...fixtureAgentIdentity("claude") },
-    { ...remoteAgents[2], ...standalone, displayName: "Flaky test hunt", role: "Pi", cli: "pi", status: "idle", ...fixtureAgentIdentity("pi") },
+    { ...remoteAgents[2], ...standalone, displayName: FIXTURE_CANNOT_RESUME, role: "Pi", cli: "pi", status: "idle", ...fixtureAgentIdentity("pi") },
   ];
 }
 
