@@ -217,8 +217,8 @@ const FIXTURE_KEYS: ReadonlyArray<[string, string | undefined, string]> = [
   ["network.allow", undefined, "Hosts every agent in Substrate may reach, comma-separated, beside the package registries: docs.example.com, *.internal.example.com (a * replaces one leftmost label)."],
   ["network.defaults", "on", "on lets every agent reach the common package registries and code hosts (npm, PyPI, crates.io, the Go proxy, GitHub, ghcr.io, Debian); off leaves only the hosts its credentials are for and network.allow. Default: on."],
   // The fixture deck was installed with 2 CPU and 4Gi as its first default size.
-  ["size.cpu", "2", "The CPU of each agent, in cores (2) or millicores (500m), unless its start names another: the deck's default, saved from its installation at its first start and changed only here."],
-  ["size.memory", "4Gi", "The memory of each agent (8Gi), unless its start names another: the deck's default, saved from its installation at its first start and changed only here."],
+  ["size.cpu", "2", "The CPU of each agent, in cores (2) or millicores (500m), unless its start names another: the deck's default, saved from its installation at its first start and changed only here. Agents already running keep their size."],
+  ["size.memory", "4Gi", "The memory of each agent (8Gi), unless its start names another: the deck's default, saved from its installation at its first start and changed only here. Agents already running keep their size."],
   ["sleep_after", "5m", "How long an idle agent in Substrate waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep (90s, 5m, 1h; at least 1m), or off to keep agents awake. Mail, typing in its pane or opening it wakes it."],
 ];
 

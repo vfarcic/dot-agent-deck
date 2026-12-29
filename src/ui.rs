@@ -34239,16 +34239,20 @@ fn render_session_card(
 
 /// PRD #2662 M9g, M9i: the rows a card has for the size of its agent's sandbox
 /// and what the agent uses of it, in the words the desktop shows; the one that
-/// matters more first, as a short card has room for one.
+/// matters more first, as a short card has room for one, and what to do about
+/// an agent close to its limit last.
 fn sandbox_rows(placement: &crate::agent_pty::PlacementView) -> Vec<(String, Style)> {
     let size = Some(placement.size.words()).filter(|words| !words.is_empty());
     let size = size.map(|words| (format!("Size: {words}"), text_primary()));
     let warning = Style::default().fg(palette::status_color(&SessionStatus::WaitingForInput));
     match placement.usage {
-        Some(used) if used.close_to_limit() => [Some((used.line(), warning)), size]
-            .into_iter()
-            .flatten()
-            .collect(),
+        Some(used) if used.close_to_limit() => {
+            let advice = used.advice().map(|text| (text.to_string(), warning));
+            [Some((used.line(), warning)), size, advice]
+                .into_iter()
+                .flatten()
+                .collect()
+        }
         used => {
             let used = used.map(|used| (used.line(), text_primary()));
             [size, used].into_iter().flatten().collect()
@@ -50632,6 +50636,11 @@ mod tests {
         has(&roomy, "Size: 2 CPU, 8Gi memory");
         has(&roomy, used);
         has(&drawn(20, using(74)), close);
+        // What a person can do about it, where the card has room.
+        let keeps = "A running agent keeps its size. Have it push its";
+        has(&drawn(20, using(74)), keeps);
+        assert!(!roomy.contains(keeps));
+        assert!(!drawn(9, using(74)).contains(keeps));
         // A short card shows the first of the two.
         let first = |card: &str| card.find("Using").unwrap() < card.find("Size: ").unwrap();
         assert!(!first(&roomy) && first(&drawn(20, using(74))));

@@ -173,7 +173,7 @@ For a team, **Start again** is on its orchestrator, and starting again closes th
 
 ### When an agent runs out of memory
 
-A working agent in Substrate shows what it uses of its sandbox, such as `Using 1.3 CPU, 6.1Gi of 8Gi`: in its pane's header in the desktop app, and on its card in the TUI when there is room. From nine tenths of its memory on it reads `Using 7.4Gi of 8Gi: close to its limit`, on its row in the desktop app too. Have it push then, and stop what it does not need. An agent that is asleep, starting or reconnecting shows no use.
+A working agent in Substrate shows what it uses of its sandbox, such as `Using 1.3 CPU, 6.1Gi of 8Gi`: in its pane's header in the desktop app, and on its card in the TUI when there is room. From nine tenths of its memory on it reads `Using 7.4Gi of 8Gi: close to its limit`, on its row in the desktop app too, and its pane's header in the desktop app and its card in the TUI add `A running agent keeps its size. Have it push its work, then start a new one with more memory.` You can also have it stop what it does not need. An agent that is asleep, starting or reconnecting shows no use.
 
 An agent that uses more than its memory is stopped by the cluster. Its badge reads `Substrate · out of memory`, and its card or row says `Stopped: it used more than its 8Gi of memory. What it had not pushed is lost.` If it had slept before, the cluster has a snapshot of it, but DOT Deck offers no way back to it.
 

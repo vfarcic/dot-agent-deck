@@ -1079,6 +1079,10 @@ pub struct DesktopAgent {
     pub sandbox_use: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub close_to_limit: bool,
+    /// PRD #2662 M9i: what a person can do then
+    /// ([`dot_agent_deck::agent_pty::SandboxUse::advice`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_advice: Option<String>,
     /// PRD #2662 M5a: the hosts the agent's network refused, the most recent
     /// first, for the blocked hosts list; absent when there are none, and
     /// from a daemon predating the field.
@@ -2688,6 +2692,7 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
             .filter(|words| !words.is_empty()),
         sandbox_use: used.map(|used| used.line()),
         close_to_limit: used.is_some_and(|used| used.close_to_limit()),
+        size_advice: used.and_then(|used| used.advice()).map(str::to_string),
         // PRD #2662 M5a: the names come from the agent's network, through its
         // host; they are bounded and checked like any other daemon text.
         blocked_hosts: record.placement.as_ref().and_then(|p| {
@@ -6001,7 +6006,15 @@ mod tests {
         let line = roomy.sandbox_use.as_deref();
         assert_eq!(line, Some("Using 1.3 CPU, 6.1Gi of 8Gi"));
         assert!(!roomy.close_to_limit && !roomy.sandbox_lost && !roomy.out_of_memory);
-        assert!(using(74).close_to_limit);
+        assert!(using(74).close_to_limit && roomy.size_advice.is_none());
+        let advice = using(74).size_advice;
+        assert_eq!(
+            advice.as_deref(),
+            Some(
+                "A running agent keeps its size. Have it push its work, then start a new one \
+                 with more memory."
+            )
+        );
         let why = "Stopped: it used more than its 8Gi of memory. What it had not pushed is lost.";
         for out_of_memory in [true, false] {
             let ended = placed(PlacementView {

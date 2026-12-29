@@ -66,19 +66,23 @@ it("substrate/pane: an agent that ended with its sandbox kept says so, reads err
   expect(container.querySelector(".status-label")).toHaveTextContent(/^error$/);
 });
 
-/// Scenario: An agent's pane header shows what its sandbox uses, and marks the line once it is close to the limit. A record that is the deck's last answer and not its current one shows no use (PRD #2662 M9i).
+/// Scenario: An agent's pane header shows what its sandbox uses, and marks the line once it is close to the limit, with what a person can do then. A record that is the deck's last answer and not its current one shows no use (PRD #2662 M9i).
 it("substrate/pane: the header says what the sandbox uses, and when it is close to its limit", () => {
   const original = createFixtureStartedAgent({ id: "9", daemonId: "deck-2662", displayName: "In the cluster", command: "claude", cwd: "/project" });
-  const tile = (use: { sandboxUse?: string; closeToLimit?: boolean }, held = false) => <AgentTile agent={{ ...original, placement: "Substrate", ...use }} mode="live" {...(held ? { recordFreshness: "held" as const } : {})}
+  const tile = (use: { sandboxUse?: string; closeToLimit?: boolean; sizeAdvice?: string }, held = false) => <AgentTile agent={{ ...original, placement: "Substrate", ...use }} mode="live" {...(held ? { recordFreshness: "held" as const } : {})}
     onTerminalInput={vi.fn(async () => {})} onTerminalResize={vi.fn(async () => {})} />;
   const { rerender } = render(tile({ sandboxUse: "Using 1.3 CPU, 6.1Gi of 8Gi" }));
   expect(screen.getByTestId("sandbox-use-9")).toHaveTextContent(/^Using 1\.3 CPU, 6\.1Gi of 8Gi$/);
   expect(screen.getByTestId("sandbox-use-9")).not.toHaveClass("is-close");
-  const close = { sandboxUse: "Using 7.4Gi of 8Gi: close to its limit", closeToLimit: true };
+  expect(screen.queryByTestId("size-advice-9")).toBeNull();
+  const sizeAdvice = "A running agent keeps its size. Have it push its work, then start a new one with more memory.";
+  const close = { sandboxUse: "Using 7.4Gi of 8Gi: close to its limit", closeToLimit: true, sizeAdvice };
   rerender(tile(close));
+  expect(screen.getByTestId("size-advice-9")).toHaveTextContent(sizeAdvice);
   expect(screen.getByTestId("sandbox-use-9")).toHaveClass("is-close");
   rerender(tile(close, true));
   expect(screen.queryByTestId("sandbox-use-9")).toBeNull();
+  expect(screen.queryByTestId("size-advice-9")).toBeNull();
   rerender(tile({}));
   expect(screen.queryByTestId("sandbox-use-9")).toBeNull();
 });

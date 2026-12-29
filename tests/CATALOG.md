@@ -23978,7 +23978,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/memory/009 — A card shows what its sandbox uses, and how it ended.
 - **Layer:** L1 (`src/ui.rs`, `TestBackend`); Vitest for the desktop's pane header (`desktop/src/components/AgentTilePlacement.test.tsx`).
 - **Agent:** none.
-- **Asserts:** the size comes before the use, and after it once the use is close to the limit, so a card with one free row shows what matters; an agent out of memory reads Error, its badge, its sentence and `t: Start again larger`.
+- **Asserts:** the size comes before the use, and after it once the use is close to the limit, so a card with one free row shows what matters; where there is room for it, an agent close to the limit also says that a running agent keeps its size and what to do; an agent out of memory reads Error, its badge, its sentence and `t: Start again larger`.
 - **Does not assert:** the reading.
 - **Platform coverage:** Unix.
 

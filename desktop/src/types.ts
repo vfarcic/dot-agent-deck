@@ -1204,6 +1204,8 @@ export interface AgentSession {
   /** PRD #2662 M9i: what it uses of that, in the TUI card's words, and whether that is close to its memory limit. */
   sandboxUse?: string;
   closeToLimit?: boolean;
+  /** PRD #2662: what a person can do then, in the TUI card's words. */
+  sizeAdvice?: string;
   /**
    * HONEST. PRD #2662 M5a — the hosts this agent's network refused, the most
    * recent first, as its deck reported them. Absent when there are none.

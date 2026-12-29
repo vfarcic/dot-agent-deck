@@ -522,6 +522,7 @@ export interface DesktopAgentDto {
   sandboxSize?: string | null;
   sandboxUse?: string | null;
   closeToLimit?: boolean | null;
+  sizeAdvice?: string | null;
   /** PRD #2662 M5a — the hosts the agent's network refused (`DesktopBlockedHost`). */
   blockedHosts?: unknown;
   /** PRD #2662 M5a — the card's line for them, in the crate's words. */
@@ -2311,6 +2312,7 @@ function agentFromDto(agent: DesktopAgentDto, index: number, daemonId: string): 
       : {}),
     ...(typeof agent.sandboxUse === "string" && agent.sandboxUse.trim() !== "" ? { sandboxUse: displayText(agent.sandboxUse, DISPLAY_LIMITS.name) } : {}),
     ...(agent.closeToLimit === true ? { closeToLimit: true } : {}),
+    ...(typeof agent.sizeAdvice === "string" && agent.sizeAdvice.trim() !== "" ? { sizeAdvice: displayText(agent.sizeAdvice, DISPLAY_LIMITS.prompt) } : {}),
     ...(agent.startAgain === true ? { startAgain: true } : {}),
     ...(agent.sandboxLost === true ? { sandboxLost: true } : {}),
     ...(agent.outOfMemory === true ? { outOfMemory: true } : {}),

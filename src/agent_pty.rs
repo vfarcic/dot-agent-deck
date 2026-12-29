@@ -6099,6 +6099,15 @@ impl SandboxUse {
         self.memory >= self.memory_limit / 10 * 9
     }
 
+    /// What a person can do about an agent that is [`Self::close_to_limit`],
+    /// in both clients: nothing changes the size of one that runs.
+    pub fn advice(&self) -> Option<&'static str> {
+        self.close_to_limit().then_some(
+            "A running agent keeps its size. Have it push its work, then start a new one with \
+             more memory.",
+        )
+    }
+
     /// The line both clients show: `Using 1.3 CPU, 6.1Gi of 8Gi`, or
     /// `Using 7.4Gi of 8Gi: close to its limit`.
     pub fn line(&self) -> String {

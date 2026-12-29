@@ -65,10 +65,10 @@ pub fn describe(key: &str) -> &'static str {
             "on lets every agent reach the common package registries and code hosts (npm, PyPI, crates.io, the Go proxy, GitHub, ghcr.io, Debian); off leaves only the hosts the deck's credentials are for and network.allow. Default: on."
         }
         "size.cpu" => {
-            "The CPU of each agent, in cores (2) or millicores (500m), unless its start names another: the deck's default, saved from its installation at its first start and changed only here."
+            "The CPU of each agent, in cores (2) or millicores (500m), unless its start names another: the deck's default, saved from its installation at its first start and changed only here. Agents already running keep their size."
         }
         "size.memory" => {
-            "The memory of each agent (8Gi), unless its start names another: the deck's default, saved from its installation at its first start and changed only here."
+            "The memory of each agent (8Gi), unless its start names another: the deck's default, saved from its installation at its first start and changed only here. Agents already running keep their size."
         }
         "sleep_after" => {
             "How long an idle agent in Substrate waits, with nobody viewing it and no work queued for it, before the deck puts it to sleep (90s, 5m, 1h; at least 1m), or off to keep agents awake. Mail, typing in its pane or opening it wakes it."

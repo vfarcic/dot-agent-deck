@@ -627,6 +627,11 @@ export function AgentTile({
             {agent.keptLine && (
               <p className="agent-delivery-notice" role="status" data-testid={`kept-line-${agent.id}`}>{agent.keptLine}</p>
             )}
+            {/* PRD #2662: what a person can do for an agent close to its memory
+                limit, in the TUI card's words; gone with the use line. */}
+            {agent.closeToLimit && agent.sizeAdvice && !held && (
+              <p className="agent-status-reason" role="status" data-testid={`size-advice-${agent.id}`}>{agent.sizeAdvice}</p>
+            )}
             {/* PRD #2662 M9a: the deck restarted and took the agent back, in
                 the TUI card's words; drawn here, outside the terminal, so
                 nothing the agent draws hides them. Display only. */}

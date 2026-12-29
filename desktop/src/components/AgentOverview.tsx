@@ -86,7 +86,7 @@ export type OverviewAgent = Pick<
   | "restoreWarning"
   /* PRD #2662 M2 — the row's Substrate badge. */
   | "placement"
-  | "sandboxSize" | "sandboxUse" | "closeToLimit"
+  | "sandboxSize" | "sandboxUse" | "closeToLimit" | "sizeAdvice"
   /* PRD #2662 M5a — the row's Blocked line, and the list it opens. */
   | "blockedHosts" | "blockedLine"
   /* PRD #2662 M9h — why an agent did not start, or how it ended: the row says it, and it needs the user. */
@@ -151,6 +151,7 @@ export function toOverviewAgent(agent: AgentSession): OverviewAgent {
     ...(agent.sandboxSize ? { sandboxSize: agent.sandboxSize } : {}),
     ...(agent.sandboxUse ? { sandboxUse: agent.sandboxUse } : {}),
     ...(agent.closeToLimit ? { closeToLimit: true } : {}),
+    ...(agent.sizeAdvice ? { sizeAdvice: agent.sizeAdvice } : {}),
     ...(agent.blockedHosts ? { blockedHosts: agent.blockedHosts } : {}),
     ...(agent.blockedLine ? { blockedLine: agent.blockedLine } : {}),
     ...(agent.startFailedLine ? { startFailedLine: agent.startFailedLine } : {}),
@@ -3681,8 +3682,8 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
             )}
             {/* PRD #2662 M2 — where the agent runs, in the TUI card's words. A label, so it opens the agent like the rest of the row. */}
             {agent.placement && <span className="placement-badge" data-testid="overview-placement-badge" title={`Runs in ${agent.placement}${agent.sandboxSize ? `, with ${agent.sandboxSize}` : ""}`}>{agent.placement}</span>}
-            {/* PRD #2662 M9i — an agent that has almost used its memory; what the others use is in their panes. */}
-            {agent.closeToLimit && agent.sandboxUse && <span className="sandbox-use is-close" data-testid="overview-sandbox-use">{agent.sandboxUse}</span>}
+            {/* PRD #2662 M9i — an agent that has almost used its memory; what the others use, and what to do in words, is in their panes. */}
+            {agent.closeToLimit && agent.sandboxUse && <span className="sandbox-use is-close" data-testid="overview-sandbox-use" title={agent.sizeAdvice}>{agent.sandboxUse}</span>}
             {/*
               PRD #1790 PR C — the TUI card's restore-warning row, in its words:
               the deck saw this agent start outside its launcher. Display only,
