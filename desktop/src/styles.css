@@ -2011,7 +2011,8 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .agent-page-slot { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .agent-page-enter:not(:focus-visible) { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); }
 .agent-page-enter:focus-visible { flex: none; align-self: flex-start; margin: 4px; }
-.agent-page-question:focus { outline: 2px solid var(--amber); outline-offset: 1px; }
+/* Inside its edge: the slot around it scrolls, and would cut off what is outside. */
+.agent-page-question:focus { outline: 2px solid var(--amber); outline-offset: -2px; }
 .agent-page-question-text { max-height: 50vh; overflow-y: auto; overscroll-behavior: contain; }
 .agent-page-question-problem { flex-basis: 100%; margin: 0; color: var(--red); overflow-wrap: anywhere; }
 .agent-page-question [aria-disabled=true] { opacity: .55; cursor: default; }

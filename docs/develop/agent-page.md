@@ -24,7 +24,7 @@ Run its scripts and styles, draw, read `data:` pictures and fonts, load one of [
 | `desktop/src/lib/agentPage.ts` | What a page may ask for, checked, and the way from there to the app's press path |
 | `desktop/src/lib/agentPageDocument.ts` | What the deck puts into the page: `deck.send` and the bridge |
 | `src/page_libraries.rs` | The list of libraries |
-| `src/catalog_examples/` | The examples the catalog shows agents. `desktop/e2e/catalog-examples.spec.ts` runs them with the bundled libraries |
+| `src/catalog_examples/` | The examples the catalog shows agents. `desktop/e2e/catalog-examples.spec.ts` runs the pages with the bundled libraries; a unit test in `src/fleet_view.rs` runs `view-jq.sh` and `view-python.sh`, which make the view's JSON from an HTML file, because agents that escaped the HTML by hand broke their pages |
 
 Every command refuses any webview but the app's own, as its first statement; `webview_boundary_tests.rs` checks that. A page's view is not a Tauri webview and has no route to a command in the first place.
 
@@ -209,8 +209,10 @@ On 2026-12-27, in CI, on the WebKitGTK of Ubuntu's runner, macOS 26.7 and 15.8, 
 Two pages not hearing each other held on all four and has no control anywhere. Pressing an address for another app (`mailto:`) leaves the page as it was; that no other app is started is not checked. macOS 14, the oldest a page opens on, is not checked: GitHub offers no such machine any more. macOS 15 was checked from a temporary commit; CI runs macOS 26. On macOS 15, 3 of about 160 test processes failed before a page was opened, because the test's own plain view did not answer within 20 or 60 seconds; the cause is not known.
 
 ```bash
-DAD_PAGE_ENGINE_TESTS=1 cargo nextest run -p agent-page --test engine
+DAD_PAGE_ENGINE_TESTS=1 cargo nextest run -p agent-page --test engine -j1
 ```
+
+`-j1`, because the clipboard scenarios share the display's one clipboard and get in each other's way when they run at once.
 
 Some scenarios take gigabytes when a protection fails, so run them under a limit, for example `systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0`. A run on Linux can leave a core file of a `WebKitWebProcess`: a page whose control leaves it running outlives the test, and ten seconds later WebKit aborts that process itself (`crashAfter10Seconds`, with `WebProcess didn't exit as expected after the UI process connection was closed` in the log).
 

@@ -229,7 +229,11 @@ impl View {
 
     pub(crate) fn set_visible(&self, visible: bool) {
         self.holder.set_visible(visible);
-        if !visible {
+        if visible {
+            // GTK keeps the size it last worked out for a widget, and a size given
+            // to a hidden one does not make it work that out again.
+            self.holder.queue_resize();
+        } else {
             self.close_menus();
         }
     }

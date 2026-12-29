@@ -1,7 +1,9 @@
 /*
- * PRD #2737 — the page a dispatcher designs in HTML (catalog version 3's
- * `HtmlPage`), as the Brief tab draws it: a sandboxed frame whose document
- * is the dispatcher's HTML with what the deck adds.
+ * PRD #2737 — the page a dispatcher designs in HTML without scripts (catalog
+ * version 3's `HtmlPage`), as the Brief tab draws it: a sandboxed frame whose
+ * document is the dispatcher's HTML with what the deck adds. A page with
+ * scripts (`ScriptPage`, PRD #3038) is not drawn here but in a native view
+ * (`lib/agentPage.ts`).
  *
  * - The page's own content security policy ({@link FLEET_PAGE_POLICY}), the
  *   first element of its head: the bridge runs by its hash and no script of
@@ -1007,8 +1009,8 @@ function fleetPageOwn(page: Document, componentId: string, theme: FleetPageTheme
   for (const hidden of Array.from(page.querySelectorAll("noscript"))) hidden.remove();
   /*
    * Nor is a <template>: its content is a fragment of its own, which the strips here do not reach and which is written
-   * out with the page, so a <noscript> or a refresh inside one would come back in the frame. A page has no script to
-   * use one, and a declarative shadow root, the one a frame would draw, is out of reach of the deck's marks.
+   * out with the page, so a <noscript> or a refresh inside one would come back in the frame. A page drawn here has no
+   * script to use one, and a declarative shadow root, the one a frame would draw, is out of reach of the deck's marks.
    */
   for (const unused of Array.from(page.querySelectorAll("template"))) unused.remove();
   /* Nor is a <script>. The policy lets none of the page's run, but for one that is the bridge's own text, whose hash it names: a second bridge, run before the deck's, would take what the deck tells its own. One hidden in markup a second parse reads otherwise is not in the frame either, because the page is read until it settles ({@link fleetPageDocument}). */

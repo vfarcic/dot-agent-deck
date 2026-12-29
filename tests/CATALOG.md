@@ -21837,12 +21837,12 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 - **Platform coverage:** browser-independent React behavior.
 
 ##### desktop/agent-page/026 — A text the user sends reaches the press path checked and exact.
-- **Connected Brief:** `agent-page-brief.test.tsx` confirms exact form text through the real shell and pagePress, renders typed/inbox receipts from a daemon listing, blocks another answer to a held decision, displays an uncertain or refused send in the question, and cancels without sending. Duplicate text remains held in the same and next version, when moved to a declared button, and after app restart. Form retries in the same view, next version, replacement agent and fresh app, and a form decision after app restart, are deliberately RED regressions. Checked agent targets and confirmed web addresses reach the app's actual opening controls, and an opener refusal remains visible to the user. Native boundary events and backend responses are injected; this does not assert daemon delivery or native text retention.
+- **Connected Brief:** `agent-page-brief.test.tsx` confirms exact form text through the real shell and pagePress, renders typed/inbox receipts from a daemon listing, blocks another answer to a held decision, displays an uncertain or refused send in the question, and cancels without sending. Duplicate text remains held in the same and next version, when moved to a declared button, and after app restart. Form retries go through the deck's confirm step in the same view, next version, replacement agent and fresh app, and a form's decision is held after an app restart. Checked agent targets and confirmed web addresses reach the app's actual opening controls, and an opener refusal remains visible to the user. Native boundary events and backend responses are injected; this does not assert daemon delivery or native text retention.
 
 - **Layer:** desktop jsdom (`desktop/src/components/agent-page-asks.test.tsx`).
 - **Agent:** none.
 - **Asserts:** a text a button declares takes that button's key and decision from the app's own copy, whatever a script says; blank, long, hidden-character and command-leading texts stop ahead of the press path; its refusal comes back in its words.
-- **Does not assert:** the Brief tab's press path itself, which is not connected yet.
+- **Does not assert:** the Brief tab's press path itself; `agent-page-brief.test.tsx` covers it.
 - **Platform coverage:** browser-independent behavior.
 
 ##### desktop/agent-page/027 — A new version of a scripted page keeps the caret, the drawing and its one run.

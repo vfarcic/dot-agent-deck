@@ -798,6 +798,12 @@ Your own CSS in `<style>`, inline SVG and `data:` images. Scripts of your own do
 const SCRIPT_PAGE_GUIDANCE: &str = concat!(
     "This is catalog version 4: version 3 plus `ScriptPage`, a page that runs its own scripts. Design the page freely in HTML by default: one page under `root`, laid out for what is happening now and what the user needs from it. The deck decides no layout. Lead with what matters most, set apart the decisions that wait on the user, and put each action next to the thing it acts on. Do not fall back to a table of everything.\n\n\
 Use `HtmlPage` for a page without scripts, and `ScriptPage` when a script helps the user: a form when you need a typed answer or several at once, a chart when they compare numbers, a diagram when they follow how things connect, a filter or a sort for a long list. An `HtmlPage` with a script, an `onclick` or a `javascript:` address is refused. Send a `ScriptPage` alone: components beside it take room from it. What is said of `HtmlPage` and its buttons below holds for both, except where `ScriptPage` is named.\n\n\
+## Writing the file\n\n\
+Never write a page's HTML into the JSON by hand: one wrong escape breaks the page. Write the HTML, unescaped, in a file of its own, `page.html`, and let a program make `brief.json` from it. With `jq`:\n\n\
+```sh\n{view-jq}```\n\n\
+Without `jq`:\n\n\
+```sh\n{view-python}```\n\n\
+Then run `dot-agent-deck brief send --file brief.json`. `brief send --sections` is the exception: it takes the HTML itself.\n\n\
 ## Scripts, in a `ScriptPage`\n\n\
 The page is offline and sandboxed: HTML, CSS, SVG and JavaScript of your own run, inline in the page. There is no network, no storage, no popup and no way into the app, so put the data it shows in the page.\n\n\
 **Sending an answer.** `await deck.send(text, { decision })` asks the user to send you `text`, as a button's `data-fleet-prompt` would be sent. The deck shows the whole text outside the page and sends it only when the user presses Send there, so `data-fleet-review` adds nothing. It never throws, and resolves to `{ status, reason }`: `sent`, `cancelled` (the user said no) or `refused` (not sent; `reason` says why, so show it). One question at a time. The text follows the rules of a `data-fleet-prompt`: up to 4000 characters, not starting with `/`, `!` or `#`. `decision` is optional and means what `data-fleet-decision` does. Call it when the user submits, never on load. Example, a form beside a diagram:\n\n\
@@ -828,6 +834,16 @@ const SCRIPT_PAGE_EXAMPLES: &[(&str, &str)] = &[
     ("d3", include_str!("catalog_examples/d3.html")),
 ];
 
+/// PRD #3038: the commands in [`SCRIPT_PAGE_GUIDANCE`] that make a view from a
+/// page's HTML file. Agents that escaped the HTML by hand broke their pages.
+const VIEW_COMMANDS: &[(&str, &str)] = &[
+    ("view-jq", include_str!("catalog_examples/view-jq.sh")),
+    (
+        "view-python",
+        include_str!("catalog_examples/view-python.sh"),
+    ),
+];
+
 /// PRD #3038: version 4's page guidance, with the libraries this release
 /// ships and their versions.
 pub fn script_page_guidance() -> String {
@@ -843,7 +859,7 @@ pub fn script_page_guidance() -> String {
             )
         })
         .collect();
-    SCRIPT_PAGE_EXAMPLES.iter().fold(
+    SCRIPT_PAGE_EXAMPLES.iter().chain(VIEW_COMMANDS).fold(
         SCRIPT_PAGE_GUIDANCE.replace("{libraries}", &libraries.join(", ")),
         |text, (name, html)| text.replace(&format!("{{{name}}}"), html),
     )
@@ -1953,7 +1969,14 @@ pub fn validate_view_at(bytes: &[u8], version: u32) -> Result<ValidatedView, Vec
     let messages: Value = match serde_json::from_slice(bytes) {
         Ok(v) => v,
         Err(e) => {
-            problems.view(format!("the view is not JSON: {e}"));
+            let html =
+                version >= CATALOG_VERSION_HTML && bytes.trim_ascii_start().starts_with(b"<");
+            let hint = if html {
+                ". It starts like HTML: keep the page in a file of its own, and let a program write the JSON with it as a page's `html`, such as `jq -n --rawfile html page.html '…'`, not by hand"
+            } else {
+                ""
+            };
+            problems.view(format!("the view is not JSON: {e}{hint}"));
             return Err(problems.0);
         }
     };
@@ -2982,6 +3005,52 @@ mod tests {
         );
         let example = validate_view(EXAMPLE_SCRIPT_VIEW.as_bytes()).expect("the example passes");
         assert_eq!(example.html_pages, ["page"]);
+    }
+
+    /// PRD #3038: each command version 4's text gives for making a view from
+    /// `page.html` is printed whole and, run as printed, carries HTML with
+    /// everything JSON escapes to the deck unchanged.
+    #[cfg(unix)]
+    #[test]
+    fn the_script_catalogs_commands_make_a_view_from_an_html_file() {
+        let text = catalog_text_at(CATALOG_VERSION_SCRIPTS);
+        let html = "<pre class=\"mermaid\">flowchart LR; A[\"Canary<br/>10%\"] --> B</pre>\n<p title='it’s $HOME'>🟢 \\n `tick`</p>\n<script>const t = `Roll out to ${1}%`;\n</script>\n";
+        for (name, command) in VIEW_COMMANDS {
+            assert!(text.contains(command), "{name}");
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("page.html"), html).unwrap();
+            let run = std::process::Command::new("sh")
+                .args(["-c", command])
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert!(run.status.success(), "{name}: {run:?}");
+            let made = std::fs::read(dir.path().join("brief.json")).unwrap();
+            assert!(validate_view(&made).is_ok(), "{name}");
+            let made: Value = serde_json::from_slice(&made).unwrap();
+            assert_eq!(
+                made[1]["updateComponents"]["components"][0]["html"], html,
+                "{name}"
+            );
+        }
+    }
+
+    /// PRD #3038: bare HTML sent as a view is refused with how to make the
+    /// JSON, where the asked catalog has a page to put it in.
+    #[test]
+    fn html_sent_as_a_view_is_told_how_to_become_one() {
+        let why = |bytes: &[u8], version| {
+            validate_view_at(bytes, version).unwrap_err()[0]
+                .reason
+                .clone()
+        };
+        for version in [CATALOG_VERSION_HTML, CATALOG_VERSION_SCRIPTS] {
+            let said = why(b"\n<!doctype html><p>Hi</p>", version);
+            assert!(said.starts_with("the view is not JSON"), "{said}");
+            assert!(said.contains("--rawfile html page.html"), "{said}");
+        }
+        assert!(!why(b"<p>Hi</p>", CATALOG_VERSION_FIRST).contains("--rawfile"));
+        assert!(!why(b"{", CATALOG_VERSION_SCRIPTS).contains("--rawfile"));
     }
 
     /// PRD #3038: version 4's text prints every example file whole, and each

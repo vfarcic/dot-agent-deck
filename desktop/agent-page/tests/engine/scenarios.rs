@@ -272,6 +272,12 @@ pub const SCENARIOS: &[Scenario] = &[
     scenario("a_page_is_hidden_until_it_is_shown", hidden, &[], &[]),
     #[cfg(target_os = "linux")]
     scenario("a_menu_goes_with_its_page", menus, &[], &[]),
+    scenario(
+        "a_page_moved_while_hidden_is_shown_in_its_new_place",
+        moved,
+        &[],
+        &[],
+    ),
     scenario("a_page_is_told_texts_and_nothing_is_run", told, &[], &[]),
     #[cfg(not(windows))]
     scenario("the_apps_keys_work_in_a_page", shortcuts, &[], &[]),
@@ -920,6 +926,46 @@ fn menus(run: &Run) -> Vec<String> {
             seen.push(format!("{what} opened for a hidden page"));
         }
         agent_page::set_visible(id, true);
+    }
+    seen
+}
+
+/// Scenario: a page is hidden, given a smaller place and shown again, as when the
+/// deck's question about it is answered and the app has more to say under it. It
+/// must be drawn in the new place, or it covers what the app put beside it.
+fn moved(run: &Run) -> Vec<String> {
+    let mut stage = Stage::new();
+    let html = "<script>const say = () => window.ipc.postMessage(String(innerHeight)); \
+        addEventListener('resize', say); say()</script>";
+    let id = stage.open(run.off, html);
+    stage.first_message(id);
+    stage.run_for(SECOND);
+    let height = |stage: &Stage| {
+        let last = stage.messages(id).pop().expect("a height");
+        last.parse::<f64>().expect("a number")
+    };
+    // In the page's own pixels, which a display's scale makes other than the app's.
+    let scale = height(&stage) / 400.0;
+    let mut seen = Vec::new();
+    for tall in [200.0, 300.0] {
+        agent_page::set_visible(id, false);
+        stage.run_for(SECOND / 2);
+        let place = agent_page::Bounds {
+            x: 100.0,
+            y: 100.0,
+            width: 600.0,
+            height: tall,
+        };
+        agent_page::set_bounds(id, place);
+        agent_page::set_visible(id, true);
+        // Said again once it is shown, as the app does.
+        agent_page::set_bounds(id, place);
+        if !stage.wait(5 * SECOND, |stage| {
+            (height(stage) - tall * scale).abs() <= 1.5
+        }) {
+            let is = height(&stage) / scale;
+            seen.push(format!("shown {is:.0} tall in a place of {tall}"));
+        }
     }
     seen
 }

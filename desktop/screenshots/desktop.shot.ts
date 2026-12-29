@@ -1341,8 +1341,8 @@ async function openBriefAgent(page: Page, scene?: "page" | "empty"): Promise<Loc
 }
 
 /** What the deck lists next for {@link BRIEF_AGENT}, through the fixture's own hook: its status, the page it holds and when the deck asked for a fresh one. */
-async function relistBrief(page: Page, change: { status?: AgentStatus; html?: string; askedAt?: string }): Promise<void> {
-  await page.evaluate(({ status, html, askedAt }) => {
+async function relistBrief(page: Page, change: { status?: AgentStatus; html?: string; scripts?: boolean; askedAt?: string }): Promise<void> {
+  await page.evaluate(({ status, html, scripts, askedAt }) => {
     type Hook = { snapshot: () => FleetDispatcher; push: (next: FleetDispatcher) => void; setStatus: (status: AgentStatus) => void };
     // Through unknown: the browser specs declare the hook on Window with a type of their own.
     const hook = (window as unknown as { __dadFixtureBrief: Hook }).__dadFixtureBrief;
@@ -1358,11 +1358,11 @@ async function relistBrief(page: Page, change: { status?: AgentStatus; html?: st
         composedAt: "2026-09-01T11:42:00Z",
         messages: [
           { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
-          { version: "1.0", updateComponents: { surfaceId: "fleet", components: [{ id: "root", component: "HtmlPage", html }] } },
+          { version: "1.0", updateComponents: { surfaceId: "fleet", components: [{ id: "root", component: scripts ? "ScriptPage" : "HtmlPage", html }] } },
         ],
       };
       // As the fixture's own page has it; the row's type does not name it.
-      Object.assign(next.view, { catalogVersion: 3 });
+      Object.assign(next.view, { catalogVersion: scripts ? 4 : 3 });
     }
     hook.push(next);
   }, change);
@@ -1437,6 +1437,16 @@ desktopScenario("brief-page", async (page) => {
   await expect(pane.getByTestId("fleet-view-age")).toHaveText("18m ago");
   await expect(pane.getByTestId("fleet-view-header")).toContainText(/update requested \d\d:\d\d/);
   await expect(pane.getByRole("button", { name: "Refresh", exact: true })).toBeVisible();
+});
+
+// A page with a form of its own, opened in a browser, which has no view to run
+// it in: a note says to open it in the desktop app (PRD #3038). The page itself
+// is a native view, so its pictures come from the real window.
+desktopScenario("brief-scripts-browser", async (page) => {
+  const pane = await openBriefAgent(page, "page");
+  await relistBrief(page, { html: "<h1>Roll out</h1><form><input id=\"share\"><button>Start</button></form><script>/* the form's own */</script>", scripts: true });
+  await pane.getByRole("tab", { name: "Brief", exact: true }).click();
+  await expect(pane.getByTestId("fleet-view-page-needs-app-root")).toBeVisible();
 });
 
 // Go with A under keyboard focus: the dock under the page shows the exact text
