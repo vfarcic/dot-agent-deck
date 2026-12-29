@@ -90,29 +90,31 @@ foreach ($link in $shortcuts) { Check (-not (Test-Path -LiteralPath $link)) "$li
 
 Step 'Uninstall while another program holds a file for a moment'
 RunSetup $Installer '/S'
-$held = [IO.File]::Open($app, 'Open', 'Read', 'Read')
-# The uninstaller deletes the CLI after its first try at the app.
+# Not the app's file: Tauri's uninstaller closes whatever has that one open, which
+# would be this script.
+$held = [IO.File]::Open($uninstaller, 'Open', 'Read', 'Read')
+# The uninstaller's first try at this file comes right after it deleted the CLI.
 $release = Start-ThreadJob {
     $end = (Get-Date).AddSeconds(60)
     while ((Test-Path -LiteralPath $using:cli) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 50 }
     Start-Sleep -Seconds 1
-    (Test-Path -LiteralPath $using:app) -and -not (Test-Path -LiteralPath $using:cli)
+    (Test-Path -LiteralPath $using:uninstaller) -and -not (Test-Path -LiteralPath $using:cli)
     ($using:held).Dispose()
 }
 RunSetup $uninstaller '/S'
-Check (Receive-Job $release -Wait -AutoRemoveJob) 'the app could not be deleted at the first try'
+Check (Receive-Job $release -Wait -AutoRemoveJob) 'uninstall.exe could not be deleted at the first try'
 WaitForFolderGone
 Check (-not (RunOnceCommand)) 'nothing is left for the next sign-in'
 
-Step 'Uninstall while another program keeps files open'
+Step 'Uninstall while another program keeps a file open'
 RunSetup $Installer '/S'
-$held = @($app, $uninstaller | ForEach-Object { [IO.File]::Open($_, 'Open', 'Read', 'Read') })
+$held = [IO.File]::Open($uninstaller, 'Open', 'Read', 'Read')
 RunSetup $uninstaller '/S'
-foreach ($file in $app, $uninstaller) { Check (Test-Path -LiteralPath $file) "$file is still there" }
-Check (-not (Test-Path -LiteralPath $cli)) "$cli is gone"
+Check (Test-Path -LiteralPath $uninstaller) "$uninstaller is still there"
+foreach ($file in $app, $cli) { Check (-not (Test-Path -LiteralPath $file)) "$file is gone" }
 Check (-not (Test-Path -LiteralPath "HKCU:\$uninstallKey")) 'the uninstall entry is gone'
 Check ([bool] (RunOnceCommand)) 'the clean-up at the next sign-in is registered'
-$held | ForEach-Object { $_.Dispose() }
+$held.Dispose()
 CleanUpAtSignIn
 WaitForFolderGone 10
 
