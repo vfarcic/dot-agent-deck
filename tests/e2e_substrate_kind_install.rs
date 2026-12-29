@@ -2129,8 +2129,21 @@ fn kind_061_the_deck_cleans_up_what_nothing_uses_and_nothing_else() {
         "{:?}",
         names_of(&install, "actor-template")
     );
-    // Two more looks change nothing.
-    std::thread::sleep(Duration::from_secs(100));
+    // Another one lost sight of goes at the second look from here: two more
+    // looks change nothing else.
+    let again = format!("{prefix}-pkind061-again");
+    make(&again);
+    assert!(
+        common::wait_until(Duration::from_secs(120), || told().contains(&again)),
+        "{}",
+        told()
+    );
+    let gone = || !names_of(&install, "actor").contains(&again);
+    assert!(
+        common::wait_until(Duration::from_secs(120), gone),
+        "{}",
+        told()
+    );
     let mut left = names_of(&install, "actor");
     left.sort();
     let mut kept = vec![made.as_str().unwrap().to_string(), others.to_string()];

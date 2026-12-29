@@ -291,8 +291,9 @@ pub fn begin_create(pending: Pending) -> Result<CreateGuard, String> {
 }
 
 /// `settled` are answered after all: listed and deleted, by a removal or by
-/// the hourly look ([`super::tidy`]), or in an atespace that is gone. Each settles one create: of two with one name, the second
-/// can still make the object again.
+/// the hourly look ([`super::tidy`]), or in an atespace that is gone. Each
+/// settles one create: of two with one name, the second can still make the
+/// object again.
 pub(crate) fn settle_answered(settled: &[Pending]) {
     if settled.is_empty() {
         return;
