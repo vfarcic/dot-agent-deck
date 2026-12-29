@@ -23520,7 +23520,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/trust/009 — A team whose repository's trust was taken back runs on and starts nothing more.
 - **Layer:** L0 unit (`src/state.rs`), on a launch whose host is never reached.
 - **Agent:** none (`cat` stand-ins).
-- **Asserts:** a task for a `clear = true` worker and a restart of its pane are refused, with the reason and what a person has to do; the worker runs on and its older task stays queued; an approval of another version of the team is in nobody's way.
+- **Asserts:** a restart of a worker is refused while the deck's credentials are not the approved ones, and the worker runs on; once the trust is taken back, a task for a `clear = true` worker and a restart of its pane are refused, with the reason and what a person has to do; the worker runs on and its older task stays queued; an approval of another version of the team is in nobody's way.
 - **Does not assert:** the check after a restart of the deck, which reads the same field from the actor map.
 - **Platform coverage:** mac+linux.
 

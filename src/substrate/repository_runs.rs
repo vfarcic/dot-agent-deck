@@ -1135,8 +1135,8 @@ pub(crate) fn admit(
         .clone()
         .or_else(|| AgentType::from_command(opts.command));
     let credentials = trust::credentials_of(agent.as_ref(), &registry.credentials());
-    let agent = agent.map(|a| a.to_string()).unwrap_or_default();
-    if approved.command != command || approved.agent != agent || approved.credentials != credentials
+    let kind = agent.as_ref().map(|a| a.to_string()).unwrap_or_default();
+    if approved.command != command || approved.agent != kind || approved.credentials != credentials
     {
         return Err(NOT_THE_RUNS.into());
     }
@@ -1164,20 +1164,26 @@ pub(crate) fn admit(
     let approved = ApprovedStart {
         url: run.url,
         started: run.started,
+        agent,
+        credentials,
     };
     Ok(Some((approved, size)))
 }
 
 /// Whether the agent that was approved as `start` may be run again in the
 /// sandbox it has: a person's approval of it is still there, for this version
-/// of it or another. Only a repository whose trust was taken back stops it; a
-/// new sandbox is [`admit`]'s. Blocking.
+/// of it or another, and the deck signs it in with what was approved. A new
+/// sandbox is [`admit`]'s. Blocking.
 pub(crate) fn may_run_again(
     registry: &AgentPtyRegistry,
     start: &ApprovedStart,
 ) -> Result<(), String> {
     if trust::approved(&state_dir(registry)?, &start.url, &start.started)? {
-        return Ok(());
+        let now = trust::credentials_of(start.agent.as_ref(), &registry.credentials());
+        return match now == start.credentials {
+            true => Ok(()),
+            false => Err(NOT_THE_RUNS.into()),
+        };
     }
     Err(format!(
         "the approval of {} was taken back, so the deck runs nothing more from it, and what runs \
@@ -2321,6 +2327,8 @@ mod tests {
         let team = ApprovedStart {
             url: "https://github.com/acme/moved".into(),
             started: Started::team("feature", None),
+            agent: None,
+            credentials: Vec::new(),
         };
         assert_eq!(may_run_again(&deck, &team), Ok(()));
         revoke(&deck, "https://github.com/acme/moved").unwrap();

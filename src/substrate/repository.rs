@@ -333,6 +333,12 @@ pub struct ApprovedStart {
     /// The repository's canonical URL.
     pub url: String,
     pub started: Started,
+    /// The agent it runs, and the credentials the deck signed it in with
+    /// ([`super::repository_trust::credentials_of`]).
+    #[serde(default)]
+    pub agent: Option<crate::event::AgentType>,
+    #[serde(default)]
+    pub credentials: Vec<String>,
 }
 
 /// The longest repository URL the deck takes.

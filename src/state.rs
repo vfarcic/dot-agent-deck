@@ -23158,7 +23158,7 @@ mod tests {
         registry.shutdown_all();
     }
 
-    /// Scenario: A team from a repository runs when the trust in the repository is taken back. Its `clear = true` worker has an older task. A new task for it is refused, and so is restarting its pane: the orchestrator is told that a person has to start the team once, the worker goes on as it was and still owes the older task. While the repository is trusted, in whatever version, nothing is in the way.
+    /// Scenario: A team from a repository runs when the deck's git credential is changed to another Secret: its worker is not restarted in its sandbox and runs on, until the deck has the approved one again. Then the trust in the repository is taken back. Its `clear = true` worker has an older task. A new task for it is refused, and so is restarting its pane: the orchestrator is told that a person has to start the team once, the worker goes on as it was and still owes the older task. While the repository is trusted, in whatever version, nothing is in the way.
     #[cfg(unix)]
     #[spec("substrate/trust/009")]
     #[tokio::test(flavor = "multi_thread")]
@@ -23172,10 +23172,15 @@ mod tests {
         let kept = tempfile::tempdir().unwrap();
         let registry = Arc::new(AgentPtyRegistry::new());
         registry.set_cluster_state(ClusterState::open(kept.path()).unwrap());
+        const GIT: &str = "git:github.com";
+        registry.use_credentials(&[(GIT, "s/git-a")]);
         let team = ApprovedStart {
             url: "https://github.com/acme/widgets".into(),
             started: Started::team("orch", None),
+            agent: None,
+            credentials: trust::credentials_of(None, &registry.credentials()),
         };
+        assert_ne!(team.credentials, Vec::<String>::new());
         let approve = |commands: &str| {
             let mut now = trust::Permissions::default();
             now.told.insert(commands.into(), Default::default());
@@ -23208,6 +23213,21 @@ mod tests {
         approve("two");
         assert_eq!(registry.may_not_run_again("rev-worker").await, None);
         assert_eq!(registry.may_not_run_again("rev-orch").await, None);
+
+        registry.use_credentials(&[(GIT, "s/git-b")]);
+        let why = registry
+            .respawn_agent_for_pane("rev-worker", "cat")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("credentials differ"), "{why}");
+        assert_eq!(
+            registry.pane_current_agent_id("rev-worker"),
+            Some(worker.clone()),
+            "the worker runs on"
+        );
+        registry.use_credentials(&[(GIT, "s/git-a")]);
+        assert_eq!(registry.may_not_run_again("rev-worker").await, None);
 
         trust::revoke(kept.path(), &team.url).unwrap();
         let newer = dispatch_clear_task(
