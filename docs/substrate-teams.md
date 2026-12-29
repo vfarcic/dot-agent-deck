@@ -97,13 +97,13 @@ The first start of a team on a deck needs a person: **Start** approves it, for l
 | Anything in the repository, when a role's command uses shell syntax (`&&`, `\|`, `$(…)`) or a program the deck does not know | The deck asks you again; the review marks such a role **Asks again** |
 | A prompt, a description, when workers start, how long one may stay silent, the names of the branches | The team starts, and the change is listed |
 
-To be asked less, give each role a plain command, such as `claude --model sonnet`, or put a longer one in a script in the repository.
+To be asked less, give each role a plain command, such as `claude --model sonnet`, or put a longer one in a script in the repository. What such a script or launcher file reads or runs in turn is not checked, so look at those files yourself.
 
 **An agent cannot approve.** When an agent starts a team that needs an approval, the deck shows `1 approval waiting`: click it in the desktop app, or press `p` on the TUI's dashboard, and press **Approve** or **Deny** in the same review. Approving closes the review with no further message. The agent is told your answer.
 
 **A team that runs keeps the version it was approved with.** Approving a newer one does not stop it: its workers, new ones included, go on starting from the version the team started with, and the next start of the team gets the newer one.
 
-**Revoke trust** (`r`), in the review, takes your approval back for the whole repository. Agents that run now carry on, but the team can start no further role, and nothing new starts until a person starts it again.
+**Revoke trust** (`r`), in the review, takes your approval back for the whole repository. Agents that run now carry on, and so does a start that is already under way: an agent whose sandbox is still being prepared starts too, so close it if you do not want it. The team can start no further role, and nothing new starts until a person starts it again.
 
 ## Between tasks, and after a restart
 

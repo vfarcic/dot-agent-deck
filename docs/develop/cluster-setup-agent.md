@@ -87,7 +87,6 @@ An option that gives the agent settings, or says which are loaded and from where
 | | `--enable`, `--disable` | a feature setting |
 | OpenCode 2.2.7 | `--agent` (of `mini` and `run`; 1.x takes it alone too) | an agent's definition can hold its own permissions |
 | Pi 1.10 | `--agent-dir` | the directory of its settings |
-| | `--respect-workspace-trust false` | skips the check before it uses an untrusted directory |
 | Antigravity 1.5.23 | `--settings` | settings, as JSON or a file |
 | | `--agent` | an agent definition; what one can set was not checked |
 
