@@ -137,6 +137,21 @@ static GATE: Mutex<Gate> = Mutex::new(Gate {
 /// Woken each time a create ends.
 static ANSWERED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
+/// Hold the gate, as a slow disk under a note does, until the answer is
+/// dropped.
+#[cfg(test)]
+pub(super) fn hold_the_gate() -> std::sync::mpsc::Sender<()> {
+    let (held, is_held) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let _gate = gate();
+        let _ = held.send(());
+        let _ = released.recv();
+    });
+    is_held.recv().unwrap();
+    release
+}
+
 fn gate() -> MutexGuard<'static, Gate> {
     GATE.lock().unwrap_or_else(|e| e.into_inner())
 }

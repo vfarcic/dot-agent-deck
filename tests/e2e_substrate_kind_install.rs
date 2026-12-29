@@ -1995,7 +1995,7 @@ fn names_of(install: &Install, kind: &str) -> Vec<String> {
         .collect()
 }
 
-/// Scenario: On the KinD cluster, a deck in an atespace of its own looks for what to clean up every 45 seconds. It holds an agent asleep in a size of its own, a start of a size no worker has that was closed, a sandbox with the deck's own prefix that the deck did not start, and one with another deck's. The deck's settings first name the sandbox of its own, and later it is gone; the other one stays named with the command that deletes it. The template of the size no worker has goes with its warm-up sandbox, the default size's stays, and the sleeping agent wakes and answers.
+/// Scenario: On the KinD cluster, a deck in an atespace of its own looks for what to clean up every 45 seconds. It holds an agent asleep in a size of its own, a start of a size no worker has that was closed, a sandbox with the deck's own prefix that the deck did not start, and one with another deck's. The deck's settings first name the sandbox of its own, and later it is gone; the other one stays named with the command that deletes it, and no template goes while it is there. Once a person deleted it, the template of the size no worker has goes with its warm-up sandbox, the default size's stays, and the sleeping agent wakes and answers.
 #[spec("substrate/kind/061")]
 #[test]
 fn kind_061_the_deck_cleans_up_what_nothing_uses_and_nothing_else() {
@@ -2067,6 +2067,22 @@ fn kind_061_the_deck_cleans_up_what_nothing_uses_and_nothing_else() {
     let (usual_size, sleepers) = (of_size("-m1024-"), of_size("-m2048-"));
     assert_eq!((usual_size.len(), sleepers.len()), (1, 1));
 
+    // One that this deck did not make, before any template is out of use.
+    let others = "dother000-pkind061-x";
+    let make = |name: &str| {
+        let atespace = install.atespace();
+        install.ate(&[
+            "create",
+            "actor",
+            name,
+            "-a",
+            &atespace,
+            "--template",
+            &usual_size[0],
+        ]);
+    };
+    make(others);
+
     // No worker has 4Gi: the start fails, and its template's warm-up waits.
     let too_large = sized("kind061-large", "4Gi", &answering("KIND061-NEVER"));
     let failed = || {
@@ -2080,7 +2096,7 @@ fn kind_061_the_deck_cleans_up_what_nothing_uses_and_nothing_else() {
     assert!(common::wait_until(Duration::from_secs(120), failed));
     rt.block_on(client.stop_agent(&too_large)).unwrap();
 
-    // One that the deck made and lost sight of, and one that it did not make.
+    // One that the deck made and lost sight of.
     let made = sleeping().unwrap()["metadata"]["name"].clone();
     let prefix = made
         .as_str()
@@ -2089,21 +2105,8 @@ fn kind_061_the_deck_cleans_up_what_nothing_uses_and_nothing_else() {
         .next()
         .unwrap()
         .to_string();
-    let (lost, others) = (format!("{prefix}-pkind061-lost"), "dother000-pkind061-x");
-    let make = |name: &str| {
-        let atespace = install.atespace();
-        install.ate(&[
-            "create",
-            "actor",
-            name,
-            "-a",
-            &atespace,
-            "--template",
-            &usual_size[0],
-        ]);
-    };
+    let lost = format!("{prefix}-pkind061-lost");
     make(&lost);
-    make(others);
     let told = || {
         repository::request(&address, serde_json::json!({"op":"get-substrate-settings"}))
             .to_string()
@@ -2124,13 +2127,9 @@ fn kind_061_the_deck_cleans_up_what_nothing_uses_and_nothing_else() {
         told(),
         install.deck_log()
     );
-    assert!(
-        common::wait_until(Duration::from_secs(120), || of_size("-m4096-").is_empty()),
-        "{:?}",
-        names_of(&install, "actor-template")
-    );
     // Another one lost sight of goes at the second look from here: two more
-    // looks change nothing else.
+    // looks change nothing else, and no template goes beside another deck's
+    // sandbox.
     let again = format!("{prefix}-pkind061-again");
     make(&again);
     assert!(
@@ -2144,18 +2143,51 @@ fn kind_061_the_deck_cleans_up_what_nothing_uses_and_nothing_else() {
         "{}",
         told()
     );
-    let mut left = names_of(&install, "actor");
-    left.sort();
-    let mut kept = vec![made.as_str().unwrap().to_string(), others.to_string()];
-    kept.sort();
-    assert_eq!(left, kept, "the warm-up of the 4Gi template is gone too");
-    assert_eq!(of_size("-m1024-"), usual_size);
-    assert_eq!(of_size("-m2048-"), sleepers);
+    let unused = of_size("-m4096-");
+    assert_eq!(unused.len(), 1, "it stays beside another deck's sandbox");
     let command = format!(
         "kubectl ate delete actor {others} -a {}",
         install.atespace()
     );
     assert!(told().contains(&command), "{}", told());
+
+    // Each template's warm-up sandbox is named after the template's UID.
+    let warm_up_of = |template: &str| {
+        let args = [
+            "get",
+            "actor-template",
+            "-a",
+            &install.atespace(),
+            "-o",
+            "json",
+        ];
+        let listed: serde_json::Value = serde_json::from_str(&install.ate(&args)).unwrap();
+        let mut all = listed["actorTemplates"].as_array().unwrap().iter();
+        let one = all.find(|one| one["metadata"]["name"] == template);
+        let uid = one.and_then(|one| one["metadata"]["uid"].as_str());
+        uid.expect("the template's UID").to_string()
+    };
+    let going = warm_up_of(&unused[0]);
+    let mut kept: std::collections::BTreeSet<_> = [&usual_size[0], &sleepers[0]]
+        .map(|template| warm_up_of(template))
+        .into();
+    install.ate(&["delete", "actor", others, "-a", &install.atespace()]);
+    assert!(
+        common::wait_until(Duration::from_secs(180), || of_size("-m4096-").is_empty()),
+        "{:?}",
+        names_of(&install, "actor-template")
+    );
+    let has = |name: &String| names_of(&install, "actor").contains(name);
+    assert!(
+        common::wait_until(Duration::from_secs(60), || !has(&going)),
+        "the warm-up of the 4Gi template goes with it"
+    );
+    kept.insert(made.as_str().unwrap().to_string());
+    let left = names_of(&install, "actor").into_iter();
+    let more: Vec<_> = left.filter(|name| !kept.contains(name)).collect();
+    assert_eq!(more, Vec::<String>::new(), "nothing else is left");
+    assert_eq!(of_size("-m1024-"), usual_size);
+    assert_eq!(of_size("-m2048-"), sleepers);
 
     let mut attached = rt.block_on(client.attach(&sleeper)).unwrap();
     rt.block_on(attached.write_input(b"kind061-awake\n"))

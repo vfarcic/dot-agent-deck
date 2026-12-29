@@ -6,7 +6,8 @@
 //! 2. a sandbox with this deck's own prefix that its actor map does not hold
 //!    is named to the person, and deleted if the next look of the same
 //!    process finds it again, by name and UID;
-//! 3. a template of the deck's that no sandbox uses is deleted.
+//! 3. a template of the deck's that no sandbox uses is deleted, unless the
+//!    atespace holds a sandbox another deck made: that deck may use it.
 //!
 //! **A start in progress is never taken for an unlisted sandbox**: the look
 //! lists the sandboxes first and reads the map second, and a start is in the
@@ -139,7 +140,7 @@ async fn look(space: &mut impl Space, deck: &Deck<'_>, named: &mut Named) -> Vec
                 ));
             } else {
                 tracing::info!(actor = %sandbox.name, "substrate: deleted a sandbox the deck does not list");
-                removal::settle_answered(&[Pending::actor(&sandbox.name)]);
+                note_answered(Pending::actor(&sandbox.name)).await;
                 continue;
             }
             named.insert(sandbox.name.clone(), sandbox.uid.clone());
@@ -147,17 +148,24 @@ async fn look(space: &mut impl Space, deck: &Deck<'_>, named: &mut Named) -> Vec
         if !found.is_empty() {
             told.push(to_be_deleted(&found));
         }
-        for template in unused(&templates, &sandboxes, deck.default_template) {
+        let going = match others.is_empty() {
+            true => unused(&templates, &sandboxes, deck.default_template),
+            false => Vec::new(),
+        };
+        for template in going {
             if removal::is_removing() {
                 return Vec::new();
             }
-            let Some(_deleting) = not_in_use(&template.name) else {
+            let Some(deleting) = not_in_use(&template.name) else {
                 continue;
             };
-            match space.delete_template(template).await {
+            let deleted = space.delete_template(template).await;
+            // No start waits for the note below.
+            drop(deleting);
+            match deleted {
                 Ok(()) => {
                     tracing::info!(template = %template.name, "substrate: deleted a template no sandbox uses");
-                    removal::settle_answered(&[Pending::template(&template.name)]);
+                    note_answered(Pending::template(&template.name)).await;
                 }
                 Err(why) => {
                     tracing::warn!(template = %template.name, why, "substrate: a template no sandbox uses could not be deleted; the next look tries again");
@@ -168,7 +176,8 @@ async fn look(space: &mut impl Space, deck: &Deck<'_>, named: &mut Named) -> Vec
     told.extend(others.iter().take(SHOWN).map(|sandbox| {
         format!(
             "The sandbox {} is in this deck's atespace, but this deck did not make it, so it does \
-             not delete it. If nothing needs it, delete it with `{}`.",
+             not delete it, and deletes no agent template while it is there. If nothing needs it, \
+             delete it with `{}`.",
             outside_name(&sandbox.name),
             removal::owner_delete("actor", &sandbox.name, deck.atespace)
         )
@@ -184,13 +193,27 @@ async fn look(space: &mut impl Space, deck: &Deck<'_>, named: &mut Named) -> Vec
     told
 }
 
+/// [`removal::settle_answered`], which writes to the deck's volume, off the
+/// async executor.
+async fn note_answered(settled: Pending) {
+    let noted = tokio::task::spawn_blocking(move || removal::settle_answered(&[settled]));
+    if let Err(e) = noted.await {
+        tracing::warn!(error = %e, "substrate: a deletion Substrate answered was not noted");
+    }
+}
+
 /// The most sandboxes one sentence names, or that get one each.
 const SHOWN: usize = 5;
 
+/// How a person keeps what the look would delete.
+const HOW_TO_PUT_IT_BACK: &str = "stop the deck without uninstalling it, put the right list back \
+     and start it: see \"Put the list of agents back\" in the docs";
+
 fn could_not_look(why: &str) -> String {
     format!(
-        "DOT Deck could not look for sandboxes that are not in its list of agents, so it deletes \
-         nothing: {}. It looks again within the hour.",
+        "DOT Deck did not look for sandboxes that are not in its list of agents, nor for agent \
+         templates no agent uses, because it could not get the whole list: {}. It looks again \
+         within the hour.",
         hide_credentials(why)
     )
 }
@@ -208,8 +231,8 @@ fn unlisted(sandboxes: &[&Sandbox]) -> String {
 fn to_be_deleted(sandboxes: &[&Sandbox]) -> String {
     format!(
         "{} DOT Deck deletes them in about an hour, with any work in them that was not pushed. If \
-         you moved the list (actor-map.json) away or put an older one back, put the right one \
-         back and restart the deck to keep them.",
+         the list (actor-map.json) is not the right one, keep them this way: \
+         {HOW_TO_PUT_IT_BACK}.",
         unlisted(sandboxes)
     )
 }
@@ -217,9 +240,8 @@ fn to_be_deleted(sandboxes: &[&Sandbox]) -> String {
 fn kept_without_a_map(sandboxes: &[&Sandbox]) -> String {
     format!(
         "{} DOT Deck deletes none of them, because the list (actor-map.json) was missing when it \
-         started. To keep them, put the list back and restart the deck. Restarted without it, the \
-         deck names them again and deletes them an hour later, with any work in them that was not \
-         pushed.",
+         started. To keep them, {HOW_TO_PUT_IT_BACK}. Restarted without it, the deck names them \
+         again and deletes them an hour later, with any work in them that was not pushed.",
         unlisted(sandboxes)
     )
 }
@@ -583,6 +605,8 @@ mod tests {
         assert!(!first[0].contains("dabc-p2-y"), "{first:?}");
         assert!(first[0].contains("not pushed"), "{first:?}");
         assert!(first[0].contains("in about an hour"), "{first:?}");
+        assert!(first[0].contains(HOW_TO_PUT_IT_BACK), "{first:?}");
+        assert!(HOW_TO_PUT_IT_BACK.starts_with("stop the deck without uninstalling it"));
 
         let second = look_of(&mut space, &["dabc-p2-y"], &mut named).await;
         assert_eq!(names(&space), ["dabc-p2-y"]);
@@ -658,6 +682,32 @@ mod tests {
         }
     }
 
+    /// While the atespace holds a sandbox of another deck, no template goes,
+    /// as that deck may use it, and the line that names the sandbox says so.
+    /// An unlisted sandbox of the deck's own still goes, and so do the
+    /// templates once the other sandbox is gone.
+    #[tokio::test]
+    async fn no_template_goes_beside_a_sandbox_of_another_deck() {
+        let mut space = Stand {
+            sandboxes: vec![sandbox("dold-p1-x", DEFAULT), sandbox("dabc-p1-x", DEFAULT)],
+            templates: vec![template(OLD), template(LARGE)],
+            ..Stand::default()
+        };
+        let mut named = Named::new();
+        look_of(&mut space, &[], &mut named).await;
+        let said = look_of(&mut space, &[], &mut named).await;
+        assert_eq!(names(&space), ["dold-p1-x"]);
+        assert_eq!(template_names(&space), [OLD, LARGE]);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].contains("dold-p1-x") && said[0].contains("deletes no agent template"),
+            "{said:?}"
+        );
+        space.sandboxes.clear();
+        assert!(look_of(&mut space, &[], &mut named).await.is_empty());
+        assert!(space.templates.is_empty());
+    }
+
     /// With the map missing at this start, the deck names what it does not
     /// list and why it deletes none of it, look after look, and leaves the
     /// templates; with nothing unlisted it says nothing.
@@ -680,6 +730,7 @@ mod tests {
                 said[0].contains("deletes none of them") && said[0].contains("actor-map.json"),
                 "{said:?}"
             );
+            assert!(said[0].contains(HOW_TO_PUT_IT_BACK), "{said:?}");
         }
         space.sandboxes.clear();
         assert!(look(&mut space, &missing, &mut named).await.is_empty());
@@ -710,7 +761,11 @@ mod tests {
             assert_eq!(template_names(&space), [OLD]);
             assert!(named.is_empty());
             assert_eq!(said.len(), 1, "{said:?}");
-            assert!(said[0].contains("deletes nothing"), "{said:?}");
+            assert!(
+                said[0].contains("did not look for") && said[0].contains("templates"),
+                "{said:?}"
+            );
+            assert!(!said[0].contains("deletes nothing"), "{said:?}");
             assert!(!said[0].contains("glpat"), "{said:?}");
         }
     }
@@ -838,6 +893,48 @@ mod tests {
         let (_, waited) = tokio::join!(look(&mut space, &deck, &mut named), started);
         assert_eq!(waited, Duration::from_secs(10));
         assert_eq!(template_names(&space.0), [OLD], "the start uses it");
+    }
+
+    /// A start waits for no disk: a deletion that Substrate answered no longer
+    /// holds the template while the answer is noted on the deck's volume, and
+    /// what else runs meanwhile goes on.
+    #[tokio::test]
+    async fn a_start_does_not_wait_for_the_note_of_a_deletion() {
+        struct SlowDisk(Stand);
+        impl Space for SlowDisk {
+            async fn sandboxes(&mut self) -> Result<Vec<Sandbox>, String> {
+                self.0.sandboxes().await
+            }
+            async fn templates(&mut self) -> Result<Vec<Template>, String> {
+                self.0.templates().await
+            }
+            async fn delete_sandbox(&mut self, sandbox: &Sandbox) -> Result<(), String> {
+                self.0.delete_sandbox(sandbox).await
+            }
+            async fn delete_template(&mut self, template: &Template) -> Result<(), String> {
+                let held = removal::hold_the_gate();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(5));
+                    drop(held);
+                });
+                self.0.delete_template(template).await
+            }
+        }
+        let mut space = SlowDisk(Stand {
+            templates: vec![template(OLD)],
+            ..Stand::default()
+        });
+        let (mut named, known) = (Named::new(), BTreeSet::new);
+        let deck = deck(&known);
+        let began = std::time::Instant::now();
+        let started = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(use_template(OLD).await);
+            began.elapsed()
+        };
+        let looking = look(&mut space, &deck, &mut named);
+        let (_, waited) = tokio::join!(looking, started);
+        assert!(waited < Duration::from_secs(4), "{waited:?}");
     }
 
     /// A look stops where a removal of the deck begins.

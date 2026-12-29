@@ -196,6 +196,57 @@ A deck whose pod runs this version is left as it is, and a newer one is not down
 
 If the deck's workload was changed with `kubectl`, for example with `kubectl label`, Helm can refuse to upgrade it. The message names the field, and for a label or an annotation the `kubectl` command that undoes the change; run it, then try again.
 
+## Put the list of agents back
+
+A deck in a cluster keeps the list of its agents in the file `actor-map.json` on its volume. When a `Problem:` line says that sandboxes are not in that list, because the file was moved away or an older copy was put back, stop the deck, put the right file back and start the deck. Do it in that order: a running deck writes the file again, over the copy you put there. **Do not uninstall the deck to stop it**, because that deletes its volume.
+
+1. Find the deck's name and stop it. A deck managed by a GitOps tool such as Argo CD or Flux is started again by that tool, so pause it there first. The agents keep running meanwhile.
+
+   ```bash
+   NAMESPACE=agent-decks
+   kubectl -n "$NAMESPACE" get statefulsets          # dot-agent-deck-<id>
+   DECK=dot-agent-deck-k7m2q4xa
+   kubectl -n "$NAMESPACE" scale statefulset "$DECK" --replicas=0
+   kubectl -n "$NAMESPACE" wait --for=delete "pod/$DECK-0" --timeout=2m
+   ```
+
+2. Open the deck's volume in a pod of its own, since the deck's image has no shell:
+
+   ```bash
+   kubectl -n "$NAMESPACE" run "$DECK-volume" --image=busybox:1.37 --restart=Never --overrides='{
+     "spec": {
+       "securityContext": {"runAsNonRoot": true, "runAsUser": 65532, "runAsGroup": 65532, "fsGroup": 65532, "seccompProfile": {"type": "RuntimeDefault"}},
+       "containers": [{
+         "name": "volume", "image": "busybox:1.37", "command": ["sleep", "3600"],
+         "securityContext": {"allowPrivilegeEscalation": false, "capabilities": {"drop": ["ALL"]}},
+         "volumeMounts": [{"name": "state", "mountPath": "/var/lib/dot-agent-deck"}]
+       }],
+       "volumes": [{"name": "state", "persistentVolumeClaim": {"claimName": "state-'"$DECK"'-0"}}]
+     }
+   }'
+   kubectl -n "$NAMESPACE" wait --for=condition=Ready "pod/$DECK-volume" --timeout=2m
+   STATE=/var/lib/dot-agent-deck/.local/state/dot-agent-deck
+   kubectl -n "$NAMESPACE" exec "$DECK-volume" -- ls -l "$STATE"
+   ```
+
+3. Put the right list back, from a copy you moved away on the volume or from one on your computer:
+
+   ```bash
+   # A copy on the volume, here one named actor-map.json.old
+   kubectl -n "$NAMESPACE" exec "$DECK-volume" -- cp "$STATE/actor-map.json.old" "$STATE/actor-map.json"
+   # Or a copy on your computer
+   kubectl -n "$NAMESPACE" exec -i "$DECK-volume" -- sh -c "umask 077; cat > $STATE/actor-map.json" < actor-map.json
+   ```
+
+4. Delete that pod and start the deck:
+
+   ```bash
+   kubectl -n "$NAMESPACE" delete pod "$DECK-volume" --wait=true
+   kubectl -n "$NAMESPACE" scale statefulset "$DECK" --replicas=1
+   ```
+
+The deck takes the agents in that list back and no longer names their sandboxes.
+
 ## Change a deck's credentials
 
 The deck's credentials are one list, fixed at install. Changing it replaces the deck's pod through Helm, with the same warning as Upgrade about decks managed another way. Agents started afterwards get the new list; a running agent keeps the credentials it started with until it is restarted.
