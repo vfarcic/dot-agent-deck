@@ -497,11 +497,22 @@ pub fn keep_on_request(worktrees: &WorktreeRegistry, worktree: &Path) -> Option<
 /// keeps the tree took the entry before it stopped anything
 /// ([`keep_on_request`]), so this finds none. Answers what to broadcast as
 /// `WorktreeKept`: `None` when the tree was removed or nothing was done.
+///
+/// Every stop ends here, most of them in a folder the deck dispatched nothing
+/// into. Such a folder is not held: the hold would refuse an agent started
+/// there meanwhile, for a removal nobody is going to do (issue #3071).
 pub async fn cleanup_after_stop(
     registry: &Arc<AgentPtyRegistry>,
     worktrees: &WorktreeRegistry,
     worktree: &Path,
 ) -> Option<KeptWorktree> {
+    let recorded = worktrees
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains_key(worktree);
+    if !recorded {
+        return None;
+    }
     let _removal_hold = crate::close_agents::hold_for_removal(registry, worktree).await?;
     registry.pause_point("stop-worktree-checked").await;
     let entry = take_worktree(worktrees, worktree)?;
@@ -2690,6 +2701,24 @@ mod tests {
         drop(sibling);
         assert_eq!(cleanup_after_stop(&agents, &reg, &wt).await, None);
         assert!(!wt.exists());
+    }
+
+    /// Issue #3071: an ordinary folder, one the deck dispatched nothing into,
+    /// is not held for removal when the last agent in it stops, so an agent
+    /// can start there at any moment of that stop's cleanup.
+    #[tokio::test]
+    async fn a_stop_in_an_ordinary_folder_never_refuses_a_start_there() {
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let agents = Arc::new(AgentPtyRegistry::new());
+        let reg = new_worktree_registry();
+        let (held, _go_on) = agents.pause_at_for_test("stop-worktree-checked");
+        tokio::select! {
+            kept = cleanup_after_stop(&agents, &reg, tmp.path()) => assert_eq!(kept, None),
+            _ = held => panic!(
+                "the cleanup held a folder that is no dispatched worktree; a start there: {:?}",
+                agents.reserve_spawn_in_for_test(tmp.path())
+            ),
+        }
     }
 
     #[tokio::test]
