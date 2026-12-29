@@ -845,7 +845,7 @@ mod tests {
     fn an_agent_type_with_no_facts_is_not_supported_whatever_its_latch() {
         let facts = &crate::doorbell_activation::AGENT_FACTS;
         let on = DoorbellSwitch::default();
-        for agent in [AgentType::OpenCode, AgentType::Pi, AgentType::Devin] {
+        for agent in [AgentType::OpenCode, AgentType::Pi] {
             for latch in [
                 LatchedRelease::Unseen,
                 LatchedRelease::Known(Version::new(1, 0, 0)),
@@ -918,7 +918,7 @@ mod tests {
                     assert_eq!(refused_clause(&unseen), Some("unknown_release"));
                 }
             }
-            for agent in [AgentType::OpenCode, AgentType::Pi, AgentType::Devin] {
+            for agent in [AgentType::OpenCode, AgentType::Pi] {
                 assert_eq!(
                     refused_clause(&generation_activation(
                         facts,

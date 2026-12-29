@@ -1827,7 +1827,7 @@ pub const CONTRACT_BREAKS: &[&str] = &[
     "1666-pane-capability-inbox-admission",
     // PRD #1666 part 3 (H4), at 12 without moving it. Codex's prompt and Stop
     // hooks and a model-run `dot-agent-deck inbox fetch` (Codex with its hooks
-    // off or untrusted, Devin, any other agent) become one-shot receipt
+    // off or untrusted, any other agent) become one-shot receipt
     // receivers, as Claude Code's hooks did in part 2: each fetches on
     // `inbox_receipt_fetch` (the CLI's refusal there is lifted), commits by
     // writing its output whole, and no longer acknowledges by id, so a lost
@@ -1844,7 +1844,7 @@ pub const CONTRACT_BREAKS: &[&str] = &[
     // policy is withdrawn: a plain `inbox_fetch` with no stream bound takes
     // nothing whatever it asks, `ack` included (`cli_too_old`, or for an
     // agent's hook the one-shot floor's `hooks_too_old`); a once `inbox_wait`
-    // from Codex's, Devin's or an unknown component is refused `unsupported`;
+    // from Codex's or an unknown component is refused `unsupported`;
     // `get_seed` hands nothing over and answers no seed with the additive
     // `refused: get_seed_removed`; and an `ack` of a message the deck never
     // handed out answers `unknown` and changes nothing, where an older daemon

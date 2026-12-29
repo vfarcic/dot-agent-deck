@@ -334,9 +334,7 @@ fn hook_rule_identification_007_old_flat_format_rule_is_recognised() {
 
 /// Scenario: A binary installed at a path containing spaces must round-trip
 /// through repeated installs without accumulating rules, must be recognised in
-/// its quoted form, and must be fully removable by uninstall — mirroring
-/// `devin_hooks_manage`'s `install_quotes_a_binary_path_with_spaces` precedent
-/// (`src/devin_hooks_manage.rs:726-738`). The expected quoting form is
+/// its quoted form, and must be fully removable by uninstall. The expected quoting form is
 /// platform-specific — POSIX single quotes on Unix, `cmd.exe` double quotes on
 /// Windows, per `shell_quote_if_needed`'s two `#[cfg]` arms
 /// (`src/hooks_manage.rs:147-184`) — so this pins the actual mechanism per
@@ -1112,8 +1110,7 @@ fn hook_rule_identification_022_concurrent_installs_never_tear_or_lose_updates()
 /// introduces and an in-place `std::fs::write` does not have: `File::create`
 /// applies `0666 & !umask` — 0644 under a typical 022 umask, 0664 under 002 —
 /// and the `rename` then replaces the destination with that wider file. #360
-/// fixed it in the Devin adapter, where a real install ships the config at
-/// 0600, and #382 fixed it in the Codex one and moved both onto a shared
+/// fixed it in one adapter and #382 in the Codex one, moving both onto a shared
 /// helper; this pins it for Claude's adapter at the moment the publish switches
 /// to a rename, so the fix for #534 cannot reintroduce that bug here.
 #[cfg(unix)]

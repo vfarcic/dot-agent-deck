@@ -1,6 +1,6 @@
 # Hook binary trust: who may change what the hooks run
 
-`platform::paths::durable_binary_path` decides the absolute path the deck writes into `~/.claude/settings.json`, `~/.codex/hooks.json`, the OpenCode plugin and Devin's `config.json`. Those agents **execute** that path at every hook, as the user, with no further check. This page records the trust policy issue #732 settled for those paths, the options it weighed, and what the policy does not cover. The resolution order itself (install location, installed name, `~/.local/bin`, `$PATH`, last resort) is in [Troubleshooting internals](troubleshooting-internals.md).
+`platform::paths::durable_binary_path` decides the absolute path the deck writes into `~/.claude/settings.json`, `~/.codex/hooks.json` and the OpenCode plugin. Those agents **execute** that path at every hook, as the user, with no further check. This page records the trust policy issue #732 settled for those paths, the options it weighed, and what the policy does not cover. The resolution order itself (install location, installed name, `~/.local/bin`, `$PATH`, last resort) is in [Troubleshooting internals](troubleshooting-internals.md).
 
 ## The policy
 

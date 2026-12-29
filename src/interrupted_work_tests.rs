@@ -398,7 +398,9 @@ fn journal_restore_002_gaps_start_over_and_teams_wait_for_orchestration_restore(
             serde_json::json!({"kind": "resume"})
         );
     }
-    for agent_type in [AgentType::Devin, AgentType::None] {
+    let _cannot_resume =
+        crate::agent_registry::without_resume_for_test::stand_in(AgentType::OpenCode);
+    for agent_type in [AgentType::OpenCode, AgentType::None] {
         let mut j = Journal::default();
         let (w, a) = pane(&mut j, 1);
         restore_session(&mut j, &w, &a, agent_type.clone(), RESTORE_SESSION);

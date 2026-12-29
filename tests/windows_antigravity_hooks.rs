@@ -1,4 +1,4 @@
-//! Antigravity's and Devin's hooks on native Windows (PRD #164 item 7).
+//! Antigravity's hooks on native Windows (PRD #164 item 7).
 //!
 //! Antigravity's hooks reference (<https://www.antigravity.google/docs/ide/hooks>)
 //! says `agy` runs a hook "through sh on macOS and Linux and through cmd.exe
@@ -7,9 +7,6 @@
 //! captured from a real `agy` on stdin, and the built `dot-agent-deck.exe`
 //! runs as the hook against a named pipe this test serves, inside a stand-in
 //! deck pane (`DOT_AGENT_DECK_PANE_ID` set).
-//!
-//! Devin also runs hooks on Windows, but its docs do not say which shell runs
-//! them, so the deck installs nothing for it there yet and has to say so.
 #![cfg(windows)]
 
 #[path = "../src/test_temp.rs"]
@@ -377,50 +374,5 @@ fn antigravity_windows_003_hooks_install_writes_where_agy_reads_on_windows() {
         stderr.contains("USERPROFILE") && !stderr.contains("HOME is unset"),
         "{}",
         describe(&unresolved)
-    );
-}
-
-/// Every file under `dir`.
-fn files_under(dir: &Path) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    let mut pending = vec![dir.to_path_buf()];
-    while let Some(next) = pending.pop() {
-        for entry in std::fs::read_dir(&next).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                pending.push(path);
-            } else {
-                found.push(path);
-            }
-        }
-    }
-    found
-}
-
-/// Scenario: Run `dot-agent-deck hooks install --agent devin` with the user's
-/// profile and app-data folders set to a scratch folder and an installed deck
-/// on `PATH`. It must fail, write
-/// nothing there, and say that the deck does not install Devin's hooks on
-/// Windows yet, rather than blame an unset `HOME`.
-#[spec("devin/windows/001")]
-#[test]
-fn devin_windows_001_hooks_install_names_the_windows_gap_and_writes_nothing() {
-    let profile = config_scratch();
-    std::fs::create_dir_all(profile.path().join(r"AppData\Roaming")).unwrap();
-    std::fs::create_dir_all(profile.path().join(r"AppData\Local")).unwrap();
-    let deck = InstalledDeck::new();
-    let output = hooks_install("devin", Some(profile.path()), profile.path(), &deck);
-    assert_eq!(
-        files_under(profile.path()),
-        Vec::<PathBuf>::new(),
-        "{}",
-        describe(&output)
-    );
-    assert!(!output.status.success(), "{}", describe(&output));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("Windows") && !stderr.contains("HOME is unset"),
-        "{}",
-        describe(&output)
     );
 }

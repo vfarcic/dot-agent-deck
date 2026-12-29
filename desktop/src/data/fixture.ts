@@ -126,7 +126,6 @@ const FIXTURE_AGENT_TYPES: Record<string, AgentTypeId> = {
   opencode: "open_code",
   codex: "codex",
   pi: "pi",
-  devin: "devin",
   agy: "antigravity",
 };
 
@@ -589,7 +588,6 @@ export function fixtureAgentRegistry(): NewAgentOption[] {
     { id: "opencode", displayName: "OpenCode", defaultCommand: "opencode" },
     { id: "pi", displayName: "Pi", defaultCommand: "pi" },
     { id: "codex", displayName: "Codex", defaultCommand: "codex" },
-    { id: "devin", displayName: "Devin", defaultCommand: "devin" },
     { id: "agy", displayName: "Antigravity", defaultCommand: "agy" },
   ];
 }
@@ -790,16 +788,16 @@ function restoreWaitingDocsAgents(): AgentSession[] {
 /**
  * PRD #1790 — the `docs` agents just after the deck brought them back on its
  * own (`interrupted=auto-docs`), each idle and up a minute: the Claude Code
- * and Codex agents in their conversations, and the unit started over, a Devin
- * because the deck cannot resume one.
+ * and Codex agents in their conversations, and the unit started over, a Pi
+ * standing in for an agent the deck cannot resume.
  */
 function autoRestoredDocsAgents(): AgentSession[] {
   return docsAgents.map((agent) => {
-    const cli = agent.displayName === "User-path verification" ? "devin" : agent.cli;
+    const cli = agent.displayName === "User-path verification" ? "pi" : agent.cli;
     return {
       ...agent,
       cli,
-      ...(cli === "devin" ? { role: "Devin" } : {}),
+      ...(cli === "pi" ? { role: "Pi" } : {}),
       ...fixtureAgentIdentity(cli),
       status: "idle",
       activeTool: undefined,
@@ -1473,10 +1471,13 @@ function upgradeIncompatibleDeck(): DeckSnapshot {
  * agents running (Upgrade asks before stopping them), and the refused remote
  * deck above.
  */
+/** The forecast scene's agent that cannot be resumed. Every agent the deck supports can be, so the scene marks one by name. */
+export const FIXTURE_CANNOT_RESUME = "Flaky test hunt";
+
 /**
  * PRD #1790 — the remote deck's agents in the forecast scene (`forecast=1`):
- * a Claude Code, which comes back with its conversation, and a Devin, which
- * the deck can only start over.
+ * a Claude Code, which comes back with its conversation, and a Pi standing
+ * in for an agent the deck can only start over.
  */
 function forecastRemoteAgents(): AgentSession[] {
   const standalone = { tab: { kind: "dashboard" as const }, inOrchestration: false, isStartRole: false };
@@ -1490,7 +1491,7 @@ function forecastRemoteAgents(): AgentSession[] {
   }
   return [
     { ...remoteAgents[0], ...standalone, role: "Claude code", cli: "claude", ...fixtureAgentIdentity("claude") },
-    { ...remoteAgents[2], ...standalone, displayName: "Flaky test hunt", role: "Devin", cli: "devin", status: "idle", ...fixtureAgentIdentity("devin") },
+    { ...remoteAgents[2], ...standalone, displayName: FIXTURE_CANNOT_RESUME, role: "Pi", cli: "pi", status: "idle", ...fixtureAgentIdentity("pi") },
   ];
 }
 

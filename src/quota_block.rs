@@ -203,7 +203,7 @@ pub fn scrub_detail(text: &str) -> String {
 /// for one of [`WORKING_NOTIFICATION_TYPES`]: Claude Code fires `idle_prompt`
 /// once a turn has ended, including one that ended on a quota failure, so
 /// counting it would clear a genuine block about a minute after it was
-/// reported. One with no type (an older Claude, Devin, OpenCode's `waiting`)
+/// reported. One with no type (an older Claude, OpenCode's `waiting`)
 /// keeps its meaning and counts.
 ///
 /// A Claude Code `Compacting` does not count (issue #2937): Claude Code starts

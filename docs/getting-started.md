@@ -10,7 +10,7 @@ This page takes you from nothing to one agent running in DOT Deck (`dot-agent-de
 
 Each step below gives the desktop app first, then the TUI.
 
-The deck tracks the status of six agents: [Claude Code](https://www.anthropic.com/claude-code) (`claude`), [OpenCode](https://opencode.ai) (`opencode`), [Pi](https://github.com/earendil-works/pi) (`pi`), [Codex](https://github.com/openai/codex) (`codex`), [Devin](https://devin.ai) (`devin`) and Google's [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) (`agy`). A pane can run any other command too, without status tracking. Install and sign in to each agent yourself; for Antigravity, run `agy` once in a terminal outside the deck to finish its first-run screens and sign in ([Agent Hooks → Antigravity CLI](agent-hooks.md#antigravity-cli)).
+The deck tracks the status of five agents: [Claude Code](https://www.anthropic.com/claude-code) (`claude`), [OpenCode](https://opencode.ai) (`opencode`), [Pi](https://github.com/earendil-works/pi) (`pi`), [Codex](https://github.com/openai/codex) (`codex`) and Google's [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) (`agy`). A pane can run any other command too, without status tracking. Install and sign in to each agent yourself; for Antigravity, run `agy` once in a terminal outside the deck to finish its first-run screens and sign in ([Agent Hooks → Antigravity CLI](agent-hooks.md#antigravity-cli)).
 
 ## Step 1: Install
 
@@ -77,7 +77,7 @@ On startup the deck installs its status hooks for the agents it detects (see [Ag
 2. Move with `j`/`k` (or the arrow keys), open the highlighted directory with `l` or `Enter`, and go up with `h`. When you are inside the directory the agent should work in, press `Space` to choose it. (`Enter` on a directory with no subdirectories also chooses it.)
 3. In the **New Agent** form, set **Mode** to `No mode`: it starts there outside a git repository, and on `dispatcher` inside one, where one `Right` moves to `No mode`. Press `Enter` to move to **Name** (pre-filled from the directory), then `Enter` again to move to **Command**. Type the command, for example `claude`, and press `Enter` to submit. `Tab` / `Shift+Tab` also move between fields, and `Esc` cancels.
 
-**Check:** a row (desktop) or card (TUI) appears for the agent, and after you give it a prompt its status moves from **Idle** to **Thinking** or **Working**. If the status never changes while the agent visibly works, its hooks are not reaching the daemon; see [Troubleshooting → Hooks](troubleshooting-agents.md#hooks). If the pane shows a `command not found` error for a bare `claude`, `codex` and so on, see [Troubleshooting](troubleshooting-agents.md#a-bare-command-like-claude-opencode-pi-codex-devin-or-agy-fails-to-spawn).
+**Check:** a row (desktop) or card (TUI) appears for the agent, and after you give it a prompt its status moves from **Idle** to **Thinking** or **Working**. If the status never changes while the agent visibly works, its hooks are not reaching the daemon; see [Troubleshooting → Hooks](troubleshooting-agents.md#hooks). If the pane shows a `command not found` error for a bare `claude`, `codex` and so on, see [Troubleshooting](troubleshooting-agents.md#a-bare-command-like-claude-opencode-pi-codex-or-agy-fails-to-spawn).
 
 ## Step 4: Type into the agent, and come back
 

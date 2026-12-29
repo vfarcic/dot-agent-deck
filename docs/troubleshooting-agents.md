@@ -6,7 +6,7 @@ Logs, the daemon, upgrades and panes are in [Troubleshooting](troubleshooting.md
 
 ## Spawning agents
 
-### A bare command like `claude`, `opencode`, `pi`, `codex`, `devin` or `agy` fails to spawn
+### A bare command like `claude`, `opencode`, `pi`, `codex` or `agy` fails to spawn
 
 A pane comes up with an error such as:
 
@@ -33,7 +33,7 @@ Hooks are how an agent tells the deck what it is doing: prompts, tool use, waiti
 
 - **The startup install is silent.** Problems go to the log; run [the manual install](#manual-management) to see them.
 - **A daemon already running** has not installed hooks for an agent you installed since: restart it ([Recycling the daemon](troubleshooting.md#recycling-the-daemon)) or install by hand.
-- **A path with a backslash gets no hooks.** On macOS and Linux, a `dot-agent-deck` installed at a path containing `\` gets no Claude Code, Codex, Devin or Antigravity hooks; install it elsewhere and reinstall the hooks.
+- **A path with a backslash gets no hooks.** On macOS and Linux, a `dot-agent-deck` installed at a path containing `\` gets no Claude Code, Codex or Antigravity hooks; install it elsewhere and reinstall the hooks.
 
 ### Checking that hooks are installed
 
@@ -46,9 +46,6 @@ grep -oE "('[^']*'|[^\"' ]+) hook --agent claude-code" ~/.claude/settings.json |
 # Codex
 grep -oE "('[^']*'|[^\"' ]+) hook --agent codex" "${CODEX_HOME:-$HOME/.codex}/hooks.json" | sort -u
 
-# Devin
-grep -oE "('[^']*'|[^\"' ]+) hook --agent devin" "${XDG_CONFIG_HOME:-$HOME/.config}/devin/config.json" | sort -u
-
 # Antigravity
 grep -oE "('[^']*'|[^\"' ]+) hook --agent antigravity" ~/.gemini/config/hooks.json | sort -u
 
@@ -60,9 +57,9 @@ Then start an agent in the deck and check that its card shows its prompt and too
 
 ### A newly installed agent never changes status
 
-The agent works, but its card stays on a coarse status with no prompt or tool detail. Hooks are written only for agents the deck detects: Claude Code once `~/.claude` exists, OpenCode by its config directory, Codex, Devin and Antigravity (`agy`) by their command on the daemon's `PATH`. Claude Code's very first run, an agent not on the daemon's `PATH`, an agent behind an unrecognised launcher, or an unwritable settings file can leave it without them.
+The agent works, but its card stays on a coarse status with no prompt or tool detail. Hooks are written only for agents the deck detects: Claude Code once `~/.claude` exists, OpenCode by its config directory, Codex and Antigravity (`agy`) by their command on the daemon's `PATH`. Claude Code's very first run, an agent not on the daemon's `PATH`, an agent behind an unrecognised launcher, or an unwritable settings file can leave it without them.
 
-1. Install them: `dot-agent-deck hooks install --agent <claude-code|opencode|codex|devin|antigravity>`.
+1. Install them: `dot-agent-deck hooks install --agent <claude-code|opencode|codex|antigravity>`.
 2. Restart the agent (close its pane and start it again): agents read hooks when they start.
 3. Check with [Checking that hooks are installed](#checking-that-hooks-are-installed).
 
@@ -81,7 +78,7 @@ Stop hook error: /bin/sh: 1: /home/you/code/dot-agent-deck-pr-356/target/release
 The hook names a deck binary that is gone, usually a build directory removed by `cargo clean` or with a git worktree.
 
 1. **Start the deck once** (`dot-agent-deck`, or restart the daemon): it rewrites a hook whose binary is missing.
-2. **Or reinstall:** `dot-agent-deck hooks install`, with `--agent codex`, `opencode`, `devin` or `antigravity` for the others.
+2. **Or reinstall:** `dot-agent-deck hooks install`, with `--agent codex`, `opencode` or `antigravity` for the others.
 3. **If the install refuses**, no installed deck exists to point at: [install one](installation.md) and run it again.
 
 A hook whose binary still exists keeps calling it; run `dot-agent-deck hooks install` from the copy you want to switch. The desktop app opened from its disk image on macOS installs no hooks and says `Move DOT Deck (Agent Deck.app) to /Applications and reopen it to turn agent hooks on.`
@@ -98,7 +95,7 @@ The desktop app shows this under a daemon's header, the TUI at the bottom of the
 
 `dot-agent-deck hooks install` or `hooks uninstall` fails with:
 
-- `<path> is not valid JSON (left unchanged, original preserved at <path>.bak): …` — fix the syntax (one trailing comma is enough) and run it again. A Devin config with comments cannot be edited: remove them or add the hooks by hand.
+- `<path> is not valid JSON (left unchanged, original preserved at <path>.bak): …` — fix the syntax (one trailing comma is enough) and run it again.
 - `<path> is a symlink (left unchanged): …` — point it at a regular file, or add the deck's hooks to the linked file yourself.
 
 At startup the same problems are only logged.
@@ -121,7 +118,7 @@ If a restarted agent's card keeps showing the previous agent with no such line, 
 
 ```bash
 dot-agent-deck hooks install                       # Claude Code (the default)
-dot-agent-deck hooks install --agent opencode      # also: codex (records trust), devin, antigravity
+dot-agent-deck hooks install --agent opencode      # also: codex (records trust), antigravity
 dot-agent-deck hooks uninstall --agent <agent>     # remove them
 ```
 

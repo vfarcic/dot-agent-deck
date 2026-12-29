@@ -543,7 +543,7 @@ mod windows {
 
     /// Run the deck with the arguments `run` in its folder lists, as an agent
     /// runs a command, and leave how it went in `ran`.
-    fn run_an_order(dir: &Path) {
+    pub fn run_an_order(dir: &Path) {
         let Ok(order) = std::fs::read(dir.join("run")) else {
             return;
         };

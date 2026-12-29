@@ -26,17 +26,17 @@ xterm.js encodes keys itself, and for almost every key its bytes are the TUI's (
 | Ctrl+Backspace | 0x17 | BS, one character |
 | Ctrl+Delete, Alt+Delete | `ESC d` | `ESC[3;<m>~`, see below |
 
-**What the agents do with those bytes.** Measured in September and October 2026 with Claude Code 2.1.284 to 2.1.287, Codex 0.156.1, OpenCode 1.18.33 and 1.18.34, Pi 0.84.4 and Devin 3000.11.3. An agent can change this in any release, so measure again before you rely on a row:
+**What the agents do with those bytes.** Measured in September and October 2026 with Claude Code 2.1.284 to 2.1.287, Codex 0.156.1, OpenCode 1.18.33 and 1.18.34, and Pi 0.84.4. An agent can change this in any release, so measure again before you rely on a row:
 
 | Bytes | What happens |
 |---|---|
 | CR | Submits in all five. |
 | `ESC[13;2u`, and LF (Ctrl+J) | A new line in all five. |
-| `ESC[13;5u` | Claude Code **submits** (its `chat:sendNow`), OpenCode adds a new line, and Codex, Pi and Devin ignore it. Do not map Ctrl+Enter to a new line: that takes the binding away from Claude Code. |
+| `ESC[13;5u` | Claude Code **submits** (its `chat:sendNow`), OpenCode adds a new line, and Codex and Pi ignore it. Do not map Ctrl+Enter to a new line: that takes the binding away from Claude Code. |
 | 0x01, 0x05, 0x15, 0x17, `ESC d` | Start of line, end of line, delete to the start, delete the previous word, delete the next word, in all five. They act on the cursor's line of a longer draft. |
 | `ESC[1;3D` and `ESC[1;3C`, `ESC[1;5D` and `ESC[1;5C` | A word left and right in all five. |
 | `ESC[3;5~`, `ESC[3;3~` | **Not a word delete everywhere.** `ESC[3;3~` deletes everything after the cursor in Claude Code, and `ESC[3;5~` deletes one character there and does nothing in Pi. |
-| `ESC ESC[D` and similar | Codex and Devin type `[D` into the draft. |
+| `ESC ESC[D` and similar | Codex types `[D` into the draft. |
 | `ESC[127;5u` | Nothing in Pi. |
 | Home and End with a modifier | Differs by agent and is often ignored. OpenCode selects with Shift, and Pi moves with Ctrl. |
 

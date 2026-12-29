@@ -4,6 +4,9 @@
 
 dot_agent_deck_test_harness::link!();
 
+#[path = "support/codex_app_server.rs"]
+mod codex_app_server;
+
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -252,10 +255,9 @@ fn codex_hooks_002_script_launch_installs_exact_scoped_trust() {
 #[test]
 #[cfg(unix)]
 fn codex_hooks_003_non_codex_launcher_gets_startup_integration() {
-    let fixture_bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex-synthetic");
     let path = format!(
         "{}:{}",
-        fixture_bin.display(),
+        codex_app_server::dir().display(),
         common::path_with_binary_dir()
     );
     let deck = TuiDeck::builder()
@@ -280,6 +282,7 @@ fn codex_hooks_003_non_codex_launcher_gets_startup_integration() {
         .launch_with_fixture("codex-synthetic");
 
     deck.wait_for_string("[Command Mode Ctrl+D]");
+    codex_app_server::assert_hooks_trusted(deck.home_dir());
     deck.send_bytes(b"\x04");
     deck.wait_for_string("Dir:");
     assert!(

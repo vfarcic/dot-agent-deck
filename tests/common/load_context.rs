@@ -97,7 +97,7 @@ const HEARTBEAT: Duration = Duration::from_secs(60);
 
 /// The process names counted as co-tenant load. Exact `comm` matches, which on
 /// Linux is the executable's basename truncated to 15 bytes.
-const AGENT_COMMS: [&str; 5] = ["claude", "opencode", "codex", "devin", "dot-agent-deck"];
+const AGENT_COMMS: [&str; 4] = ["claude", "opencode", "codex", "dot-agent-deck"];
 
 struct Baseline {
     at: Instant,

@@ -282,7 +282,7 @@ pub enum NoGo {
     /// The generation's agent type is not known yet (a launcher whose agent
     /// has not identified itself).
     UnknownAgent,
-    /// The deck has no facts for this agent (OpenCode, Pi, Devin): it never
+    /// The deck has no facts for this agent (OpenCode, Pi): it never
     /// types into it.
     AgentNotSupported,
     /// The user turned the doorbell off for this agent

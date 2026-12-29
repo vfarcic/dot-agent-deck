@@ -22,7 +22,7 @@
 //!   stream of the generation honours the mark (`route_of`); otherwise
 //!   the inbox route;
 //! - **inbox**: posted by the inbox verb, unchanged, and answered
-//!   `route: inbox`: Devin, an agent the deck cannot identify, and OpenCode
+//!   `route: inbox`: an agent the deck cannot identify, and OpenCode
 //!   or Pi whose integration predates the verbatim mark.
 //!
 //! Every press is recorded in the ledger its client reads (the dispatcher's

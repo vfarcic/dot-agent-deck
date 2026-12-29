@@ -10,7 +10,7 @@ This page sets one up and covers working in it. To start workers only when the o
 
 This creates an orchestrator, a `coder` and a `reviewer` for one project, starts them, and hands them a first request.
 
-Before you start, [install](installation.md) DOT Deck, install and sign in to the agent CLI each role runs (the example uses `claude`; the deck also recognises `opencode`, `pi`, `codex`, `devin` and `agy`), and install its hooks so role cards show live status ([Getting Started](getting-started.md)).
+Before you start, [install](installation.md) DOT Deck, install and sign in to the agent CLI each role runs (the example uses `claude`; the deck also recognises `opencode`, `pi`, `codex` and `agy`), and install its hooks so role cards show live status ([Getting Started](getting-started.md)).
 
 ### 1. Write `.dot-agent-deck.toml`
 
@@ -106,7 +106,7 @@ Instead of writing the file yourself, ask an agent already running in the projec
 3. Choose **Yes** in the dialog. The agent picks roles from the [role library](orchestration-config.md#role-library), finds the commands that launch agents in the project (devbox scripts, Makefile targets, bare `claude` and so on), and proposes a config in its pane.
 4. Tell it what to change. It writes the file only after you approve. Then run `dot-agent-deck validate`.
 
-The request arrives as a deck message, so an agent that does not wake on its own, such as Devin, needs a prompt first ([Which agents wake for messages](orchestration-delivery.md#which-agents-wake-for-messages)). If it fails, the notice or status line says why: `This daemon is too old to generate a config` means upgrading and restarting the daemon ([After upgrading](upgrading.md#after-upgrading)); for `Failed to send config prompt: <reason>`, fix the reason (after `no answer from the daemon within 15s`, check the agent's pane first); for `No active agent to send prompt to.`, pick a running agent.
+The request arrives as a deck message, so an agent that does not wake on its own needs a prompt first ([Which agents wake for messages](orchestration-delivery.md#which-agents-wake-for-messages)). If it fails, the notice or status line says why: `This daemon is too old to generate a config` means upgrading and restarting the daemon ([After upgrading](upgrading.md#after-upgrading)); for `Failed to send config prompt: <reason>`, fix the reason (after `no answer from the daemon within 15s`, check the agent's pane first); for `No active agent to send prompt to.`, pick a running agent.
 
 ## Working in an orchestration
 
@@ -157,7 +157,6 @@ When the orchestrator's conversation is compacted or cleared with `/clear`, the 
 | Codex | yes | no |
 | OpenCode | yes | no |
 | Pi | no | no |
-| Devin | no | no |
 
 Where the table says no, remind it yourself: type `Read .dot-agent-deck/orchestrator-context-<id>.md again and carry on coordinating`, naming the newest such file. If the orchestrator still does work itself, tell it so in its pane.
 

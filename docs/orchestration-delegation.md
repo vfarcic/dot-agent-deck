@@ -41,7 +41,7 @@ These commands work only in a pane the deck started; anywhere else `delegate`, `
 | `The report may have been accepted; its result is unconfirmed. …` | non-zero | No answer came back. Repeating the same report is safe. |
 | `Error: this deck daemon did not confirm it supports task work-done reports; …` | non-zero | The daemon is older than this `dot-agent-deck`. |
 
-[`work-done` is refused, pending or unconfirmed](troubleshooting-orchestration.md#work-done-is-refused-pending-or-unconfirmed) explains each refusal. With OpenCode and Devin workers, `--task-id` is not yet verified: if `<role> completed task <id>` does not reach the orchestrator, have the worker run `work-done` again with its task's id.
+[`work-done` is refused, pending or unconfirmed](troubleshooting-orchestration.md#work-done-is-refused-pending-or-unconfirmed) explains each refusal. With OpenCode workers, `--task-id` is not yet verified: if `<role> completed task <id>` does not reach the orchestrator, have the worker run `work-done` again with its task's id.
 
 ### One task per worker at a time
 

@@ -153,6 +153,7 @@ pub struct StartupNote {
 /// does not wait for its trust write.
 pub fn startup_install() -> Option<StartupNote> {
     use crate::agent_registry::ALL;
+    crate::retired_devin::remove_hooks_at_startup();
     let mut changed = Vec::new();
     let mut failed = Vec::new();
     let mut notes = Vec::new();
@@ -387,7 +388,7 @@ pub const RESTART_AFTER: &str = "Then restart the affected agents.";
 /// of its agents ([`repair_before_spawn`]): an agent with a startup install
 /// whose hook config can be read back, other than OpenCode, whose plugin is
 /// rewritten before every start anyway (PRD #1666 §11). Today: Claude Code,
-/// Codex, Devin and Antigravity.
+/// Codex and Antigravity.
 pub fn repairs_before_spawn(agent: &AgentType) -> bool {
     let spec = crate::agent_registry::spec(agent);
     *agent != AgentType::OpenCode
@@ -586,7 +587,7 @@ mod tests {
         );
         let one = startup_note(
             &[],
-            &[(AgentType::Devin, vec!["no\u{1b}[2J".to_string()])],
+            &[(AgentType::Codex, vec!["no\u{1b}[2J".to_string()])],
             &[],
         )
         .expect("a failure is always a note");
@@ -612,11 +613,11 @@ mod tests {
         );
         let failed = startup_note(
             &[],
-            &[(AgentType::Devin, vec!["denied".to_string()])],
+            &[(AgentType::Codex, vec!["denied".to_string()])],
             notes,
         )
         .unwrap();
-        assert!(failed.status.starts_with("Devin's hooks could not"));
+        assert!(failed.status.starts_with("Codex's hooks could not"));
         assert_eq!(failed.warnings.last(), Some(&said));
 
         let mut claude = pins(AgentType::ClaudeCode, &[THIS]);
@@ -952,11 +953,10 @@ mod tests {
     /// and a readable hook config is repaired before it starts, except
     /// OpenCode, whose plugin is rewritten before every start already.
     #[test]
-    fn the_agents_repaired_before_a_start_are_claude_codex_devin_and_antigravity() {
+    fn the_agents_repaired_before_a_start_are_claude_codex_and_antigravity() {
         for agent in [
             AgentType::ClaudeCode,
             AgentType::Codex,
-            AgentType::Devin,
             AgentType::Antigravity,
         ] {
             assert!(repairs_before_spawn(&agent), "{agent:?}");

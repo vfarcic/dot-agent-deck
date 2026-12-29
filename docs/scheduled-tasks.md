@@ -9,7 +9,7 @@ Both clients create schedules through an authoring agent and show the agents a r
 ## Before you start
 
 - **A running daemon.** Starting the TUI (`dot-agent-deck`) starts one; the `schedule` subcommands do not. Check with `dot-agent-deck daemon status`.
-- **An agent command**, such as `claude`, `opencode`, `pi`, `codex`, `devin`, `agy`, or a wrapper that runs one (`devbox run agent`). Any other command runs, but the deck cannot show its status.
+- **An agent command**, such as `claude`, `opencode`, `pi`, `codex`, `agy`, or a wrapper that runs one (`devbox run agent`). Any other command runs, but the deck cannot show its status.
 
 ## Schedule a prompt with the CLI
 

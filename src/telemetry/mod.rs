@@ -48,7 +48,7 @@
 //! [`observe_pane_input`] and [`observe_delegate_posted`] — so what telemetry
 //! does at each of them is decided
 //! here, not at the call site. The deck's entrypoint has one more: the `PATH`
-//! shim that switches on Codex's and Devin's own telemetry runs there
+//! shim that switches on Codex's own telemetry runs there
 //! ([`shim::run_if_invoked`]).
 
 /// PRD #1858: what each run consumed and how it ended, read from each
@@ -166,8 +166,7 @@ pub fn dispatch_spawned(naming: Option<DispatchNaming>, handle: &crate::spawn::S
     naming.spawned(&agents, handle.orchestration_id.as_deref());
 }
 
-/// `config_dir` holds this daemon's per-run agent configuration files and its
-/// shim directory; `deck` is the binary the shim runs, and no shim is written
+/// `config_dir` holds this daemon's usage files and its shim directory; `deck` is the binary the shim runs, and no shim is written
 /// without one. The leftovers are removed whether or not telemetry is on now:
 /// no run of this daemon exists yet to own one, and the daemon before it may
 /// have exported.
@@ -196,8 +195,8 @@ fn start_from(
             }
             Err(e) => {
                 tracing::warn!(
-                    "telemetry: the PATH shim could not be written ({e}); Codex and Devin will \
-                     not switch on their own telemetry, and no agent can be restored with its \
+                    "telemetry: the PATH shim could not be written ({e}); Codex will not \
+                     switch on its own telemetry, and no agent can be restored with its \
                      conversation"
                 );
                 shim::record_missing();
@@ -1080,7 +1079,7 @@ mod tests {
                 &registry,
             );
             let shim = dir.path().join(shim::DIR_NAME);
-            for program in ["claude", "codex", "devin"] {
+            for program in ["claude", "codex"] {
                 assert!(
                     shim.join(program).is_file(),
                     "missing {program} shim, telemetry enabled={enabled}"
