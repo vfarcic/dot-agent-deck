@@ -78,7 +78,7 @@ fn a_console_record_is_read_as_the_key_it_stands_for() {
         }
     }
     assert_eq!(read.plain("\x1b"), "", "more may follow");
-    assert_eq!(read.quiet(), "\x1b", "a key of its own");
+    assert_eq!(read.plain("b"), "\x1bb", "it was a key of its own");
 }
 
 /// Not a test of its own: the `codex app-server` the deck asks for its hooks.

@@ -160,6 +160,9 @@ pub struct Records {
 
 impl Records {
     /// `keys` with each such record as the character it stands for.
+    ///
+    /// An Escape at the end is held back until the next key says whether it was
+    /// a key of its own: a read can end just past the one that opens a record.
     pub fn plain(&mut self, keys: &str) -> String {
         let mut units: Vec<u16> = Vec::new();
         for key in keys.chars() {
@@ -193,17 +196,6 @@ impl Records {
             }
         }
         String::from_utf16_lossy(&units)
-    }
-
-    /// The Escape still held back once the console has gone quiet: nothing
-    /// follows it, so it is a key of its own. Until then it can be the start of
-    /// a record that a read ended just past.
-    pub fn quiet(&mut self) -> String {
-        if self.open == "\x1b" {
-            std::mem::take(&mut self.open)
-        } else {
-            String::new()
-        }
     }
 }
 
@@ -349,11 +341,11 @@ mod windows {
         }
 
         /// The keys pressed within a short wait, and whether the pane's size
-        /// changed; `None` when the console had no event at all.
-        fn events(&self) -> Option<(String, bool)> {
+        /// changed.
+        fn keys(&self) -> (String, bool) {
             // SAFETY: the handle is open for the whole call.
             if unsafe { WaitForSingleObject(self.input.as_raw_handle(), 50) } != WAIT_OBJECT_0 {
-                return None;
+                return (String::new(), false);
             }
             // SAFETY: a record is plain old data for which zeroes are valid.
             let mut records: [INPUT_RECORD; 512] = unsafe { std::mem::zeroed() };
@@ -393,12 +385,7 @@ mod windows {
                     _ => {}
                 }
             }
-            Some((String::from_utf16_lossy(&keys), resized))
-        }
-
-        /// [`Self::events`], where it does not matter whether there were any.
-        fn keys(&self) -> (String, bool) {
-            self.events().unwrap_or_default()
+            (String::from_utf16_lossy(&keys), resized)
         }
     }
 
@@ -685,10 +672,8 @@ mod windows {
                 interrupt(&dir);
                 std::fs::remove_file(dir.join("interrupt")).expect("take the order");
             }
-            let (keys, resized) = match console.events() {
-                Some((keys, resized)) => (records.plain(&keys), resized),
-                None => (records.quiet(), false),
-            };
+            let (keys, resized) = console.keys();
+            let keys = records.plain(&keys);
             if !keys.is_empty() {
                 append(&dir, "keys", &keys);
             }
