@@ -33,6 +33,8 @@ Files beside `base` (argv[1]) steer it, each read on every loop:
                   the head: from then on a `Working` row with a counter is
                   redrawn above the composer, which keeps taking keys. No
                   hook reports it
+  .paste_adds     text put into the composer right after the next paste, as if
+                  it held more than was pasted (removed when done, #2997)
   .keep           an Enter keeps the draft (Codex's paste-burst Enter)
   .swallow        an Enter empties the composer and submits nothing
   .starting       its session does not exist yet: it draws no model row, and
@@ -64,7 +66,9 @@ CLOCK_MONOTONIC time), .dialog_bytes, .turns (each submitted line), .hooks
 It turns bracketed paste mode on as it starts and reads a bracketed paste as
 Codex 0.178.0 was measured to (issue #2955, contained runs): nothing shows
 until the end marker, then the text goes into the composer in one piece, BEL
-removed, an Enter inside it a character rather than a submit; the dialogs and
+removed, an Enter inside it a character rather than a submit, and one of more
+than 1000 characters is shown as `[Pasted Content N chars]` until it is
+submitted (Codex 0.180.0, issue #2997); the dialogs and
 the hooks browser ignore it; and an unfinished paste swallows whatever
 follows, Enter included, until its end marker comes.
 
@@ -177,6 +181,7 @@ inputs = open(base + '.inputs', 'a', buffering=1)
 dialog_bytes = open(base + '.dialog_bytes', 'ab', buffering=0)
 turns = open(base + '.turns', 'a', buffering=1)
 composer = bytearray()
+long_pastes = []
 external_edit = None
 if os.environ.get("DOT_AGENT_DECK_TEST_COMPOSER_EXTERNAL_EDIT") == "1":
     import runpy
@@ -387,6 +392,9 @@ def wrapped(composer, width):
     wider than a row is split. Text holding a control character is drawn as
     it is, on one row."""
     text = composer.decode('utf-8', 'replace')
+    if '\n' in text:
+        # Each line of its own starts a row, a blank one too (0.180.0).
+        return [row for line in text.split('\n') for row in wrapped(line.encode(), width)]
     if len(text) <= width or any(ord(c) < 32 for c in text):
         return [text]
     rows, row = [], None
@@ -405,6 +413,14 @@ def wrapped(composer, width):
                 row = row[width:]
     rows.append(row)
     return rows
+
+
+def shown_composer():
+    """The composer's text as drawn: its long pastes as their placeholders."""
+    text = bytes(composer)
+    for paste in long_pastes:
+        text = text.replace(paste, b'[Pasted Content %d chars]' % len(paste.decode('utf-8', 'replace')), 1)
+    return text
 
 
 def redraw():
@@ -472,7 +488,7 @@ def redraw():
         row += 2
     prompt_row = row
     out += at(prompt_row, 0) + b'\x1b[1m\xe2\x80\xba\x1b[0m '
-    lines = wrapped(composer, cols - 2)
+    lines = wrapped(shown_composer(), cols - 3)
     if len(lines) > 1:
         # Issue #1730: a line longer than the row (the doorbell line naming
         # the deck's absolute path) continues at the composer's indent.
@@ -480,7 +496,7 @@ def redraw():
         for i, line in enumerate(lines[1:], 1):
             out += at(prompt_row + i, 0) + b'  ' + line.encode()
     elif composer:
-        out += bytes(composer)
+        out += shown_composer()
     else:
         out += b'\x1b[2mAsk Codex to do anything\x1b[0m'
     below = len(lines) - 1
@@ -581,7 +597,14 @@ while True:
             if browser:
                 browser.pastes += 1
             else:
-                composer.extend(data.replace(b'\x07', b''))
+                data = data.replace(b'\x07', b'')
+                composer.extend(data)
+                if len(data.decode('utf-8', 'replace')) > 1000:
+                    long_pastes.append(data)
+                if flag('.paste_adds'):
+                    with open(base + '.paste_adds', 'rb') as f:
+                        composer.extend(f.read())
+                    os.remove(base + '.paste_adds')
             continue
         if browser:
             data = browser.take(data)
@@ -605,6 +628,7 @@ while True:
                     continue
                 line = bytes(composer)
                 composer.clear()
+                long_pastes.clear()
                 if line and not flag('.swallow'):
                     submitted = line
             elif value == 21:

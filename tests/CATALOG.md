@@ -21137,6 +21137,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** a wrapped pane, whose mode its wrapper reports; a mode that changes after the Enter was queued; what the card shows.
 - **Platform coverage:** mac+linux.
 
+##### fleet-view/typed/034 — A message reaches a Codex however it was started, and only when its box holds exactly that message.
+- **Layer:** L2 (`tests/e2e_inbox_codex_doorbell.rs`): the real daemon, wrapper and PTY with a scripted Codex, started as `codex`, `cd <dir> && codex` and `codex -C <dir>`; fast (`tests/doorbell_screen_profiles.rs`): what Codex 0.180.0 drew for 50 pasted texts, replayed for its tinted box and for the one it draws between two rules; lane 2 (`tests/e2e_inbox_codex_live.rs`): the real Codex on its cheap model.
+- **Agent:** none, a scripted Codex, and real Codex.
+- **Asserts:** one line, several lines with a blank one, a wrapped line and a text shown as `[Pasted Content N chars]` are each typed as one paste and one Enter and become one exact turn, for each way of starting; after a hook, a dialog or another text in the box no Enter follows and the press ends left_in_input; a person's draft is never joined, and their keys typed during the press are a turn of their own; each recorded box reads as its own text and as no other recorded one; real Codex started with `cd` and with `-C` acts on a message of several lines and on one of over 1000 characters.
+- **Does not assert:** how many blanks stood where a row wrapped, or what is behind a `[Pasted Content N chars]` of the same length, which the screen doesn't show; a text too tall for the box in a real Codex; a dialog Codex opens between the deck's last read and the Enter; a page's button pressed in the desktop app; Windows.
+- **Platform coverage:** mac+linux.
+
 #### fleet-view/control
 
 ##### fleet-view/control/001 — A PromptButton sends its exact text once and tracks acknowledgement.

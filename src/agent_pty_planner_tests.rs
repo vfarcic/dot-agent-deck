@@ -1688,6 +1688,7 @@ async fn typed_030_a_cut_press_is_finished_before_the_persons_next_key() {
             let guard = Arc::new(tokio::sync::Mutex::new(rig.writer))
                 .lock_owned()
                 .await;
+            let doorbell = crate::doorbell_generation::GenerationDoorbell::new(true, None);
             let job = registry
                 .typed_job(
                     &guard,
@@ -1698,6 +1699,7 @@ async fn typed_030_a_cut_press_is_finished_before_the_persons_next_key() {
                         ledger: &ledger,
                         watermark: ledger.marks().watermark,
                         composer: None,
+                        doorbell: &doorbell,
                     }),
                     Instant::now() + Duration::from_secs(5),
                 )
