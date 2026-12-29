@@ -2313,3 +2313,32 @@ jobs:
       # the first version of this job on main (devbox 0.17.5, `invalid version
       # 'set'`). See the header of the script for the detail.
       - run: devbox run -- bash scripts/devbox-smoke.sh
+
+  # Temporary: reverted by the next commit.
+  diagnose-windows-installer:
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' && inputs.build_windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-windows-desktop-installer-attempt-1
+          path: dist-desktop
+          run-id: 52415288737
+          github-token: ${{ github.token }}
+      - shell: pwsh
+        run: |
+          fsutil usn createjournal m=268435456 a=33554432 C:
+          fsutil usn queryjournal C:
+          $PSNativeCommandUseErrorActionPreference = $false
+          try { ./.github/scripts/windows-desktop-smoke.ps1 -Installer dist-desktop/dot-agent-deck-desktop-windows-amd64.exe -Version 0.0.0-windows-desktop-check.52415288737 } catch { Write-Host $_ }
+          Write-Host '== journal'
+          fsutil usn readjournal C: csv | Select-String -SimpleMatch 'dot-agent-deck' | ForEach-Object { $_.Line }
+          exit 0
