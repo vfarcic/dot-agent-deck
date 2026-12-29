@@ -2499,6 +2499,7 @@ const CLAP_USAGE_EXIT: i32 = 2;
 /// process still holds open is left behind, and lives until that process
 /// closes it.
 pub fn probe_cli(binary: &std::path::Path, deadline: Duration) -> ProbeVerdict {
+    use crate::platform::helper::HelperCommand as _;
     use std::io::Read;
     use std::process::{Command, Stdio};
     let integration = super::ADAPTER_INTEGRATION_FLOOR.to_string();
@@ -2514,6 +2515,7 @@ pub fn probe_cli(binary: &std::path::Path, deadline: Duration) -> ProbeVerdict {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .as_helper()
         .spawn()
     else {
         return ProbeVerdict::Unknown;

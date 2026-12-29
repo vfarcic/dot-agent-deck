@@ -69,8 +69,8 @@ pub(crate) struct HandshakeInfo {
     /// Whether the deck honours the directory browser's listing options
     /// (issue #1240) — see [`listing_options`].
     pub(crate) listing_options: bool,
-    /// PRD #2557: whether the deck advertised `fleet-view`.
-    pub(crate) fleet_view: bool,
+    /// PRD #3014: whether the deck advertised `brief`.
+    pub(crate) brief: bool,
     /// Whether the deck advertised the wire stop (issue #1049), which is the
     /// only way to stop a remote deck — see [`stop_daemon_reason`].
     pub(crate) wire_stop: bool,
@@ -1360,9 +1360,9 @@ fn classify_handshake(
             .flatten(),
         new_agent_reason: response.ok.then(|| new_agent_reason(response)).flatten(),
         listing_options: response.ok && listing_options(response),
-        fleet_view: response.ok
+        brief: response.ok
             && dot_agent_deck::daemon_client::DaemonCapabilities::from_hello(response)
-                .supports(dot_agent_deck::daemon_protocol::CAP_FLEET_VIEW),
+                .supports(dot_agent_deck::daemon_protocol::CAP_BRIEF),
         wire_stop: response.ok
             && dot_agent_deck::daemon_client::DaemonCapabilities::from_hello(response)
                 .supports(dot_agent_deck::daemon_protocol::CAP_STOP_DAEMON),
@@ -1488,7 +1488,7 @@ fn connection_from_handshake(endpoint: &Endpoint, handshake: HandshakeInfo) -> D
         project_actions_reason: handshake.project_actions_reason,
         new_agent_reason: handshake.new_agent_reason,
         listing_options: handshake.listing_options,
-        fleet_view: handshake.fleet_view,
+        brief: handshake.brief,
         // PRD #1487 D8: computed here, from the version the daemon reported,
         // so no client compares versions on its own.
         upgrade_offer: dot_agent_deck::daemon_upgrade::upgrade_offer(
@@ -1516,7 +1516,42 @@ fn connection_from_handshake(endpoint: &Endpoint, handshake: HandshakeInfo) -> D
 /// learn it on its own would spend a second `Hello` on a connection whose
 /// handshake reply is already in hand.
 pub(crate) async fn hello(socket_path: &Path) -> Result<(HandshakeInfo, AttachResponse), String> {
-    bounded_reply("the handshake", hello_exchange(socket_path)).await
+    hello_or_failure(socket_path)
+        .await
+        .map_err(|failure| failure.text)
+}
+
+/// Why a handshake produced no reply.
+pub(crate) struct HelloFailure {
+    /// The connection was made and [`DECK_REPLY_TIMEOUT`] ran out, as opposed
+    /// to the connection being refused or closed. Test connection words the
+    /// two differently.
+    pub(crate) timed_out: bool,
+    pub(crate) text: String,
+}
+
+/// [`hello`], saying which way it failed.
+pub(crate) async fn hello_or_failure(
+    socket_path: &Path,
+) -> Result<(HandshakeInfo, AttachResponse), HelloFailure> {
+    match tokio::time::timeout(DECK_REPLY_TIMEOUT, hello_exchange(socket_path)).await {
+        Ok(reply) => reply.map_err(|text| HelloFailure {
+            timed_out: false,
+            text,
+        }),
+        Err(_) => Err(HelloFailure {
+            timed_out: true,
+            text: unanswered("the handshake", DECK_REPLY_TIMEOUT),
+        }),
+    }
+}
+
+/// What a round trip that ran out of time says.
+fn unanswered(what: &str, timeout: Duration) -> String {
+    safe_message(format!(
+        "the daemon took the connection but did not answer {what} within {}s",
+        timeout.as_secs()
+    ))
 }
 
 /// How long the desktop waits for ONE daemon reply before calling the deck not
@@ -1589,10 +1624,7 @@ pub(crate) async fn bounded_reply_within<T, E: std::fmt::Display>(
     match tokio::time::timeout(timeout, reply).await {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(error)) => Err(safe_message(error.to_string())),
-        Err(_) => Err(safe_message(format!(
-            "the daemon took the connection but did not answer {what} within {}s",
-            timeout.as_secs()
-        ))),
+        Err(_) => Err(unanswered(what, timeout)),
     }
 }
 
@@ -2095,19 +2127,15 @@ fn mark_instances(mut snapshot: DesktopSnapshot, instances: &[String]) -> Deskto
 }
 
 fn is_executable_file(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         path.metadata()
-            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
     }
     #[cfg(windows)]
     {
-        true
+        path.is_file()
     }
 }
 
@@ -3010,14 +3038,10 @@ mod tests {
         let _guard = AllowanceGuard::acquire();
         // Built from `DESKTOP_PROJECT_CAPABILITIES` — the set this gate reads —
         // rather than from `AttachResponse::with_capabilities()`, which
-        // advertises whatever the LOCAL platform's daemon can do.
-        // `DAEMON_CAPABILITIES` is deliberately shorter on Windows (PRD #819
-        // strikes `prepare-orchestration` and `start-prepared-agent` there, for want
-        // of a DACL implementation), so "the full set" and "everything the
-        // desktop needs" are the same list on Unix and different lists on
-        // Windows — and this test is about the second one. It failed on
-        // `build-windows` for exactly that reason, and only became visible once
-        // the crate compiled there again.
+        // advertises whatever the LOCAL daemon can do. "The full set" and
+        // "everything the desktop needs" are different questions, and this test
+        // is about the second one. They were different lists on Windows until PRD
+        // #2828, and this test failed on `build-windows` for exactly that reason.
         let mut full = AttachResponse::hello(PROTOCOL_VERSION);
         full.capabilities = Some(
             DESKTOP_PROJECT_CAPABILITIES
@@ -3135,12 +3159,13 @@ mod tests {
         );
     }
 
-    /// PRD #2557: the connection says whether the deck has fleet views, from
-    /// what its `Hello` advertised, so the dashboard offers Fleet only against
-    /// a daemon that serves it.
+    /// PRD #3014: the connection says whether the deck keeps a Brief for each
+    /// agent, from what its `Hello` advertised, so the Brief tab says a deck
+    /// needs updating rather than asking it. A deck with only `fleet-view`
+    /// keeps pages for dispatchers and takes neither Brief request.
     #[test]
-    fn the_connection_says_whether_the_deck_has_fleet_views() {
-        use dot_agent_deck::daemon_protocol::CAP_FLEET_VIEW;
+    fn the_connection_says_whether_the_deck_has_briefs() {
+        use dot_agent_deck::daemon_protocol::{CAP_BRIEF, CAP_FLEET_VIEW};
         let _guard = AllowanceGuard::acquire();
         let classify = |capabilities: &[&str]| {
             let mut hello = AttachResponse::hello(PROTOCOL_VERSION);
@@ -3150,9 +3175,10 @@ mod tests {
                 hello.build_version.as_deref().unwrap(),
                 BuildMismatchAllowance::Refuse,
             )
-            .fleet_view
+            .brief
         };
-        assert!(classify(&[CAP_FLEET_VIEW]));
+        assert!(classify(&[CAP_BRIEF, CAP_FLEET_VIEW]));
+        assert!(!classify(&[CAP_FLEET_VIEW]));
         assert!(!classify(&[]));
     }
 
@@ -4417,7 +4443,7 @@ mod tests {
                     project_actions_reason: None,
                     new_agent_reason: None,
                     listing_options: false,
-                    fleet_view: false,
+                    brief: false,
                     wire_stop: false,
                     hook_binary_notices: Vec::new(),
                     trust_requests: Vec::new(),
@@ -4612,7 +4638,7 @@ mod tests {
                     project_actions_reason: None,
                     new_agent_reason: None,
                     listing_options: false,
-                    fleet_view: false,
+                    brief: false,
                     wire_stop: false,
                     hook_binary_notices: Vec::new(),
                     trust_requests: Vec::new(),
@@ -6720,12 +6746,23 @@ mod tests {
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);
 
+        let stopped = stopped.expect_err("the stop is refused");
+        let crate::dto::DesktopActionError::StopRefused(shown) = &stopped else {
+            panic!("it arrives as the dialog's data: {stopped:?}");
+        };
         assert_eq!(
-            stopped.expect_err("the stop is refused").message(),
+            (shown.summary.as_str(), shown.hint.as_deref()),
+            (
+                dot_agent_deck::daemon_stop::STOP_UNCHECKED,
+                Some(dot_agent_deck::daemon_stop::STOP_UNCHECKED_HINT)
+            )
+        );
+        assert_eq!(
+            stopped.message(),
             format!(
                 "{} {}",
                 dot_agent_deck::daemon_stop::STOP_UNCHECKED,
-                dot_agent_deck::daemon_stop::STOP_ANYWAY_HINT
+                dot_agent_deck::daemon_stop::STOP_UNCHECKED_HINT
             )
         );
         let sent = sent.lock().unwrap();

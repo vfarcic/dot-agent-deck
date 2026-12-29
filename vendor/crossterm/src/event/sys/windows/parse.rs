@@ -202,7 +202,7 @@ fn get_char_for_key(key_event: &KeyEventRecord) -> Option<char> {
 }
 
 fn parse_key_event_record(key_event: &KeyEventRecord) -> Option<WindowsKeyEvent> {
-    let modifiers = KeyModifiers::from(&key_event.control_key_state);
+    let mut modifiers = KeyModifiers::from(&key_event.control_key_state);
     let virtual_key_code = key_event.virtual_key_code as i32;
 
     // We normally ignore all key release events, but we will make an exception for an Alt key
@@ -219,13 +219,9 @@ fn parse_key_event_record(key_event: &KeyEventRecord) -> Option<WindowsKeyEvent>
                 // u16 values that are invalid when directly interpreted as unicode scalar
                 // values.
                 let ch = std::char::from_u32(unicode_scalar_value as u32).unwrap();
-                let key_code = KeyCode::Char(ch);
-                let kind = if key_event.key_down {
-                    KeyEventKind::Press
-                } else {
-                    KeyEventKind::Release
-                };
-                let key_event = KeyEvent::new_with_kind(key_code, modifiers, kind);
+                // Patched (VENDORED.md): a press. This record is the only one the
+                // character gets, so as a release it was dropped as typed text.
+                let key_event = KeyEvent::new(KeyCode::Char(ch), modifiers);
                 return Some(WindowsKeyEvent::KeyEvent(key_event));
             }
         }
@@ -260,6 +256,9 @@ fn parse_key_event_record(key_event: &KeyEventRecord) -> Option<WindowsKeyEvent>
         _ => {
             let utf16 = key_event.u_char;
             match utf16 {
+                // Patched (VENDORED.md): an escape character that no key was
+                // pressed for. It has no key to look up, and was dropped.
+                0x1b if virtual_key_code == 0 => Some(KeyCode::Char('\u{1b}')),
                 0x00..=0x1f => {
                     // Some key combinations generate either no u_char value or generate control
                     // codes. To deliver back a KeyCode::Char(...) event we want to know which
@@ -269,9 +268,19 @@ fn parse_key_event_record(key_event: &KeyEventRecord) -> Option<WindowsKeyEvent>
                     get_char_for_key(key_event).map(KeyCode::Char)
                 }
                 surrogate @ 0xD800..=0xDFFF => {
-                    return Some(WindowsKeyEvent::Surrogate(surrogate));
+                    // Patched (VENDORED.md): each half is pressed and released before
+                    // the next one, and the release must not take the other half's place.
+                    return key_event
+                        .key_down
+                        .then_some(WindowsKeyEvent::Surrogate(surrogate));
                 }
                 unicode_scalar_value => {
+                    // Patched (VENDORED.md): Ctrl and Alt together are AltGr when the
+                    // record carries a printable character, and AltGr is part of typing
+                    // it. A Ctrl+Alt shortcut carries none.
+                    if modifiers.contains(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+                        modifiers.remove(KeyModifiers::CONTROL | KeyModifiers::ALT);
+                    }
                     // Unwrap is safe: We tested for surrogate values above and those are the only
                     // u16 values that are invalid when directly interpreted as unicode scalar
                     // values.

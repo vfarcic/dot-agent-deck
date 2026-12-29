@@ -735,7 +735,7 @@ fn remote_test_012_a_windows_rows_attach_pipe_reaches_the_proxy() {
     assert_eq!(
         proxy,
         format!(
-            "\"set \"DOT_AGENT_DECK_ATTACH_SOCKET={CUSTOM_ATTACH_PIPE}\" && \"{SCOOP_SHIM}\" daemon proxy-stdio\""
+            "set \"DOT_AGENT_DECK_ATTACH_SOCKET={CUSTOM_ATTACH_PIPE}\" && \"{SCOOP_SHIM}\" daemon proxy-stdio"
         ),
         "the proxy was not the row's binary pointed at the row's pipe\n{text}"
     );
@@ -852,7 +852,7 @@ fn sent_commands(fixture: &Fixture) -> Vec<String> {
 #[spec("remote/test/015")]
 #[test]
 fn remote_test_015_a_windows_row_whose_deck_lookup_fails_is_probed_with_connects_default() {
-    let default_line = format!("\"\"{DEFAULT_WINDOWS_BINARY}\" daemon proxy-stdio\"");
+    let default_line = format!("\"{DEFAULT_WINDOWS_BINARY}\" daemon proxy-stdio");
     for (case, registry) in [
         ("a row tagged Windows", WINDOWS_ROW),
         ("a row relearned as Windows", LEGACY_ROW_WITH_COMMENT),
@@ -1024,5 +1024,28 @@ fn remote_test_018_the_proxys_own_untrusted_exit_still_reads_as_a_refused_endpoi
         "the deck's own untrusted-endpoint exit no longer reads as a refused endpoint\n{text}"
     );
     assert!(!text.contains("reaches it from a terminal"), "{text}");
+    fixture.assert_ssh_reaped();
+}
+
+/// Scenario: Run `remote test` for a deck whose daemon socket accepts the connection and never answers. After its 15-second wait the command reports DeckNotAnswering, says the daemon did not answer in that time and may be stuck rather than that nothing is listening, exits 1, and leaves the deck list unchanged.
+#[spec("remote/test/019")]
+#[test]
+fn remote_test_019_a_daemon_that_never_answers_is_not_reported_as_absent() {
+    let remote = common::harness_tempdir().unwrap();
+    let socket = remote.path().join("stuck.sock");
+    // Connections wait in the backlog: accepted by the kernel, read by no one.
+    let _stuck = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let fixture = Fixture::new(&socket, false);
+    let before = fixture.registry();
+    let output = fixture.run("sandbox");
+    let text = output_text(&output);
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains("remote test sandbox: DeckNotAnswering")
+            && text.contains("did not answer within 15 seconds"),
+        "{text}"
+    );
+    assert!(!text.contains("nothing is listening"), "{text}");
+    assert_eq!(fixture.registry(), before, "the deck list changed");
     fixture.assert_ssh_reaped();
 }

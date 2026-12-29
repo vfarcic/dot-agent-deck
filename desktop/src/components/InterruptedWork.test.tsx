@@ -2,7 +2,7 @@ import { StrictMode } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureSnapshot } from "../data/fixture";
-import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, LOCAL_ENDPOINT_SELECTION, type DeckBridge, type DesktopSettingsDto } from "../lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, LOCAL_ENDPOINT_SELECTION, type DeckBridge, type DesktopSettingsDto } from "../lib/bridge";
 import { AGENTS_STOPPED_BY_RESTART } from "../lib/agentIdentity";
 import {
   DISMISSED,
@@ -20,6 +20,7 @@ import {
   gitFactsLine,
   interruptedFooter,
   reportRangeSentence,
+  restoreReasonSentence,
   type DismissOutcome,
   type InterruptedItem,
   type InterruptedList,
@@ -30,6 +31,7 @@ import {
   type RestoreMode,
   type RestoreOutcome,
   type StartOverOutcome,
+  restoreMessage, startOverMessage,
 } from "../lib/interruptedWork";
 import { useInterruptedWork } from "../hooks/useInterruptedWork";
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
@@ -106,7 +108,6 @@ function baseRuntime(deck: DeckSnapshot): DeckRuntimeState {
   const settings: DesktopSettingsDto = { ...structuredClone(DEFAULT_DESKTOP_SETTINGS), endpoints: { remote: [], selection: LOCAL_ENDPOINT_SELECTION } };
   return {
     mode: "live",
-    desktopFeatures: fixtureDesktopFeatures("?experimental=1"),
     terminalData: {},
     clearError: vi.fn(),
     runAction: vi.fn(async () => ({ ok: true })),
@@ -1160,7 +1161,7 @@ function desktopRestoreBridge(kind: DesktopRestoreKind = "resume") {
 function RestoreOverview({ bridge }: { bridge: DeckBridge }) {
   const deck = deckOf("restore-process");
   const interruptedWork = useInterruptedWork(bridge, [deck]);
-  return <AgentOverview runtime={{ ...baseRuntime(deck), desktopFeatures: fixtureDesktopFeatures(""), ...(interruptedWork ? { interruptedWork } : {}) }} onNavigate={vi.fn()} />;
+  return <AgentOverview runtime={{ ...baseRuntime(deck), ...(interruptedWork ? { interruptedWork } : {}) }} onNavigate={vi.fn()} />;
 }
 
 async function restoreKey(dialog: HTMLElement, key: string) {
@@ -1231,7 +1232,8 @@ describe("journal/restore/009 — the desktop restore question", () => {
         args: mode ? [AGENT_ID, [RESTORE_ATTEMPT], mode, false] : [AGENT_ID, RESTORE_ATTEMPT, false],
       }]);
       await act(async () => { recorded.release(); });
-      expect(await within(dialog).findByTestId("interrupted-message")).toHaveTextContent(DESKTOP_RESTORE_STILL_RUNNING);
+      expect(await within(dialog).findByTestId("interrupted-message")).toHaveTextContent(mode ? `restore-second: ${DESKTOP_RESTORE_STILL_RUNNING}` : DESKTOP_RESTORE_STILL_RUNNING);
+      expect(within(dialog).getByTestId("interrupted-message")).not.toHaveTextContent(RESTORE_ATTEMPT);
       mounted.unmount();
     }
   });
@@ -1272,7 +1274,7 @@ describe("journal/restore/009 — the desktop restore question", () => {
     await restoreKey(dialog, "s");
     const question = within(dialog).getByTestId("interrupted-restore-question");
     expect(question).toHaveTextContent("Start restore-second over in this worktree, without its conversation?");
-    expect(question).toHaveTextContent("An older version of the deck started this agent, so the deck cannot tell whether its old process is gone.");
+    expect(question).toHaveTextContent("The deck cannot tell whether this agent's old process is gone, for example because an older version of the deck started it.");
     expect(within(question).getByTestId("interrupted-start-over")).toHaveTextContent("Start over in this worktree");
     expect(within(question).queryByTestId("interrupted-restore-continue")).toBeNull();
     expect(within(question).queryByTestId("interrupted-restore-only")).toBeNull();
@@ -1298,6 +1300,70 @@ describe("journal/restore/009 — the desktop restore question", () => {
     expect(within(dialog).queryByTestId("interrupted-restore-only")).toBeNull();
     expect(within(dialog).queryByTestId("interrupted-start-over")).toBeNull();
     expect(recorded.actions()).toEqual([]);
+  });
+});
+
+describe("journal/restore/301 — an agent nobody can bring back in its folder offers no restore", () => {
+  const listedAs = (reason: string, others: InterruptedItem["agents"] = []) => {
+    const item = desktopRestoreItem("none");
+    return { list: { items: [{ ...item, agents: [{ ...item.agents![0], restore: { kind: "none", reason } }, ...others] }] } };
+  };
+
+  /** Scenario: open Interrupted work on an agent that ran on a FAT disk in a team, or on the network, where nobody can bring it back. In the list and in its details there is no Restore button and s opens no question, and the details say why and never that it can be restored. */
+  it.each(["team-folder", "folder-on-network"])("journal/restore/301 hides Restore and says why: %s", async (reason) => {
+    const { bridge, calls } = recordingBridge(listedAs(reason));
+    render(<RestoreOverview bridge={bridge} />);
+    const dialog = await openDialog();
+    for (const details of [false, true]) {
+      if (details) await act(async () => { fireEvent.click(within(dialog).getByTestId("interrupted-details")); });
+      expect(within(dialog).queryByTestId("interrupted-restore")).toBeNull();
+      await restoreKey(dialog, "s");
+      expect(within(dialog).queryByTestId("interrupted-restore-question")).toBeNull();
+    }
+    expect(within(dialog).getByTestId("interrupted-agent")).toHaveTextContent(restoreReasonSentence(reason));
+    expect(dialog).not.toHaveTextContent("Can be restored");
+    expect(calls.filter((call) => call.verb === "restore" || call.verb === "start-over")).toEqual([]);
+  });
+
+  /** Scenario: the same item with a second agent that can come back. Restore is offered, and its question names the second agent. */
+  it("journal/restore/301 asks about the other agent, which can come back", async () => {
+    const worker = { ...desktopRestoreItem("resume").agents![0], attempt: RESTORE_OTHER, name: "worker" };
+    const { bridge } = recordingBridge(listedAs("team-folder", [worker]));
+    render(<RestoreOverview bridge={bridge} />);
+    const dialog = await openDialog();
+    await act(async () => { fireEvent.click(within(dialog).getByTestId("interrupted-restore")); });
+    expect(within(dialog).getByTestId("interrupted-restore-question")).toHaveTextContent("worker");
+  });
+});
+
+describe("journal/restore/314 — an agent waiting for an answer", () => {
+  const waiting = { attempt: RESTORE_ATTEMPT, agent_id: "7", pane_id: "p7", name: "restore-second" };
+  const said = "Started again, and waiting for your answer in its pane.";
+
+  /** Scenario: open the details of an item whose agent was started again and waits for an answer in its pane, and press s in the list and in the details. It says so instead of that the agent can be restored, asks no question and sends nothing. */
+  it.each([false, true])("journal/restore/314 says it waits and offers no restore, details=%s", async (details) => {
+    const listed = desktopRestoreItem("resume");
+    const { bridge, calls } = recordingBridge({ list: { items: [{ ...listed, agents: listed.agents!.map((agent) => ({ ...agent, waiting })) }] } });
+    render(<RestoreOverview bridge={bridge} />);
+    const dialog = await openDialog();
+    if (details) {
+      await act(async () => { fireEvent.click(within(dialog).getByTestId("interrupted-details")); });
+      const agent = within(dialog).getByTestId("interrupted-agent");
+      expect(agent).toHaveTextContent(said);
+      expect(agent).not.toHaveTextContent("Can be restored with its conversation.");
+    }
+    await restoreKey(dialog, "s");
+    expect(within(dialog).getByTestId("interrupted-message")).toHaveTextContent(said);
+    expect(within(dialog).queryByTestId("interrupted-restore-question")).toBeNull();
+    expect(calls.filter((call) => call.verb === "restore" || call.verb === "start-over")).toEqual([]);
+  });
+
+  /** Scenario: a restore and a start-over whose agent waits at its own question answer with that agent. The answer says to answer it in its pane, not that nothing was restored. */
+  it("journal/restore/314 says what to do when the answer is that it waits", () => {
+    const answer = "Started restore-second, and it is waiting for your answer in its pane, such as whether to trust its folder. Once you answer, the deck finishes bringing it back.";
+    expect(restoreMessage({ dry_run: false, restored: [], refused: [], waiting: [waiting] })).toContain(answer);
+    expect(restoreMessage({ dry_run: false, restored: [], refused: [], waiting: [waiting] })).not.toContain("Nothing was restored.");
+    expect(startOverMessage({ dry_run: false, started: null, refused: null, waiting })).toBe(answer);
   });
 });
 

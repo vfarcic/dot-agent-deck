@@ -31,6 +31,7 @@ use std::process::Command;
 use serde::Serialize;
 
 use crate::git_env::git_at;
+use crate::platform::helper::HelperCommand as _;
 use crate::worktree_owner::{is_marked, path_from_bytes};
 
 /// Version of the `--json` document shape. Bump on a field removal or a
@@ -463,6 +464,7 @@ pub(crate) fn resolve_pr_state(repo_dir: &Path, branch: &str) -> PrState {
         }
     };
     let out = Command::new("gh")
+        .as_helper()
         .current_dir(repo_dir)
         .args(crate::pull_request::gh_pr_list_args(
             branch,
@@ -1575,8 +1577,8 @@ mod tests {
         /// `crate::worktree` and `dispatch` pass.
         ///
         /// Real `git` and real repositories rather than a stub, for the reason
-        /// `docs/develop/e2e-lanes.md` ("`--workspace` on all three aliases, and the
-        /// fast-tier exceptions") records for that file's `mod real_git` and for
+        /// `docs/develop/fast-tier-tests.md` ("When a test may do more")
+        /// records for that file's `mod real_git` and for
         /// `clean_tmp.rs`: what is being asserted is which repository
         /// a deletion lands in, and no fixture short of a real one can answer
         /// that. Two empty-commit repositories in a `test_temp::tempdir()`, no

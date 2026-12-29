@@ -293,10 +293,7 @@ fn typed_011_pi_native_press_waits_and_arrives_unframed() {
         log(&path)
     );
     status(&deck, &pane, "idle", "pi");
-    let expected = format!(
-        "native-user {}",
-        json!(format!("{shown}\n{}", native::UPDATE))
-    );
+    let expected = format!("native-user {}", json!(shown.to_owned()));
     wait_log(&path, &expected);
     native::wait(&deck, &pane, id, "typing", None);
     assert_eq!(native::cancel(&deck, id)["code"], "not_waiting");

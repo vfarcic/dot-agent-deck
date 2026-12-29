@@ -4,49 +4,31 @@ description: Create a git worktree for PRD work with a descriptive branch name. 
 user-invocable: true
 ---
 
-# Create Git Worktree for PRD
+# Create a Git Worktree for a PRD
 
-Create a git worktree with a descriptive branch name based on the PRD title.
+## Step 1: Identify the PRD
 
-A PRD lives in its GitHub issue ([`../prd-start/issue-prd.md`](../prd-start/issue-prd.md)), so the title comes from the issue.
+Take the number from the conversation ("PRD 353", "PRD #353", "prd-353"). If it is not there, ask the user.
 
-## Workflow
+## Step 2: Create the worktree
 
-### Step 1: Identify the PRD
+Run this from the repository root. Pass a title only to override the issue's own title, which otherwise names the branch:
 
-Infer the PRD number from the current conversation. Look for references like "PRD 353", "PRD #353", or "prd-353".
-
-If not found, ask the user: "Which PRD should I create a worktree for? (e.g., 353)"
-
-### Step 2: Create the Worktree
-
-If the PRD title is already known from conversation context, pass both number and title:
 ```bash
-bash .claude/skills/worktree-prd/create.sh [number] "[title]"
+bash .claude/skills/worktree-prd/create.sh <n> ["<title>"]
 ```
 
-Otherwise let the script look it up from issue #[number]'s title:
+The script fetches `origin` and creates the branch `prd-<n>-<slug>` from `origin/<default branch>`, in the sibling directory `../<repo>-prd-<n>-<slug>`. It does not move the local `main`.
+
+## Step 3: Copy the local settings
+
+`.claude/settings.local.json` is not tracked, so copy it if it exists, and skip this silently if it does not:
+
 ```bash
-bash .claude/skills/worktree-prd/create.sh [number]
+cp .claude/settings.local.json <worktree_path>/.claude/settings.local.json
 ```
 
-### Step 3: Copy Local Settings
+## Step 4: Report the result
 
-Copy `.claude/settings.local.json` from the main repo to the new worktree so local settings (which are not tracked in git) are available:
-```bash
-cp .claude/settings.local.json [worktree_path]/.claude/settings.local.json
-```
-
-If the source file doesn't exist, skip this step silently.
-
-### Step 4: Handle Result
-
-- If `SUCCESS=true`: report the branch name, worktree path, and suggest `cd [worktree_path]`. If `PRD_SOURCE=none`, also say the issue does not carry a PRD yet, so `/prd-start` will stop at its readiness check until `/prd-create [number]` writes one
-- If `ERROR=true`: show the errors to the user and ask how to proceed
-
-## Guidelines
-
-- **Descriptive names**: Branch names describe the feature, not just the PRD number
-- **Base on origin's main**: the script fetches `origin` and cuts the branch from `origin/<default branch>`, so the worktree starts from the latest `main` whatever state the local checkout is in; it does not move the local `main`
-- **Clean names**: The script keeps branch names concise and URL-safe
-
+- **`SUCCESS=true`**: report `BRANCH_NAME` and `WORKTREE_PATH`, and suggest `cd <worktree_path>`. If `PRD_SOURCE=none`, also say that the issue is not a PRD to work on yet, so `/prd-start` will stop at its Step 1b until `/prd-create <n>` writes one.
+- **`ERROR=true`**: show the errors and ask the user how to proceed.

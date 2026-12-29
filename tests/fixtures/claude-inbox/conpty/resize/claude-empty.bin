@@ -1,0 +1,423 @@
+[?9001h[?1004h[?25l[2J[m[H]0;claude[?25h[?2004h[?2031h[?1004h]0;Claude Code[?1049h[2J[?1000h[?1002h[?1003h[?1006h[K[38;2;215;119;87m
+ ▐[48;2;0;0;0m▛███▛█[m   [1mClaude Code[22m [38;2;168;168;168mv2.1.353[K[38;2;215;119;87m
+▝▜[48;2;0;0;0m█████[49m█▀  [38;2;168;168;168mOpus 5.5 · API Usage Billing[K[38;2;215;119;87m
+ ▝▝   ▝▝   [38;2;168;168;168m~\proj[K[m
+[K[38;2;255;193;7m
+⚠ Remote managed settings failed to load (authentication rejected (401)) · no remote policy applied [38;2;168;168;168m· /status [m  [38;2;168;168;168mfor details[K[m
+[K[38;2;215;119;87m
+▎ [m[1mAuto mode is now Claude Code's default permission mode.[22m[K[38;2;215;119;87m
+▎ [38;2;168;168;168mAuto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky       [38;2;215;119;87m
+▎ [38;2;168;168;168mactions and prompt injection before executing, runs the ones it assesses as lower-risk, and blocks the rest.[38;2;215;119;87m▎ [38;2;168;168;168m]8;id=u-awvmy8%18207039991191425407;https://code.claude.com/docs/en/permission-modes\https://code.claude.com/docs/en/permission-modes[m]8;;\[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[90X[38;2;168;168;168m[90C◐ medium · /effort  [38;2;136;136;136m
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────[m❯ [7m [27m[K[38;2;136;136;136m
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────[m  [38;2;168;168;168m⏸ manual mode on[K[?25l[92C[m]0;✳ Claude Code[>0q[?u]7501;?[38;2;168;168;168m[30;19H · ? for shortcuts · ← for agents[m[38;2;215;119;87m[2;1H▗▟[38;2;0;0;0m[48;2;215;119;87m▂[3C▂[38;2;215;119;87m[49m[1C▄
+ [7C▘[m[2;1H[9X[38;2;215;119;87m[3;2H▐[38;2;0;0;0m[48;2;215;119;87m▂[3C▂[38;2;215;119;87m[48;2;0;0;0m█[m [38;2;168;168;168m
+~[38;2;215;119;87m▜[48;2;0;0;0m█████[49m█[38;2;168;168;168m~[m[38;2;215;119;87m[2;1H ▐[38;2;0;0;0m[48;2;215;119;87m▂[38;2;215;119;87m[48;2;0;0;0m███[38;2;0;0;0m[48;2;215;119;87m▂[38;2;215;119;87m[48;2;0;0;0m█[49m
+▝▜[48;2;0;0;0m█[3C█[49m█▀
+ ▝▝   ▝▝ [m[38;2;215;119;87m[48;2;0;0;0m[2;3H▛[3C▛[m[38;2;0;0;0m[48;2;215;119;87m[2;3H▂[3C▂[m[38;2;215;119;87m[48;2;0;0;0m[2;3H▛[3C▛[8;30;120t[m[H[K[38;2;215;119;87m
+ ▐[48;2;0;0;0m▛███▛█[m   [1mClaude Code[22m [38;2;168;168;168mv2.1.353[K[38;2;215;119;87m
+▝▜[48;2;0;0;0m█████[49m█▀  [38;2;168;168;168mOpus 5.5 · API Usage Billing[K[38;2;215;119;87m
+ ▝▝   ▝▝   [38;2;168;168;168m~\proj[K[m
+[K[38;2;255;193;7m
+⚠ Remote managed settings failed to load (authentication rejected (401)) · no remote policy applied [38;2;168;168;168m· /status           [m  [38;2;168;168;168mfor details[K[m
+[K[38;2;215;119;87m
+▎ [m[1mAuto mode is now Claude Code's default permission mode.[22m[K[38;2;215;119;87m
+▎ [38;2;168;168;168mAuto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky[K[38;2;215;119;87m
+▎ [38;2;168;168;168mactions and prompt injection before executing, runs the ones it assesses as lower-risk, and blocks the rest.          [38;2;215;119;87m▎ [38;2;168;168;168m]8;id=u-awvmy8%18207039991191425407;https://code.claude.com/docs/en/permission-modes\https://code.claude.com/docs/en/permission-modes[m]8;;\[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[90X[38;2;168;168;168m[90C◐ medium · /effort[K[38;2;136;136;136m
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────          [m❯ [7m [27m[K[38;2;136;136;136m
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────          [m  [38;2;168;168;168m⏸ manual mode on · ? for shortcuts · ← for agents[K[69C[?1000h[?1002h[?1003h[?1006h[m[2J[H[K[38;2;215;119;87m
+ ▐[48;2;0;0;0m▛███▛█[m   [1mClaude Code[22m [38;2;168;168;168mv2.1.353[K[38;2;215;119;87m
+▝▜[48;2;0;0;0m█████[49m█▀  [38;2;168;168;168mOpus 5.5 · API Usage Billing[K[38;2;215;119;87m
+ ▝▝   ▝▝   [38;2;168;168;168m~\proj[K[m
+[K[38;2;255;193;7m
+⚠ Remote managed settings failed to load (authentication rejected (401)) · no remote policy applied [38;2;168;168;168m· /status for       [m
+  [38;2;168;168;168mdetails[K[m
+[K[38;2;215;119;87m
+▎ [m[1mAuto mode is now Claude Code's default permission mode.[22m[K[38;2;215;119;87m
+▎ [38;2;168;168;168mAuto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky actions and     [38;2;215;119;87m
+▎ [38;2;168;168;168mprompt injection before executing, runs the ones it assesses as lower-risk, and blocks the rest.[K[38;2;215;119;87m
+▎ [38;2;168;168;168m]8;id=u-awvmy8%18207039991191425407;https://code.claude.com/docs/en/permission-modes\https://code.claude.com/docs/en/permission-modes[m]8;;\[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[100X[38;2;168;168;168m[100C◐ medium · /effort  [38;2;136;136;136m
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[m❯ [7m [27m[K[38;2;136;136;136m
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[m  [38;2;168;168;168m⏸ manual mode on · ? for shortcuts · ← for agents[K[69C[m[H[K[38;2;215;119;87m
+ ▐[48;2;0;0;0m▛███▛█[m   [1mClaude Code[22m [38;2;168;168;168mv2.1.353[K[38;2;215;119;87m
+▝▜[48;2;0;0;0m█████[49m█▀  [38;2;168;168;168mOpus 5.5 · API Usage Billing[K[38;2;215;119;87m
+ ▝▝   ▝▝   [38;2;168;168;168m~\proj[K[m
+[K[38;2;255;193;7m
+⚠ Remote managed settings failed to load (authentication rejected (401)) · no remote policy applied [38;2;168;168;168m· /status [m
+  [38;2;168;168;168mdetails[K[m
+[K[38;2;215;119;87m
+▎ [m[1mAuto mode is now Claude Code's default permission mode.[22m[K[38;2;215;119;87m
+▎ [38;2;168;168;168mAuto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky action[38;2;215;119;87m
+▎ [38;2;168;168;168mprompt injection before executing, runs the ones it assesses as lower-risk, and blocks the rest.[K[38;2;215;119;87m
+▎ [38;2;168;168;168m]8;id=u-awvmy8%18207039991191425407;https://code.claude.com/docs/en/permission-modes\https://code.claude.com/docs/en/permission-modes[m]8;;\[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[100X[38;2;168;168;168m[100C◐ medium ·[38;2;136;136;136m
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────[m❯ [7m [27m[K[38;2;136;136;136m
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────[m  [38;2;168;168;168m⏸ manual mode on · ? for shortcuts · ← for agents[K[59C[?1000h[?1002h[?1003h[?1006h[m[2J[H[K[38;2;215;119;87m
+ ▐[48;2;0;0;0m▛███▛█[m   [1mClaude Code[22m [38;2;168;168;168mv2.1.353[K[38;2;215;119;87m
+▝▜[48;2;0;0;0m█████[49m█▀  [38;2;168;168;168mOpus 5.5 · API Usage Billing[K[38;2;215;119;87m
+ ▝▝   ▝▝   [38;2;168;168;168m~\proj[K[m
+[K[38;2;255;193;7m
+⚠ Remote managed settings failed to load (authentication rejected (401)) · no remote policy applied [38;2;168;168;168m· /status [m  [38;2;168;168;168mfor details[K[m
+[K[38;2;215;119;87m
+▎ [m[1mAuto mode is now Claude Code's default permission mode.[22m[K[38;2;215;119;87m
+▎ [38;2;168;168;168mAuto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky       [38;2;215;119;87m
+▎ [38;2;168;168;168mactions and prompt injection before executing, runs the ones it assesses as lower-risk, and blocks the rest.[38;2;215;119;87m▎ [38;2;168;168;168m]8;id=u-awvmy8%18207039991191425407;https://code.claude.com/docs/en/permission-modes\https://code.claude.com/docs/en/permission-modes[m]8;;\[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[90X[38;2;168;168;168m[90C◐ medium · /effort  [38;2;136;136;136m
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────[m❯ [7m [27m[K[38;2;136;136;136m
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────[m  [38;2;168;168;168m⏸ manual mode on · ? for shortcuts · ← for agents[K[59C[m[38;2;255;193;7m[26;20HSwitched to Manual because your organization's settings didn't load · shift+tab to switch[m[30;37H[K[74C[H[K[38;2;215;119;87m
+ ▐[48;2;0;0;0m▛███▛█[m   [1mClaude Code[22m [38;2;168;168;168mv2.1.353[K[38;2;215;119;87m
+▝▜[48;2;0;0;0m█████[49m█▀  [38;2;168;168;168mOpus 5.5 · API Usage Billing[K[38;2;215;119;87m
+ ▝▝   ▝▝   [38;2;168;168;168m~\proj[K[m
+[K[38;2;255;193;7m
+⚠ Remote managed settings failed to load (authentication rejected (401)) · no remote policy applied [38;2;168;168;168m· /status[m  [38;2;168;168;168mfor details[K[m
+[K[38;2;215;119;87m
+▎ [m[1mAuto mode is now Claude Code's default permission mode.[22m[K[38;2;215;119;87m
+▎ [38;2;168;168;168mAuto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky      [38;2;215;119;87m
+▎ [38;2;168;168;168mactions and prompt injection before executing, runs the ones it assesses as lower-risk, and blocks the rest[38;2;215;119;87m▎ [38;2;168;168;168m]8;id=u-awvmy8%18207039991191425407;https://code.claude.com/docs/en/permission-modes\https://code.claude.com/docs/en/permission-modes[m]8;;\[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[19X[38;2;255;193;7m[19CSwitched to Manual because your organization's settings didn't load · shift+tab to switch [38;2;136;136;136m
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────[m❯ [7m [27m[K[38;2;136;136;136m
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────[m  [38;2;168;168;168m⏸ manual mode on · ? for shortcuts[K[73C[?1000h[?1002h[?1003h[?1006h[m[2J[?1000h[?1002h[?1003h[?1006h[H[K[38;2;215;119;87m
+ ▐[48;2;0;0;0m▛███▛█[m   [1mClaude Code[22m [38;2;168;168;168mv2.1.353[K[38;2;215;119;87m
+▝▜[48;2;0;0;0m█████[49m█▀  [38;2;168;168;168mOpus 5.5 · API Usage Billing[K[38;2;215;119;87m
+ ▝▝   ▝▝   [38;2;168;168;168m~\proj[K[m
+[K[38;2;255;193;7m
+⚠ Remote managed settings failed to load (authentication rejected (401)) · no remote policy applied [38;2;168;168;168m· /status [m  [38;2;168;168;168mfor details[K[m
+[K[38;2;215;119;87m
+▎ [m[1mAuto mode is now Claude Code's default permission mode.[22m[K[38;2;215;119;87m
+▎ [38;2;168;168;168mAuto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky       [38;2;215;119;87m
+▎ [38;2;168;168;168mactions and prompt injection before executing, runs the ones it assesses as lower-risk, and blocks the      [38;2;215;119;87m
+▎ [38;2;168;168;168mrest.[K[38;2;215;119;87m
+▎ [38;2;168;168;168m]8;id=u-awvmy8%18207039991191425407;https://code.claude.com/docs/en/permission-modes\https://code.claude.com/docs/en/permission-modes[m]8;;\[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[18X[38;2;255;193;7m[18CSwitched to Manual because your organization's settings didn't load · shift+tab to switch   [38;2;136;136;136m
+───────────────────────────────────────────────────────────────────────────────────────────────────────────── [m❯ [7m [27m[K[38;2;136;136;136m
+───────────────────────────────────────────────────────────────────────────────────────────────────────────── [m  [38;2;168;168;168m⏸ manual mode on · ? for shortcuts[K[74C[m[2J[H[K[38;2;215;119;87m
+ ▐[48;2;0;0;0m▛███▛█[m   [1mClaude Code[22m [38;2;168;168;168mv2.1.353[K[38;2;215;119;87m
+▝▜[48;2;0;0;0m█████[49m█▀  [38;2;168;168;168mOpus 5.5 · API Usage Billing[K[38;2;215;119;87m
+ ▝▝   ▝▝   [38;2;168;168;168m~\proj[K[m
+[K[38;2;255;193;7m
+⚠ Remote managed settings failed to load (authentication rejected (401)) · no remote policy applied [38;2;168;168;168m· /status [m  [38;2;168;168;168mfor details[K[m
+[K[38;2;215;119;87m
+▎ [m[1mAuto mode is now Claude Code's default permission mode.[22m[K[38;2;215;119;87m
+▎ [38;2;168;168;168mAuto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky       [38;2;215;119;87m
+▎ [38;2;168;168;168mactions and prompt injection before executing, runs the ones it assesses as lower-risk, and blocks the rest.[38;2;215;119;87m▎ [38;2;168;168;168m]8;id=u-awvmy8%18207039991191425407;https://code.claude.com/docs/en/permission-modes\https://code.claude.com/docs/en/permission-modes[m]8;;\[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[19X[38;2;255;193;7m[19CSwitched to Manual because your organization's settings didn't load · shift+tab to switch  [38;2;136;136;136m
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────[m❯ [7m [27m[K[38;2;136;136;136m
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────[m  [38;2;168;168;168m⏸ manual mode on · ? for shortcuts[K[74C[m[H[K[38;2;215;119;87m
+ ▐[48;2;0;0;0m▛███▛█[m   [1mClaude Code[22m [38;2;168;168;168mv2.1.353[K[38;2;215;119;87m
+▝▜[48;2;0;0;0m█████[49m█▀  [38;2;168;168;168mOpus 5.5 · API Usage Billing[K[38;2;215;119;87m
+ ▝▝   ▝▝   [38;2;168;168;168m~\proj[K[m
+[K[38;2;255;193;7m
+⚠ Remote managed settings failed to load (authentication rejected (401)) · no remote policy applied [38;2;168;168;168m· /status [m  [38;2;168;168;168mfor details[K[m
+[K[38;2;215;119;87m
+▎ [m[1mAuto mode is now Claude Code's default permission mode.[22m[K[38;2;215;119;87m
+▎ [38;2;168;168;168mAuto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky       [38;2;215;119;87m
+▎ [38;2;168;168;168mactions and prompt injection before executing, runs the ones it assesses as lower-risk, and blocks the rest.[38;2;215;119;87m▎ [38;2;168;168;168m]8;id=u-awvmy8%18207039991191425407;https://code.claude.com/docs/en/permission-modes\https://code.claude.com/docs/en/permission-modes[m]8;;\[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[19X[38;2;255;193;7m[19CSwitched to Manual because your organization's settings didn't load · shift+tab to switch  [38;2;136;136;136m
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────[m❯ [7m [27m[K[38;2;136;136;136m
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────[m  [38;2;168;168;168m⏸ manual mode on · ? for shortcuts[K[m
+[K
+[K
+[K
+[K
+[K[110C[?1000h[?1002h[?1003h[?1006h[2J[H[K[38;2;215;119;87m
+ ▐[48;2;0;0;0m▛███▛█[m   [1mClaude Code[22m [38;2;168;168;168mv2.1.353[K[38;2;215;119;87m
+▝▜[48;2;0;0;0m█████[49m█▀  [38;2;168;168;168mOpus 5.5 · API Usage Billing[K[38;2;215;119;87m
+ ▝▝   ▝▝   [38;2;168;168;168m~\proj[K[m
+[K[38;2;255;193;7m
+⚠ Remote managed settings failed to load (authentication rejected (401)) · no remote policy applied [38;2;168;168;168m· /status [m  [38;2;168;168;168mfor details[K[m
+[K[38;2;215;119;87m
+▎ [m[1mAuto mode is now Claude Code's default permission mode.[22m[K[38;2;215;119;87m
+▎ [38;2;168;168;168mAuto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky       [38;2;215;119;87m
+▎ [38;2;168;168;168mactions and prompt injection before executing, runs the ones it assesses as lower-risk, and blocks the rest.[38;2;215;119;87m▎ [38;2;168;168;168m]8;id=u-awvmy8%18207039991191425407;https://code.claude.com/docs/en/permission-modes\https://code.claude.com/docs/en/permission-modes[m]8;;\[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[19X[38;2;255;193;7m[19CSwitched to Manual because your organization's settings didn't load · shift+tab to switch  [38;2;136;136;136m
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────[m❯ [7m [27m[K[38;2;136;136;136m
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────[m  [38;2;168;168;168m⏸ manual mode on · ? for shortcuts[K[74C[m[38;2;215;119;87m[H ▝▝   ▝▝   [38;2;168;168;168m~\proj[K[m
+[K[38;2;255;193;7m
+⚠ Remote managed settings failed to load (authentication rejected (401)) · no remote policy applied [38;2;168;168;168m· /status [m  [38;2;168;168;168mfor details[K[m
+[K[38;2;215;119;87m
+▎ [m[1mAuto mode is now Claude Code's default permission mode.[22m[K[38;2;215;119;87m
+▎ [38;2;168;168;168mAuto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky       [38;2;215;119;87m
+▎ [38;2;168;168;168mactions and prompt injection before executing, runs the ones it assesses as lower-risk, and blocks the rest.[38;2;215;119;87m▎ [38;2;168;168;168m]8;id=u-awvmy8%18207039991191425407;https://code.claude.com/docs/en/permission-modes\https://code.claude.com/docs/en/permission-modes[m]8;;\[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[19X[38;2;255;193;7m[19CSwitched to Manual because your organization's settings didn't load · shift+tab to switch  [38;2;136;136;136m
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────[m❯ [7m [27m[K[107C[?1000h[?1002h[?1003h[?1006h[2J[H[K[38;2;215;119;87m
+ ▐[48;2;0;0;0m▛███▛█[m   [1mClaude Code[22m [38;2;168;168;168mv2.1.353[K[38;2;215;119;87m
+▝▜[48;2;0;0;0m█████[49m█▀  [38;2;168;168;168mOpus 5.5 · API Usage Billing[K[38;2;215;119;87m
+ ▝▝   ▝▝   [38;2;168;168;168m~\proj[K[m
+[K[38;2;255;193;7m
+⚠ Remote managed settings failed to load (authentication rejected (401)) · no remote policy applied [38;2;168;168;168m· /status [m  [38;2;168;168;168mfor details[K[m
+[K[38;2;215;119;87m
+▎ [m[1mAuto mode is now Claude Code's default permission mode.[22m[K[38;2;215;119;87m
+▎ [38;2;168;168;168mAuto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky       [38;2;215;119;87m
+▎ [38;2;168;168;168mactions and prompt injection before executing, runs the ones it assesses as lower-risk, and blocks the rest.[38;2;215;119;87m▎ [38;2;168;168;168m]8;id=u-awvmy8%18207039991191425407;https://code.claude.com/docs/en/permission-modes\https://code.claude.com/docs/en/permission-modes[m]8;;\[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[19X[38;2;255;193;7m[19CSwitched to Manual because your organization's settings didn't load · shift+tab to switch  [38;2;136;136;136m
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────[m❯ [7m [27m[K[38;2;136;136;136m
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────[m  [38;2;168;168;168m⏸ manual mode on · ? for shortcuts[K[74C[m[26;20H[K[91C[H[K[38;2;215;119;87m
+ ▐[48;2;0;0;0m▛███▛█[m   [1mClaude Code[22m [38;2;168;168;168mv2.1.353[K[38;2;215;119;87m
+▝▜[48;2;0;0;0m█████[49m█▀  [38;2;168;168;168mOpus 5.5 · API Usage Billing[K[38;2;215;119;87m
+ ▝▝   ▝▝   [38;2;168;168;168m~\proj[K[m
+[K[38;2;255;193;7m
+⚠ Remote managed settings failed to load (authentication rejected (401)) · no remote policy applied [38;2;168;168;168m· /status[m  [38;2;168;168;168mfor details[K[m
+[K[38;2;215;119;87m
+▎ [m[1mAuto mode is now Claude Code's default permission mode.[22m[K[38;2;215;119;87m
+▎ [38;2;168;168;168mAuto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky      [38;2;215;119;87m
+▎ [38;2;168;168;168mactions and prompt injection before executing, runs the ones it assesses as lower-risk, and blocks the rest[38;2;215;119;87m▎ [38;2;168;168;168m]8;id=u-awvmy8%18207039991191425407;https://code.claude.com/docs/en/permission-modes\https://code.claude.com/docs/en/permission-modes[m]8;;\[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[38;2;136;136;136m
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────[m❯ [7m [27m[K[38;2;136;136;136m
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────[m  [38;2;168;168;168m⏸ manual mode on · ? for shortcuts[K[73C[?1000h[?1002h[?1003h[?1006h[m[2J[H[K[38;2;215;119;87m
+ ▐[48;2;0;0;0m▛███▛█[m   [1mClaude Code[22m [38;2;168;168;168mv2.1.353[K[38;2;215;119;87m
+▝▜[48;2;0;0;0m█████[49m█▀  [38;2;168;168;168mOpus 5.5 · API Usage Billing[K[38;2;215;119;87m
+ ▝▝   ▝▝   [38;2;168;168;168m~\proj[K[m
+[K[38;2;255;193;7m
+⚠ Remote managed settings failed to load (authentication rejected (401)) · no remote policy applied [38;2;168;168;168m· /status[m  [38;2;168;168;168mfor details[K[m
+[K[38;2;215;119;87m
+▎ [m[1mAuto mode is now Claude Code's default permission mode.[22m[K[38;2;215;119;87m
+▎ [38;2;168;168;168mAuto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky      [38;2;215;119;87m
+▎ [38;2;168;168;168mactions and prompt injection before executing, runs the ones it assesses as lower-risk, and blocks the     [38;2;215;119;87m
+▎ [38;2;168;168;168mrest.[K[38;2;215;119;87m
+▎ [38;2;168;168;168m]8;id=u-awvmy8%18207039991191425407;https://code.claude.com/docs/en/permission-modes\https://code.claude.com/docs/en/permission-modes[m]8;;\[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[38;2;136;136;136m
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────[m❯ [7m [27m[K[38;2;136;136;136m
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────[m  [38;2;168;168;168m⏸ manual mode on · ? for shortcuts[K[73C[m[H[K[38;2;215;119;87m
+ ▐[48;2;0;0;0m▛███▛█[m   [1mClaude Code[22m [38;2;168;168;168mv2.1.353[K[38;2;215;119;87m
+▝▜[48;2;0;0;0m█████[49m█▀  [38;2;168;168;168mOpus 5.5 · API Usage Billing[K[38;2;215;119;87m
+ ▝▝   ▝▝   [38;2;168;168;168m~\proj[K[m
+[K[38;2;255;193;7m
+⚠ Remote managed settings failed to load (authentication rejected (401)) · no remote policy applied [38;2;168;168;168m· /status [m  [38;2;168;168;168mfor details[K[m
+[K[38;2;215;119;87m
+▎ [m[1mAuto mode is now Claude Code's default permission mode.[22m[K[38;2;215;119;87m
+▎ [38;2;168;168;168mAuto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky       [38;2;215;119;87m
+▎ [38;2;168;168;168mactions and prompt injection before executing, runs the ones it assesses as lower-risk, and blocks the      [38;2;215;119;87m
+▎ [38;2;168;168;168mrest.[K[38;2;215;119;87m
+▎ [38;2;168;168;168m]8;id=u-awvmy8%18207039991191425407;https://code.claude.com/docs/en/permission-modes\https://code.claude.com/docs/en/permission-modes[m]8;;\[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[38;2;136;136;136m
+───────────────────────────────────────────────────────────────────────────────────────────────────────────── [m❯ [7m [27m[K[38;2;136;136;136m
+───────────────────────────────────────────────────────────────────────────────────────────────────────────── [m  [38;2;168;168;168m⏸ manual mode on · ? for shortcuts[K[74C[?1000h[?1002h[?1003h[?1006h[m[2J[H[K[38;2;215;119;87m
+ ▐[48;2;0;0;0m▛███▛█[m   [1mClaude Code[22m [38;2;168;168;168mv2.1.353[K[38;2;215;119;87m
+▝▜[48;2;0;0;0m█████[49m█▀  [38;2;168;168;168mOpus 5.5 · API Usage Billing[K[38;2;215;119;87m
+ ▝▝   ▝▝   [38;2;168;168;168m~\proj[K[m
+[K[38;2;255;193;7m
+⚠ Remote managed settings failed to load (authentication rejected (401)) · no remote policy applied [38;2;168;168;168m· /status [m  [38;2;168;168;168mfor details[K[m
+[K[38;2;215;119;87m
+▎ [m[1mAuto mode is now Claude Code's default permission mode.[22m[K[38;2;215;119;87m
+▎ [38;2;168;168;168mAuto mode lets Claude handle permission prompts automatically. Claude checks each tool call for risky       [38;2;215;119;87m
+▎ [38;2;168;168;168mactions and prompt injection before executing, runs the ones it assesses as lower-risk, and blocks the rest.[38;2;215;119;87m▎ [38;2;168;168;168m]8;id=u-awvmy8%18207039991191425407;https://code.claude.com/docs/en/permission-modes\https://code.claude.com/docs/en/permission-modes[m]8;;\[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[38;2;136;136;136m
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────[m❯ [7m [27m[K[38;2;136;136;136m
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────[m  [38;2;168;168;168m⏸ manual mode on · ? for shortcuts[K[74C

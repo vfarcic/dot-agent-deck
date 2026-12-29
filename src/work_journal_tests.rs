@@ -934,6 +934,45 @@ fn recovery_leaves_a_live_run_alone() {
     drop(a);
 }
 
+/// Several readers ask at once whether a dead run lives: at a start, the
+/// compaction and the automatic restore do. None of them may be taken for the
+/// run itself, or its agents are not brought back.
+#[test]
+fn a_dead_run_is_dead_to_everyone_who_asks_at_once() {
+    const ASKERS: usize = 4;
+    let state = state();
+    drop(open(state.path(), "dead"));
+    let journal = open(state.path(), "own");
+    let alive = open(state.path(), "alive");
+    let together = std::sync::Barrier::new(ASKERS);
+    let ask = |asker: usize| {
+        let mut wrong = 0;
+        for _ in 0..500 {
+            together.wait();
+            let live = if asker.is_multiple_of(2) {
+                journal.run_is_live("dead")
+            } else {
+                run_is_live_in(state.path(), "dead")
+            };
+            wrong += usize::from(live);
+            // Asking takes nothing from a run that does live.
+            wrong += usize::from(!journal.run_is_live("alive"));
+        }
+        wrong
+    };
+    let wrong: usize = std::thread::scope(|scope| {
+        let askers: Vec<_> = (0..ASKERS)
+            .map(|n| {
+                let ask = &ask;
+                scope.spawn(move || ask(n))
+            })
+            .collect();
+        askers.into_iter().map(|a| a.join().unwrap()).sum()
+    });
+    assert_eq!(wrong, 0, "wrong answers");
+    drop(alive);
+}
+
 // ---------------------------------------------------------------------------
 // Compaction and retention
 // ---------------------------------------------------------------------------

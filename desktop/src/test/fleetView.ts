@@ -2,7 +2,8 @@ import { vi } from "vitest";
 import { createFixtureSnapshot, createFixtureStartedAgent, FIXTURE_DAEMON_ID } from "../data/fixture";
 import dispatcherMessages from "../data/fleet-view.dispatcher.json";
 import { createFleetPressStore } from "../lib/fleetPresses";
-import { DEFAULT_DESKTOP_FEATURES, type DeckRuntimeState, type TypedPressStatus } from "../types";
+import { type DeckRuntimeState, type TypedPressStatus } from "../types";
+import { DEFAULT_DESKTOP_SETTINGS } from "../lib/bridge";
 
 /** Test-local contract until the desktop implements the fleet DTOs. No renderer/bridge behaviour lives here. */
 export interface FleetControlRequest {
@@ -29,18 +30,13 @@ export interface FleetViews {
   }[];
   unownedAgents: string[];
 }
-export interface FleetViewBridge {
-  listFleetViews(): Promise<FleetViews>;
-  requestFleetView(dispatcherPaneId: string, force: boolean): Promise<{ asked: boolean; askedAt: string }>;
-  sendFleetControl(request: FleetControlRequest): Promise<{ messageId: string }>;
-}
 
 export const COMPOSED_AT = "2026-11-28T13:17:00Z";
 export const ASKED_AT = "2026-11-28T13:19:00Z";
 export const SENT_AT = "2026-11-28T13:20:00Z";
 export const CONTROL_TEXT = "Merge #2557 only after the checks pass — do not merge anything else."; // theme-invariant: the prompt's PR number is text, not a colour.
 export const PANE = "pane-fleet-dispatcher";
-export const UNOWNED = "pane-fleet-unowned";
+const UNOWNED = "pane-fleet-unowned";
 export const DECK = FIXTURE_DAEMON_ID;
 export const VIEW_ID = "fleet-dispatcher-7-0011223344556677";
 
@@ -80,7 +76,7 @@ export function roundThreeViews(): FleetViews {
 }
 
 /** A render-only runtime. The implementation chooses how the real hook supplies this state. */
-export function fleetRuntime(views = fleetViews(), enabled = true, capable = true) {
+export function fleetRuntime(views = fleetViews(), _enabled = true, capable = true) {
   const base = createFixtureSnapshot("connected");
   const agents = [
     createFixtureStartedAgent({ id: "fleet-dispatcher", daemonId: DECK, displayName: "Fleet dispatcher", command: "claude", cwd: "/fleet" }),
@@ -91,16 +87,15 @@ export function fleetRuntime(views = fleetViews(), enabled = true, capable = tru
   const fleet = [snapshot];
   const methods = {
     listFleetViews: vi.fn(async () => views),
-    requestFleetView: vi.fn(async (_pane: string, _force: boolean) => ({ asked: true, askedAt: ASKED_AT })),
+    requestFleetView: vi.fn(async (_pane: string, _force: boolean, _deck?: string) => ({ asked: true, askedAt: ASKED_AT })),
     sendFleetControl: vi.fn(async (_request: FleetControlRequest) => ({ messageId: "m-fleet-control" })),
     /* Issue #2620 (review D1) — Check again's lookup, which sends nothing: the deck took the press unless a test says otherwise. */
     typedPressStatus: vi.fn(async (_requestId: string, _deckId: string, _incarnation?: string): Promise<TypedPressStatus> => ({ outcome: "accepted" })),
   };
   const runtime = {
     mode: "fixture", snapshot, fleet, terminalData: {},
-    desktopFeatures: { ...DEFAULT_DESKTOP_FEATURES, showFleetView: enabled },
     clearError: vi.fn(), runAction: vi.fn(), sendTerminalInput: vi.fn(), resizeTerminal: vi.fn(), setShownTerminals: vi.fn(), reconnect: vi.fn(),
-    getSettings: vi.fn(), saveSettings: vi.fn(), testEndpoint: vi.fn(), setZoom: vi.fn(),
+    getSettings: vi.fn(async () => ({ settings: DEFAULT_DESKTOP_SETTINGS, path: undefined })), saveSettings: vi.fn(), testEndpoint: vi.fn(), setZoom: vi.fn(),
     fleetViews: { [DECK]: views },
     /* The deck runtime's store of unconfirmed presses, which outlives the overview (round 15). */
     fleetPresses: createFleetPressStore(),

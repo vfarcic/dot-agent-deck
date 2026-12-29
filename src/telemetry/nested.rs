@@ -207,21 +207,24 @@ fn child_resource_attributes(
 /// ([`super::exporter::new_usage_file`]): a new regular file only this user
 /// can read or write, beneath a directory of this user's that no other user
 /// can enter. Its path, or `None` when it cannot be made.
-#[cfg(unix)]
 pub fn make_usage_file(config_dir: &std::path::Path, run_id: &str, lease: &str) -> Option<String> {
-    use std::os::unix::fs::PermissionsExt as _;
     let name = super::accounting::locate::usage_file_name(run_id, lease)?;
     let root = super::accounting::locate::TrustedDir::open(config_dir)?;
-    let dir = root.subdir(std::path::Path::new(super::exporter::USAGE_DIR))?;
-    if dir.metadata().ok()?.permissions().mode() & 0o077 != 0 {
-        return None;
-    }
-    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-    drop(
-        dir.open_raw(std::path::Path::new(&name), flags, 0o600)
-            .ok()?,
-    );
-    dir.path().join(&name).to_str().map(str::to_string)
+    #[cfg(unix)]
+    let dir = {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = root.subdir(std::path::Path::new(super::exporter::USAGE_DIR))?;
+        if dir.metadata().ok()?.permissions().mode() & 0o077 != 0 {
+            return None;
+        }
+        dir
+    };
+    #[cfg(windows)]
+    let dir = root.private_subdir(super::exporter::USAGE_DIR.as_ref())?;
+    drop(dir.create_new(name.as_ref()).ok()?);
+    let path = dir.path().join(&name);
+    path.to_str()
+        .map(|path| crate::platform::paths::without_verbatim_prefix(path).into_owned())
 }
 
 /// Add the nested run this process's environment names, and its parent, to

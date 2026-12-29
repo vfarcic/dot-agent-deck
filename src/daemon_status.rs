@@ -106,6 +106,24 @@ pub struct StatusAgent {
     /// its fields is private content. Additive, so [`SCHEMA_VERSION`] stays.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inbox: Option<InboxSummary>,
+    /// Issue #3029: a restore or start over started this agent, and finishes
+    /// once the person answers the question it asks in its pane
+    /// ([`mark_waiting`]). Absent when not. Additive.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub restore_waiting: bool,
+}
+
+/// Issue #3029: mark the agents `list` says a restore started and that wait
+/// for the person's answer.
+pub fn mark_waiting(agents: &mut [StatusAgent], list: &crate::interrupted_work::InterruptedList) {
+    for agent in agents {
+        agent.restore_waiting = list
+            .items
+            .iter()
+            .flat_map(|item| &item.agents)
+            .filter_map(|listed| listed.waiting.as_ref())
+            .any(|waiting| waiting.agent_id == agent.agent_id);
+    }
 }
 
 /// Top-level `--json` document: a [`SCHEMA_VERSION`] and the `agents` array,
@@ -179,6 +197,7 @@ pub fn build_status_agents(records: Vec<AgentRecord>) -> Vec<StatusAgent> {
                     .and_then(|s| s.active_tool)
                     .map(|tool: ActiveTool| StatusTool { name: tool.name }),
                 inbox,
+                restore_waiting: false,
             }
         })
         .collect()
@@ -237,7 +256,14 @@ pub fn format_human(agents: &[StatusAgent]) -> String {
             inbox_cell(a.inbox.as_ref()),
             wake,
             cell(&a.label),
-            cell(&a.cwd),
+            crate::platform::paths::without_verbatim_prefix(cell(&a.cwd)),
+        ));
+    }
+    for a in agents.iter().filter(|a| a.restore_waiting) {
+        out.push_str(&format!(
+            "{}: {}\n",
+            cell(&a.pane_id),
+            crate::interrupted_work::AGENT_WAITING
         ));
     }
     out
@@ -325,6 +351,24 @@ mod tests {
             .replace("control", "<pane>")
             .replace("agent-2", "<agent>");
         assert_ne!(driven_norm, control_norm);
+    }
+
+    /// Scenario: an agent runs in a folder a Windows deck recorded in the form
+    /// its paths take once resolved. The table shows the ordinary spelling, and
+    /// the JSON the recorded one, which a program compares.
+    #[test]
+    fn the_table_shows_a_windows_folder_in_its_ordinary_spelling() {
+        for (recorded, named) in [
+            (r"\\?\C:\work\proj", r"C:\work\proj"),
+            (r"\\?\UNC\server\share\proj", r"\\server\share\proj"),
+        ] {
+            let mut agent = record("agent-1", "p", None);
+            agent.cwd = Some(recorded.to_string());
+            let agents = build_status_agents(vec![agent]);
+            let table = format_human(&agents);
+            assert!(table.ends_with(&format!("\t{named}\n")), "{table}");
+            assert_eq!(agents[0].cwd.as_deref(), Some(recorded));
+        }
     }
 
     /// Scenario: a status row built from a live snapshot carrying a seeded
@@ -543,5 +587,34 @@ mod tests {
         let table = format_human(&build_status_agents(vec![record("1", "p", None)]));
         let row: Vec<&str> = table.lines().nth(1).unwrap().split('\t').collect();
         assert_eq!((row[5], row[6]), ("-", "-"));
+    }
+
+    /// Issue #3029: an agent a restore started that waits for the person's
+    /// answer gets a line under the table and a field in the JSON; the others
+    /// get neither.
+    #[test]
+    fn an_agent_waiting_for_an_answer_is_named() {
+        let mut agents =
+            build_status_agents(vec![record("7", "asks", None), record("8", "works", None)]);
+        let list = serde_json::from_value(serde_json::json!({
+            "items": [{"id": "w-jzlx6igm-99e7656d490675ee", "kind": "agent", "last_entry": {"kind": "attempt_ended", "ts_ms": 1}, "agents": [{
+                "attempt": "r/1", "restore": {"kind": "resume"},
+                "waiting": {"attempt": "r/1", "agent_id": "7", "pane_id": "asks"}
+            }]}]
+        }))
+        .unwrap();
+        mark_waiting(&mut agents, &list);
+        let table = format_human(&agents);
+        assert!(
+            table.ends_with(&format!(
+                "asks: {}\n",
+                crate::interrupted_work::AGENT_WAITING
+            )),
+            "{table}"
+        );
+        assert!(!table.contains("works: "), "{table}");
+        let json = serde_json::to_value(StatusDocument::new(agents)).unwrap();
+        assert_eq!(json["agents"][0]["restore_waiting"], true, "{json}");
+        assert!(json["agents"][1].get("restore_waiting").is_none(), "{json}");
     }
 }

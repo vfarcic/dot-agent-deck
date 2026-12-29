@@ -456,13 +456,7 @@ pub(crate) fn ring_admission_check(
     let config = config.clone();
     // Taken here, before the ring has the writer: the check itself waits on no
     // registry lock.
-    let doorbell = registry
-        .doorbell_generation(&pane, &agent)
-        .filter(|generation| {
-            generation.agent == Some(crate::event::AgentType::Codex)
-                && generation.doorbell.wrapped()
-        })
-        .map(|generation| generation.doorbell);
+    let doorbell = registry.wrapped_codex_doorbell(&pane, &agent);
     move || {
         let doorbell = doorbell.clone();
         let state = Arc::clone(&state);
@@ -715,7 +709,8 @@ pub struct HoldFacts {
     /// PRD #1666 part 3 (Q35-21): the pane's box is touched and the deck
     /// can't check it now, with the reason that says what still delivers
     /// the message (`cannot_type`, `needs_fetch`) or that no check can run
-    /// (`cannot_check`).
+    /// (`cannot_check`). Also `needs_fetch` for an agent that runs without
+    /// the deck's hooks, which a ring alone does not hand it.
     pub unchecked: Option<crate::inbox_display::WakeHold>,
     /// The deck may not type into the generation: its activation, its
     /// input-mode evidence, its spent attempt numbers or a missing submit
@@ -757,7 +752,8 @@ pub enum HoldClock {
 /// reading busy with nothing from it past the busy bound (`no_activity`, issue
 /// #2389, shown at once with the clock stopped); a native
 /// component armed or due, or an integration notice on the card; the agent
-/// working; the first ring settling; the agent waiting for input
+/// working; the first ring settling, unless the box was touched and can't be
+/// checked, since the settle window may then never end; the agent waiting for input
 /// (`awaiting_prompt`); an open paste (`paste_open`); a touched box the deck
 /// checks and has not read empty (`possible_draft`), or one it can't check
 /// (its reason: `cannot_type`, `needs_fetch` or `cannot_check`); a generation
@@ -774,7 +770,7 @@ pub fn obstacle(facts: &HoldFacts) -> (Option<crate::inbox_display::WakeHold>, H
         // Issue #2389: shown at once, its own bound already passed; the
         // agent reads busy, so the episode's clock stands still.
         (Some(WakeHold::NoActivity), HoldClock::Paused)
-    } else if facts.receiver || facts.working || facts.settling {
+    } else if facts.receiver || facts.working || (facts.settling && facts.unchecked.is_none()) {
         (None, HoldClock::Paused)
     } else if facts.waiting_for_input {
         (Some(WakeHold::AwaitingPrompt), HoldClock::Runs)
@@ -873,12 +869,48 @@ fn unrecognised_after(outcome: RingOutcome, before: bool) -> bool {
     }
 }
 
+/// How long after each Enter the agent did not take the doorbell may ring
+/// again. An empty box does not prove that the agent did not submit the line,
+/// and a Codex on a loaded machine reported one 9 s after its ring (measured
+/// on Windows, 2026-12-27), so the first wait is well above that. A second
+/// notice of a message hands nothing over twice: only a fetch does.
+const NOT_TAKEN_RETRIES: [Duration; 2] = [Duration::from_secs(60), Duration::from_secs(120)];
+
+/// An Enter of the deck's that the agent did not take, the line withdrawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NotTaken {
+    /// The agent's turn count then: its next turn ends the hold.
+    turns: u64,
+    at: Instant,
+    /// How many rings have been let through since the first one.
+    retries: usize,
+}
+
+impl NotTaken {
+    /// The one that follows `before` in the same hold, or the first.
+    fn after(before: Option<NotTaken>, turns: u64, at: Instant) -> Self {
+        NotTaken {
+            turns,
+            at,
+            retries: before.map_or(0, |before| before.retries + 1),
+        }
+    }
+
+    /// Whether it still keeps the doorbell from ringing at `now`: for good
+    /// once [`NOT_TAKEN_RETRIES`] is spent.
+    fn holds(&self, now: Instant) -> bool {
+        NOT_TAKEN_RETRIES
+            .get(self.retries)
+            .is_none_or(|wait| now < self.at + *wait)
+    }
+}
+
 /// What a ring's report does to its generation's bell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RingEffect {
     /// It wrote into the pane: the schedule moves on, and the ring counts.
     pub(crate) rang: bool,
-    /// The agent did not take its Enter: no more rings until a turn ends.
+    /// The agent did not take its Enter ([`NotTaken`]).
     pub(crate) not_taken: bool,
 }
 
@@ -1076,11 +1108,12 @@ struct Slot {
     /// The last ring found no screen it could type into, and none has written
     /// since.
     unrecognised: bool,
-    /// The agent did not take the deck's Enter, at this turn count: no more
-    /// rings until a turn ends or the queue empties (plan §5.1, Q9).
-    not_taken: Option<u64>,
-    /// The turn count this episode's evidence-refresh nudge was sent at, and
-    /// how many times the pane's size had changed then.
+    /// The agent did not take the deck's Enter: no more rings until a turn
+    /// ends or the queue empties (plan §5.1, Q9), but for the few
+    /// [`NotTaken::holds`] lets through.
+    not_taken: Option<NotTaken>,
+    /// The turn count, and the count of layout edges no nudge made, this
+    /// episode's evidence-refresh nudge was sent at.
     nudged: Option<(u64, u64)>,
 }
 
@@ -1215,6 +1248,7 @@ async fn run_tick(
         Option<crate::state::DoorbellAdmission>,
         bool,
         Option<(crate::state::SessionStatus, crate::state::CardActivity)>,
+        bool,
     );
     let admissions: Vec<Admission> = {
         let state = state.read().await;
@@ -1230,13 +1264,14 @@ async fn run_tick(
                     state.doorbell_admission_past_busy(agent, pane),
                     hooked,
                     state.agent_status_and_activity(agent, pane),
+                    state.doorbell_hooks_off(agent, pane),
                 )
             })
             .collect()
     };
     #[cfg(not(feature = "e2e"))]
     let now = Instant::now();
-    for ((pane, agent), (admission, busy_admission, hooked, live)) in
+    for ((pane, agent), (admission, busy_admission, hooked, live, hooks_off)) in
         keys.into_iter().zip(admissions)
     {
         let (status, activity) = live.map_or((None, None), |(status, at)| (Some(status), Some(at)));
@@ -1288,6 +1323,32 @@ async fn run_tick(
         let after_dialog = looks && registry.doorbell_after_dialog(&pane, &agent, hooked);
         let settling = looks && (registry.doorbell_settling(&pane, &agent, hooked) || after_dialog);
         let suspended = registry.doorbell_suspended(&agent);
+        // What an attempt that gave up left in the box is taken back once the
+        // agent shows it, so no part of the deck's line stays there, and the
+        // doorbell can ring again.
+        if suspended
+            && admission.is_some()
+            && !input.paste_open
+            && registry.doorbell_take_back_due(&pane, &agent, hooked)
+        {
+            let free = {
+                let mut slots = slots.lock().unwrap_or_else(|e| e.into_inner());
+                let slot = slots.entry((pane.clone(), agent.clone())).or_default();
+                !std::mem::replace(&mut slot.busy, true)
+            };
+            if free {
+                let registry = Arc::clone(registry);
+                let slots = Arc::clone(slots);
+                tokio::spawn(async move {
+                    registry.take_back_left_line(&pane, &agent, hooked).await;
+                    let mut slots = slots.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(slot) = slots.get_mut(&(pane, agent)) {
+                        slot.busy = false;
+                    }
+                });
+            }
+            continue;
+        }
         let dirty =
             (queued || press) && refused.is_none() && registry.doorbell_evidence_dirty(&agent);
         // PRD #1666 part 3 (Q35-18b, O1): the nudge waits until the agent's
@@ -1295,7 +1356,7 @@ async fn run_tick(
         // estimate is real time, so it is read against the real clock even
         // where an e2e build's policy clock runs ahead.
         let due = dirty && registry.doorbell_nudge_due(&agent, Instant::now());
-        let resizes = registry.geometry_changes_of(&agent).unwrap_or(0);
+        let outside_edges = registry.doorbell_outside_edges(&agent);
         let (action, nudge, rering, admission, past_busy) = {
             let mut slots = slots.lock().unwrap_or_else(|e| e.into_inner());
             let slot = slots.entry((pane.clone(), agent.clone())).or_default();
@@ -1336,11 +1397,19 @@ async fn run_tick(
             }
             // An episode ends when the queue empties or a turn ends: a
             // not-taken Enter and the refresh nudge belong to one. A press
-            // that waits keeps the nudge's going as queued mail does.
-            if !queued || slot.not_taken.is_some_and(|turns| turns != input.turns) {
+            // that waits keeps the nudge's going as queued mail does. Issue
+            // #2940: a layout edge the nudge did not make, such as a real
+            // resize, lets the nudge fire again, so a redraw that edge leaves
+            // unread is not left waiting for the next turn; the nudge's own
+            // edges never do, so it cannot loop on them.
+            if !queued || slot.not_taken.is_some_and(|n| n.turns != input.turns) {
                 slot.not_taken = None;
             }
-            if !(queued || press) || slot.nudged.is_some_and(|(turns, _)| turns != input.turns) {
+            if !(queued || press)
+                || slot
+                    .nudged
+                    .is_some_and(|nudged| nudged != (input.turns, outside_edges))
+            {
                 slot.nudged = None;
             }
             // Issue #1757: Waiting is not working — its prompt is free, as an
@@ -1359,6 +1428,7 @@ async fn run_tick(
             // check can run, the reason and the route that still delivers.
             // A generation the deck won't type into at all keeps its
             // `cannot_type` clause.
+            let unrecognised = slot.unrecognised || dirty;
             let failing = input.draft && registry.composer_probe_failing(&agent);
             let unchecked = if refused.is_some() || ring_refused.is_some() {
                 None
@@ -1368,6 +1438,16 @@ async fn run_tick(
                 input
                     .unchecked
                     .map(|permission| registry.doorbell_unchecked_hold(&pane, &agent, permission))
+                    // An agent without the deck's hooks
+                    // ([`crate::state::AppState::doorbell_hooks_off`]) has to
+                    // fetch by itself what the doorbell names, so where it
+                    // still waits the card says what gets it there, unless
+                    // something on its screen is in the way first. Its settle
+                    // window comes first too: that one does end.
+                    .or_else(|| {
+                        (hooks_off && !settling && !unrecognised && slot.not_taken.is_none())
+                            .then_some(crate::inbox_display::WakeHold::NeedsFetch)
+                    })
             };
             let hold = HoldFacts {
                 queued,
@@ -1379,7 +1459,7 @@ async fn run_tick(
                 draft: input.draft && !failing,
                 unchecked,
                 cannot_type: refused.or(ring_refused.as_ref().map(|r| r.clause)),
-                unrecognised: slot.unrecognised || dirty,
+                unrecognised,
                 not_taken: slot.not_taken.is_some(),
                 turns: input.turns,
                 silent,
@@ -1390,7 +1470,11 @@ async fn run_tick(
             // Issue #2956: a found key binding can take over from another
             // `cannot_type` reason, which the episode reads as the same hold.
             let typing_detail = (shown == Some(crate::inbox_display::WakeHold::CannotType))
-                .then(|| ring_refused.as_ref().and_then(|r| r.detail.clone()))
+                .then(|| match refused {
+                    Some(clause) => crate::inbox_display::HoldCause::of_clause(clause)
+                        .map(|cause| crate::inbox_display::HoldDetail::new(cause, None, None)),
+                    None => ring_refused.as_ref().and_then(|r| r.detail.clone()),
+                })
                 .flatten();
             if changed.is_some() || typing_detail != slot.typing_detail {
                 info!(pane_id = %pane, agent_id = %agent, hold = ?shown, ?hold, "doorbell hold");
@@ -1418,7 +1502,7 @@ async fn run_tick(
                 || input.unchecked.is_some()
                 || settling
                 || suspended
-                || slot.not_taken.is_some();
+                || slot.not_taken.is_some_and(|n| n.holds(now));
             // Issue #2620: a press the user made goes first; the doorbell
             // rings once the generation's typed queue is empty.
             let behind_press = registry.typed_deliveries().has_open(&pane, &agent);
@@ -1448,16 +1532,19 @@ async fn run_tick(
                 && !held
                 && (press || !behind_press)
                 && (!working || past_busy)
-                // PR #2918: one per episode and size change, so each resize
-                // while something waits gets its redraw. The nudge's own
-                // narrowing changes no recorded size.
-                && slot.nudged.is_none_or(|(_, size)| size != resizes);
+                // One per episode and outside layout edge, so each resize while
+                // something waits gets its redraw (PR #2918).
+                && slot.nudged.is_none();
             if nudge {
-                slot.nudged = Some((input.turns, resizes));
+                slot.nudged = Some((input.turns, outside_edges));
             }
             let action = decide(&slot.bell, &facts, config, now);
             if action == Action::Nothing {
-                if slot.bell.is_idle() && facts.inbox.queued.is_empty() && !press {
+                if slot.bell.is_idle()
+                    && facts.inbox.queued.is_empty()
+                    && !press
+                    && !registry.doorbell_left_in_box(&agent)
+                {
                     slots.remove(&(pane.clone(), agent.clone()));
                 }
                 (None, nudge, false, admission, past_busy)
@@ -1571,12 +1658,15 @@ async fn run_tick(
                     );
                 }
             }
-            if effect.not_taken {
-                // Q9: the agent did not take the deck's Enter. No more rings
-                // until its next turn.
-                slot.not_taken = Some(registry.pane_input_hold(&pane, &agent).turns);
-            }
             use crate::doorbell_txn::Outcome;
+            if report.outcome == RingOutcome::Txn(Outcome::Submitted) {
+                slot.not_taken = None;
+            } else if effect.not_taken || (effect.rang && slot.not_taken.is_some()) {
+                // Q9: the agent did not take the deck's Enter. A later ring
+                // that also fails counts as one of the few tries.
+                let turns = registry.pane_input_hold(&pane, &agent).turns;
+                slot.not_taken = Some(NotTaken::after(slot.not_taken, turns, Instant::now()));
+            }
             match report.outcome {
                 RingOutcome::Txn(Outcome::Submitted) => {
                     info!(
@@ -1605,7 +1695,7 @@ async fn run_tick(
                         message_id = %id,
                         attempt = report.attempt,
                         ?cause,
-                        "doorbell ring unresolved; the doorbell is suspended until the user submits or clears"
+                        "doorbell ring unresolved; the doorbell is suspended until the user submits or clears, or the deck takes its line back"
                     );
                 }
                 outcome => {
@@ -2077,9 +2167,17 @@ mod tests {
             ..all
         };
         assert_eq!(
-            obstacle(&all),
+            obstacle(&HoldFacts {
+                unchecked: None,
+                ..all
+            }),
             (None, HoldClock::Paused),
             "a settling first ring pauses the clock"
+        );
+        assert_eq!(
+            obstacle(&all).1,
+            HoldClock::Runs,
+            "but not beside a touched box the deck can't check"
         );
         let all = HoldFacts {
             settling: false,
@@ -2168,6 +2266,55 @@ mod tests {
         ] {
             assert!(unrecognised_after(nothing, true), "{nothing:?}");
             assert!(!unrecognised_after(nothing, false), "{nothing:?}");
+        }
+    }
+
+    /// Scenario: An agent does not take the deck's Enter, three times over. The doorbell may ring again a minute after the first and two minutes after the second, and after the third not at all until the agent's next turn.
+    #[spec("inbox/doorbell/042")]
+    #[test]
+    fn doorbell_042_an_enter_not_taken_is_tried_again_twice() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let first = NotTaken::after(None, 3, start);
+        assert!(first.holds(at(59)));
+        assert!(!first.holds(at(60)));
+        let second = NotTaken::after(Some(first), 3, at(60));
+        assert!(second.holds(at(179)));
+        assert!(!second.holds(at(180)));
+        let third = NotTaken::after(Some(second), 3, at(180));
+        assert!(third.holds(at(100_000)));
+    }
+
+    /// Scenario: A person answered an agent's startup question before the agent's first empty box, and the deck can't check that box, so the first ring's settle window never begins to end. The card shows the box's own reason once the stall window has passed, instead of saying nothing for as long as the message waits. While the box can still be checked, or nothing touched it, the settle window keeps the clock stopped as before.
+    #[spec("inbox/doorbell/041")]
+    #[test]
+    fn doorbell_041_a_box_touched_before_the_first_ring_shows_its_reason() {
+        use crate::inbox_display::WakeHold;
+        let after = Duration::from_secs(120);
+        let start = Instant::now();
+        let settling = HoldFacts {
+            queued: true,
+            settling: true,
+            ..HoldFacts::default()
+        };
+        let touched = HoldFacts {
+            unchecked: Some(WakeHold::CannotType),
+            ..settling
+        };
+        let mut episode = HoldEpisode::default();
+        assert_eq!(episode.observe(&touched, start, after), None);
+        assert_eq!(
+            episode.observe(&touched, start + after, after),
+            Some(Some(WakeHold::CannotType))
+        );
+        for paused in [
+            settling,
+            HoldFacts {
+                draft: true,
+                ..settling
+            },
+        ] {
+            assert_eq!(obstacle(&paused), (None, HoldClock::Paused));
         }
     }
 

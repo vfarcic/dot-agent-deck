@@ -243,6 +243,87 @@ fn code_cleanup_003_a_skill_script_stays_outside_the_instructions_mode() {
     );
 }
 
+/// Issue #3041: the role prompts are instructions every agent of a team loads.
+const DECK_CONFIG: &str = ".dot-agent-deck.toml";
+
+/// Scenario: Check and then draw in a checkout whose one file is the deck's
+/// config. Instructions mode must accept the change and pick the file, and the
+/// other two modes must report it as outside their set.
+#[test]
+fn code_cleanup_018_the_instructions_mode_alone_owns_the_role_prompts() {
+    if !tools_present() {
+        return;
+    }
+    let sb = Sandbox::new(&[DECK_CONFIG], &[DECK_CONFIG]);
+    let out = sb.run("pick-area.sh", &["instructions", "--check"]);
+    assert!(
+        out.status.success() && !stdout(&out).contains("OUTSIDE="),
+        "a change to the role prompts must be inside the instructions mode\n{}",
+        report(&out)
+    );
+    let out = sb.run("pick-area.sh", &["instructions"]);
+    assert!(
+        out.status.success()
+            && stdout(&out).contains(&format!("FILE={DECK_CONFIG}\n"))
+            && stdout(&out).contains("CANDIDATES=1\n"),
+        "the role prompts must be in the instructions mode's draw\n{}",
+        report(&out)
+    );
+    for mode in ["code", "tests"] {
+        let out = sb.run("pick-area.sh", &[mode, "--check"]);
+        assert!(
+            !out.status.success() && stdout(&out).contains(&format!("OUTSIDE={DECK_CONFIG}\n")),
+            "the role prompts must stay outside the {mode} mode, so the modes stay disjoint\n{}",
+            report(&out)
+        );
+    }
+    // Only the config at the root holds the role prompts.
+    let nested = "tests/fixtures/.dot-agent-deck.toml";
+    let out = Sandbox::new(&[], &[nested]).run("pick-area.sh", &["instructions", "--check"]);
+    assert!(
+        !out.status.success() && stdout(&out).contains(&format!("OUTSIDE={nested}\n")),
+        "a config in a test fixture is not an instruction\n{}",
+        report(&out)
+    );
+}
+
+/// Scenario: Draw forty times, with fixed seeds, from `CLAUDE.md` and three
+/// `docs/develop/` pages of the same size. Most draws must pick `CLAUDE.md`,
+/// which by size alone would get a quarter, and each line must exist in its file.
+#[test]
+fn code_cleanup_019_the_instructions_draw_favours_the_files_agents_load() {
+    if !tools_present() {
+        return;
+    }
+    let mut sb = Sandbox::new(
+        &[
+            "CLAUDE.md",
+            "docs/develop/a.md",
+            "docs/develop/b.md",
+            "docs/develop/c.md",
+        ],
+        &[],
+    );
+    // The script seeds its draw from `od`.
+    sb.stub("od", "#!/usr/bin/env bash\necho \"$STUB_SEED\"\n");
+    let mut loaded = 0;
+    for i in 1..=40u32 {
+        sb.set("STUB_SEED", &i.wrapping_mul(2_654_435_761).to_string());
+        let out = sb.run("pick-area.sh", &["instructions"]);
+        let text = stdout(&out);
+        assert!(
+            out.status.success() && (1..=3).any(|l| text.contains(&format!("LINE={l}\n"))),
+            "every draw must name a line of a three-line file\n{}",
+            report(&out)
+        );
+        loaded += usize::from(text.contains("FILE=CLAUDE.md\n"));
+    }
+    assert!(
+        (20..40).contains(&loaded),
+        "CLAUDE.md should get about 29 of 40 draws, and the pages the rest; it got {loaded}"
+    );
+}
+
 /// The manifests a cargo-shear or knip finding is fixed in, and where a false
 /// positive is recorded.
 const MANIFESTS: &[&str] = &[

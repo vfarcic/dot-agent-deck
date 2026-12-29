@@ -322,6 +322,8 @@ The columns are tab-separated (`column -t -s $'\t'` aligns them). `-` means no v
 | `LABEL` | The pane's display name. |
 | `CWD` | The directory the agent was started in. |
 
+An agent the deck started again that [waits for your answer](interrupted-work-restore.md#when-an-agent-asks-you-something-first) gets a line under the table: its pane id, then `Started again, and waiting for your answer in its pane.`
+
 With no agents it prints `no managed agents` and exits 0.
 
 ### JSON for scripts
@@ -344,6 +346,7 @@ dot-agent-deck daemon status --json
 
 - `schema_version` increases when a field is removed or changes meaning; new fields can appear without it, so ignore keys you do not recognise.
 - Every field except `agent_id` is omitted when it has no value, so read with a fallback, for example `jq -r '.agents[] | "\(.pane_id)\t\(.status // "unknown")\t\(.active_tool.name // "-")"'`.
+- `restore_waiting` is `true` for an agent the deck started again that waits for your answer in its pane, and omitted otherwise.
 - With no agents it prints `{"schema_version":2,"agents":[]}` and exits 0. Neither form includes prompt text or tool arguments.
 
 ### When the daemon is unreachable
@@ -367,7 +370,7 @@ dot-agent-deck daemon stop
 - **No daemon running**: prints `no daemon running` and exits 0.
 - **Managed agents running**: it goes ahead when every running agent would come back with its conversation ([Interrupted Work → What comes back on its own](interrupted-work.md#what-comes-back-on-its-own)). When some would start over or not come back, it refuses, lists their ids and exits non-zero. Close them first, or pass `--force`.
 - **Orchestration roles held**: it refuses for roles whose panes have no live agent or would not come back with their conversation (other than an idle worker of a `clear = true` role), listing each pane id, role and orchestration. A role that comes back returns to its seat ([Interrupted Work → Teams after a restart](interrupted-work.md#teams-after-a-restart)). After a forced stop, an agent that survives can no longer delegate and its card is marked `orphaned` ([Diagnostic markers on a card](session-management.md#diagnostic-markers-on-a-card)). Let the orchestration finish, or pass `--force` accepting that.
-- **The daemon does not answer**: it says `The deck could not check whether a stop is safe, so it stopped nothing.` and exits non-zero. Try again, or pass `--force`.
+- **The daemon does not answer**: it says `The deck could not check whether a stop is safe, so it stopped nothing.` and exits non-zero. Try again. If it still does not answer, pass `--force`: that stops nothing either, but prints the command that ends the daemon, such as `kill 1234`. Run that command.
 - **Shutdown**: waits up to 5 seconds for the daemon to stop, then exits non-zero; with `--force` it kills the daemon instead.
 
 ```bash

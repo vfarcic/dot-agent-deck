@@ -120,13 +120,16 @@ if os.path.exists(os.path.join(root, 'ignore-term-child')):
 while os.path.exists(os.path.join(root, 'hold-start')):
     time.sleep(0.05)
 trust = os.path.join(root, 'trust-question')
-if os.path.exists(trust):
+if os.path.exists(trust) and open(trust).read().strip() in ('', session):
     # Asks whether to trust the folder before its session starts, in the bytes
     # measured on Claude Code 2.1.353 (tests/fixtures/startup-trust), until the
-    # sentinel is gone: the person's answer.
+    # sentinel is gone: the person's answer. Names a session in the sentinel to
+    # ask only for that one. `trust-declined` is the person's No: it exits.
     os.write(1, b'\x1b]7501;state=blocked:app=claude-code:kind=permission:msg=dHJ1c3QgdGhpcyBmb2xkZXI=\x07')
     open(os.path.join(root, 'trust-asked-' + pane), 'w').close()
     while os.path.exists(trust):
+        if os.path.exists(os.path.join(root, 'trust-declined')):
+            os._exit(1)
         time.sleep(0.05)
     os.write(1, b'\x1b]7501;state=clear\x07')
 slow = os.path.join(root, 'slow-start')
@@ -8308,7 +8311,7 @@ fn journal_restore_141_the_forecast_agrees_with_the_launch_warning() {
         let key = common::search_key(grid).to_ascii_lowercase();
         key.contains(&common::search_key("will not come back"))
             && key.contains(&common::search_key(
-                "it was started outside the deck's launcher",
+                "it was not started through the deck's launcher",
             ))
     });
 }
@@ -8609,122 +8612,355 @@ fn journal_restore_012_a_different_session_is_stopped_without_a_first_message() 
     );
 }
 
-/// Scenario: After a restart a scripted Claude asks whether to trust its folder before it reports its conversation, and nobody answers in time. The restore says it stopped at the agent's question, not that the conversation could not be restored, and the item still offers Restore; with the question answered, the same restore brings the agent back. A question answered just before the time runs out does not cost the conversation either.
+/// Scenario: Stop the deck, take the agent's program away and start the deck again. The deck cannot bring the agent back and says that its program did not start; a person's Restore while the program is missing, and again while the system cannot run it, is refused the same way and the agent still offers its conversation. With the program back, Restore resumes that conversation.
+#[spec("journal/restore/298")]
+#[test]
+fn journal_restore_298_a_program_that_is_back_is_restored_into_its_conversation() {
+    let mut decks = Decks::start();
+    let original = decks.start_pane("restore-missing-298");
+    let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+    // Only the fixture's own `claude` is ever found, so that taking it away
+    // leaves none, whatever the machine has installed.
+    let kept: Vec<_> = std::env::split_paths(&decks.path)
+        .filter(|dir| *dir == decks.bin || !dir.join("claude").exists())
+        .collect();
+    decks.path = std::env::join_paths(kept).unwrap().into_string().unwrap();
+    let program = decks.bin.join("claude");
+    let aside = decks.bin.join("claude-aside");
+    std::fs::rename(&program, &aside).unwrap();
+
+    decks.restart_auto(&[]);
+    let status = decks.auto_status("settled");
+    let outcome = &status["outcomes"][0];
+    assert_eq!(outcome["attempt"], attempt.as_str(), "{status}");
+    assert_eq!(outcome["outcome"], "not_restored", "{status}");
+    assert_eq!(outcome["reason"], "program-not-started", "{status}");
+
+    let resumable = |decks: &Decks| {
+        let item = decks.item_for(&attempt);
+        assert_eq!(
+            item["agents"][0]["restore"],
+            json!({"kind":"resume"}),
+            "its conversation is still offered: {item}"
+        );
+        string(&item, "id")
+    };
+    let id = resumable(&decks);
+    let missing = final_reply(&decks, restore_request(&id, &attempt));
+    assert_refused(&missing, &attempt, "program-not-started");
+
+    // There, and not something the system can run.
+    std::fs::write(&program, "#!/nonexistent/interpreter-298\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let id = resumable(&decks);
+    let blocked = final_reply(&decks, restore_request(&id, &attempt));
+    assert_refused(&blocked, &attempt, "program-not-started");
+    assert_eq!(decks.starts().len(), 1, "no agent ran in between");
+
+    std::fs::rename(&aside, &program).unwrap();
+    let id = resumable(&decks);
+    let restored = decks.person(&["interrupted", "restore", &id, "--only", "--yes"]);
+    exit(&restored, 0);
+    let back = decks.restored_start(&string(&original, "pane"));
+    assert_eq!(back["session"], original["session"], "{back}");
+}
+
+/// The confirmation bound the startup-question tests run with, and how long
+/// they leave a question unanswered: well past it.
+const QUESTION_BOUND: &str = "4";
+const PAST_THE_BOUND: Duration = Duration::from_secs(10);
+
+impl Decks {
+    /// Restores `attempt` of the item `id`, whose agent asks whether to trust
+    /// its folder, and answers the agent the deck says is waiting there.
+    fn restore_to_the_question(&self, id: &str, attempt: &str) -> Value {
+        let reply = final_reply(self, restore_request(id, attempt));
+        let outcome = &reply["interrupted_restore"];
+        assert_eq!(outcome["restored"], json!([]), "{reply}");
+        assert_eq!(outcome["refused"], json!([]), "{reply}");
+        let waiting = outcome["waiting"][0].clone();
+        assert_eq!(waiting["attempt"], attempt, "{reply}");
+        assert_eq!(
+            self.item_for(attempt)["agents"][0]["waiting"],
+            waiting,
+            "the item stays listed and says so"
+        );
+        waiting
+    }
+
+    fn runs(&self, agent: &str) -> bool {
+        common::agent_records_on(&self.live.attach_socket)
+            .iter()
+            .any(|record| record.id == agent)
+    }
+
+    /// The start that ran as `waiting`'s pane.
+    fn start_of(&self, waiting: &Value) -> Value {
+        self.starts()
+            .into_iter()
+            .find(|start| start["pane"] == waiting["pane_id"])
+            .expect("the waiting agent was started")
+    }
+
+    /// Waits until `attempt` is listed with no agent waiting, still offered
+    /// for Restore, with nothing sent and no agent left running.
+    fn assert_offered_again(&self, attempt: &str) {
+        let observed = RefCell::new(Value::Null);
+        assert!(
+            common::wait_until(common::load_scaled(Duration::from_secs(20)), || {
+                *observed.borrow_mut() = self.item_for(attempt);
+                observed.borrow()["agents"][0]["waiting"].is_null()
+                    && common::agent_records_on(&self.live.attach_socket).is_empty()
+            }),
+            "the start that waited is over: {}",
+            observed.borrow()
+        );
+        assert_eq!(
+            observed.borrow()["agents"][0]["restore"],
+            json!({"kind":"resume"}),
+            "the conversation is still offered"
+        );
+        assert!(self.inbox(None).is_empty(), "nothing is sent to it");
+    }
+}
+
+/// Scenario: After a restart a scripted Claude asks whether to trust its folder, and nobody answers for longer than a restore's time. The restore answers that the agent waits for the person, `daemon status` and the list say so, a second agent is restored meanwhile, and a second Restore or a dismissal of the waiting one is refused; once the question is answered the agent is back with its restart note and the item leaves the list.
 #[spec("journal/restore/303")]
 #[test]
-fn journal_restore_303_a_restore_stopped_at_the_trust_question_can_be_tried_again() {
+fn journal_restore_303_a_restore_waits_at_the_trust_question_until_it_is_answered() {
     let mut decks = Decks::start();
     let original = decks.start_pane("restore-trust-303");
+    let folder = decks.folder("second-303");
+    let second = decks.start_pane_with("restore-second-303", &folder, &decks.command());
     let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
-    decks.restart_with(&[("DOT_AGENT_DECK_TEST_RESTORE_CONFIRM_SECS", "8")]);
+    let other = string(&decks.attempt(&string(&second, "agent")), "attempt");
+    decks.restart_with(&[("DOT_AGENT_DECK_TEST_RESTORE_CONFIRM_SECS", QUESTION_BOUND)]);
+    let trust = decks.root.join("trust-question");
+    std::fs::write(&trust, SESSION).unwrap();
+    let id = string(&decks.item_for(&attempt), "id");
+    let began = std::time::Instant::now();
+    let waiting = decks.restore_to_the_question(&id, &attempt);
+    let agent = string(&waiting, "agent_id");
+    assert!(decks.inbox(None).is_empty(), "nothing is sent to it yet");
+
+    let status = decks.person(&["daemon", "status"]);
+    exit(&status, 0);
+    assert!(
+        text(&status).contains("Started again, and waiting for your answer in its pane."),
+        "{}",
+        text(&status)
+    );
+    let show = decks.person(&["interrupted", "show", &id]);
+    exit(&show, 0);
+    assert!(
+        text(&show).contains("Started again, and waiting for your answer in its pane."),
+        "{}",
+        text(&show)
+    );
+    assert_refused(
+        &final_reply(&decks, restore_request(&id, &attempt)),
+        &attempt,
+        "already-restoring",
+    );
+    let dismissed = decks.person(&["interrupted", "dismiss", &id]);
+    assert!(
+        text(&dismissed).contains("is waiting for your answer in its pane"),
+        "{}",
+        text(&dismissed)
+    );
+
+    let other_id = string(&decks.item_for(&other), "id");
+    let reply = final_reply(&decks, restore_request(&other_id, &other));
+    assert_eq!(
+        reply["interrupted_restore"]["restored"][0]["attempt"],
+        other.as_str(),
+        "another agent is restored while the first waits: {reply}"
+    );
+
+    assert!(common::wait_until(
+        common::load_scaled(Duration::from_secs(30)),
+        || began.elapsed() > PAST_THE_BOUND
+    ));
+    assert!(decks.runs(&agent), "it is kept past the restore's time");
+    let resumed = decks.start_of(&waiting);
+    std::fs::remove_file(&trust).unwrap();
+    decks.assert_first_message(&resumed, "restart note", CONTINUE_NOTE);
+    decks.assert_gone_from_list(&id);
+    assert_eq!(resumed["session"], SESSION);
+    assert!(decks.runs(&agent), "the same agent is back");
+    assert_eq!(decks.starts().len(), 4, "each agent was started again once");
+}
+
+/// Scenario: Restart the deck with automatic restore on and a scripted Claude that asks whether to trust its folder. The automatic restore says it started the agent and it waits for the person, and settles; once the question is answered the same outcome reads as restored and the item leaves the list.
+#[spec("journal/restore/304")]
+#[test]
+fn journal_restore_304_the_automatic_restore_goes_on_past_a_startup_question() {
+    let mut decks = Decks::start();
+    let original = decks.start_pane("restore-trust-304");
+    let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+    let trust = decks.root.join("trust-question");
+    std::fs::write(&trust, "").unwrap();
+    decks.restart_auto(&[("DOT_AGENT_DECK_TEST_RESTORE_CONFIRM_SECS", QUESTION_BOUND)]);
+    let status = decks.auto_status("settled");
+    assert_eq!(status["outcomes"][0]["outcome"], "waiting", "{status}");
+    let id = string(&decks.item_for(&attempt), "id");
+    std::fs::remove_file(&trust).unwrap();
+    assert!(
+        common::wait_until(common::load_scaled(Duration::from_secs(20)), || {
+            decks.auto_status("settled")["outcomes"][0]["outcome"] == "restored"
+        }),
+        "the answered agent is back: {}",
+        decks.list()
+    );
+    decks.assert_gone_from_list(&id);
+    assert_eq!(decks.auto_successor(&original)["session"], SESSION);
+}
+
+/// Scenario: After a restart, start a scripted Claude over while it asks whether to trust its folder. Start over answers that it waits for the person; once the question is answered the new agent is in a conversation of its own and the item leaves the list.
+#[spec("journal/restore/304")]
+#[test]
+fn journal_restore_304_start_over_waits_at_the_startup_question() {
+    let mut decks = Decks::start();
+    let original = decks.start_pane("restore-trust-304");
+    let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+    decks.restart_with(&[("DOT_AGENT_DECK_TEST_RESTORE_CONFIRM_SECS", QUESTION_BOUND)]);
     let trust = decks.root.join("trust-question");
     std::fs::write(&trust, "").unwrap();
     let id = string(&decks.item_for(&attempt), "id");
+    let reply = final_reply(
+        &decks,
+        json!({"op":"start-over-interrupted", "id":id, "agent":attempt, "dry_run":false}),
+    );
+    let waiting = &reply["interrupted_start_over"]["waiting"];
+    assert_eq!(waiting["attempt"], attempt.as_str(), "{reply}");
+    std::fs::remove_file(&trust).unwrap();
+    decks.assert_gone_from_list(&id);
+    assert_ne!(decks.start_of(waiting)["session"], SESSION);
+    assert!(decks.runs(&string(waiting, "agent_id")));
+}
 
-    let still_offered = |reply: &Value| {
-        assert_refused(reply, &attempt, "startup-question");
-        assert!(
-            common::wait_until(common::load_scaled(Duration::from_secs(10)), || {
-                common::agent_records_on(&decks.live.attach_socket).is_empty()
-            }),
-            "the agent waiting at its question is stopped"
-        );
-        assert!(decks.inbox(None).is_empty(), "nothing is sent to it");
-        assert_eq!(
-            decks.item_for(&attempt)["agents"][0]["restore"],
-            json!({"kind":"resume"}),
-            "the conversation is still offered for Restore"
-        );
-    };
-
-    let reply = final_reply(&decks, restore_request(&id, &attempt));
-    assert_eq!(decks.starts().len(), 2, "premise: it was started: {reply}");
-    still_offered(&reply);
-
-    // Answered while the restore waits, with the session not reported in the
-    // time that is left.
-    std::fs::write(decks.root.join("slow-start"), "60").unwrap();
-    let asked = |root: &Path| {
-        std::fs::read_dir(root)
-            .unwrap()
-            .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with("trust-asked-"))
-            .count()
-    };
-    let before = asked(&decks.root);
-    let reply = std::thread::scope(|scope| {
-        let answer = scope.spawn(|| {
-            let asks =
-                common::wait_until(common::child_boot_budget(), || asked(&decks.root) > before);
-            // The deck's own word that it has read the question.
-            let read = common::wait_until(common::child_boot_budget(), || {
-                common::agent_records_on(&decks.live.attach_socket)
-                    .iter()
-                    .any(|r| r.live.as_ref().is_some_and(|live| live.startup_question))
-            });
-            std::fs::remove_file(&trust).unwrap();
-            asks && read
-        });
-        let reply = final_reply(&decks, restore_request(&id, &attempt));
-        assert!(
-            answer.join().unwrap(),
-            "premise: it asked again, and the deck read it: {reply}"
-        );
-        reply
+/// Scenario: After a restart, start a scripted Codex over while it asks whether to trust its folder. Start over answers that it waits for the person and the item stays listed; declining leaves the item offered as before, and starting it over again and answering brings the new agent up and takes the item off the list.
+#[spec("journal/restore/304")]
+#[test]
+fn journal_restore_304_a_codex_start_over_waits_at_the_startup_question() {
+    let mut decks = Decks::start();
+    decks.install_codex();
+    let attempt = decks.start_codex("restore-codex-304", "exec codex-launcher");
+    decks.restart_with(&[("DOT_AGENT_DECK_TEST_RESTORE_CONFIRM_SECS", QUESTION_BOUND)]);
+    let trust = decks.root.join("codex-trust-question");
+    std::fs::write(&trust, "").unwrap();
+    let id = string(&decks.item_for(&attempt), "id");
+    let request = json!({
+        "op":"start-over-interrupted", "id":id, "agent":attempt, "dry_run":false
     });
-    still_offered(&reply);
+    let reply = final_reply(&decks, request.clone());
+    assert_eq!(
+        reply["interrupted_start_over"]["waiting"]["attempt"],
+        attempt.as_str(),
+        "{reply}"
+    );
+    assert_eq!(string(&decks.item_for(&attempt), "id"), id);
+    let declined = decks.root.join("trust-declined");
+    std::fs::write(&declined, "").unwrap();
+    decks.assert_offered_again(&attempt);
 
-    std::fs::remove_file(decks.root.join("slow-start")).unwrap();
-    let known: Vec<_> = decks.starts().iter().map(|s| string(s, "pane")).collect();
+    std::fs::remove_file(&declined).unwrap();
+    let reply = final_reply(&decks, request);
+    let waiting = &reply["interrupted_start_over"]["waiting"];
+    assert_eq!(waiting["attempt"], attempt.as_str(), "{reply}");
+    std::fs::remove_file(&trust).unwrap();
+    decks.assert_gone_from_list(&id);
+    assert!(decks.runs(&string(waiting, "agent_id")));
+}
+
+/// Scenario: A restored Claude waits at its trust question and the person declines, so it exits. The item stays listed and still offers Restore, nothing was sent, and the same restore works once the question is answered.
+#[spec("journal/restore/313")]
+#[test]
+fn journal_restore_313_declining_the_startup_question_leaves_the_item() {
+    let mut decks = Decks::start();
+    let original = decks.start_pane("restore-declined-313");
+    let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+    decks.restart_with(&[("DOT_AGENT_DECK_TEST_RESTORE_CONFIRM_SECS", QUESTION_BOUND)]);
+    std::fs::write(decks.root.join("trust-question"), "").unwrap();
+    let id = string(&decks.item_for(&attempt), "id");
+    decks.restore_to_the_question(&id, &attempt);
+    std::fs::write(decks.root.join("trust-declined"), "").unwrap();
+    decks.assert_offered_again(&attempt);
+
+    std::fs::remove_file(decks.root.join("trust-question")).unwrap();
     let reply = final_reply(&decks, restore_request(&id, &attempt));
     assert_eq!(
         reply["interrupted_restore"]["restored"][0]["attempt"],
         attempt.as_str(),
-        "with the question answered, the restore brings it back: {reply}"
+        "{reply}"
     );
-    let resumed = decks
-        .starts()
-        .into_iter()
-        .find(|s| !known.contains(&string(s, "pane")))
-        .unwrap();
-    assert_eq!(resumed["session"], SESSION);
-    decks.assert_first_message(&resumed, "restart note", CONTINUE_NOTE);
     decks.assert_gone_from_list(&id);
 }
 
-/// Scenario: Restart the deck with automatic restore on and a scripted Claude that asks whether to trust its folder. The automatic restore stops it at the question, says so in its outcome, and the item still offers Restore; Start over stopped at the same question says so too and leaves the item as it was.
-#[spec("journal/restore/304")]
+/// Scenario: A restored Claude waits at its trust question and the person closes its pane. The item stays listed and still offers Restore, and no agent is left running.
+#[spec("journal/restore/313")]
 #[test]
-fn journal_restore_304_automatic_restore_and_start_over_name_the_startup_question() {
+fn journal_restore_313_closing_the_pane_at_the_startup_question_leaves_the_item() {
     let mut decks = Decks::start();
-    let original = decks.start_pane("restore-trust-304");
+    let original = decks.start_pane("restore-closed-313");
     let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+    decks.restart_with(&[("DOT_AGENT_DECK_TEST_RESTORE_CONFIRM_SECS", QUESTION_BOUND)]);
     std::fs::write(decks.root.join("trust-question"), "").unwrap();
-    decks.restart_auto(&[("DOT_AGENT_DECK_TEST_RESTORE_CONFIRM_SECS", "4")]);
-    let status = decks.auto_status("settled");
-    let outcome = &status["outcomes"][0];
-    assert_eq!(outcome["outcome"], "not_restored", "{status}");
-    assert_eq!(outcome["reason"], "startup-question", "{status}");
-    let item = decks.item_for(&attempt);
-    assert_eq!(
-        item["agents"][0]["restore"],
-        json!({"kind":"resume"}),
-        "{item}"
+    let id = string(&decks.item_for(&attempt), "id");
+    let waiting = decks.restore_to_the_question(&id, &attempt);
+    let closed = inbox::attach(
+        &decks.live,
+        json!({"op":"stop-agent", "id":waiting["agent_id"], "keep_worktree":true}),
     );
+    assert_eq!(closed["ok"], true, "{closed}");
+    decks.assert_offered_again(&attempt);
+}
 
-    let reply = final_reply(
-        &decks,
-        json!({"op":"start-over-interrupted", "id":item["id"], "agent":attempt, "dry_run":false}),
-    );
-    assert_eq!(
-        reply["interrupted_start_over"]["refused"]["reason"], "startup-question",
-        "{reply}"
-    );
-    assert_eq!(
-        decks.item_for(&attempt)["agents"][0]["restore"],
-        json!({"kind":"resume"})
-    );
-    assert!(decks.inbox(None).is_empty(), "nothing is sent to either");
+/// Scenario: Stop the deck, and in a second run kill it, while a restored Claude waits at its trust question. After the restart the one item is listed as before, still offers Restore, and lists nothing for the agent that waited; restoring it brings back one agent.
+#[spec("journal/restore/313")]
+#[test]
+fn journal_restore_313_a_restart_at_the_startup_question_leaves_one_item() {
+    for crash in [false, true] {
+        let mut decks = Decks::start();
+        let original = decks.start_pane("restore-stopped-313");
+        let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+        let bound = [("DOT_AGENT_DECK_TEST_RESTORE_CONFIRM_SECS", QUESTION_BOUND)];
+        decks.restart_with(&bound);
+        let trust = decks.root.join("trust-question");
+        std::fs::write(&trust, "").unwrap();
+        let id = string(&decks.item_for(&attempt), "id");
+        decks.restore_to_the_question(&id, &attempt);
+        if crash {
+            // SAFETY: this fixture owns the exact daemon pid being signalled.
+            assert_eq!(
+                unsafe { libc::kill(decks.live.pid() as libc::pid_t, libc::SIGKILL) },
+                0
+            );
+            assert!(decks.live.wait_for_exit(common::child_boot_budget()));
+            let next = daemon_with(&decks.state, &decks.path, &bound);
+            decks.gone.push(std::mem::replace(&mut decks.live, next));
+        } else {
+            decks.restart_with(&bound);
+        }
+        std::fs::remove_file(&trust).unwrap();
+        let list = decks.list();
+        assert_eq!(
+            list["items"].as_array().map(Vec::len),
+            Some(1),
+            "crash {crash}: the agent that waited is no item of its own: {list}"
+        );
+        let agents = &decks.item_for(&attempt)["agents"];
+        assert_eq!(agents.as_array().map(Vec::len), Some(1), "{agents}");
+        assert_eq!(agents[0]["restore"], json!({"kind":"resume"}), "{agents}");
+        let reply = final_reply(&decks, restore_request(&id, &attempt));
+        assert_eq!(
+            reply["interrupted_restore"]["restored"][0]["attempt"],
+            attempt.as_str(),
+            "crash {crash}: {reply}"
+        );
+        assert_eq!(common::agent_records_on(&decks.live.attach_socket).len(), 1);
+        decks.assert_gone_from_list(&id);
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -8898,6 +9134,144 @@ fn journal_restore_014_start_over_replays_only_a_safely_saved_dispatch_task() {
         );
     }
     decks.assert_gone_from_list(&id);
+}
+
+/// Scenario: Dispatch a team, restart the deck and choose Start over for its lead: it starts fresh in its worktree with one message naming a file that holds its role, its team and exactly the unit's task, and its report reaches the restored dispatcher. It is refused while the team's configuration is not approved. A worker of that team starts over with no task.
+#[spec("journal/restore/014")]
+#[test]
+fn journal_restore_014_a_dispatched_teams_lead_starts_over_with_the_units_task() {
+    let mut decks = Decks::start();
+    let dispatcher = decks.start_pane("dispatcher-014-team");
+    let (lead, _) = decks.dispatch_team(&dispatcher, "team-014", false);
+    let (_, worker) = decks.delegate_task(&lead, "WORKER-TASK-014");
+    let attempt_of = |started: &Value| string(&decks.attempt(&string(started, "agent")), "attempt");
+    let (lead_attempt, worker_attempt) = (attempt_of(&lead), attempt_of(&worker));
+    let dispatcher_attempt = attempt_of(&dispatcher);
+    decks.restart();
+    let dispatcher = decks.restore_member(&dispatcher, &dispatcher_attempt);
+    let item = decks.item_for(&lead_attempt);
+    assert_eq!(
+        item["kind"], "unit",
+        "the team is a dispatched unit: {item}"
+    );
+    let id = string(&item, "id");
+    let before = decks.starts().len();
+    let contexts = || {
+        let folder = PathBuf::from(string(&lead, "cwd")).join(".dot-agent-deck");
+        std::fs::read_dir(folder).unwrap().count()
+    };
+    let files = contexts();
+    let repo = decks.repo.to_string_lossy().into_owned();
+    exit(&decks.person(&["trust", "revoke", &repo]), 0);
+    let refused = inbox::attach(&decks.live, start_over_request(&id, &lead_attempt));
+    assert_eq!(
+        start_over_refusal(&refused),
+        "team-not-approved",
+        "{refused}"
+    );
+    assert!(
+        refused.to_string().contains("trust approve"),
+        "it says how to approve the team: {refused}"
+    );
+    let lead_start_over = [
+        "interrupted",
+        "start-over",
+        &id,
+        "--agent",
+        &lead_attempt,
+        "--yes",
+    ];
+    let said = decks.person(&lead_start_over);
+    assert!(!said.status.success(), "{}", text(&said));
+    let said = String::from_utf8_lossy(&said.stderr).into_owned();
+    let command = refused["interrupted_start_over"]["refused"]["message"]
+        .as_str()
+        .and_then(|message| message.split(" with: ").nth(1))
+        .expect("the refusal ends with the command");
+    assert!(
+        command.ends_with("--orchestration restore-team"),
+        "{command}"
+    );
+    assert!(
+        said.trim_end().ends_with(command),
+        "the whole command: {said}"
+    );
+    decks.live.approve_project_trust(&decks.repo);
+    assert_eq!(decks.starts().len(), before, "nothing was started");
+    assert_eq!(contexts(), files, "no file was left behind");
+
+    let known: Vec<String> = decks.starts().iter().map(|s| string(s, "pane")).collect();
+    exit(
+        &decks.person(&[
+            "interrupted",
+            "start-over",
+            &id,
+            "--agent",
+            &lead_attempt,
+            "--yes",
+        ]),
+        0,
+    );
+    let fresh = RefCell::new(None);
+    assert!(
+        common::wait_until(common::child_boot_budget(), || {
+            *fresh.borrow_mut() = decks
+                .starts()
+                .into_iter()
+                .find(|s| !known.contains(&string(s, "pane")));
+            fresh.borrow().is_some()
+        }),
+        "the lead must start"
+    );
+    let fresh = decks.wait_start(&string(&fresh.into_inner().unwrap(), "pane"));
+    assert_eq!(fresh["cwd"], lead["cwd"], "in the unit's worktree");
+    assert_ne!(fresh["session"], lead["session"], "a new conversation");
+    let messages: Vec<Value> = decks
+        .inbox(Some(&string(&fresh, "pane")))
+        .into_iter()
+        .filter(|m| m["bind_agent"] == fresh["agent"])
+        .collect();
+    assert_eq!(messages.len(), 1, "one first message: {messages:?}");
+    assert_eq!(messages[0]["from"]["reason"], "saved task", "{messages:?}");
+    let told = string(&messages[0], "text");
+    let named = told
+        .lines()
+        .find_map(|line| line.strip_prefix("Read "))
+        .and_then(|line| line.split_whitespace().next())
+        .unwrap_or_else(|| panic!("the message must name the file: {told}"));
+    let context =
+        std::fs::read_to_string(PathBuf::from(string(&fresh, "cwd")).join(named)).unwrap();
+    assert!(
+        context.contains("coder") && context.contains("dot-agent-deck delegate"),
+        "its role and team: {context}"
+    );
+    let (_, task) = context.split_once("\n## Your task\n\n").unwrap();
+    assert_eq!(task.trim_end(), "TEAM-UNIT-TASK", "exactly the unit's task");
+
+    let reply = final_reply(&decks, start_over_request(&id, &worker_attempt));
+    let started = &reply["interrupted_start_over"]["started"];
+    let pane = string(started, "pane_id");
+    assert!(
+        decks
+            .inbox(Some(&pane))
+            .iter()
+            .all(|m| m["from"]["reason"] != "saved task"),
+        "the unit's task is the lead's: {reply}"
+    );
+
+    exit(
+        &decks.actor(
+            &fresh,
+            &["work-done", "--done", "--task", "TEAM-UNIT-REPORT-014"],
+        ),
+        0,
+    );
+    let received = decks.actor(&dispatcher, &["inbox", "fetch"]);
+    assert!(
+        text(&received).contains("TEAM-UNIT-REPORT-014"),
+        "the lead's report must reach its dispatcher: {}",
+        text(&received)
+    );
 }
 
 fn start_over_request(id: &str, attempt: &str) -> Value {
@@ -11008,7 +11382,13 @@ if args[:1] == ['resume'] and not os.path.exists(os.path.join(root, 'drop-resume
             f.write(json.dumps({'type':'event_msg', 'payload':{
                 'type':'thread_settings_applied', 'thread_id':session,
                 'thread_settings':{'cwd':os.getcwd()}}}) + '\n')
-fresh = session is None and not os.path.exists(os.path.join(root, 'drop-resume'))
+trust = os.path.join(root, 'codex-trust-question')
+asks = os.path.exists(trust)
+fresh = session is None and not asks and not os.path.exists(os.path.join(root, 'drop-resume'))
+if asks:
+    # Asks whether to trust the folder until the sentinel is gone, in the bytes
+    # measured on Codex 0.178.0, and reports no conversation before a prompt.
+    os.write(1, b'\x1b]7501;state=blocked:app=codex:kind=permission:id=startup/trust\x1b\\')
 if session is None and os.path.exists(os.path.join(root, 'resume-silently')):
     # A blank Codex of that release locks the new conversation it opens.
     import uuid
@@ -11039,6 +11419,13 @@ if fresh:
     if hook.returncode:
         sys.stderr.buffer.write(hook.stderr)
         sys.exit(97)
+if asks:
+    while os.path.exists(trust):
+        if os.path.exists(os.path.join(root, 'trust-declined')):
+            os._exit(1)
+        time.sleep(0.05)
+    os.write(1, b'\x1b]7501;state=clear:id=startup/trust\x1b\\')
+    os.write(1, b'\x1b]7501;state=idle:app=codex\x1b\\')
 open(os.path.join(root, 'ready-' + pane), 'w').close()
 tty.setraw(0)
 os.write(1, '› Ask Codex to do anything\r\n'.encode())
@@ -11206,6 +11593,82 @@ fn journal_restore_295_a_codex_that_writes_no_rollout_line_is_restored_by_its_wr
         .unwrap();
     decks.assert_first_message(&resumed, "restart note", CONTINUE_NOTE);
     decks.assert_gone_from_list(&id);
+}
+
+/// Scenario: Start a scripted Codex, restart the daemon and restore it: the resumed Codex reports no conversation, as the real one does before its first prompt. Restart the daemon again before anything is sent to it. The interrupted list still offers that Codex a restore with its conversation, and restoring it resumes the same conversation again.
+#[spec("journal/restore/297")]
+#[test]
+fn journal_restore_297_a_restored_codex_keeps_its_conversation_through_a_second_restart() {
+    let mut decks = Decks::start();
+    decks.install_codex();
+    let first = decks.start_codex("restore-codex-297", "exec codex-launcher");
+    decks.restart();
+    let id = string(&decks.item_for(&first), "id");
+    let reply = final_reply(&decks, restore_request(&id, &first));
+    assert_eq!(restored_count(&reply), 1, "premise: it comes back: {reply}");
+    let link = journal::wait_for(&decks.state, "the restore's successor link", |lines| {
+        journal::find(lines, "attempt_restored", |line| {
+            line["from"] == first.as_str()
+        })
+        .cloned()
+    });
+    let second = string(&link, "to");
+
+    decks.restart();
+    let item = decks.item_for(&second);
+    assert_eq!(
+        item["agents"][0]["restore"],
+        json!({"kind":"resume"}),
+        "the restored Codex is offered its conversation again: {item}"
+    );
+    let reply = final_reply(&decks, restore_request(&string(&item, "id"), &second));
+    assert_eq!(restored_count(&reply), 1, "it comes back again: {reply}");
+    let starts = decks.starts();
+    assert_eq!(starts.len(), 3, "{starts:?}");
+    let resumed = starts
+        .iter()
+        .filter(|s| {
+            s["argv"]
+                .as_array()
+                .unwrap()
+                .starts_with(&[json!("resume"), json!(SESSION)])
+        })
+        .count();
+    assert_eq!(resumed, 2, "both restores resume it: {starts:?}");
+}
+
+/// Scenario: Start a scripted Codex and restart the daemon into one whose journal has no room for a conversation. Restoring the Codex brings it back in its conversation, but that cannot be written, so the restore is refused not-recorded, the Codex is stopped again and the item stays listed. After another restart into an ordinary daemon the same restore works.
+#[spec("journal/restore/299")]
+#[test]
+fn journal_restore_299_a_restore_whose_conversation_was_not_kept_is_stopped_again() {
+    let mut decks = Decks::start();
+    decks.install_codex();
+    let first = decks.start_codex("restore-codex-299", "exec codex-launcher");
+    decks.restart_with(&[("DOT_AGENT_DECK_TEST_WITHHOLD_SESSIONS", "full")]);
+    let id = string(&decks.item_for(&first), "id");
+    let reply = final_reply(&decks, restore_request(&id, &first));
+    assert_refused(&reply, &first, "not-recorded");
+    let starts = decks.starts();
+    assert_eq!(starts.len(), 2, "premise: it came back: {starts:?}");
+    let resumed = string(&starts[1], "agent");
+    assert!(
+        common::wait_until(common::load_scaled(Duration::from_secs(10)), || {
+            !common::agent_records_on(&decks.live.attach_socket)
+                .iter()
+                .any(|r| r.id == resumed)
+        }),
+        "an agent whose conversation was not kept is stopped again"
+    );
+    assert!(
+        journal::find(&journal::lines(&decks.state), "attempt_restored", |_| true).is_none(),
+        "nothing says it was restored"
+    );
+    assert_eq!(decks.item_for(&first)["id"], id, "the item stays listed");
+
+    decks.restart();
+    let id = string(&decks.item_for(&first), "id");
+    let reply = final_reply(&decks, restore_request(&id, &first));
+    assert_eq!(restored_count(&reply), 1, "it can be tried again: {reply}");
 }
 
 // #2629: a synthetic `agy`. Like `agy` 1.5.21, a resumed one sends no hook

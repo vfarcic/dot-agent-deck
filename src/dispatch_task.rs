@@ -87,7 +87,8 @@
 //!
 //! Off Unix the worktree root's owner and mode are not judged and the
 //! directory operations are path operations
-//! ([`crate::orchestrator_context::HeldContextDir`]).
+//! ([`crate::orchestrator_context::HeldContextDir`]). [`read_saved`] does judge
+//! there, by owner and access list, who could have changed what it reads.
 //!
 //! A reader that acts on a saved task opens it the same way (no symlink
 //! followed, owned by the user, not writable by others); the work journal's
@@ -165,8 +166,8 @@ pub enum SavedTaskError {
 /// group excepted); the file opened relative to that descriptor without
 /// following a symlink, a regular file owned by this account with no group
 /// or other permission bits, at most [`MAX_SAVED_TASK_BYTES`], and UTF-8.
-/// Nothing is created or changed. Unix only: elsewhere every task is
-/// [`SavedTaskError::Unsafe`].
+/// Nothing is created or changed. On Windows owner and access list decide the
+/// same.
 #[cfg(unix)]
 pub fn read_saved(worktree: &Path, work: &WorkId) -> Result<String, SavedTaskError> {
     use std::os::fd::AsFd as _;
@@ -190,7 +191,6 @@ pub fn read_saved_in(
     worktree: std::os::fd::BorrowedFd<'_>,
     work: &WorkId,
 ) -> Result<String, SavedTaskError> {
-    use std::io::Read as _;
     use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
     use std::os::unix::fs::MetadataExt as _;
 
@@ -256,6 +256,48 @@ pub fn read_saved_in(
     {
         return Err(SavedTaskError::Unsafe);
     }
+    read_text(file)
+}
+
+/// [`read_saved`] on Windows, by owner and access list. The folder is held
+/// while its file is read, so it cannot be replaced meanwhile. A caller that
+/// wants the same of `worktree` holds that one
+/// ([`crate::project_resolve::VerifiedProjectDir`]).
+#[cfg(windows)]
+pub fn read_saved(worktree: &Path, work: &WorkId) -> Result<String, SavedTaskError> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+
+    use crate::platform::{fsperm, held_dir::HeldDir};
+
+    let open_error = |e: io::Error| match e.kind() {
+        io::ErrorKind::NotFound => SavedTaskError::NotSaved,
+        _ => SavedTaskError::Unsafe,
+    };
+    let dir = HeldDir::open(&worktree.join(CONTEXT_DIR_NAME)).map_err(open_error)?;
+    if fsperm::others_can_change(dir.file()).is_some() {
+        return Err(SavedTaskError::Unsafe);
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        // A link itself, not what it leads to.
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(dir.path().join(file_name(work)))
+        .map_err(open_error)?;
+    let meta = file.metadata().map_err(|_| SavedTaskError::Unsafe)?;
+    if !meta.file_type().is_file()
+        || meta.len() > MAX_SAVED_TASK_BYTES
+        || fsperm::others_can_open(&file).is_some()
+    {
+        return Err(SavedTaskError::Unsafe);
+    }
+    read_text(file)
+}
+
+/// What `file` holds, as a saved task: at most [`MAX_SAVED_TASK_BYTES`] of
+/// UTF-8.
+fn read_text(file: std::fs::File) -> Result<String, SavedTaskError> {
+    use std::io::Read as _;
     let mut bytes = Vec::new();
     file.take(MAX_SAVED_TASK_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -264,12 +306,6 @@ pub fn read_saved_in(
         return Err(SavedTaskError::Unsafe);
     }
     String::from_utf8(bytes).map_err(|_| SavedTaskError::Unsafe)
-}
-
-/// [`read_saved`] off Unix: no saved task is read there.
-#[cfg(not(unix))]
-pub fn read_saved(_worktree: &Path, _work: &WorkId) -> Result<String, SavedTaskError> {
-    Err(SavedTaskError::Unsafe)
 }
 
 /// Save `task` as `work`'s dispatched task in `worktree`, only once git

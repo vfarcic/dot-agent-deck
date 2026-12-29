@@ -103,7 +103,11 @@ fn journal_restore_018_saved_panes_defer_only_an_exact_restorable_launch() {
         ts_ms: 1795400000000,
         pid: Some(u32::MAX),
         pid_start: Some(1),
+        job: None,
+        boot: None,
+        elevated: None,
         launch_nonce: None,
+        restore_of: None,
         outside_launcher: false,
         seat: None,
     };
@@ -117,6 +121,7 @@ fn journal_restore_018_saved_panes_defer_only_an_exact_restorable_launch() {
     }))
     .unwrap();
     interrupted.items[0].agents = vec![ItemAgent {
+        waiting: None,
         attempt: launch.attempt.clone(),
         name: launch.name.clone(),
         agent_type: launch.agent_type.clone(),

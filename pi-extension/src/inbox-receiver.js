@@ -399,7 +399,13 @@ const inboxReceiver = ({ agent, doorbellOnly = false, active, deliver, exited, r
     voidGrants(null);
     let spawned;
     try {
-      spawned = spawn(hookBinary(), args, { stdio: ["pipe", "pipe", "inherit"] });
+      // What the watcher has to say is for a log, not for the agent's screen:
+      // the deck binary writes it to the file this names, in its state
+      // directory (src/plugin_errors.rs).
+      spawned = spawn(hookBinary(), args, {
+        stdio: ["pipe", "pipe", "ignore"],
+        env: { ...process.env, DOT_AGENT_DECK_STDERR_LOG: "plugin-errors.log" },
+      });
     } catch (_) {
       restart(inboxNextBackoff(backoff, 0), backoff);
       return;

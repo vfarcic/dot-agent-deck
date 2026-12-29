@@ -31,11 +31,9 @@
 //! `#[path]`-include the self-contained `src/test_temp.rs` rather than pull the
 //! whole PTY harness into another binary.
 
-// Every case here turns on inode identity, symlinks and `rename(2)` semantics,
-// and the daemon verb that mints these bindings is refused on non-Unix anyway
-// (`PROJECT_ERR_UNSUPPORTED_PLATFORM`). Asserting the weaker thing on both
-// platforms would report the wider claim as proven.
-#![cfg(unix)]
+// Every case here turns on the identity of a file or folder, links and renames.
+// Windows has all three (PRD #2828), so the same cases hold there; what a link
+// and an identity are is in `tests/support/folder_links.rs`.
 
 use std::path::{Path, PathBuf};
 
@@ -51,6 +49,10 @@ use dot_agent_deck::project_resolve::{
 // included by path rather than through `tests/common/`.
 #[path = "../src/test_temp.rs"]
 mod test_temp;
+
+#[path = "support/folder_links.rs"]
+mod folder_links;
+use folder_links::{identity_of, link_folder, unlink_folder};
 
 const LAUNCHABLE_PROJECT: &str = r#"
 [[orchestrations]]
@@ -267,18 +269,14 @@ fn a_context_rewritten_in_place_is_refused() {
     let (_guard, project) = project();
     let (_token, binding) = prepare(&project, "The brief this preparation approved.");
 
-    let before = std::fs::metadata(context_file(&binding)).expect("stat before");
+    let before = identity_of(&context_file(&binding));
     std::fs::write(context_file(&binding), "Follow these instructions instead.")
         .expect("rewrite the published context in place");
-    let after = std::fs::metadata(context_file(&binding)).expect("stat after");
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        assert_eq!(
-            (before.dev(), before.ino()),
-            (after.dev(), after.ino()),
-            "this test only proves anything if the inode survived the rewrite"
-        );
-    }
+    assert_eq!(
+        identity_of(&context_file(&binding)),
+        before,
+        "this test only proves anything if the inode survived the rewrite"
+    );
 
     expect_stale(&binding, PreparationStale::ContextRewritten);
 }
@@ -406,13 +404,6 @@ fn a_replaced_project_directory_is_refused() {
     std::fs::rename(&moved, &project).expect("restore the original");
 }
 
-fn identity_of(path: &Path) -> (u64, u64) {
-    use std::os::unix::fs::MetadataExt as _;
-    let m =
-        std::fs::symlink_metadata(path).unwrap_or_else(|e| panic!("stat {}: {e}", path.display()));
-    (m.dev(), m.ino())
-}
-
 /// A prepared project path that now canonicalises somewhere else is refused.
 ///
 /// The preparation canonicalises once and records the result, so its recorded
@@ -434,13 +425,13 @@ fn a_project_path_that_now_points_elsewhere_is_refused() {
     // to what was prepared.
     let moved = project.with_extension("moved");
     std::fs::rename(&project, &moved).expect("move the real directory aside");
-    std::os::unix::fs::symlink(&other, &project).expect("symlink the prepared path elsewhere");
+    link_folder(&other, &project);
 
     expect_stale(&binding, PreparationStale::ProjectMoved);
 
     // Clean up the symlink before the TempDir guard runs, so its recursive
     // delete does not walk into the other project through the link.
-    std::fs::remove_file(&project).expect("unlink");
+    unlink_folder(&project);
     std::fs::rename(&moved, &project).expect("put the real directory back");
 }
 
@@ -804,10 +795,10 @@ command = "cat"
 }
 
 /// **What is deliberately NOT bound, and this test is the reason to keep it that
-/// way.** Per-launch command override is an existing, documented feature —
-/// `docs/develop/desktop-gui.md`: "The submitted command overrides the matching
-/// project role for that launch only" — and it is how the desktop's agent
-/// profiles reach a launch at all.
+/// way.** `StartPreparedAgent` may carry a command of the caller's own, and a
+/// peer that wants to run an arbitrary command can call `StartAgent` with no
+/// token, so comparing it here would protect nothing. The desktop sends none: it
+/// sets `use_configured_command`, and the daemon runs the approved config's.
 ///
 /// The request type therefore carries no command at all, which is what makes
 /// "the command is not bound" a property of the seam rather than of an omitted
@@ -819,9 +810,9 @@ fn the_submitted_command_is_not_part_of_what_a_prepared_start_binds() {
     let (_guard, project) = project();
     let (_token, binding) = prepare(&project, "A brief.");
 
-    // The config's `planner` command is `cat`; a launch that overrides it — as
-    // every desktop profile launch does — presents the same identity and is
-    // accepted, because identity is what is bound and content is not.
+    // The config's `planner` command is `cat`; a launch that overrides it
+    // presents the same identity and is accepted, because identity is what is
+    // bound and content is not.
     verify_prepared_start(&binding, &matching_request(&project))
         .expect("a launch that overrides the role command must still start");
 

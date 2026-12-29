@@ -101,7 +101,7 @@ describe("ZoomPanel", () => {
     expect(alert).not.toHaveTextContent("saving it failed");
   });
 
-  // `docs/develop/desktop-gui.md`'s heading rule: a section heading is chrome
+  // `docs/develop/desktop-gui-settings.md`'s heading rule: a section heading is chrome
   // for telling sections apart, and the section list beside the panel already
   // names this one. Pinned the same way the Appearance panel's is.
   it("carries no heading of its own", () => {

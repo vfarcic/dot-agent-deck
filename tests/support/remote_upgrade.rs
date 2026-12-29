@@ -640,7 +640,8 @@ impl Terminal {
             self.screen()
         );
     }
-    pub(crate) fn success(&mut self) {
+    /// Wait for the CLI to exit and its output to drain.
+    pub(crate) fn exited(&mut self) -> portable_pty::ExitStatus {
         let status = {
             let child = std::cell::RefCell::new(&mut self.child);
             let status = std::cell::RefCell::new(None);
@@ -650,19 +651,21 @@ impl Terminal {
             });
             status.into_inner()
         };
-        assert!(
-            status.is_some(),
-            "CLI must exit; output:\n{}",
-            self.output()
-        );
-        assert!(
-            status.unwrap().success(),
-            "CLI must exit 0; output:\n{}",
-            self.output()
-        );
+        let Some(status) = status else {
+            panic!("CLI must exit; output:\n{}", self.output());
+        };
         assert!(
             common::wait_until(WAIT, || self.drained.load(Ordering::Acquire)),
             "PTY output must drain after CLI exit"
+        );
+        status
+    }
+    pub(crate) fn success(&mut self) {
+        let status = self.exited();
+        assert!(
+            status.success(),
+            "CLI must exit 0; output:\n{}",
+            self.output()
         );
     }
 }

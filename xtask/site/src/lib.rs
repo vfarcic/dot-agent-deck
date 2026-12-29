@@ -164,6 +164,7 @@ pub const RETIRED_PAGES: &[(&str, &str)] = &[
     ("desktop/voice-reading", "desktop/index"),
     ("desktop/agent-cards", "desktop/dashboard"),
     ("desktop/agent-cards-catalog", "desktop/dashboard"),
+    ("fleet-view", "brief"),
 ];
 
 /// The `Content-Type` a published `.md` page is served with, on both targets.

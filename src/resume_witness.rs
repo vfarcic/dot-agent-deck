@@ -25,20 +25,16 @@ use std::path::Path;
 use crate::agent_registry::StoreWitness;
 
 /// The most bytes one [`WitnessWatch::poll`] reads.
-#[cfg_attr(not(unix), allow(dead_code))] // read only by the Unix-only restore confirmation
 const MAX_READ_PER_POLL: usize = 1024 * 1024;
 
 /// The most bytes a watch reads in all: a confirmation comes in the first
 /// record or few a resumed agent writes.
-#[cfg_attr(not(unix), allow(dead_code))] // read only by the Unix-only restore confirmation
 const MAX_READ_TOTAL: u64 = 64 * 1024 * 1024;
 
 /// The longest line a watch looks at; a longer one is skipped whole.
-#[cfg_attr(not(unix), allow(dead_code))] // read only by the Unix-only restore confirmation
 const MAX_LINE: usize = 4 * 1024 * 1024;
 
 /// What the shim recorded of a witness file before it started the agent.
-#[cfg_attr(not(unix), allow(dead_code))] // read only by the Unix-only restore confirmation
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Mark {
     /// The file's length: only what is past it is read.
@@ -55,7 +51,6 @@ impl From<u64> for Mark {
 }
 
 /// What one [`WitnessWatch::poll`] read.
-#[cfg_attr(not(unix), allow(dead_code))] // read only by the Unix-only restore confirmation
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Witnessed {
     /// No complete line says either.
@@ -68,7 +63,6 @@ pub(crate) enum Witnessed {
 }
 
 /// Reading one witness file past the shim's mark.
-#[cfg_attr(not(unix), allow(dead_code))] // read only by the Unix-only restore confirmation
 #[derive(Debug)]
 pub(crate) struct WitnessWatch {
     file: File,
@@ -80,7 +74,6 @@ pub(crate) struct WitnessWatch {
     chunk: Vec<u8>,
 }
 
-#[cfg_attr(not(unix), allow(dead_code))] // read only by the Unix-only restore confirmation
 impl WitnessWatch {
     /// Open `path`, named by the shim for conversation `id`, positioned at
     /// `mark`. `None` when the witness does not accept the name, the file is
@@ -101,6 +94,12 @@ impl WitnessWatch {
         {
             use std::os::unix::fs::OpenOptionsExt as _;
             options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+            options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
         }
         let mut file = options.open(path).ok()?;
         let meta = file.metadata().ok()?;
@@ -126,6 +125,23 @@ impl WitnessWatch {
             // account can rename files in, an older log could be put back
             // under its name.
             if log && (meta.mode() & 0o022 != 0 || mark.file != Some((meta.dev(), meta.ino()))) {
+                return None;
+            }
+        }
+        #[cfg(windows)]
+        {
+            use crate::platform::{fsperm, trusted_dir};
+            use std::os::windows::io::AsRawHandle as _;
+            let log = matches!(
+                witness.source(),
+                crate::agent_registry::WitnessSource::LogOption { .. }
+            );
+            fsperm::verify_owner_is_user_or_administrators(file.as_raw_handle()).ok()?;
+            // As above, for a log.
+            if log
+                && (!fsperm::only_this_user_writes(&file)
+                    || mark.file != trusted_dir::identity_of(&file).ok())
+            {
                 return None;
             }
         }
@@ -188,7 +204,6 @@ impl WitnessWatch {
 /// without writing a line to its rollout file before a prompt, but create
 /// or rewrite its writer lock. A blank Codex locks the new conversation it
 /// opens, under that one's id, never this one.
-#[cfg_attr(not(unix), allow(dead_code))] // read only by the Unix-only restore confirmation
 #[derive(Debug, Clone)]
 pub(crate) struct WriterLock {
     path: std::path::PathBuf,
@@ -202,7 +217,6 @@ pub(crate) struct WriterLock {
     since: std::time::SystemTime,
 }
 
-#[cfg_attr(not(unix), allow(dead_code))] // read only by the Unix-only restore confirmation
 impl WriterLock {
     /// The writer lock `witness` names for conversation `id` from `file`,
     /// the witness file the shim named, to be written at `since` or later.
@@ -360,12 +374,10 @@ mod tests {
             WitnessWatch::open(w, Path::new("rollout-x-a.jsonl"), 0, ID).is_none(),
             "relative"
         );
-        #[cfg(unix)]
-        {
-            let sub = dir.path().join("sub");
-            std::fs::create_dir(&sub).unwrap();
-            let link = rollout(&sub);
-            std::os::unix::fs::symlink(&path, &link).unwrap();
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let link = rollout(&sub);
+        if crate::test_links::symlink_file(&path, &link) {
             assert!(WitnessWatch::open(w, &link, 0, ID).is_none(), "a link");
         }
     }

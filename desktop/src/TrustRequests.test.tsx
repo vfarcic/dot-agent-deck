@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { describe, expect, it, vi } from "vitest";
 
 import { createFixtureSnapshot } from "./data/fixture";
-import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, LOCAL_ENDPOINT_SELECTION, type DesktopSettingsDto } from "./lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, LOCAL_ENDPOINT_SELECTION, type DesktopSettingsDto } from "./lib/bridge";
 import { OVERLAY_LAYER, useInertBackground } from "./hooks/useInertBackground";
 import {
   APPROVE,
@@ -12,7 +12,6 @@ import {
   REQUEST_INTRO,
   REQUEST_KEYS_ARM_MS,
   requestAnsweredElsewhereNotice,
-  requestApprovedNotice,
   requestDeniedNotice,
   TRUST_TITLE,
   type ProjectTrust,
@@ -82,7 +81,7 @@ function Other() {
   return <div ref={ref} data-testid="other">other</div>;
 }
 
-function Gate({ runtime, fleet, other = false, ready = true, onNotice }: { runtime: TrustRequestRuntime; fleet: DeckFleet; other?: boolean; ready?: boolean; onNotice: (notice: { message: string }) => void }) {
+function Gate({ runtime, fleet, other = false, ready = true, onNotice }: { runtime: TrustRequestRuntime; fleet: DeckFleet; other?: boolean; ready?: boolean; onNotice: (notice: { message: string } | undefined) => void }) {
   return <>
     {other && <Other />}
     <TrustRequestGate runtime={runtime} fleet={fleet} ready={ready} onNotice={onNotice} />
@@ -175,7 +174,7 @@ describe("an in-deck approval request", () => {
     }
   });
 
-  /** Scenario: the user approves a request. The approval carries the digest of the text shown, nothing is started, the review closes with the TUI's sentence, and a later snapshot still listing the request opens no second review. */
+  /** Scenario: the user approves a request. The approval carries the digest of the text shown, nothing is started, the review closes leaving no notice (it clears an earlier one), and a later snapshot still listing the request opens no second review. */
   it("approves, starts nothing, and opens no second review for the same request", async () => {
     const runtime = runtimeOf();
     const onNotice = vi.fn();
@@ -184,7 +183,7 @@ describe("an in-deck approval request", () => {
     await clickArmed(within(await screen.findByTestId("project-trust-dialog")).getByRole("button", { name: APPROVE }));
     await waitFor(() => expect(screen.queryByTestId("project-trust-dialog")).toBeNull());
     expect(runtime.approveProjectTrust).toHaveBeenCalledExactlyOnceWith({ deckId: LOCAL, path: "/srv/demo", orchestration: "team" }, "ab12");
-    expect(onNotice).toHaveBeenCalledExactlyOnceWith({ message: requestApprovedNotice("team", "pane restart") });
+    expect(onNotice).toHaveBeenCalledExactlyOnceWith(undefined);
     expect(runtime.denyTrustRequest).not.toHaveBeenCalled();
     rerender(<Gate runtime={runtime} fleet={[deck(LOCAL, [request(5, { askedBy: "pane restart" })])]} onNotice={onNotice} />);
     await act(async () => { await Promise.resolve(); });
@@ -202,6 +201,19 @@ describe("an in-deck approval request", () => {
     await waitFor(() => expect(onNotice).toHaveBeenCalledExactlyOnceWith({ message: requestDeniedNotice("team") }));
     expect(runtime.denyTrustRequest).toHaveBeenCalledExactlyOnceWith(REMOTE, 9, "ab12");
     expect(runtime.approveProjectTrust).not.toHaveBeenCalled();
+  });
+
+  /** Scenario: the user clicks Deny and the deck refuses to record it. The app says why in the deck's sentence, without the request's name in front, as the TUI does. */
+  it("tells a refused decline in the deck's sentence", async () => {
+    const runtime = runtimeOf({
+      denyTrustRequest: vi.fn(async () => {
+        throw new Error("daemon returned error: deny-trust-request: this daemon raises no approval requests");
+      }),
+    });
+    const onNotice = vi.fn();
+    render(<Gate runtime={runtime} fleet={[deck(LOCAL, [request(1)])]} onNotice={onNotice} />);
+    await clickArmed(within(await screen.findByTestId("project-trust-dialog")).getByRole("button", { name: DENY }));
+    await waitFor(() => expect(onNotice).toHaveBeenCalledWith({ message: "this daemon raises no approval requests" }));
   });
 
   /** Scenario: two approvals are waiting, and the user double-clicks Approve (or Deny) on the first. The second review is drawn with its buttons in the same place, and the second click lands on the same button there. It answers nothing: the second review stays up, and answers once it has been on screen a moment. */
@@ -406,20 +418,19 @@ describe("an in-deck approval request", () => {
     }
   });
 
-  /** Scenario: a request names an orchestration with a bidi override in its name and directory. The review is read with the name and directory exactly as the deck sent them, and the approved sentence names the orchestration as the review shows it, escaped. */
+  /** Scenario: a request names an orchestration with a bidi override in its name and directory. The review is read with the name and directory exactly as the deck sent them, and the declined sentence names the orchestration as the review shows it, escaped. */
   it("opens the review with the request's identifiers verbatim and names the reviewed orchestration", async () => {
     const shownName = "te\\u{202e}am";
     const runtime = runtimeOf({
       projectTrustState: vi.fn(async (target: ProjectTrustTarget) => ({ ...review(target), orchestration: shownName })),
-      approveProjectTrust: vi.fn(async (target: ProjectTrustTarget) => ({ ...review(target, "approved"), orchestration: shownName })),
     });
     const onNotice = vi.fn();
     render(<Gate runtime={runtime} fleet={[deck(LOCAL, [request(1, { orchestration: "te\u202eam", configDir: "/srv/de\u202emo" })])]} onNotice={onNotice} />);
     const dialog = await screen.findByTestId("project-trust-dialog");
     expect(runtime.projectTrustState).toHaveBeenCalledExactlyOnceWith({ deckId: LOCAL, path: "/srv/de\u202emo", orchestration: "te\u202eam" });
     expect(within(dialog).getByTestId("project-trust-orchestration")).toHaveTextContent(shownName);
-    await clickArmed(within(dialog).getByRole("button", { name: APPROVE }));
-    await waitFor(() => expect(onNotice).toHaveBeenCalledExactlyOnceWith({ message: requestApprovedNotice(shownName, "dispatch") }));
+    await clickArmed(within(dialog).getByRole("button", { name: DENY }));
+    await waitFor(() => expect(onNotice).toHaveBeenCalledExactlyOnceWith({ message: requestDeniedNotice(shownName) }));
   });
 });
 
@@ -429,7 +440,6 @@ describe("an in-deck approval request in the app", () => {
     const settings: DesktopSettingsDto = { ...structuredClone(DEFAULT_DESKTOP_SETTINGS), endpoints: { remote: [], selection: LOCAL_ENDPOINT_SELECTION } };
     return {
       mode: "live",
-      desktopFeatures: fixtureDesktopFeatures("?experimental=1"),
       terminalData: {},
       clearError: vi.fn(),
       runAction: vi.fn(async () => ({ ok: true })),
@@ -447,27 +457,30 @@ describe("an in-deck approval request in the app", () => {
     } as unknown as DeckRuntimeState;
   }
 
-  /** Scenario: under All decks the app shows the dashboard while the remote deck lists a request. The review opens over the dashboard naming the remote deck; Approve sends the approval and the toast says the attempt starts when it is retried. No agent is started. */
-  it("opens over the dashboard and leaves the approved sentence in the toast", async () => {
+  /** Scenario: under All decks the app shows the dashboard while the remote deck lists a request. The review opens over the dashboard naming the remote deck; Approve sends the approval and closes the review, and no toast appears. No agent is started. */
+  it("opens over the dashboard, and approving leaves no toast", async () => {
     const runtime = shellRuntime({});
     render(<DeckShell runtime={runtime} initialView={{ kind: "overview" }} />);
     const dialog = await screen.findByTestId("project-trust-dialog");
     expect(within(dialog).getByTestId("project-trust-deck")).toHaveTextContent("deploy@build-box");
     await clickArmed(within(dialog).getByRole("button", { name: APPROVE }));
-    const toast = await screen.findByTestId("trust-request-toast");
-    expect(toast).toHaveTextContent(requestApprovedNotice("team", "dispatch"));
+    await waitFor(() => expect(screen.queryByTestId("project-trust-dialog")).toBeNull());
+    expect(runtime.approveProjectTrust).toHaveBeenCalledExactlyOnceWith({ deckId: REMOTE, path: "/srv/demo", orchestration: "team" }, "ab12");
     expect(runtime.runAction).not.toHaveBeenCalled();
-    fireEvent.click(within(toast).getByRole("button", { name: "Dismiss approval request message" }));
     expect(screen.queryByTestId("trust-request-toast")).toBeNull();
+    expect(screen.queryByText(/Approved orchestration/)).toBeNull();
   });
 
-  /** Scenario: on the dashboard the user denies a request; the toast says it was declined. */
+  /** Scenario: on the dashboard the user denies a request; the toast says it was declined, and its button dismisses it. */
   it("leaves the declined sentence in the toast", async () => {
     const runtime = shellRuntime({});
     render(<DeckShell runtime={runtime} initialView={{ kind: "overview" }} />);
     await clickArmed(within(await screen.findByTestId("project-trust-dialog")).getByRole("button", { name: DENY }));
-    expect(await screen.findByTestId("trust-request-toast")).toHaveTextContent(requestDeniedNotice("team"));
+    const toast = await screen.findByTestId("trust-request-toast");
+    expect(toast).toHaveTextContent(requestDeniedNotice("team"));
     expect(runtime.denyTrustRequest).toHaveBeenCalledExactlyOnceWith(REMOTE, 7, "ab12");
+    fireEvent.click(within(toast).getByRole("button", { name: "Dismiss approval request message" }));
+    expect(screen.queryByTestId("trust-request-toast")).toBeNull();
   });
 });
 
@@ -479,7 +492,6 @@ describe("an in-deck approval request while the user is in something", () => {
     const settings: DesktopSettingsDto = { ...structuredClone(DEFAULT_DESKTOP_SETTINGS), endpoints: { remote: [], selection: LOCAL_ENDPOINT_SELECTION } };
     return {
       mode: "live",
-      desktopFeatures: fixtureDesktopFeatures("?experimental=1"),
       terminalData: {},
       clearError: vi.fn(),
       runAction: vi.fn(async () => ({ ok: true })),

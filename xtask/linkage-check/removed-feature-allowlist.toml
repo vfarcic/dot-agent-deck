@@ -103,21 +103,6 @@ contains = "PRD #2875 removed the desktop/voice page and the two by-voice sectio
 reason = "the baseline's note on why the voice anchors left it"
 
 [[allow]]
-path = ".claude/skills/dispatch-shape/SKILL.md"
-contains = "a voice-control PRD (PRD #802: a Rust-side command table, a frontend action registry, a linkage-check guard, a settings section and microphone capture"
-reason = "a dated worked example of a past dispatch decision"
-
-[[allow]]
-path = ".claude/skills/dispatch-shape/SKILL.md"
-contains = "voice commands for the dialog's three buttons"
-reason = "a dated worked example of a past dispatch decision (PRD #2174)"
-
-[[allow]]
-path = ".claude/skills/issue-queue/SKILL.md"
-contains = "text-to-speech replacement"
-reason = "a dated cost measurement used as an example"
-
-[[allow]]
 path = "desktop/src-tauri/src/settings.rs"
 contains = 'const RETIRED_SECTIONS: &[&str] = &["voice"];'
 reason = "settings migration: the retired `[voice]` table the next save removes from desktop.toml, so it does not stay in users' files for good"
@@ -218,6 +203,16 @@ reason = "Gemini model names in the pricing table"
 path = "tests/fixtures/claude-inbox/r5wake/claude-*.bin"
 contains = "/voice to enable push-to-talk dictation"
 reason = "Claude Code's own tip, captured in a recorded screen"
+
+[[allow]]
+path = "tests/fixtures/claude-inbox/tip/claude-*.bin"
+contains = "/voice call"
+reason = "Claude Code's own tip, captured in a recorded screen"
+
+[[allow]]
+path = "tests/doorbell_claude_notice.rs"
+contains = "talk with Claude out loud · /voice call"
+reason = "Claude Code's own tip, which the test compares with the recorded screen"
 
 [[allow]]
 path = "tests/fixtures/claude-inbox/renderer-starts/claude-2.1.353-classic-resizes-24x100.bin"

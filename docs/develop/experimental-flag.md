@@ -70,29 +70,35 @@ The desktop app reads the flag **from its own process environment only**, and di
 - `DOT_AGENT_DECK_EXPERIMENTAL=1` (or `true`) turns it on, and wins, exactly as above.
 - `DOT_AGENT_DECK_FEATURES_CONFIG=/full/path/to/.dot-agent-deck.toml` names one file whose `[features]` table is read, with the same guards as every other features read (a regular file, at most 64 KiB; a file that does not parse leaves the flag off).
 - **There is no walk.** The app does not look for a `.dot-agent-deck.toml` in or above its working directory. That walk is a client-side project guess, which PRD #819 removed from the desktop and linkage-check rule 12 (`xtask/linkage-check/src/desktop_project_boundary.rs`) refuses in `desktop/src-tauri/src`: the project an agent runs in lives on the daemon's filesystem — another machine, for a remote deck — and an app launched from Finder or a desktop launcher has `/` as its working directory anyway. The entry point is `features::init_from_process_env`, which takes no directory.
-- **It is read once, at startup.** The app resolves the flag when it starts and the window asks for its surfaces once, so there is no live reload: set or unset a variable, then restart the app. The startup log line names the file, or says no file variable was set.
+- **It is read once, at startup.** The app resolves the flag when it starts, so there is no live reload: set or unset a variable, then restart the app. The startup log line names the file, or says no file variable was set.
 
-The desktop shows the agent overview (with its full-window agent pane) and Settings, and the rail reads **Dashboard** and **Settings** with the flag on or off. With it on, the dashboard's view switch gains **Fleet** for a daemon that advertises `fleet-view`.
+The desktop has no surface behind the flag today: it shows the agent overview, its full-window agent pane with **Terminal** and **Brief**, and Settings, with the flag on or off. The app still reads the flag at startup, so the next gated surface needs only its wrapper and a way to tell the webview.
 
 **Getting a variable to a packaged app.** A GUI app does not inherit your shell's environment, so exporting the variable in a terminal and then double-clicking the app does nothing. Two routes; **neither was verified on macOS for this change** — they are the platform's documented mechanisms, not something this repository tests:
 
 - **macOS:** `launchctl setenv DOT_AGENT_DECK_EXPERIMENTAL 1`, then quit and relaunch the app. The setting lasts until you log out or `launchctl unsetenv DOT_AGENT_DECK_EXPERIMENTAL`.
 - **Any platform, from a terminal:** run the app's own executable with the variable set, for example `DOT_AGENT_DECK_EXPERIMENTAL=1 "/Applications/Agent Deck.app/Contents/MacOS/<executable>"` on macOS (the bundle's executable name is whatever `Contents/MacOS/` holds), or the installed binary on Linux. A development build started with `pnpm tauri dev` inherits the shell it was started from, so the variable can simply be exported there.
 
-The fixture preview (`pnpm dev`, and the vitest and Playwright suites) has no process environment to read: it shows the gated surfaces when the URL carries `?experimental=1` (or `true`), for example `http://localhost:1420/?fixture=1&experimental=1`.
+The fixture preview (`pnpm dev`, and the vitest and Playwright suites) has no process environment to read. Its `?experimental=1` parameter shows nothing extra while the desktop has no gated surface.
 
 ## Why surfaces are gated
 
 This lets work-in-progress code merge to `main` without exposing unfinished UI during normal use. Each gated surface is wired behind a small wrapper function so that, once the feature is finished ("graduates"), the gating is removed mechanically and the surface becomes visible to everyone. Until then, it stays behind `experimental`.
+
+## Gating a surface
+
+This is the procedure behind CLAUDE.md rule 9, for a surface a person has asked to gate. Without that recorded request, ship the surface visible.
+
+1. **Add one wrapper function per feature** in `src/features.rs`, e.g. `pub fn show_<feature>() -> bool { experimental_enabled() }`, and write every call site as `if features::show_<feature>() { … }`, so that `grep show_<feature>` finds them all when the feature graduates.
+2. **Gate only at the user-visible seam**, which is rendering and input binding. Do not scatter `experimental_enabled()` through implementation code, and never branch business logic, daemon protocols or hook handling on the flag.
+3. **Record the flag and who asked for it** in the PRD's issue body, in the changelog fragment, and in [Currently gated](#currently-gated) below.
+4. **When it ships, file a `graduate-<feature>` issue with the `graduation` label.** `.github/workflows/stale.yml` exempts that label; without it the stale bot closes the issue after 67 quiet days while the gate is still in the code (issue #2508). Closing the issue requires deleting the wrapper, inlining the `true` branches, and removing the flag's notes from the docs and the changelog.
 
 ## Currently gated
 
 | Wrapper (in `src/features.rs`) | Surface | PRD | Graduation |
 |---|---|---|---|
 | `show_experimental_footer()` | The experimental dashboard footer | #139 | — |
-| `show_desktop_fleet_view()` | The desktop Dashboard's **Fleet** mode (PRD #2557): the second segment of the **Table \| Fleet** switch, which shows only with it, and what it draws, the dispatcher's composed view with the deck's line, **Refresh** and the list of agents with no dispatcher. Gated at the maintainer's explicit request, recorded in PRD #2557's header and its [2026-11-28 decision](https://github.com/vfarcic/dot-agent-deck/issues/2557#issuecomment-7236511667). The daemon's fleet-view requests and data, the `fleet catalog` and `fleet send` commands and the dispatcher seed's one line are **not** gated: they are offered by every daemon that advertises the `fleet-view` capability. User page: [`docs/fleet-view.md`](../fleet-view.md) | #2557 | `graduate-fleet-view`, owed at ship time. Graduation removes the flag; the agent cards that decision removed with it went earlier, in issue #3013 |
-
-> **The `show_desktop_fleet_view` wrapper reaches the webview as a DTO field.** The desktop crate's `desktop_features` command returns it as `DesktopFeatures` (`showFleetView`); the webview reads it once into `DeckRuntimeState.desktopFeatures`, and every TypeScript gate reads `desktopFeaturesOf(runtime).show<Surface>`, so `grep -rn 'show_desktop_fleet_view\|showFleetView' desktop/` finds every site of one surface. A missing or refused answer reads as all hidden.
 
 ## Graduated
 
@@ -100,6 +106,7 @@ This lets work-in-progress code merge to `main` without exposing unfinished UI d
 |---|---|---|
 | The new-pane `dispatcher` Mode-cycler option (PRD #220) — its `show_dispatcher()` wrapper is deleted and the branch inlined to `true`. The `dispatch` CLI verb and its daemon handler were never gated. Documented for users at [`docs/dispatcher-mode.md`](../dispatcher-mode.md). | #220 | in #220's own PR, before shipping |
 | The `schedule: issues` authoring option (PRD #120): the TUI's New Agent Mode-cycler option and the desktop's **New agent** chip. The `show_issue_dispatch_authoring()` wrapper was deleted and its branch inlined to `true`; the maintainer graduated it on 2026-11-25 without the issue's dogfood checklist. Issue #222 then removed scheduled issue dispatch entirely, option and chip included, and with it `NewAgentOptions.experimental`, which the daemon had kept sending only because a desktop build from before the graduation showed the chip when it read `true`. Nothing behind the flag is left from it. | #120 | issue #193; removed by issue #222 |
+| The desktop Dashboard's **Fleet** mode (PRD #2557), gated at the maintainer's request. PRD #3014 replaced it with the **Brief** tab in every agent's pane, shown to everyone. `show_desktop_fleet_view()`, the `desktop_features` command with its `DesktopFeatures` answer and the webview's `showFleetView` are deleted; the mode, its switch, the message box and the replies went with them. User page: [`docs/brief.md`](../brief.md) | #2557, #3014 | in PRD #3014, which closes issue #2608 |
 
 ## Removed instead of graduated
 

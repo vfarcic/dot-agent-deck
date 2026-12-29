@@ -17,10 +17,6 @@ mod endpoint_test;
 #[cfg(test)]
 mod endpoint_field_parity;
 mod endpoint_tunnels;
-// Tests only: the lock and restoring guard every test that writes the
-// process-global experimental flag shares. No item outside `#[cfg(test)]`.
-#[cfg(test)]
-mod features_lock;
 mod generation;
 mod interrupted_work;
 // The local deck's address, read in one place so the tests have one seam to move
@@ -185,16 +181,13 @@ async fn prepare_orchestration_launch<D: OrchestrationDaemon + Sync>(
 /// `DaemonCapabilities::prepare_orchestration_spelling`'s uniform withhold
 /// sentence.
 ///
-/// The daemon strikes both spellings of the prepare verb (`prepare-orchestration`
+/// A daemon strikes both spellings of the prepare verb (`prepare-orchestration`
 /// and its legacy `prepare-workflow`, issue #1045) from `DAEMON_CAPABILITIES`
-/// where the
-/// publish cannot deliver the owner-only guarantee it documents — the mode
-/// bits, the `O_NOFOLLOW | O_DIRECTORY` open and the group/other-write refusal
-/// are all Unix, and the constant is `#[cfg(not(unix))]`-narrowed to the two
-/// read-only verbs. It also refuses the verb outright there, with
-/// `unsupported-platform`; but a client that gates on the capability never
-/// reaches that refusal, so without this the *only* thing the user would see is
-/// a sentence about capability advertisement.
+/// where the publish cannot deliver the owner-only guarantee it documents. A
+/// Windows daemon from before PRD #2828 does. It also refuses the verb outright
+/// there, with `unsupported-platform`; but a client that gates on the capability
+/// never reaches that refusal, so without this the *only* thing the user would
+/// see is a sentence about capability advertisement.
 ///
 /// The inference is narrow on purpose, and each clause is load-bearing:
 ///
@@ -227,9 +220,8 @@ fn ensure_daemon_can_prepare(
     Err(format!(
         "{PROJECT_ERR_UNSUPPORTED_PLATFORM}: this daemon offers the project verbs but cannot \
          prepare an orchestration, which is what a daemon does when its platform cannot give the \
-         published orchestrator context an owner-only guarantee. Nothing was started. Activate this \
-         orchestration from the TUI on that daemon's own host, or point the app at a daemon on a Unix \
-         host."
+         published orchestrator context an owner-only guarantee. Nothing was started. Update the \
+         deck on that machine and restart its daemon, or point the app at another deck."
     ))
 }
 
@@ -973,7 +965,12 @@ async fn launch_configured_orchestration<D: OrchestrationDaemon + Sync>(
                     failure.indeterminate,
                 )
                 .await;
-                (safe_message(failure.message), uncertain)
+                // PRD #2828: the deck's sentence alone, as the TUI shows it
+                // (CLAUDE.md rule 22). The dialog strips a label only at the
+                // front of a message, and this one goes into the middle.
+                let message = dot_agent_deck::daemon_client::start_refusal_words(&failure.message)
+                    .unwrap_or(&failure.message);
+                (safe_message(message), uncertain)
             }
         };
         let rollback = rollback_orchestration_agents(daemon, &started).await;
@@ -1157,10 +1154,10 @@ fn spawn_deck_watcher(app: &AppHandle, state: &DesktopState, endpoint: Endpoint)
     // reason the selection is — a start that lands before the task is first
     // polled must still be an edge the loop observes.
     let mut refetch = state.refetch_signal(&key);
-    // PRD #2557: whether the webview consumes fleet views, subscribed here for
-    // the selection's reason — a request that lands before the task is first
+    // PRD #3014: whether a Brief was opened, subscribed here for the
+    // selection's reason — a request that lands before the task is first
     // polled is still an edge the loop observes.
-    let mut fleet = state.fleet_views_signal();
+    let mut briefs = state.brief_doorbells_signal();
     let handle = tauri::async_runtime::spawn(async move {
         // PRD #741 M4(b): the incremental agent list. It belongs to this task
         // and to nothing else — it is only ever correct while this task's
@@ -1183,15 +1180,15 @@ fn spawn_deck_watcher(app: &AppHandle, state: &DesktopState, endpoint: Endpoint)
             // `ListAgents` after it. Only the RESP that CONFIRMS the
             // subscription is bounded — the event frames that follow are
             // long-lived by design and are read by `spawn_event_reader`.
-            // PRD #2374 (review B1): opted into the fleet-view doorbells, which
-            // a daemon forwards only to a subscriber that asked — and only
-            // once the webview asked for fleet views (`fleet_views_consume`),
-            // so a daemon serving a webview that shows none runs no watcher
-            // for it. Marked seen here: a request that lands from now on is an
-            // edge `watch_one_subscription` re-subscribes on.
-            let with_fleet = *fleet.borrow_and_update();
+            // PRD #2374 (review B1): opted into the Brief doorbells, which a
+            // daemon forwards only to a subscriber that asked — and only once
+            // a Brief was opened (`get_brief`), so a daemon serving an app
+            // that shows none runs no watcher for it. Marked seen here: a
+            // request that lands from now on is an edge
+            // `watch_one_subscription` re-subscribes on.
+            let with_briefs = *briefs.borrow_and_update();
             let subscribe = async {
-                if with_fleet {
+                if with_briefs {
                     daemon.client.subscribe_events_with_fleet_views().await
                 } else {
                     daemon.client.subscribe_events().await
@@ -1223,6 +1220,11 @@ fn spawn_deck_watcher(app: &AppHandle, state: &DesktopState, endpoint: Endpoint)
             // starts from here rather than firing once on a stale edge.
             selection.mark_unchanged();
             let (events, reader) = spawn_event_reader(subscription);
+            // PRD #3014: a Brief may have changed while no doorbell was heard,
+            // so whatever Briefs of this deck the webview holds are read again.
+            if with_briefs {
+                emit_brief_changes(&app, &endpoint, None);
+            }
             // PRD #1886: while this deck's events are watched, the app can
             // show its "Let agents stop the deck?" question, so the deck is
             // told someone may answer it. Ended with the subscription below,
@@ -1236,8 +1238,8 @@ fn spawn_deck_watcher(app: &AppHandle, state: &DesktopState, endpoint: Endpoint)
                 events,
                 &mut selection,
                 &mut refetch,
-                &mut fleet,
-                with_fleet,
+                &mut briefs,
+                with_briefs,
             )
             .await;
             // The subscription is left whatever ended it: its reader goes now,
@@ -1245,10 +1247,10 @@ fn spawn_deck_watcher(app: &AppHandle, state: &DesktopState, endpoint: Endpoint)
             // the next event on a deck that may send none (PR #2378 review).
             drop(reader);
             drop(permission_watch);
-            // PRD #2557: the webview asked for fleet views while this subscription
-            // ran without their doorbells. The link is healthy, so it is kept
-            // and the watcher re-subscribes at once, with them.
-            if ended == SubscriptionEnd::FleetViewsRequested {
+            // PRD #3014: a Brief was opened while this subscription ran without
+            // the doorbells. The link is healthy, so it is kept and the watcher
+            // re-subscribes at once, with them.
+            if ended == SubscriptionEnd::BriefDoorbellsWanted {
                 continue;
             }
             // PRD #741 M4(a): the event stream ended. That is this watcher's
@@ -1378,9 +1380,9 @@ enum SubscriptionEnd {
     /// The user chose a different deck, so this subscription is against the
     /// wrong one.
     SelectionChanged,
-    /// PRD #2557: the webview asked for fleet views and this subscription
-    /// has no doorbells for them. Nothing is wrong with the link.
-    FleetViewsRequested,
+    /// PRD #3014: a Brief was opened and this subscription has no doorbells
+    /// for it. Nothing is wrong with the link.
+    BriefDoorbellsWanted,
 }
 
 /// The refresh loop for one subscription: fold what arrives, re-emit at the
@@ -1393,9 +1395,9 @@ enum SubscriptionEnd {
 /// the only deck this call ever names — the fold it fills, the events it stamps
 /// and the snapshot it emits are all that deck's.
 ///
-/// PRD #2557: `fleet` and `with_fleet` are the webview's request for fleet
-/// views and whether this subscription was made with their doorbells; kept as two
-/// plain arguments beside the other signals rather than a struct of one use.
+/// PRD #3014: `briefs` and `with_briefs` are whether a Brief was opened and
+/// whether this subscription was made with the doorbells; kept as two plain
+/// arguments beside the other signals rather than a struct of one use.
 #[allow(clippy::too_many_arguments)]
 async fn watch_one_subscription(
     app: &AppHandle,
@@ -1405,8 +1407,8 @@ async fn watch_one_subscription(
     mut events: tokio::sync::mpsc::Receiver<BroadcastMsg>,
     selection: &mut tokio::sync::watch::Receiver<u64>,
     refetch: &mut tokio::sync::watch::Receiver<u64>,
-    fleet: &mut tokio::sync::watch::Receiver<bool>,
-    with_fleet: bool,
+    briefs: &mut tokio::sync::watch::Receiver<bool>,
+    with_briefs: bool,
 ) -> SubscriptionEnd {
     let mut reconcile = tokio::time::interval(RECONCILE_INTERVAL);
     reconcile.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1423,10 +1425,10 @@ async fn watch_one_subscription(
     // is aborting this task — so a closed channel cannot complete the arm on
     // every pass and spin the loop.
     let mut refetch_open = true;
-    // PRD #2557: watched only while this subscription has no fleet doorbells;
+    // PRD #3014: watched only while this subscription has no Brief doorbells;
     // cleared, like `refetch_open`, once the sender is gone so a closed
     // channel cannot spin the loop.
-    let mut fleet_signal_open = !with_fleet;
+    let mut briefs_signal_open = !with_briefs;
 
     let mut last_refresh: Option<tokio::time::Instant> = None;
     loop {
@@ -1449,12 +1451,12 @@ async fn watch_one_subscription(
                 Ok(()) => view.mark_reconcile_due(),
                 Err(_) => refetch_open = false,
             },
-            // PRD #2557: the webview asked for fleet views; this subscription has
-            // no doorbells for them, so it is replaced by one that does.
-            changed = fleet.changed(), if fleet_signal_open => match changed {
-                Ok(()) if *fleet.borrow_and_update() => return SubscriptionEnd::FleetViewsRequested,
+            // PRD #3014: a Brief was opened; this subscription has no doorbells
+            // for it, so it is replaced by one that does.
+            changed = briefs.changed(), if briefs_signal_open => match changed {
+                Ok(()) if *briefs.borrow_and_update() => return SubscriptionEnd::BriefDoorbellsWanted,
                 Ok(()) => {}
-                Err(_) => fleet_signal_open = false,
+                Err(_) => briefs_signal_open = false,
             },
             // PRD #741 M9: returns BEFORE the refresh below, deliberately, and
             // the shape is kept — but PRD #742 M3 changed what it buys, so the
@@ -1528,98 +1530,76 @@ async fn watch_one_subscription(
         }
         let snapshot = snapshot_with(endpoint, links, Some(view)).await;
         emit_snapshot(app, &snapshot);
-        // PRD #2557: a fleet-view doorbell (a view stored, a request sent or
-        // gone unanswered, a delivery that changed) re-reads the deck's fleet
-        // views. Nothing is read before the webview asked for them; a daemon
-        // without fleet views emits nothing. A membership
-        // change or the reconciliation tick re-reads them only while Fleet is
-        // on screen (`fleet_view_open`).
-        let fleet_open = app.state::<DesktopState>().fleet_open();
-        if view.take_fleet_views_due(fleet_open) && with_fleet {
-            emit_fleet_views(app, endpoint, links).await;
+        // PRD #3014: a doorbell (a page stored, a request sent or gone
+        // unanswered, a delivery that moved) names an agent's pane. The deck is
+        // read again only for a Brief the webview holds, by the webview.
+        let changed = view.take_brief_changes();
+        if with_briefs && !changed.is_empty() {
+            emit_brief_changes(app, endpoint, Some(changed));
         }
         last_refresh = Some(tokio::time::Instant::now());
     }
 }
 
-/// PRD #2557: the webview consumes fleet views. It calls this once, when the
-/// dashboard mounts; from then on every deck watcher subscribes with the
-/// fleet-view doorbells and pushes `desktop://fleet-views`.
-#[tauri::command]
-async fn fleet_views_consume(
-    webview: Webview,
-    state: State<'_, DesktopState>,
-) -> Result<(), String> {
-    ensure_main_webview(&webview)?;
-    state.consume_fleet_views();
-    Ok(())
+/// PRD #3014: tell the webview whose Brief on `endpoint` changed
+/// (`desktop://brief`): the agents in `panes`, or with `None` any of them.
+fn emit_brief_changes(app: &AppHandle, endpoint: &Endpoint, panes: Option<Vec<String>>) {
+    let _ = app.emit(
+        "desktop://brief",
+        crate::dto::BriefChangedDto {
+            deck_id: crate::dto::deck_wire_id(endpoint),
+            panes,
+        },
+    );
 }
 
-/// PRD #2557: the dashboard opened (`open`) or closed Fleet. While it is
-/// closed the deck watchers re-read fleet views only on a fleet-view
-/// doorbell; asks no daemon anything itself.
+/// PRD #3014: the Brief of agent `agent_id` in `pane_id` on deck `deck_id`:
+/// its latest page, the deck's facts for it and the presses made on it, with
+/// the daemon process that answered. Read-only: the daemon sends nothing to
+/// any agent for it. Refused when the daemon does not advertise `brief`, and
+/// when that agent no longer runs in that pane.
+///
+/// `incarnation` is the daemon process that listed the agent (F1 of PRD
+/// #3014's review): a process that replaced it, whose agents have the same
+/// pane and agent ids, is sent nothing, and an absent one is refused.
+///
+/// The first read also subscribes the deck watchers to the Brief doorbells
+/// ([`DesktopState::want_brief_doorbells`]).
 #[tauri::command]
-async fn fleet_view_open(
-    webview: Webview,
-    state: State<'_, DesktopState>,
-    open: bool,
-) -> Result<(), String> {
-    ensure_main_webview(&webview)?;
-    state.set_fleet_open(open);
-    Ok(())
-}
-
-/// PRD #2557: deck `deck_id`'s fleet views — every live dispatcher's latest
-/// view and the agents that belong to no dispatcher — or `None` when its
-/// daemon does not advertise `fleet-view`. Read-only: the daemon sends
-/// nothing to any agent for it.
-#[tauri::command]
-async fn fleet_views_list(
+async fn get_brief(
     webview: Webview,
     state: State<'_, DesktopState>,
     deck_id: String,
-) -> Result<Option<crate::dto::FleetViewsDto>, String> {
+    pane_id: String,
+    agent_id: String,
+    incarnation: Option<String>,
+) -> Result<crate::dto::BriefDto, String> {
     ensure_main_webview(&webview)?;
-    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
-    let daemon = state.daemon.trusted(scope.endpoint()).await?;
-    daemon.require_compatible()?;
-    match crate::daemon_bridge::bounded_reply(
-        "ListFleetViews",
-        daemon.client.list_fleet_views_identified(),
-    )
-    .await?
-    {
-        GatedQuery::Answered((list, incarnation)) => Ok(Some(crate::dto::FleetViewsDto::new(
-            scope.endpoint(),
-            list,
-            incarnation,
-            advertises_typed_presses(&daemon.client).await,
-        ))),
-        GatedQuery::Unsupported => Ok(None),
-    }
+    state.want_brief_doorbells();
+    get_brief_action(&state, &deck_id, &pane_id, &agent_id, &incarnation.into()).await
 }
 
-/// PRD #2557: read `endpoint`'s fleet views and emit them
-/// (`desktop://fleet-views`); nothing for a deck whose daemon does not
-/// advertise `fleet-view`, or that did not answer.
-async fn emit_fleet_views(app: &AppHandle, endpoint: &Endpoint, links: &DaemonLinks) {
-    let Ok(daemon) = links.trusted(endpoint).await else {
-        return;
-    };
-    if daemon.require_compatible().is_err() {
-        return;
-    }
-    if let Ok(GatedQuery::Answered((list, incarnation))) = crate::daemon_bridge::bounded_reply(
-        "ListFleetViews",
-        daemon.client.list_fleet_views_identified(),
-    )
-    .await
+/// [`get_brief`], once its caller is admitted.
+async fn get_brief_action(
+    state: &DesktopState,
+    deck_id: &str,
+    pane_id: &str,
+    agent_id: &str,
+    incarnation: &Incarnation,
+) -> Result<crate::dto::BriefDto, String> {
+    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    let client = daemon.client.bound_to(incarnation.clone());
+    match crate::daemon_bridge::bounded_reply("GetBrief", client.get_brief(pane_id, agent_id))
+        .await?
     {
-        let typed_presses = advertises_typed_presses(&daemon.client).await;
-        let _ = app.emit(
-            "desktop://fleet-views",
-            crate::dto::FleetViewsDto::new(endpoint, list, incarnation, typed_presses),
-        );
+        GatedQuery::Answered((row, incarnation)) => {
+            crate::dto::BriefDto::admit(row, incarnation, advertises_typed_presses(&client).await)
+                .filter(|brief| brief.is_of(pane_id, agent_id))
+                .ok_or_else(|| "the deck answered with another agent's Brief".to_string())
+        }
+        GatedQuery::Unsupported => Err(BRIEF_UNSUPPORTED.to_string()),
     }
 }
 
@@ -1634,32 +1614,56 @@ async fn advertises_typed_presses(client: &DaemonClient) -> bool {
     })
 }
 
-/// PRD #2557: ask the dispatcher in `dispatcher_pane_id` on deck `deck_id`
-/// for a fresh fleet view: `force` for the user's Refresh; without it the
-/// daemon asks only when there is no view or the view is older than its
-/// limit, and never while a request is unanswered. Refused when the daemon
-/// does not advertise `fleet-view`.
+/// PRD #3014: ask agent `agent_id` in `pane_id` on deck `deck_id` for a fresh
+/// page: `force` for the user's Refresh; without it the daemon asks only when
+/// there is no page or the page is older than its limit, and never while a
+/// request is unanswered. Refused when the daemon does not advertise `brief`,
+/// and when that agent no longer runs in that pane. `incarnation` as in
+/// [`get_brief`].
 ///
 /// Issue #2616: the request names the catalog version this app draws (the
 /// deck validator's latest, which [`crate::dto`] re-validates every view
-/// with); the client sends it only to a daemon advertising
-/// `fleet-view-catalog-versions`.
+/// with).
 #[tauri::command]
-async fn fleet_view_request(
+async fn request_brief(
     webview: Webview,
     state: State<'_, DesktopState>,
     deck_id: String,
-    dispatcher_pane_id: String,
+    pane_id: String,
+    agent_id: String,
     force: bool,
+    incarnation: Option<String>,
 ) -> Result<crate::dto::FleetViewRequestDto, String> {
     ensure_main_webview(&webview)?;
-    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    request_brief_action(
+        &state,
+        &deck_id,
+        &pane_id,
+        &agent_id,
+        force,
+        &incarnation.into(),
+    )
+    .await
+}
+
+/// [`request_brief`], once its caller is admitted.
+async fn request_brief_action(
+    state: &DesktopState,
+    deck_id: &str,
+    pane_id: &str,
+    agent_id: &str,
+    force: bool,
+    incarnation: &Incarnation,
+) -> Result<crate::dto::FleetViewRequestDto, String> {
+    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
+    let client = daemon.client.bound_to(incarnation.clone());
     match crate::daemon_bridge::bounded_reply(
-        "RequestFleetView",
-        daemon.client.request_fleet_view(
-            &dispatcher_pane_id,
+        "RequestBrief",
+        client.request_brief(
+            pane_id,
+            agent_id,
             force,
             Some(dot_agent_deck::fleet_view::CATALOG_VERSION_LATEST),
         ),
@@ -1667,14 +1671,13 @@ async fn fleet_view_request(
     .await?
     {
         GatedQuery::Answered(answer) => Ok(answer.into()),
-        GatedQuery::Unsupported => Err(FLEET_VIEW_UNSUPPORTED.to_string()),
+        GatedQuery::Unsupported => Err(BRIEF_UNSUPPORTED.to_string()),
     }
 }
 
-/// PRD #2557: what a fleet-view verb answers when the deck's daemon predates
-/// fleet views.
-const FLEET_VIEW_UNSUPPORTED: &str =
-    "this deck's daemon does not support fleet views; upgrade it to use Fleet";
+/// PRD #3014: what a Brief verb, or a press on a page, answers when the
+/// deck's daemon does not have it.
+const BRIEF_UNSUPPORTED: &str = "this deck does not support Brief; update the deck to use it";
 
 /// PRD #2557: send exactly `text` to the dispatcher in `dispatcher_pane_id`
 /// on deck `deck_id`, as the user's press of control `source_component_id`
@@ -1935,93 +1938,6 @@ fn typed_cancel_answer(
     }
 }
 
-/// Issue #2616: send what the user wrote in the "Message the dispatcher"
-/// field under the view of the dispatcher in `dispatcher_pane_id` on deck
-/// `deck_id` to that dispatcher, marked as the user's message from Fleet. Answers the
-/// inbox message's id; a repeat of `request_id` sends nothing again. Errors
-/// read as [`fleet_view_control`]'s, so an unanswered send starts with
-/// [`FLEET_CONTROL_UNANSWERED`]; a daemon that does not advertise
-/// `fleet-view-message` answers [`FLEET_VIEW_MESSAGE_UNSUPPORTED`].
-///
-/// Audit round 2's N1: `incarnation` is the daemon process whose listing
-/// drew the field ([`crate::dto::FleetViewsDto::incarnation`]). The message is
-/// sent bound to it, so a successor process that numbered another dispatcher
-/// with the same pane and agent id is sent nothing; one the listing did not
-/// name is refused the same way. It is never learned again at send time.
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-async fn send_fleet_view_message(
-    webview: Webview,
-    state: State<'_, DesktopState>,
-    deck_id: String,
-    dispatcher_pane_id: String,
-    expected_agent_id: String,
-    text: String,
-    request_id: String,
-    incarnation: Option<String>,
-) -> Result<String, String> {
-    ensure_main_webview(&webview)?;
-    let request = dot_agent_deck::fleet_view_store::FleetMessageRequest {
-        dispatcher_pane_id,
-        expected_agent_id,
-        text,
-        request_id,
-    };
-    fleet_message_on(&state, &deck_id, &request, &Incarnation::from(incarnation)).await
-}
-
-/// [`send_fleet_view_message`] minus the webview: the message sent on a
-/// client bound to `incarnation`.
-async fn fleet_message_on(
-    state: &DesktopState,
-    deck_id: &str,
-    request: &dot_agent_deck::fleet_view_store::FleetMessageRequest,
-    incarnation: &Incarnation,
-) -> Result<String, String> {
-    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
-    let daemon = state.daemon.trusted(scope.endpoint()).await?;
-    daemon.require_compatible()?;
-    let client = daemon.client.bound_to(incarnation.clone());
-    // Issue #2620: typed into the dispatcher's input box (or handed to its
-    // integration) when the daemon offers it, bound to the same process.
-    let typed = dot_agent_deck::typed_delivery::TypedPressRequest {
-        request_id: request.request_id.clone(),
-        press: dot_agent_deck::typed_delivery::PressSource::FleetMessage {
-            dispatcher_pane_id: request.dispatcher_pane_id.clone(),
-            expected_agent_id: request.expected_agent_id.clone(),
-            text: request.text.clone(),
-        },
-    };
-    fleet_message_answer(typed_or_inbox(client.typed_press(&typed), || {
-        client.send_fleet_view_message(request)
-    }))
-    .await
-}
-
-/// Issue #2616: what a message send answers when the deck's daemon predates
-/// messages from Fleet.
-const FLEET_VIEW_MESSAGE_UNSUPPORTED: &str =
-    "this deck's daemon does not take messages from Fleet; upgrade it to message the dispatcher";
-
-/// Issue #2616: a message send's answer: [`fleet_control_answer`]'s, with
-/// its own word for a daemon that does not take messages.
-async fn fleet_message_answer(
-    reply: impl std::future::Future<
-        Output = Result<
-            GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>,
-            ClientError,
-        >,
-    >,
-) -> Result<String, String> {
-    fleet_control_answer(reply).await.map_err(|error| {
-        if error == FLEET_VIEW_UNSUPPORTED {
-            FLEET_VIEW_MESSAGE_UNSUPPORTED.to_string()
-        } else {
-            error
-        }
-    })
-}
-
 /// PRD #2557: a control press's answer, bounded at the deck reply timeout
 /// the other daemon calls use, so a daemon that took the connection and
 /// stalls settles the press rather than leaving it pending forever (round 10
@@ -2050,7 +1966,7 @@ async fn fleet_control_answer(
         Ok(GatedQuery::Answered(result)) => {
             Ok(crate::dto::fleet_reply_message_id(result.message_id))
         }
-        Ok(GatedQuery::Unsupported) => Err(FLEET_VIEW_UNSUPPORTED.to_string()),
+        Ok(GatedQuery::Unsupported) => Err(BRIEF_UNSUPPORTED.to_string()),
         Err(ClientError::Unanswered(detail)) => {
             // Issue #2620: a typed press keeps its mark at the front, where
             // the webview reads it.
@@ -3083,18 +2999,10 @@ async fn desktop_terminal_detach(
     terminal::detach(&state, &session_id).await
 }
 
-/// Which of the app's experimental surfaces to show (issue #1198) — the
-/// desktop process's own flag, through one `features::show_desktop_*` wrapper
-/// per surface. The webview asks once at startup; the flag itself is resolved
-/// once, by [`init_features`], so restarting the app is how it changes.
-#[tauri::command]
-async fn desktop_features(webview: Webview) -> Result<dto::DesktopFeatures, String> {
-    ensure_main_webview(&webview)?;
-    Ok(dto::DesktopFeatures::current())
-}
-
 /// Resolve the desktop process's experimental flag (issue #1198). Until this
-/// runs every `show_desktop_*` wrapper reads the default, OFF.
+/// runs every `features::show_*` wrapper reads the default, OFF. No desktop
+/// surface is behind the flag since Brief left it (PRD #3014); this stays so
+/// that the next one needs only its wrapper.
 ///
 /// From this process's environment ONLY — `DOT_AGENT_DECK_EXPERIMENTAL`, and
 /// the file `DOT_AGENT_DECK_FEATURES_CONFIG` names outright — through
@@ -3662,6 +3570,9 @@ pub(crate) async fn stop_daemon_action(
                     .collect();
                 return Err(stop_refusal_error(&error, &names));
             }
+            Err(error @ StopError::Unchecked(_)) => {
+                return Err(stop_refusal_error(&error, &HashMap::new()));
+            }
             outcome => wire_stop_message(outcome)?,
         },
         (None, Some(local)) => match run_daemon_stop(local, force).await {
@@ -3723,9 +3634,18 @@ pub(crate) fn wire_stop_message(
 /// it, and the CLI's `--force` as the way to stop anyway (CLAUDE.md rule 22).
 /// The agents are named from the daemon's `names`, and what would become of
 /// each is the daemon's own forecast in its refusal: the desktop reads no
-/// state directory of its own (linkage-check rule 12). Every other error is the
-/// daemon's or the transport's own sentence.
+/// state directory of its own (linkage-check rule 12). A stop that was not sent
+/// because the daemon did not answer is shown the same way, with how to end such
+/// a daemon (PRD #2828). Every other error is the daemon's or the transport's
+/// own sentence.
 fn stop_refusal_error(error: &StopError, names: &HashMap<String, String>) -> DesktopActionError {
+    if matches!(error, StopError::Unchecked(_)) {
+        let view = dot_agent_deck::daemon_stop::StopRefusalView::unchecked();
+        return DesktopActionError::StopRefused(crate::dto::DesktopStopRefusal {
+            message: error.to_string(),
+            ..(&view).into()
+        });
+    }
     match dot_agent_deck::daemon_stop::StopRefusalView::from_error(error, None, names) {
         Some(view) => DesktopActionError::StopRefused((&view).into()),
         None => safe_message(error.to_string()).into(),
@@ -5399,30 +5319,21 @@ fn window_focus(event: &tauri::WindowEvent) -> Option<bool> {
     }
 }
 
-/// Whether a window event means the dashboard's document is gone for good,
-/// for state that document owns ([`main_document_ended`]).
+/// Whether a window event means the app's document is gone for good
+/// ([`main_document_ended`]).
 ///
-/// `Destroyed` only: a close the app vetoes leaves the document, and the Fleet
-/// it shows, on screen, so a vetoed `CloseRequested` must not tell the backend
-/// that Fleet closed.
+/// `Destroyed` only: a close the app vetoes leaves the document, and the page
+/// it shows, on screen.
 fn window_ends_document(event: &tauri::WindowEvent) -> bool {
     matches!(event, tauri::WindowEvent::Destroyed)
 }
 
-/// PRD #2557 (round-3 verification, 2026-11-28): the dashboard's document is
-/// gone — the window destroyed, a reload or navigation started, or (on
-/// Apple's platforms) its web content process terminated — so what only that
-/// document said goes with it. Today that is Fleet being open
-/// ([`DesktopState::set_fleet_open`]): the React cleanup that would say
-/// `false` does not run when the document is replaced or its process dies,
-/// and without this the deck watchers kept re-reading fleet listings on every
-/// membership change and reconciliation tick with no Fleet on screen. A
-/// replacement document that shows Fleet says so again when it mounts.
-///
-/// PRD #3038: so do the views of agents' pages, which are drawn over the window
-/// and would stay there, over a document that never opened them.
-fn main_document_ended(state: &DesktopState) {
-    state.set_fleet_open(false);
+/// PRD #3038: the app's document is gone: its window destroyed, a reload or
+/// navigation started, or (on Apple's platforms) its web content process
+/// terminated. The views of agents' pages go with it. They are drawn over the
+/// window and would stay there, over a document that never opened them, as the
+/// React cleanup that closes them does not run then.
+fn main_document_ended() {
     agent_page::document_ended();
 }
 
@@ -5523,33 +5434,23 @@ pub fn run() {
             if let Some(focused) = window_focus(event) {
                 let _ = terminal::window_focus_changed(&window.state::<DesktopState>(), focused);
             }
-            // PRD #2557: the document that said Fleet was open is gone.
-            if window.label() == "main"
-                && window_ends_document(event)
-                && let Some(state) = window.try_state::<DesktopState>()
-            {
-                main_document_ended(&state);
+            if window.label() == "main" && window_ends_document(event) {
+                main_document_ended();
             }
         })
         .on_page_load(|webview, payload| {
-            // PRD #2557: a reload or navigation replaces the document that
-            // said Fleet was open; the one about to mount says so again if it
-            // shows Fleet.
+            // A reload or navigation replaces the document that opened the pages.
             if webview.label() == "main"
                 && payload.event() == tauri::webview::PageLoadEvent::Started
-                && let Some(state) = webview.try_state::<DesktopState>()
             {
-                main_document_ended(&state);
+                main_document_ended();
             }
         });
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     let app = app.on_web_content_process_terminate(|webview| {
-        // PRD #2557: the process holding the document that said Fleet was
-        // open is gone. On Linux the reload that follows a crash resets it.
-        if webview.label() == "main"
-            && let Some(state) = webview.try_state::<DesktopState>()
-        {
-            main_document_ended(&state);
+        // Linux and Windows say so to `agent_page::prepare`'s `watch_app`.
+        if webview.label() == "main" {
+            main_document_ended();
         }
     });
     let app = app
@@ -5583,12 +5484,9 @@ pub fn run() {
             desktop_list_directories,
             desktop_generate_config,
             desktop_agent_opened,
-            fleet_views_consume,
-            fleet_views_list,
-            fleet_view_open,
-            fleet_view_request,
+            get_brief,
+            request_brief,
             fleet_view_control,
-            send_fleet_view_message,
             cancel_typed_press,
             typed_press_status,
             interrupted_work_list,
@@ -5607,7 +5505,6 @@ pub fn run() {
             desktop_terminal_write,
             desktop_terminal_resize,
             desktop_terminal_detach,
-            desktop_features,
             desktop_get_settings,
             desktop_set_settings,
             desktop_rename_deck,
@@ -5717,41 +5614,26 @@ mod tests {
         }
     }
 
-    /// PRD #2557: no deck watcher subscribes to the fleet-view doorbells until
-    /// the webview asks for fleet views. The request moves the signal once,
-    /// the edge a doorbell-less subscription re-subscribes on; a second
-    /// request moves nothing.
+    /// PRD #3014: no deck watcher subscribes to the Brief doorbells until a
+    /// Brief is opened. The request moves the signal once, the edge a
+    /// doorbell-less subscription re-subscribes on; a second request moves
+    /// nothing.
     #[test]
-    fn fleet_views_are_subscribed_on_the_webviews_first_request_only() {
+    fn brief_doorbells_are_subscribed_once_the_first_brief_opens() {
         let state = DesktopState::default();
-        let mut signal = state.fleet_views_signal();
+        let mut signal = state.brief_doorbells_signal();
         assert!(!*signal.borrow_and_update());
-        state.consume_fleet_views();
+        state.want_brief_doorbells();
         assert!(signal.has_changed().unwrap());
         assert!(*signal.borrow_and_update());
-        state.consume_fleet_views();
+        state.want_brief_doorbells();
         assert!(!signal.has_changed().unwrap());
     }
 
-    /// PRD #2557 (round-3 verification, 2026-11-28): the reset the
-    /// document-loss hooks call (page load started, window destroyed, web
-    /// content process terminated) leaves Fleet closed, so a reload whose new
-    /// document never mounts Fleet leaves no membership or tick re-reads
-    /// behind; and only `Destroyed` among window events counts, so a focus
-    /// change never closes it.
+    /// PRD #3038: only `Destroyed` among window events ends the app's document,
+    /// so neither a focus change nor a close the app vetoes ends agents' pages.
     #[test]
-    fn a_lost_dashboard_document_closes_fleet() {
-        let state = DesktopState::default();
-        state.set_fleet_open(true);
-        assert!(state.fleet_open());
-        main_document_ended(&state);
-        assert!(!state.fleet_open());
-        // Idempotent: the first load, and a second hook for the same loss, are no-ops.
-        main_document_ended(&state);
-        assert!(!state.fleet_open());
-        // A replacement document that shows Fleet says so again.
-        state.set_fleet_open(true);
-        assert!(state.fleet_open());
+    fn only_a_destroyed_window_ends_the_document() {
         assert!(window_ends_document(&tauri::WindowEvent::Destroyed));
         assert!(!window_ends_document(&tauri::WindowEvent::Focused(true)));
         assert!(!window_ends_document(&tauri::WindowEvent::Focused(false)));
@@ -7128,7 +7010,8 @@ command = "configured-planner"
             })
         }
 
-        // The platform-narrowed set: exactly what a non-Unix daemon advertises.
+        // The platform-narrowed set: the project verbs a Windows daemon offered
+        // before PRD #2828.
         let error = ensure_daemon_can_prepare(Some(&advertising(&[
             CAP_LIST_PROJECTS,
             CAP_RESOLVE_PROJECT,
@@ -7505,6 +7388,34 @@ command = "configured-planner"
                 })
             )),
             "an empty Name sends no title, so the tab falls back to the orchestration's name"
+        );
+    }
+
+    /// Scenario: the deck refuses a team's second role with a request's name
+    /// and a code in front of its sentence. The error the dialog shows names the
+    /// role and has the sentence alone, as the TUI does (PRD #2828).
+    #[tokio::test]
+    async fn a_refused_role_is_told_in_the_decks_sentence() {
+        let daemon = FakeOrchestrationDaemon::new([], Ok(()));
+        daemon.start_results.lock().unwrap().extend([
+            Ok("agent-0".to_string()),
+            refused("daemon returned error: start-prepared-agent: busy: No room for it."),
+        ]);
+        let failure = launch_configured_orchestration(
+            &daemon,
+            "loop",
+            Some("run"),
+            &prepared_orchestration(),
+            32,
+            120,
+            "orchestration-refused",
+        )
+        .await
+        .expect_err("a refused role fails the launch");
+        assert_eq!(
+            failure.message,
+            "failed to start orchestration role builder: No room for it.; roles already started: \
+             planner; stopped 1 already-started role(s)"
         );
     }
 
@@ -8372,7 +8283,7 @@ command = "configured-planner"
             )
         })
         .await;
-        assert_eq!(unsupported.unwrap_err(), FLEET_VIEW_UNSUPPORTED);
+        assert_eq!(unsupported.unwrap_err(), BRIEF_UNSUPPORTED);
         let refused = fleet_control_answer(async {
             Err::<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, _>(
                 ClientError::Server("fleet-control: deck_busy: the deck was too busy".to_string()),
@@ -8384,33 +8295,6 @@ command = "configured-planner"
             !refused.starts_with(FLEET_CONTROL_UNANSWERED),
             "a refusal the deck answered is not uncertain: {refused}"
         );
-    }
-
-    /// Issue #2616: a message send answers the message id, names a daemon
-    /// without messages from Fleet in its own words, and is unanswered as a press
-    /// is when its reply was lost.
-    #[tokio::test]
-    async fn fleet_message_answers_like_a_control_with_its_own_unsupported() {
-        type Reply =
-            Result<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, ClientError>;
-        let answered = fleet_message_answer(async {
-            Ok(GatedQuery::Answered(
-                dot_agent_deck::fleet_view_store::FleetControlResult {
-                    message_id: "m-1".to_string(),
-                },
-            )) as Reply
-        })
-        .await;
-        assert_eq!(answered.as_deref(), Ok("m-1"));
-        let unsupported =
-            fleet_message_answer(async { Ok(GatedQuery::Unsupported) as Reply }).await;
-        assert_eq!(unsupported.unwrap_err(), FLEET_VIEW_MESSAGE_UNSUPPORTED);
-        let lost = fleet_message_answer(async {
-            Err(ClientError::Unanswered("reply cut off".into())) as Reply
-        })
-        .await
-        .unwrap_err();
-        assert!(lost.starts_with(FLEET_CONTROL_UNANSWERED), "{lost}");
     }
 
     /// PRD #2557, round 13 of the 2026-11-28 review: a press whose reply was
@@ -8558,8 +8442,6 @@ command = "configured-planner"
         let plain = format!("daemon returned error: {WHY}");
         let control = fleet_control_answer(refused(Some(CODE_STALE_VIEW))).await;
         assert_eq!(control.unwrap_err(), coded);
-        let message = fleet_message_answer(refused(Some(CODE_STALE_VIEW))).await;
-        assert_eq!(message.unwrap_err(), coded);
         let long = "a".repeat(65);
         for code in [
             None,
@@ -8607,17 +8489,12 @@ command = "configured-planner"
             (OUTCOME_UNKNOWN, None, None),
             ("", None, None),
         ] {
-            let control = fleet_control_answer(answered(outcome, message, code))
+            let error = fleet_control_answer(answered(outcome, message, code))
                 .await
                 .unwrap_err();
-            let sent = fleet_message_answer(answered(outcome, message, code))
-                .await
-                .unwrap_err();
-            for error in [control, sent] {
-                assert!(error.starts_with(&unanswered), "{outcome:?}: {error}");
-                assert!(!error.contains("nothing was sent"), "{outcome:?}: {error}");
-                assert!(!error.contains("refused"), "{outcome:?}: {error}");
-            }
+            assert!(error.starts_with(&unanswered), "{outcome:?}: {error}");
+            assert!(!error.contains("nothing was sent"), "{outcome:?}: {error}");
+            assert!(!error.contains("refused"), "{outcome:?}: {error}");
         }
     }
 

@@ -73,6 +73,9 @@ describe("the automatic restore's reasons", () => {
       + `${identity.AUTO_RESTORE_NOT_RESTORED}: coder, tester, reviewer, newer — ${identity.AUTO_RESTORE_SEE_LIST}. `
       + `coder, tester: ${words.AUTO_RESTORE_COMPUTER_RESTARTED} reviewer: ${words.restoreReasonSentence("not-resumed")} newer: A newer daemon's sentence.`,
     );
+    // Issue #3029: an agent waiting for an answer is named in a list of its own, with no reason.
+    expect(identity.autoRestoreNotice({ phase: "settled", outcomes: [{ attempt: "r/asks", name: "asks", outcome: "waiting", reason: "ignored" }] }))
+      .toBe(`${identity.AUTO_RESTORE_DECK_RESTARTED} ${identity.AUTO_RESTORE_WAITING}: asks.`);
     // The Rust notice joins names and sentence the same way.
     expect(rust).toContain('parts.push(format!("{}: {sentence}", who.join(", ")));');
     expect(identity.autoRestoreNotice({ phase: "held", reason: "auto-held" })).toBe(words.AUTO_RESTORE_HELD);
@@ -94,8 +97,29 @@ describe("the automatic restore's reasons", () => {
   /** Scenario: an agent whose card warns it was started outside the deck's launcher forecasts that it will not come back, for the reason its card gives (PRD #1790 PR C). */
   it("journal/restore/141 forecasts a launcher-warned agent as not coming back, for its card's reason", () => {
     expect(identity.forecastLine("coder", { kind: "none", reason: "outside-launcher" }))
-      .toBe(`coder — ${identity.FORECAST_NONE}. It was started outside the deck's launcher.`);
-    expect(rust).toContain('pub const FORECAST_OUTSIDE_LAUNCHER: &str = "It was started outside the deck\'s launcher.";');
+      .toBe(`coder — ${identity.FORECAST_NONE}. It was not started through the deck's launcher.`);
+    expect(rust).toContain('pub const FORECAST_OUTSIDE_LAUNCHER: &str = "It was not started through the deck\'s launcher.";');
+  });
+
+  /** Scenario: an agent left because another account can change its folder is told with the daemon's own sentence, which names the folder, as the TUI does. */
+  it("names the folder another account can change", () => {
+    const message = "`C:\\shop` can be changed by Authenticated Users, so the deck did not bring this agent back on its own.";
+    const left = { attempt: "r/coder", outcome: "not_restored", reason: "folder-open" };
+    expect(words.autoOutcomeReason({ ...left, message })).toBe(message);
+    expect(words.autoOutcomeReason(left)).toBe(words.AUTO_RESTORE_FOLDER_OPEN);
+    expect(rust).toContain(`pub const AUTO_RESTORE_REASON_FOLDER_OPEN: &str = "${left.reason}";`);
+  });
+
+  /** Scenario: an agent of a team left on a FAT disk is told with the daemon's own sentence, as the TUI does, and never to restore it, which the deck refuses there. */
+  it("does not send a person to restore a team's agent on a FAT disk", () => {
+    const message = "Refused: move the project to a disk formatted with NTFS: E:\\proj";
+    const left = { attempt: "r/coder", outcome: "not_restored", reason: "team-folder" };
+    expect(words.autoOutcomeReason({ ...left, message })).toBe(message);
+    expect(words.autoOutcomeReason(left)).toBe(words.RESTORE_TEAM_FOLDER);
+    expect(words.restoreReasonSentence(left.reason)).toBe(words.RESTORE_TEAM_FOLDER);
+    expect(words.RESTORE_TEAM_FOLDER).not.toContain("Restore it");
+    expect(rust).toContain(`pub const RESTORE_REASON_TEAM_FOLDER: &str = "${left.reason}";`);
+    expect(rust).toContain(`pub const RESTORE_TEAM_FOLDER: &str = "${words.RESTORE_TEAM_FOLDER}";`);
   });
 
   /** Scenario: an item's details say what the automatic restore did with an agent it did not bring back with its conversation, and why, as the TUI's do. */

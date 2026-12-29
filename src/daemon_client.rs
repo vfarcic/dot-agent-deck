@@ -36,6 +36,104 @@ use crate::daemon_protocol::{
 };
 use crate::event::{AgentType, BroadcastMsg};
 
+/// What stands in front of a daemon's own words in a [`ClientError`].
+const SERVER_ERROR: &str = "daemon returned error: ";
+
+/// What stands in front of a refusal's sentence in a daemon's answer to a
+/// start, to the preparation before one, or to a request about a project's
+/// approval: the request it answers, or a code.
+/// `desktop/src/lib/startRefusal.ts` holds the same list for the desktop app.
+const START_REFUSAL_LABELS: &[&str] = {
+    use crate::daemon_protocol::*;
+    &[
+        "start-agent",
+        "start-prepared-agent",
+        "deny-trust-request",
+        PROJECT_ERR_INVALID_PATH,
+        PROJECT_ERR_TASK_REJECTED,
+        PROJECT_ERR_UNIMPLEMENTED,
+        PROJECT_ERR_STALE_REVISION,
+        PROJECT_ERR_NO_ORCHESTRATION,
+        PROJECT_ERR_AMBIGUOUS_ORCHESTRATION,
+        PROJECT_ERR_NOT_APPROVED,
+        PROJECT_ERR_PREPARATION_EXPIRED,
+        PROJECT_ERR_PUBLISH_FAILED,
+        PROJECT_ERR_STALE_TOKEN,
+        PROJECT_ERR_STALE_PREPARATION,
+        PROJECT_ERR_PREPARATION_MISMATCH,
+        PROJECT_ERR_WRONG_START_VERB,
+        START_ERR_ORCHESTRATION_TITLE_IN_USE,
+        START_ERR_ORCHESTRATION_ID_REQUIRED,
+        START_ERR_CWD_NOT_A_DIRECTORY,
+        PROJECT_ERR_UNSUPPORTED_PLATFORM,
+        PROJECT_ERR_UNRESOLVED,
+        PROJECT_ERR_BUSY,
+        PROJECT_ERR_TRUST_TEXT_CHANGED,
+    ]
+};
+
+/// A failed start's `error`, a [`ClientError`]'s words, as a person reads it:
+/// the daemon's sentence without [`SERVER_ERROR`] and the labels in front of
+/// it. `None` when the error is not a daemon's answer.
+pub fn start_refusal_words(error: &str) -> Option<&str> {
+    error.strip_prefix(SERVER_ERROR).map(without_refusal_labels)
+}
+
+/// [`start_refusal_words`] for a daemon's own words, with nothing of the
+/// client library in front of them. Words without a label stay as they are.
+pub fn without_refusal_labels(mut words: &str) -> &str {
+    while let Some(rest) = START_REFUSAL_LABELS
+        .iter()
+        .find_map(|label| words.strip_prefix(label)?.strip_prefix(": "))
+    {
+        words = rest;
+    }
+    words
+}
+
+#[cfg(test)]
+mod start_refusal_tests {
+    use super::*;
+
+    /// PRD #2828: the desktop app strips the same labels as the TUI, so a
+    /// refused start reads alike in both (CLAUDE.md rule 22).
+    #[test]
+    fn the_desktop_strips_the_same_labels() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/desktop/src/lib/startRefusal.ts"
+        );
+        let source = std::fs::read_to_string(path).expect("the desktop's copy");
+        let list = source
+            .split_once("const START_REFUSAL_LABELS = [")
+            .and_then(|(_, rest)| rest.split_once(']'))
+            .expect("the desktop's list")
+            .0;
+        let labels: Vec<&str> = list
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
+            .collect();
+        assert_eq!(labels, START_REFUSAL_LABELS);
+        assert!(source.contains(&format!("const SERVER_ERROR = {SERVER_ERROR:?};")));
+    }
+
+    #[test]
+    fn a_refused_start_is_told_in_the_daemons_sentence() {
+        let words =
+            |error: ClientError| start_refusal_words(&error.to_string()).map(str::to_string);
+        for label in START_REFUSAL_LABELS {
+            let refused = format!("{label}: it cannot start: no room");
+            for error in [
+                ClientError::Server(refused.clone()),
+                ClientError::StartMayHaveSpawned(refused.clone()),
+            ] {
+                assert_eq!(words(error).as_deref(), Some("it cannot start: no room"));
+            }
+        }
+        assert_eq!(words(ClientError::Malformed("busy: x".into())), None);
+    }
+}
+
 /// Errors returned by the client. Server-side error responses are surfaced
 /// as [`ClientError::Server`] with the daemon's message (a failed start that
 /// may have started its agent as [`ClientError::StartMayHaveSpawned`]);
@@ -44,7 +142,7 @@ use crate::event::{AgentType, BroadcastMsg};
 pub enum ClientError {
     #[error("I/O error talking to daemon: {0}")]
     Io(#[from] io::Error),
-    #[error("daemon returned error: {0}")]
+    #[error("{SERVER_ERROR}{0}")]
     Server(String),
     #[error("daemon attach socket {0} does not exist (is the daemon running?)")]
     SocketMissing(PathBuf),
@@ -116,7 +214,7 @@ pub enum ClientError {
     /// returned an error, before the agent's command could run is
     /// [`ClientError::Server`]. Worded exactly as `Server` is, so what a
     /// person reads does not change.
-    #[error("daemon returned error: {0}")]
+    #[error("{SERVER_ERROR}{0}")]
     StartMayHaveSpawned(String),
 }
 
@@ -983,14 +1081,33 @@ pub enum EndpointError {
     },
 }
 
-/// PRD #127 C5: the distinct outcomes of a `run-now`. Both mean the task is
-/// registered (the request succeeded); they differ only in whether a fire
-/// actually started or was skipped because a prior run is still active, so the
-/// caller can report a non-confusing message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// PRD #127 C5: the distinct outcomes of a `run-now`. Each means the task is
+/// registered (the request succeeded); they differ in whether a fire actually
+/// started, was skipped because a prior run is still active, or started
+/// nothing, so the caller can report a non-confusing message.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunNowOutcome {
     Started,
     SkippedStillRunning,
+    /// PRD #2828: the run started nothing, and why.
+    Refused(String),
+}
+
+/// The token of a run that started nothing. Its reply says why in `error`.
+pub(crate) const RUN_NOW_REFUSED: &str = "refused";
+
+/// What a successful `RunNow` reply says of the run.
+pub fn run_now_outcome(reply: &AttachResponse) -> RunNowOutcome {
+    let refused = reply
+        .agents
+        .iter()
+        .flatten()
+        .any(|token| token == RUN_NOW_REFUSED);
+    if refused {
+        let why = reply.error.as_deref().unwrap_or("the deck did not say why");
+        return RunNowOutcome::Refused(crate::untrusted_text::escape_control_and_bidi(why));
+    }
+    run_now_outcome_from_agents(&reply.agents)
 }
 
 /// Map the `agents` token the daemon's `RunNow` handler returns to a
@@ -2095,7 +2212,8 @@ impl DaemonClient {
     /// the connection open is M4).
     async fn connect(&self) -> io::Result<(TransportReadHalf, TransportWriteHalf)> {
         Ok(IpcStream::connect(&self.socket_path)
-            .await?
+            .await
+            .map_err(|err| crate::platform::ipc::explain_refusal(err, &self.socket_path))?
             .split_transport())
     }
 
@@ -2353,7 +2471,7 @@ impl DaemonClient {
             ));
         }
         // PRD #127 C5: surface started vs skipped-still-running to the caller.
-        Ok(run_now_outcome_from_agents(&resp.agents))
+        Ok(run_now_outcome(&resp))
     }
 
     pub async fn start_agent(&self, opts: StartAgentOptions) -> Result<String, ClientError> {
@@ -4831,24 +4949,24 @@ impl DaemonClient {
             .ok_or_else(|| ClientError::Malformed("list-fleet-views answered no list".into()))
     }
 
-    /// PRD #2557: ask the dispatcher in `dispatcher_pane_id` for a fresh
-    /// fleet view — `force` for the user's Refresh; without it the daemon
-    /// asks only when there is no view or it is older than the max age. The
-    /// daemon dedupes while a request is unanswered. Withheld like
-    /// [`Self::list_fleet_views`].
-    ///
-    /// Issue #2616: `catalog_version` is the catalog version the caller
-    /// draws. It is sent only when the same connection's `Hello` advertised
-    /// [`crate::daemon_protocol::CAP_FLEET_VIEW_CATALOG_VERSIONS`], and
-    /// withheld otherwise, so an older daemon asks for version 1 as before.
-    pub async fn request_fleet_view(
+    /// PRD #3014: ask agent `agent_id` in `pane_id` for a fresh page —
+    /// `force` for the user's Refresh; without it the daemon asks only when
+    /// there is no page or it is older than the max age. The daemon dedupes
+    /// while a request is unanswered, and refuses
+    /// ([`ClientError::Server`], nobody asked) when another agent runs in the
+    /// pane now. `catalog_version` is the one the caller draws. **Withheld
+    /// unless the daemon's `Hello` on the same connection advertised
+    /// [`crate::daemon_protocol::CAP_BRIEF`]**, answering
+    /// [`GatedQuery::Unsupported`] without sending anything.
+    pub async fn request_brief(
         &self,
-        dispatcher_pane_id: &str,
+        pane_id: &str,
+        agent_id: &str,
         force: bool,
         catalog_version: Option<u32>,
     ) -> Result<GatedQuery<crate::fleet_view_store::FleetViewRequestResult>, ClientError> {
-        let Some((mut rd, mut wr, caps)) = self
-            .follow_on_connection(crate::daemon_protocol::CAP_FLEET_VIEW)
+        let Some((mut rd, mut wr, _)) = self
+            .follow_on_connection(crate::daemon_protocol::CAP_BRIEF)
             .await?
         else {
             return Ok(GatedQuery::Unsupported);
@@ -4856,24 +4974,60 @@ impl DaemonClient {
         let resp = issue_command(
             &mut rd,
             &mut wr,
-            &AttachRequest::RequestFleetView {
-                dispatcher_pane_id: dispatcher_pane_id.to_string(),
+            &AttachRequest::RequestBrief {
+                pane_id: pane_id.to_string(),
+                agent_id: agent_id.to_string(),
                 force,
-                catalog_version: catalog_version.filter(|_| {
-                    caps.supports(crate::daemon_protocol::CAP_FLEET_VIEW_CATALOG_VERSIONS)
-                }),
+                catalog_version,
             },
         )
         .await?;
         if !resp.ok {
             return Err(ClientError::Server(
-                resp.error
-                    .unwrap_or_else(|| "request-fleet-view failed".into()),
+                resp.error.unwrap_or_else(|| "request-brief failed".into()),
             ));
         }
-        resp.fleet_view_request
+        resp.brief_request
             .map(GatedQuery::Answered)
-            .ok_or_else(|| ClientError::Malformed("request-fleet-view answered no result".into()))
+            .ok_or_else(|| ClientError::Malformed("request-brief answered no result".into()))
+    }
+
+    /// PRD #3014: the page of agent `agent_id` in `pane_id`, as its row, with
+    /// the daemon process that answered (as
+    /// [`Self::list_fleet_views_identified`] gives it, so a press can be
+    /// bound to it). `view` is `None` while the agent has sent none; an agent
+    /// that no longer runs in the pane is [`ClientError::Server`]. Read-only:
+    /// the daemon sends nothing to any agent for it. Withheld like
+    /// [`Self::request_brief`].
+    pub async fn get_brief(
+        &self,
+        pane_id: &str,
+        agent_id: &str,
+    ) -> Result<GatedQuery<(crate::fleet_view_store::FleetDispatcher, Incarnation)>, ClientError>
+    {
+        let Some((mut rd, mut wr, _, incarnation)) = self
+            .follow_on_connection_learning(crate::daemon_protocol::CAP_BRIEF)
+            .await?
+        else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(
+            &mut rd,
+            &mut wr,
+            &AttachRequest::GetBrief {
+                pane_id: pane_id.to_string(),
+                agent_id: agent_id.to_string(),
+            },
+        )
+        .await?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error.unwrap_or_else(|| "get-brief failed".into()),
+            ));
+        }
+        resp.brief
+            .map(|row| GatedQuery::Answered((*row, incarnation)))
+            .ok_or_else(|| ClientError::Malformed("get-brief answered no row".into()))
     }
 
     /// PRD #2557: send exactly `request.text` to the dispatcher in
@@ -4921,52 +5075,6 @@ impl DaemonClient {
         resp.fleet_control
             .map(GatedQuery::Answered)
             .ok_or_else(|| ClientError::Unanswered("fleet-control answered no result".into()))
-    }
-
-    /// Issue #2616: send what the user wrote in the "Message the dispatcher"
-    /// field under the fleet view of the dispatcher in
-    /// `request.dispatcher_pane_id` to that dispatcher, marked as the user's
-    /// message from Fleet. A repeat of `request_id` answers
-    /// the first send's message id and sends nothing again. Errors read as
-    /// [`Self::fleet_control`]'s: a refusal the daemon answered is
-    /// [`ClientError::Server`], nothing sent; a failure from the request's
-    /// first byte on is [`ClientError::Unanswered`]. **Withheld unless the
-    /// daemon's `Hello` on the same connection advertised
-    /// [`crate::daemon_protocol::CAP_FLEET_VIEW_MESSAGE`]**, answering
-    /// [`GatedQuery::Unsupported`] without sending anything.
-    pub async fn send_fleet_view_message(
-        &self,
-        request: &crate::fleet_view_store::FleetMessageRequest,
-    ) -> Result<GatedQuery<crate::fleet_view_store::FleetControlResult>, ClientError> {
-        let Some((mut rd, mut wr, _)) = self
-            .follow_on_connection(crate::daemon_protocol::CAP_FLEET_VIEW_MESSAGE)
-            .await?
-        else {
-            return Ok(GatedQuery::Unsupported);
-        };
-        let resp = issue_command(
-            &mut rd,
-            &mut wr,
-            &AttachRequest::SendFleetViewMessage {
-                dispatcher_pane_id: request.dispatcher_pane_id.clone(),
-                expected_agent_id: request.expected_agent_id.clone(),
-                text: request.text.clone(),
-                request_id: request.request_id.clone(),
-            },
-        )
-        .await
-        .map_err(|error| ClientError::Unanswered(error.to_string()))?;
-        if !resp.ok {
-            return Err(ClientError::Server(
-                resp.error
-                    .unwrap_or_else(|| "send-fleet-view-message failed".into()),
-            ));
-        }
-        resp.fleet_view_message
-            .map(GatedQuery::Answered)
-            .ok_or_else(|| {
-                ClientError::Unanswered("send-fleet-view-message answered no result".into())
-            })
     }
 
     /// Issue #2620: deliver what the user pressed or wrote by typing it into
@@ -7862,6 +7970,7 @@ mod tests {
     /// advertises it on every platform.
     #[cfg(unix)]
     #[test]
+    /// Scenario: a current listing/control client and an older raw-wire Fleet requester meet peers with and without their advertised capabilities. Nothing follows an unsupported Hello, while each supported request rides its Hello's own connection.
     fn fleet_view_requests_are_withheld_unless_the_hello_advertises_them() {
         use crate::daemon_protocol::{
             CAP_FLEET_VIEW, CAP_HELLO_FOLLOW_ON, CAP_TYPED_PRESSES, DAEMON_CAPABILITIES,
@@ -7891,6 +8000,44 @@ mod tests {
             for method in 20..23 {
                 assert_eq!(
                     gated_request_inner(both, method).await,
+                    (true, 1),
+                    "method {method}: answered on the Hello's connection"
+                );
+            }
+        });
+    }
+
+    /// PRD #3014: the Brief verbs are sent only on a connection whose `Hello`
+    /// advertised `brief` and `hello-follow-on`; to any other daemon, one
+    /// with the Fleet view included, nothing follows the `Hello`.
+    #[cfg(unix)]
+    #[test]
+    fn brief_requests_are_withheld_unless_advertised() {
+        use crate::daemon_protocol::{
+            CAP_BRIEF, CAP_FLEET_VIEW, CAP_HELLO_FOLLOW_ON, DAEMON_CAPABILITIES,
+        };
+        assert!(DAEMON_CAPABILITIES.contains(&CAP_BRIEF));
+        assert_eq!(CAP_BRIEF, "brief");
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build runtime");
+        runtime.block_on(async {
+            for method in [26, 27] {
+                for advertised in [
+                    None,
+                    Some(&[CAP_BRIEF][..]),
+                    Some(&[CAP_FLEET_VIEW, CAP_HELLO_FOLLOW_ON][..]),
+                ] {
+                    assert_eq!(
+                        gated_request_inner(advertised, method).await,
+                        (false, 0),
+                        "{advertised:?} method {method}: Unsupported, nothing after the Hello"
+                    );
+                }
+                assert_eq!(
+                    gated_request_inner(Some(&[CAP_BRIEF, CAP_HELLO_FOLLOW_ON][..]), method).await,
                     (true, 1),
                     "method {method}: answered on the Hello's connection"
                 );
@@ -7938,6 +8085,7 @@ mod tests {
     /// it.
     #[cfg(unix)]
     #[test]
+    /// Scenario: an older peer sends raw Fleet messages and view requests with optional catalog versions. Its handshake withholds unsupported messages, omits the version for older daemons and sends that exact field when advertised, without the retired client methods.
     fn fleet_view_message_and_catalog_versions_are_withheld_unless_advertised() {
         use crate::daemon_protocol::{
             CAP_FLEET_VIEW, CAP_FLEET_VIEW_CATALOG_VERSIONS, CAP_FLEET_VIEW_MESSAGE,
@@ -7989,6 +8137,41 @@ mod tests {
                 "a daemon with catalog versions is sent the field"
             );
         });
+    }
+
+    /// A legacy peer's raw Fleet requests, without either retired production client wrapper. Keep its capability negotiation and optional catalog field on the carrying connection.
+    #[cfg(unix)]
+    async fn legacy_fleet_raw_request(
+        client: &DaemonClient,
+        method: usize,
+    ) -> Result<GatedQuery<AttachResponse>, ClientError> {
+        let capability = if method == 23 {
+            crate::daemon_protocol::CAP_FLEET_VIEW_MESSAGE
+        } else {
+            crate::daemon_protocol::CAP_FLEET_VIEW
+        };
+        let Some((mut rd, mut wr, caps)) = client.follow_on_connection(capability).await? else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let mut wire = if method == 23 {
+            serde_json::json!({"op":"send-fleet-view-message", "dispatcher_pane_id":"p", "expected_agent_id":"1", "text":"Show each pull request on its own", "request_id":"f-1"})
+        } else {
+            serde_json::json!({"op":"request-fleet-view", "dispatcher_pane_id":"p", "force":false})
+        };
+        if method == 24 && caps.supports(crate::daemon_protocol::CAP_FLEET_VIEW_CATALOG_VERSIONS) {
+            wire["catalog_version"] = serde_json::json!(2);
+        }
+        let request: AttachRequest =
+            serde_json::from_value(wire).map_err(|why| ClientError::Malformed(why.to_string()))?;
+        let response = issue_command(&mut rd, &mut wr, &request).await?;
+        if !response.ok {
+            return Err(ClientError::Server(
+                response
+                    .error
+                    .unwrap_or_else(|| "legacy Fleet request refused".into()),
+            ));
+        }
+        Ok(GatedQuery::Answered(response))
     }
 
     /// Run capability-gated client method `method` (numbered in the `match` below)
@@ -8058,6 +8241,31 @@ mod tests {
                                 ),
                                 ..AttachResponse::ok()
                             },
+                            // PRD #3014: each answers only the agent named.
+                            "request-brief" => AttachResponse {
+                                brief_request: Some(
+                                    crate::fleet_view_store::FleetViewRequestResult {
+                                        asked: request["pane_id"] == "p"
+                                            && request["agent_id"] == "1"
+                                            && request["force"] == true
+                                            && request["catalog_version"] == 3,
+                                        asked_at: None,
+                                    },
+                                ),
+                                ..AttachResponse::ok()
+                            },
+                            "get-brief" => AttachResponse {
+                                brief: serde_json::from_value(serde_json::json!({
+                                    "dispatcher_pane_id": request["pane_id"],
+                                    "agent_id": request["agent_id"],
+                                    "name": "worker",
+                                    "status": "idle",
+                                    "view": null,
+                                    "asked_at": null,
+                                }))
+                                .ok(),
+                                ..AttachResponse::ok()
+                            },
                             "send-fleet-view-message" => AttachResponse {
                                 fleet_view_message: Some(
                                     crate::fleet_view_store::FleetControlResult {
@@ -8102,20 +8310,23 @@ mod tests {
             // PRD #2557: the fleet view's three requests.
             20 => matches!(client.list_fleet_views().await, Ok(GatedQuery::Answered(_))),
             21 => matches!(
-                client.request_fleet_view("p", false, None).await,
+                legacy_fleet_raw_request(&client, 21).await,
                 Ok(GatedQuery::Answered(_))
             ),
             // Issue #2616: a message from Fleet.
             23 => matches!(
-                client
-                    .send_fleet_view_message(&crate::fleet_view_store::FleetMessageRequest {
-                        dispatcher_pane_id: "p".into(),
-                        expected_agent_id: "1".into(),
-                        text: "Show each pull request on its own".into(),
-                        request_id: "f-1".into(),
-                    })
-                    .await,
-                Ok(GatedQuery::Answered(r)) if r.message_id == "m-2"
+                legacy_fleet_raw_request(&client, 23).await,
+                Ok(GatedQuery::Answered(r)) if r.fleet_view_message.as_ref().is_some_and(|reply| reply.message_id == "m-2")
+            ),
+            // PRD #3014: the Brief tab's request and read.
+            26 => matches!(
+                client.request_brief("p", "1", true, Some(3)).await,
+                Ok(GatedQuery::Answered(r)) if r.asked
+            ),
+            27 => matches!(
+                client.get_brief("p", "1").await,
+                Ok(GatedQuery::Answered((row, _)))
+                    if row.dispatcher_pane_id == "p" && row.agent_id == "1" && row.view.is_none()
             ),
             // Issue #2620 (review D1): the lookup, answered for its own id.
             25 => matches!(
@@ -8124,8 +8335,8 @@ mod tests {
             ),
             // Issue #2616: answered AND the request carried its version.
             24 => matches!(
-                client.request_fleet_view("p", false, Some(2)).await,
-                Ok(GatedQuery::Answered(r)) if r.asked
+                legacy_fleet_raw_request(&client, 24).await,
+                Ok(GatedQuery::Answered(r)) if r.fleet_view_request.as_ref().is_some_and(|reply| reply.asked)
             ),
             22 => matches!(
                 client
@@ -10686,7 +10897,8 @@ start = true
     /// Issue #1045: the client's choice of prepare spelling, for the three
     /// daemons it can meet — one of this build (both strings), one built
     /// before the rename (legacy only), and one that answers the verb in
-    /// neither spelling (older still, or a non-Unix build).
+    /// neither spelling (older still, or a Windows daemon from before PRD
+    /// #2828).
     #[test]
     fn prepare_orchestration_spelling_prefers_the_new_op_and_falls_back_to_the_legacy_one() {
         use crate::daemon_protocol::{CAP_PREPARE_ORCHESTRATION, PrepareSpelling};

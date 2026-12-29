@@ -33,11 +33,23 @@ Files beside `base` (argv[1]) steer it, each read on every loop:
                   the head: from then on a `Working` row with a counter is
                   redrawn above the composer, which keeps taking keys. No
                   hook reports it
+  .paste_adds     text put into the composer right after the next paste, as if
+                  it held more than was pasted (removed when done, #2997)
   .keep           an Enter keeps the draft (Codex's paste-burst Enter)
   .swallow        an Enter empties the composer and submits nothing
+  .starting       its session does not exist yet: it draws no model row, and
+                  keeps an Enter, saying so in the footer, until the file is
+                  gone, then submits; an edit before that drops the Enter
+                  (Codex 0.179.0's `startup_draft_input.rs`, PRD #2828)
   .extra          a transcript row to draw above the composer (dim `›`)
   .hidden         draw no composer (a screen that is not Codex's composer)
   .redraw         redraw once now (removed when done)
+  .late           seconds: what it reads is acted on and drawn only that
+                  much later, as on a fully loaded machine; an Enter is not
+                  late unless .late_enter is there too
+  .stall_on_head  seconds: stop part-way through the redraw that would show
+                  a token head, that long, reading nothing meanwhile, as a
+                  Codex on a fully loaded machine does (used once)
   .noheader       draw no start-up header box, as a resumed session's
                   screen does not show the one the deck reads
   .nohook         a submitted line runs no hook, as for a Codex whose deck
@@ -54,7 +66,9 @@ CLOCK_MONOTONIC time), .dialog_bytes, .turns (each submitted line), .hooks
 It turns bracketed paste mode on as it starts and reads a bracketed paste as
 Codex 0.178.0 was measured to (issue #2955, contained runs): nothing shows
 until the end marker, then the text goes into the composer in one piece, BEL
-removed, an Enter inside it a character rather than a submit; the dialogs and
+removed, an Enter inside it a character rather than a submit, and one of more
+than 1000 characters is shown as `[Pasted Content N chars]` until it is
+submitted (Codex 0.180.0, issue #2997); the dialogs and
 the hooks browser ignore it; and an unfinished paste swallows whatever
 follows, Enter included, until its end marker comes.
 
@@ -167,6 +181,7 @@ inputs = open(base + '.inputs', 'a', buffering=1)
 dialog_bytes = open(base + '.dialog_bytes', 'ab', buffering=0)
 turns = open(base + '.turns', 'a', buffering=1)
 composer = bytearray()
+long_pastes = []
 external_edit = None
 if os.environ.get("DOT_AGENT_DECK_TEST_COMPOSER_EXTERNAL_EDIT") == "1":
     import runpy
@@ -287,6 +302,7 @@ class HooksBrowser:
 
 
 browser = None
+keeps_enter = False  # an Enter pressed under `.starting`
 turn = None  # when the turn `.turn_on_head` starts began
 transcript = []
 MARKER = b'\x1b[?2026h\x1b[1;1H\x1b[J'
@@ -376,6 +392,9 @@ def wrapped(composer, width):
     wider than a row is split. Text holding a control character is drawn as
     it is, on one row."""
     text = composer.decode('utf-8', 'replace')
+    if '\n' in text:
+        # Each line of its own starts a row, a blank one too (0.180.0).
+        return [row for line in text.split('\n') for row in wrapped(line.encode(), width)]
     if len(text) <= width or any(ord(c) < 32 for c in text):
         return [text]
     rows, row = [], None
@@ -394,6 +413,14 @@ def wrapped(composer, width):
                 row = row[width:]
     rows.append(row)
     return rows
+
+
+def shown_composer():
+    """The composer's text as drawn: its long pastes as their placeholders."""
+    text = bytes(composer)
+    for paste in long_pastes:
+        text = text.replace(paste, b'[Pasted Content %d chars]' % len(paste.decode('utf-8', 'replace')), 1)
+    return text
 
 
 def redraw():
@@ -461,7 +488,7 @@ def redraw():
         row += 2
     prompt_row = row
     out += at(prompt_row, 0) + b'\x1b[1m\xe2\x80\xba\x1b[0m '
-    lines = wrapped(composer, cols - 2)
+    lines = wrapped(shown_composer(), cols - 3)
     if len(lines) > 1:
         # Issue #1730: a line longer than the row (the doorbell line naming
         # the deck's absolute path) continues at the composer's indent.
@@ -469,12 +496,15 @@ def redraw():
         for i, line in enumerate(lines[1:], 1):
             out += at(prompt_row + i, 0) + b'  ' + line.encode()
     elif composer:
-        out += bytes(composer)
+        out += shown_composer()
     else:
         out += b'\x1b[2mAsk Codex to do anything\x1b[0m'
     below = len(lines) - 1
-    out += at(prompt_row + below + 2, 2) + status_line(cols).encode()
-    if not composer:
+    if not flag('.starting'):
+        out += at(prompt_row + below + 2, 2) + status_line(cols).encode()
+    if keeps_enter:
+        out += at(prompt_row + below + 3, 2) + 'Waiting for startup · esc cancel'.encode()
+    elif not composer:
         out += at(prompt_row + 3, 2) + b'? for shortcuts'
     shown = len(lines[-1])
     out += at(prompt_row + below, 2 + shown)
@@ -520,11 +550,11 @@ if not external_edit:
     os.write(1, b'\x1b[?2004h')
 redraw()
 geometry = os.get_terminal_size(0)
-seen = (dialog_now(), text_of('.extra'), flag('.hidden'))
+seen = (dialog_now(), text_of('.extra'), flag('.hidden'), flag('.starting'))
 while True:
     bash_tool()
     current = os.get_terminal_size(0)
-    state = (dialog_now(), text_of('.extra'), flag('.hidden'))
+    state = (dialog_now(), text_of('.extra'), flag('.hidden'), flag('.starting'))
     if current != geometry or state != seen:
         geometry, seen = current, state
         redraw()
@@ -533,6 +563,9 @@ while True:
         redraw()
     if not select.select([0], [], [], 0.025)[0]:
         read = typed.idle()
+        if keeps_enter and not flag('.starting'):
+            # Started: it submits by itself.
+            read = [('keys', b'\r')]
         if not read:
             if turn is not None:
                 redraw()
@@ -544,6 +577,9 @@ while True:
         capture.write(chunk)
         inputs.write(json.dumps({'t': time.clock_gettime_ns(time.CLOCK_MONOTONIC),
                                  'bytes': chunk.decode('latin-1')}) + '\n')
+        late = text_of('.late')
+        if late and (b'\r' not in chunk or flag('.late_enter')):
+            time.sleep(float(late))
         read = typed.feed(chunk)
         if dialog_now():
             # Every byte counts, a paste's too, though a dialog ignores one.
@@ -561,7 +597,14 @@ while True:
             if browser:
                 browser.pastes += 1
             else:
-                composer.extend(data.replace(b'\x07', b''))
+                data = data.replace(b'\x07', b'')
+                composer.extend(data)
+                if len(data.decode('utf-8', 'replace')) > 1000:
+                    long_pastes.append(data)
+                if flag('.paste_adds'):
+                    with open(base + '.paste_adds', 'rb') as f:
+                        composer.extend(f.read())
+                    os.remove(base + '.paste_adds')
             continue
         if browser:
             data = browser.take(data)
@@ -576,14 +619,20 @@ while True:
                 if dropped:
                     break
                 continue
+            if value == 13 and composer and flag('.starting'):
+                keeps_enter = True
+                continue
+            keeps_enter = False
             if value == 13:
                 if flag('.keep'):
                     continue
                 line = bytes(composer)
                 composer.clear()
+                long_pastes.clear()
                 if line and not flag('.swallow'):
                     submitted = line
             elif value == 21:
+                long_pastes.clear()
                 composer.clear()
             elif value in (8, 127):
                 if composer:
@@ -596,7 +645,12 @@ while True:
         os.remove(base + '.dialog_on_head')
         with open(base + '.dialog', 'w') as f:
             f.write('trust')
-        seen = (dialog_now(), text_of('.extra'), flag('.hidden'))
+        seen = (dialog_now(), text_of('.extra'), flag('.hidden'), flag('.starting'))
+    stall = text_of('.stall_on_head')
+    if stall and is_head(bytes(composer)):
+        os.remove(base + '.stall_on_head')
+        os.write(1, MARKER + b'\x1b[?2026l')
+        time.sleep(float(stall))
     if is_head(bytes(composer)):
         hook_once('.hook_on_head')
         if flag('.turn_on_head') and turn is None:

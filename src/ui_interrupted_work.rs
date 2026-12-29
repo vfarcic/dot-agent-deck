@@ -408,7 +408,7 @@ fn offers_choice(verdict: RestoreVerdict) -> bool {
 fn restore_target(item: &InterruptedItem) -> Option<&ItemAgent> {
     item.agents
         .iter()
-        .find(|agent| offers_choice(agent.restore))
+        .find(|agent| agent.waiting.is_none() && offers_choice(agent.restore))
         .or_else(|| item.agents.first())
 }
 
@@ -452,6 +452,12 @@ fn item_name(item: &InterruptedItem) -> String {
             .or(item.branch.as_deref())
             .unwrap_or(item.id.as_str()),
     )
+}
+
+/// What the restore question and its answer call an agent: its own name, or
+/// its item's.
+fn agent_name(agent: &words::ItemAgent, item: &InterruptedItem) -> String {
+    agent.name.as_deref().map_or_else(|| item_name(item), clean)
 }
 
 fn directory_label(item: &InterruptedItem) -> &'static str {
@@ -633,13 +639,11 @@ pub(super) fn sync(ui: &mut UiState, incarnation: &Incarnation) {
     };
     let iw = &mut ui.interrupted;
     if iw.fetched_for.as_deref() == Some(process) {
-        // PRD #1790: while the automatic restore is still bringing agents
-        // back, ask again now and then, so the notice follows it.
-        if auto_restore_in_progress(iw)
+        // PRD #1790: while agents are still being brought back, ask again
+        // now and then, so the notice and the list follow them.
+        if let Some(poll) = auto_restore_poll(iw)
             && iw.list_op.is_none()
-            && iw
-                .auto_polled
-                .is_none_or(|at| at.elapsed() >= AUTO_RESTORE_POLL)
+            && iw.auto_polled.is_none_or(|at| at.elapsed() >= poll)
         {
             iw.auto_polled = Some(std::time::Instant::now());
             request_list(iw, false);
@@ -696,20 +700,38 @@ pub(super) fn sync(ui: &mut UiState, incarnation: &Incarnation) {
 /// bringing agents back.
 const AUTO_RESTORE_POLL: Duration = Duration::from_secs(1);
 
+/// The same while the list only waits for a person to answer an agent, which
+/// can take hours: each list has the daemon read its journal.
+const WAITING_POLL: Duration = Duration::from_secs(5);
+
 /// The attached daemon's automatic restore status, as its list said.
 fn own_auto_status(iw: &InterruptedWork) -> Option<&words::AutoRestoreStatus> {
     let auto = iw.list.as_ref()?.auto_restore.as_ref()?;
     (iw.instance.as_deref() == Some(auto.process.as_str())).then_some(auto)
 }
 
-/// Whether the attached daemon is still planning or bringing agents back.
-fn auto_restore_in_progress(iw: &InterruptedWork) -> bool {
-    own_auto_status(iw).is_some_and(|auto| {
+/// How often to ask for the list again, while it will change by itself:
+/// [`AUTO_RESTORE_POLL`] while the attached daemon is still planning or
+/// bringing agents back, [`WAITING_POLL`] while all that is left is an agent
+/// that waits for the person's answer (issue #3029), else not at all.
+fn auto_restore_poll(iw: &InterruptedWork) -> Option<Duration> {
+    let auto = own_auto_status(iw);
+    if auto.is_some_and(|auto| {
         matches!(
             auto.phase,
             words::AutoRestorePhase::Planning | words::AutoRestorePhase::Running
         )
-    })
+    }) {
+        return Some(AUTO_RESTORE_POLL);
+    }
+    let waits = auto.is_some_and(|auto| auto.waits_for_answer())
+        || iw.list.as_ref().is_some_and(|list| {
+            list.items
+                .iter()
+                .flat_map(|item| &item.agents)
+                .any(|agent| agent.waiting.is_some())
+        });
+    waits.then_some(WAITING_POLL)
 }
 
 /// PRD #1790 (§3.3): the after-restart notice from the attached daemon's
@@ -815,7 +837,7 @@ fn saved_task_sentence(
         Ok(PinnedQuery::Answered {
             value: Err(sentence),
             ..
-        }) => words::display_value(&sentence),
+        }) => words::display_message(&sentence),
         Ok(PinnedQuery::OtherInstance) => words::SAVED_TASK_OTHER_PROCESS.to_string(),
         Ok(PinnedQuery::Unsupported) => words::SAVED_TASK_UNSUPPORTED.to_string(),
         Err(message) => message,
@@ -1132,10 +1154,16 @@ fn apply_answer(ui: &mut UiState, answer: Answer) {
             request_list(iw, false);
         }
         Answer::Restored { id, result, .. } => {
+            let item = ui.interrupted.item(&id);
+            let name_of = |attempt: &crate::work_journal::AttemptId| {
+                let item = item?;
+                let agent = item.agents.iter().find(|a| a.attempt == *attempt)?;
+                Some(agent_name(agent, item))
+            };
             let outcome = result.map(|answer| {
                 answer.map(|outcome| {
                     let clean = restored_cleanly(&outcome.restored, !outcome.refused.is_empty());
-                    let said = crate::interrupted_cli::render_restore(&outcome);
+                    let said = crate::interrupted_cli::render_restore_naming(&outcome, name_of);
                     (clean, restore_message(said))
                 })
             });
@@ -1610,9 +1638,10 @@ fn ask_restore(ui: &mut UiState) {
         View::Details { id, .. } => iw.item(id),
         _ => None,
     };
-    // PR #2497 review: an item that lists no agent has nothing to ask about,
+    // PR #2497 review: an item that lists no agent has nothing to ask about
+    // (nor has one whose agents nobody can bring back, PRD #2828),
     // so `s` does nothing for it, as its hints offer no `s`.
-    let Some(item) = item.filter(|item| !item.agents.is_empty()) else {
+    let Some(item) = item.filter(|item| words::offers_restore(item)) else {
         return;
     };
     if iw.restore_capable == Some(false) {
@@ -1622,13 +1651,19 @@ fn ask_restore(ui: &mut UiState) {
         return;
     }
     let target = restore_target(item);
+    // Issue #3029: started again already, and waiting for the person: there
+    // is nothing to choose.
+    let waits = target.is_some_and(|agent| agent.waiting.is_some());
+    if waits {
+        iw.show_op = None;
+        iw.view = View::List;
+        iw.message = Some(words::AGENT_WAITING.to_string());
+        return;
+    }
     let view = View::Restore {
         id: item.id.as_str().to_string(),
         attempt: target.map(|agent| agent.attempt.as_str().to_string()),
-        name: target
-            .and_then(|agent| agent.name.as_deref())
-            .map(clean)
-            .unwrap_or_else(|| item_name(item)),
+        name: target.map_or_else(|| item_name(item), |agent| agent_name(agent, item)),
         verdict: target.map_or(RestoreVerdict::Unknown, |agent| agent.restore),
         scroll: 0,
     };
@@ -2064,7 +2099,7 @@ fn details_body(
         }
         lines.extend(wrapped(&said, width, "    ", text_primary()));
         lines.extend(wrapped(
-            &words::restore_verdict_sentence(agent.restore),
+            &words::agent_sentence(agent),
             width,
             "      ",
             text_dim(),
@@ -2356,7 +2391,7 @@ fn hints(iw: &InterruptedWork, overflow: bool) -> String {
                 if item.kind != ItemKind::Agent {
                     parts.push(format!("r {}", lower(words::RECLAIM_ACTION)));
                 }
-                if !item.agents.is_empty() {
+                if words::offers_restore(item) {
                     parts.push(format!("s {}", lower(words::RESTORE_ACTION)));
                 }
                 parts.push(format!("d {}", lower(words::DISMISS_ACTION)));
@@ -2372,7 +2407,7 @@ fn hints(iw: &InterruptedWork, overflow: bool) -> String {
             if !asked && iw.item(id).is_some_and(|item| !item.reports.is_empty()) {
                 parts.push("Enter show reports".to_string());
             }
-            if iw.item(id).is_some_and(|item| !item.agents.is_empty()) {
+            if iw.item(id).is_some_and(words::offers_restore) {
                 parts.push(format!("s {}", lower(words::RESTORE_ACTION)));
             }
             if let Some(show) = show.as_deref().filter(|_| *asked) {
@@ -2406,6 +2441,32 @@ fn hints(iw: &InterruptedWork, overflow: bool) -> String {
         View::Reclaim { .. } | View::DismissAll { .. } | View::Restore { .. } => {
             format!("  Esc back{scroll}")
         }
+    }
+}
+
+/// Where the list, and the open details or confirmation, are scrolled to.
+pub(super) fn scroll(ui: &UiState) -> (usize, usize) {
+    let iw = &ui.interrupted;
+    let view = match &iw.view {
+        View::List => 0,
+        View::Details { scroll, .. }
+        | View::Reclaim { scroll, .. }
+        | View::DismissAll { scroll, .. }
+        | View::Restore { scroll, .. } => *scroll,
+    };
+    (iw.scroll, view)
+}
+
+/// Put back what [`scroll`] answered, for a draw that was only measured.
+pub(super) fn set_scroll(ui: &mut UiState, (list, view): (usize, usize)) {
+    let iw = &mut ui.interrupted;
+    iw.scroll = list;
+    match &mut iw.view {
+        View::List => {}
+        View::Details { scroll, .. }
+        | View::Reclaim { scroll, .. }
+        | View::DismissAll { scroll, .. }
+        | View::Restore { scroll, .. } => *scroll = view,
     }
 }
 
@@ -2457,9 +2518,12 @@ pub(super) fn render_overlay(
             (body, None, question)
         }
     };
-    // Every message is drawn escaped, whichever path it took here.
+    // Every message is drawn escaped, whichever path it took here, and whole
+    // up to a message's limit: a refusal can end with the command to run.
     let message: Vec<Line<'static>> = match (&iw.view, &iw.message) {
-        (View::List, Some(message)) => wrapped(&clean(message), width, "  ", notice()),
+        (View::List, Some(message)) => {
+            wrapped(&words::display_message(message), width, "  ", notice())
+        }
         (
             View::Details {
                 failed: Some(why), ..

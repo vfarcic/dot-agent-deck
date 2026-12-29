@@ -163,12 +163,13 @@ pub(crate) fn remote_commands(command_log: &Path) -> Vec<String> {
 //   stands in for the Windows one. With OLD_DECK, the deck is a release
 //   without the subcommand and answers as clap does, however it is named. A
 //   bare `dot-agent-deck daemon proxy-stdio` runs the deck by name, which
-//   cmd.exe finds on the Path whenever one is installed; a quoted line is
+//   cmd.exe finds on the Path whenever one is installed; any other line is
 //   parsed as below, so it runs only when its binary is INSTALLED.
-// - Any other line is parsed as `cmd /c` parses it: a line that starts with a
-//   quote and holds more than two loses its first and its last quote, and
-//   what is left must be `set "VAR=value" && ` prefixes and then a quoted
-//   binary and its arguments. The binary must be INSTALLED once
+// - Any other line is run as the server runs it, `cmd.exe /c "<line>"`: cmd
+//   drops the first and the last quote of that, which are the server's own,
+//   so a pair the client put around its line is still there and the program
+//   is not recognized. What is left must be `set "VAR=value" && ` prefixes
+//   and then a quoted binary and its arguments. The binary must be INSTALLED once
 //   `%USERPROFILE%` is expanded, or the path is not found. `--version` and
 //   `hooks install` are answered without running anything; no arguments at
 //   all is `connect`'s TUI, which needs the terminal the stand-in does not
@@ -261,7 +262,7 @@ def proxy(sets):
 if 'daemon proxy-stdio' in command:
     if OLD_DECK:
         finish(stderr="error: unrecognized subcommand 'proxy-stdio'\n\nUsage: dot-agent-deck.exe daemon <COMMAND>\n\nFor more information, try '--help'.\n", code=2)
-    if not command.startswith('"'):
+    if first_word(command) == 'dot-agent-deck':
         # By name: cmd.exe finds the deck on the host's Path, where any
         # installed deck is.
         if INSTALLED is None:
@@ -276,10 +277,8 @@ if command == 'where dot-agent-deck.exe':
         finish(stderr='INFO: Could not find files for the given pattern(s).\r\n', code=1)
     finish(INSTALLED + '\r\n')
 
-line = command
-if line.startswith('"') and line.count('"') > 2:
-    last = line.rindex('"')
-    line = line[1:last] + line[last + 1:]
+line = '"' + command + '"'
+line = line[1:line.rindex('"')]
 SET = r'set "([A-Za-z_][A-Za-z0-9_]*)=([^"]*)" && '
 parsed = re.fullmatch(r'((?:' + SET + r')*)"([^"]+)"((?: [^" ]+)*)', line)
 if parsed is None:

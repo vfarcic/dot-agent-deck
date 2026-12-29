@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureSnapshot, FIXTURE_DAEMON_ID } from "./data/fixture";
-import { ALL_ENDPOINT_SELECTION, DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, type DesktopSettingsDto } from "./lib/bridge";
+import { ALL_ENDPOINT_SELECTION, DEFAULT_DESKTOP_SETTINGS, type DesktopSettingsDto } from "./lib/bridge";
 import type { AgentTarget, DeckRuntimeState, DeckSnapshot } from "./types";
 
 /**
@@ -107,7 +107,6 @@ function harness(remoteStatus: "connected" | "disconnected" = "connected", retir
   const saveSettings = vi.fn(async (next: DesktopSettingsDto) => structuredClone(next));
   const base = {
     mode: "live",
-    desktopFeatures: fixtureDesktopFeatures("?experimental=1"),
     terminalData: {},
     clearError: vi.fn(),
     runAction: vi.fn(async () => ({ ok: true })),
@@ -269,7 +268,7 @@ describe("a pane with no terminal", () => {
     // The rest of the pane is a working pane rather than a placeholder: the
     // agent's own identity, its tab, and the way out.
     expect(within(pane).getByRole("button", { name: "Back to dashboard" })).toBeVisible();
-    expect(within(pane).getAllByRole("tab")).toHaveLength(1);
+    expect(within(pane).getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual(["Terminal", "Brief"]);
     // Nothing here writes the settings document, which is the line the descope
     // draws: opening a pane is navigation.
     expect(lost.saveSettings).not.toHaveBeenCalled();

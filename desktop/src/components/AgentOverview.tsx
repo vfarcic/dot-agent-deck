@@ -1,6 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { Blocks, Boxes, CircleArrowUp, CircleStop, Columns3, Ellipsis, Filter, GripVertical, LayoutList, Layers, Network, Play, Plus, RefreshCw, RotateCcw, Server, ShieldAlert, Sparkles, Wrench, X } from "lucide-react";
-import { desktopFeaturesOf } from "../types";
 import { worktreePreview } from "../lib/worktreeClose";
 import { type AgentSession, type AgentStatus, type ConnectionView, type DeckRuntimeState, type DeckView, type EndedRole, type GenerateConfigResult, type SavedTaskTarget } from "../types";
 import { STATUS_WORD_ORDER, statusNeedsYou, statusWord, statusWordLabel, type StatusWord } from "../lib/statusWords";
@@ -28,10 +27,10 @@ import { DeckSelector } from "./DeckSelector";
 import { AddDeckOpener } from "./AddDeck";
 import type { DesktopSettingsState } from "../hooks/useDesktopSettings";
 import { PullRequestBadge } from "./PullRequestBadge";
-import { OpenFleetReference, OpenPullRequest } from "../lib/githubLinks";
+import { OpenPullRequest } from "../lib/githubLinks";
 import { orchestrationTitle } from "../lib/agentNames";
 import { restoreWarningText } from "../lib/restoreWarning";
-import { DISPLAY_LIMITS, deckName, displayActivity, displayIdentity, displayPath, displayText, displayTitle, displayUptime, domIdentity, rendersBlank } from "../lib/displayText";
+import { DISPLAY_LIMITS, deckName, displayActivity, displayIdentity, displayPath, displayText, displayTitle, displayUptime, domIdentity, plainPath, rendersBlank } from "../lib/displayText";
 import { HookBinaryNotices } from "./HookBinaryNotice";
 import { InterruptedWorkBanner, InterruptedWorkDialog } from "./InterruptedWork";
 import { listedCount, mayHaveInterrupted, NOTHING_INTERRUPTED } from "../lib/interruptedWork";
@@ -42,11 +41,8 @@ import { inboxAttentionWords, INBOX_WORDS } from "../lib/inboxWords";
 import { ENDED_ROLE_WORDS, compareRoleSlots, endedRolesOf, roleSlotKey } from "../lib/endedRoles";
 import { DeckAttention } from "./DeckAttention";
 import { useOverviewView, type SteppedAgent } from "../hooks/useOverviewView";
-import { OverviewModeSwitch } from "./OverviewModeSwitch";
 import { MoreMenu, type MoreMenuItem } from "./MoreMenu";
 import type { PaneSteps, PaneStepsChannel } from "../lib/paneSteps";
-import { FleetDeckBody } from "./FleetView";
-import { useFleetView } from "../hooks/useFleetView";
 
 /**
  * The honest subset of `AgentSession`: every field a daemon genuinely reports
@@ -1761,25 +1757,6 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
   const interruptedDialogView = interrupted && interruptedOpen && interruptedDeck && interruptedDeck.instance === interruptedOpen.instance
     ? <InterruptedWorkDialog key={`${interruptedOpen.deckId}:${interruptedOpen.instance}`} deckLabel={interruptedDeckName ? deckName(interruptedDeckName.snapshot.connection) : ""} deck={interruptedDeck} target={interruptedOpen} runtime={interrupted} />
     : undefined;
-  /* PRD #2557 — in the Fleet view, a deck whose daemon has fleet views shows
-     each dispatcher's view and, below them, its agents that belong to no
-     dispatcher, with the Table view's rows (after the dashboard filter). A
-     deck without fleet views keeps its usual body. */
-  const fleetBodyFor = (deck: (typeof decks)[number]): ReactNode | undefined => {
-    const deckId = deck.snapshot.connection.deckId;
-    const views = deck.connected ? fleetView.viewsOf(deckId) : undefined;
-    if (views === undefined || deckId === undefined) return undefined;
-    const unownedPanes = new Set(views.unownedAgents);
-    const unowned = (filtering ? deck.matchingAgents : deck.agents).filter((agent) => agent.paneId !== undefined && unownedPanes.has(agent.paneId));
-    const rows = unowned.length > 0
-      ? <OverviewTableTrack columns={columns}>{groupAgents(unowned).map((group) => <OverviewGroupCard key={group.key} group={group} now={now} columns={columns} />)}</OverviewTableTrack>
-      : null;
-    return <FleetDeckBody views={views} unowned={rows} controls={fleetView.controlsFor(deckId)} values={fleetView.valuesFor(deckId)} setValue={fleetView.setValueFor(deckId)} />;
-  };
-  /* PRD #2557 — the Fleet segment's one gate (CLAUDE.md rule 9): the
-     experimental flag, read here at the seam, and a daemon on screen that has
-     fleet views. Off, a remembered Fleet shows the table. */
-  const fleetShown = desktopFeaturesOf(runtime).showFleetView && runtime.fleetViews !== undefined && decks.some((deck) => deck.connected && deck.snapshot.connection.fleetView === true);
   /* Every agent of the daemons that answer, in the Table's order, with
      whether the filter keeps it: what the open pane moves among. */
   const stepOrder = useMemo<SteppedAgent[]>(() => decks.flatMap((deck) => (deck.connected
@@ -1788,16 +1765,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
   const openStepped = useCallback((agent: SteppedAgent) => {
     openAgentView(overviewControls, { deckId: agent.deckId, agentId: agent.agentId, from: "overview", incarnation: agent.incarnation });
   }, [overviewControls]);
-  const view = useOverviewView({ order: stepOrder, openAgent: openStepped, pane: agentPane, fleetShown });
-  /* Issue #2616 — what a Fleet view's checked references open: the user's browser for an issue, pull request or CI, and an agent's pane as the dashboard opens it. */
-  const openFleetReference = useContext(OpenFleetReference);
-  const openFleetAgent = useCallback((deckId: string, agentId: string): string | undefined => {
-    const agent = decks.find((deck) => deck.snapshot.connection.deckId === deckId)?.agents.find((candidate) => candidate.id === agentId);
-    if (!agent) return "That agent is no longer on its daemon, so nothing was opened.";
-    openAgentView(overviewControls, { deckId: agent.daemonId, agentId: agent.id, from: "overview", incarnation: agent.incarnation });
-    return undefined;
-  }, [decks, overviewControls]);
-  const fleetView = useFleetView({ runtime, shown: fleetShown, open: view.mode === "fleet", openAgent: openFleetAgent, openReference: openFleetReference });
+  const view = useOverviewView({ order: stepOrder, openAgent: openStepped, pane: agentPane });
   /* How many agents on screen need the user, by their status, after the
      dashboard filter; a daemon that is not answering is said to be uncounted. */
   const needYouCount = decks.reduce((total, deck) => total + (deck.connected ? deck.matchingAgents.filter((agent) => statusNeedsYou(agent.status)).length : 0), 0);
@@ -1807,7 +1775,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     daemon shows only the rows of the agents whose status asks for the user. A
     group with none is left out, and a daemon with none says so in one line.
   */
-  const needsYouRowsOnly = view.mode === "table" && view.needsYouOnly;
+  const needsYouRowsOnly = view.needsYouOnly;
   const shownDecks = useMemo(() => (!needsYouRowsOnly ? decks : decks.map((deck): FleetDeck => {
     if (!deck.connected) return deck;
     const kept = deck.matchingAgents.filter((agent) => statusNeedsYou(agent.status));
@@ -2214,7 +2182,6 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
             {newAgentAvailable && <button className="button primary compact" data-testid="overview-new-agent" aria-label="New agent" title="New agent (Ctrl+N / ⌘N)" onClick={() => overviewControls.openNewAgent(undefined)}><Plus size={14} /><span>New agent</span></button>}
             {/* Issue #1600: shown while a remote deck runs an older daemon than this app, as each deck's own Upgrade is. */}
             {runtime.upgradeAll && runtime.decideUpgrade && upgradeAllOffered(decks.map((deck) => deck.snapshot.connection)) && <button type="button" className="button secondary compact" data-testid="overview-upgrade-all" aria-label="Upgrade all daemons" title="Upgrade every remote daemon older than this app" onClick={() => setUpgradeAllOpen(true)}><CircleArrowUp size={14} /><span>Upgrade all</span></button>}
-            {fleetView.shown && <OverviewModeSwitch mode={view.mode} controls={view.controls} consume={runtime.consumeFleetViews} />}
             <DashboardFilterControls filter={filter} daemons={filterDaemons} />
             {/* PR #2491 decision 2026-11-25 — while Needs you only is on, a chip beside Filter says so, and one press anywhere on it turns it off. */}
             {view.needsYouOnly && (
@@ -2227,7 +2194,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
                 onClick={() => reportRefusal(view.controls.setNeedsYouFilter(false), view.controls.reportRefused)}
               ><span>Needs you only</span><X size={12} aria-hidden="true" /></button>
             )}
-            {view.mode === "table" && <OverviewColumnPicker columns={columns} onChange={setColumns} />}
+            <OverviewColumnPicker columns={columns} onChange={setColumns} />
             <button className="button secondary compact" data-testid="overview-refresh" onClick={() => void runtime.reconnect()}><RefreshCw size={14} /><span>Refresh</span></button>
             {/*
               PR #2491 decision 2026-11-25 — the Dashboard's ⋯ menu, right of
@@ -2323,7 +2290,6 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
               */
               key={deck.key}
               deck={deck}
-              fleetBody={view.mode === "fleet" ? fleetBodyFor(deck) : undefined}
               now={now}
               columns={columns}
               filtering={filtering}
@@ -2505,7 +2471,7 @@ function dropHalf(element: HTMLElement, clientY: number): "before" | "after" {
 /** The `dataTransfer` type a dragged daemon handle carries, so a drop of anything else is not taken for one. */
 const DECK_DRAG_TYPE = "application/x-dot-agent-deck-deck";
 
-function DeckGroup({ deck, fleetBody, now, columns, filtering, fleetSize, overrideError, startError, onReconnect, onStartDaemon, onConnectAnyway, onUpgrade, upgradeLabel, upgradeTitle, onStopDaemon, stopDaemonReason, onReplaceDaemon, onNewAgent, hostOpen, onOpenHost, onCloseHost, interruptedBanner, moreItems, move }: {
+function DeckGroup({ deck, now, columns, filtering, fleetSize, overrideError, startError, onReconnect, onStartDaemon, onConnectAnyway, onUpgrade, upgradeLabel, upgradeTitle, onStopDaemon, stopDaemonReason, onReplaceDaemon, onNewAgent, hostOpen, onOpenHost, onCloseHost, interruptedBanner, moreItems, move }: {
   /** Issue #2801 — moving this daemon's section; absent while it is the only one. */
   move?: DeckMoveControls;
   /** PRD #1790 stage 2 — this deck's interrupted work banner, while its daemon lists any. */
@@ -2513,8 +2479,6 @@ function DeckGroup({ deck, fleetBody, now, columns, filtering, fleetSize, overri
   /** PR #2491 decision 2026-11-25 — the items of this daemon's ⋯ menu; no menu while it has none. */
   moreItems?: readonly MoreMenuItem[];
   deck: FleetDeck;
-  /** PRD #2557 — in the Fleet view, this deck's fleet views, shown in place of its agent table. */
-  fleetBody?: ReactNode;
   now: number;
   columns: OverviewColumnId[];
   /** Whether the dashboard filter is set (issue #1496). */
@@ -2743,7 +2707,7 @@ function DeckGroup({ deck, fleetBody, now, columns, filtering, fleetSize, overri
       {deck.connected && interruptedBanner}
 
       <div className="daemon-group-body">
-        {fleetBody ?? <DaemonBody
+        <DaemonBody
           agents={deck.agents}
           sections={deck.sections}
           filtering={filtering}
@@ -2761,7 +2725,7 @@ function DeckGroup({ deck, fleetBody, now, columns, filtering, fleetSize, overri
           onUpgrade={upgradeInNote ? onUpgrade : undefined}
           onReplaceDaemon={onReplaceDaemon}
           onNewAgent={onNewAgent}
-        />}
+        />
       </div>
     </section>
   );
@@ -3153,7 +3117,7 @@ function OverviewColumnPicker({ columns, onChange }: { columns: OverviewColumnId
     rather than a defect — no failure was seen while that tier was built, and
     none has been reported — and this listener removes the dependency rather
     than settling the question, which the manual macOS walkthrough in
-    `docs/develop/desktop-gui.md` or the driver-level tier in #953 would.
+    `docs/develop/desktop-gui-manual-checks.md` or the driver-level tier in #953 would.
 
     CAPTURE phase, and that is the difference between "wherever the key was
     raised" and "wherever nothing else reached it first". Sibling controls in
@@ -3329,8 +3293,8 @@ function OverviewGroupCard({ group, now, columns }: { group: OverviewGroup; now:
                 // Stated by the daemon rather than inferred, so the hover says
                 // so: this is the orchestration's own directory, and a role
                 // pane elsewhere is a genuine difference from it.
-                ? `This orchestration runs in ${group.orchestrationCwd} — a row prints its own directory only when it differs`
-                : `Most of this group works in ${hoistedCwd} — a row prints its own directory only when it differs`,
+                ? `This orchestration runs in ${plainPath(group.orchestrationCwd)} — a row prints its own directory only when it differs`
+                : `Most of this group works in ${plainPath(hoistedCwd)} — a row prints its own directory only when it differs`,
               DISPLAY_LIMITS.title,
             )}
           >
@@ -3652,7 +3616,7 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
           when the daemon reported none — an empty cell says "nothing to add
           here" in both cases, which is exactly what is true.
         */
-        return <td className="overview-cwd" role="cell" key={column} title={agent.cwd ? displayTitle(agent.cwd) : undefined}>{!agent.cwd || agent.cwd === hoistedCwd ? "" : displayPath(agent.cwd)}</td>;
+        return <td className="overview-cwd" role="cell" key={column} title={agent.cwd ? displayTitle(plainPath(agent.cwd)) : undefined}>{!agent.cwd || agent.cwd === hoistedCwd ? "" : displayPath(agent.cwd)}</td>;
       case "lastUserPrompt":
         /*
           The last prompt the operator sent this agent — the daemon's own answer

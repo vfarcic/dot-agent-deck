@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentTileProps } from "./components/AgentTile";
 import { createFixtureFleet, createFixtureSnapshot, createFixtureStartedAgent, FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID } from "./data/fixture";
-import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, mapDesktopSnapshot, type DesktopAgentDto, type DesktopSettingsDto } from "./lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, mapDesktopSnapshot, type DesktopAgentDto, type DesktopSettingsDto } from "./lib/bridge";
 import type { DeckActionResult, DeckRuntimeState, GenerateConfigResult } from "./types";
 import { agentDomKey } from "./components/AgentOverview";
 import { clearDashboardFilter, setDashboardFilter } from "./lib/dashboardFilter";
@@ -66,7 +66,6 @@ function runtime(overrides: Partial<DeckRuntimeState> = {}): DeckRuntimeState {
   const settings = settingsStore();
   return {
     mode: "fixture",
-    desktopFeatures: fixtureDesktopFeatures("?experimental=1"),
     snapshot,
     fleet: [snapshot],
     terminalData: {},
@@ -158,7 +157,7 @@ describe("agent pane overlay", () => {
     render(<DeckShell runtime={runtime()} />);
     fireEvent.click(screen.getByRole("row", { name: "Open Plan / architecture agent" }));
     const overlay = screen.getByTestId("agent-pane-overlay");
-    expect(within(overlay).getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual(["Terminal"]);
+    expect(within(overlay).getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual(["Terminal", "Brief"]);
     expect(within(overlay).getByRole("heading", { name: "Plan / architecture" })).toBeVisible();
   });
 
@@ -524,8 +523,7 @@ describe("agent pane overlay", () => {
 
 /**
  * Issue #1399. The agent screen offers what a live daemon supplies: the
- * Terminal tab, and TIME and TOOLS among the readings, with the `experimental`
- * flag off or on. The Diff, Checks, Delegations and Artifacts tabs were removed.
+ * Terminal tab, and TIME and TOOLS among the readings. The Diff, Checks, Delegations and Artifacts tabs were removed.
  */
 describe("the agent screen's tabs and readings", () => {
   beforeEach(() => {
@@ -540,24 +538,20 @@ describe("the agent screen's tabs and readings", () => {
       protocolVersion: 8,
       source: "daemon",
     });
-    return runtime({ mode: "live", desktopFeatures: undefined, snapshot, fleet: [snapshot] });
+    return runtime({ mode: "live", snapshot, fleet: [snapshot] });
   }
 
   /**
-   * Scenario: open a live agent's pane from the dashboard, once with the
-   * experimental flag off and once with it on. Each time the tab strip holds
-   * Terminal alone, the readings are TIME and TOOLS (no ATT), and TIME counts
+   * Scenario: open a live agent's pane from the dashboard. The tab strip holds
+   * Terminal and Brief, the readings are TIME and TOOLS (no ATT), and TIME counts
    * the agent's uptime from the spawn instant the daemon reported.
    */
-  it.each([
-    ["off", undefined],
-    ["on", fixtureDesktopFeatures("?experimental=1")],
-  ])("shows only the terminal tab and the readings the daemon supplies with the flag %s", (_flag, desktopFeatures) => {
+  it("shows Terminal and Brief and the readings the daemon supplies", () => {
     const view = { kind: "agent" as const, deckId: "deck-000000000000dec1", agentId: "7", from: "overview" as const };
-    render(<DeckShell runtime={{ ...liveRuntime(Date.now() - 5 * 60_000 - 5_000), desktopFeatures }} initialView={view} />);
+    render(<DeckShell runtime={liveRuntime(Date.now() - 5 * 60_000 - 5_000)} initialView={view} />);
     const pane = screen.getByTestId("agent-pane-overlay");
 
-    expect(within(pane).getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual(["Terminal"]);
+    expect(within(pane).getAllByRole("tab").map((tab) => tab.getAttribute("aria-label"))).toEqual(["Terminal", "Brief"]);
     expect(within(pane).queryByText("ATT")).not.toBeInTheDocument();
     const metrics = within(pane).getByLabelText(/run metrics$/);
     expect(Array.from(metrics.children, (cell) => cell.querySelector("span")?.textContent)).toEqual(["TIME", "TOOLS"]);

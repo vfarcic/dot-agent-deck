@@ -6,7 +6,7 @@ user-invocable: true
 
 # Remove a feature completely
 
-**The rule: when a feature is removed, all code and everything else that belongs only to it is removed with it** (the maintainer's standing practice, confirmed 2026-12-25, issue #3016). The purpose is a codebase that stays clean and maintainable, so hiding the entry point and leaving the rest behind is not a removal.
+**The rule: when a feature is removed, all code and everything else that belongs only to it is removed with it** (the maintainer's standing practice, confirmed 2026-12-25, issue #3016). Hiding the entry point and leaving the rest behind is not a removal.
 
 Removing a feature is the maintainer's decision. If no issue, PRD or message from them asks for it, propose it and stop.
 
@@ -30,8 +30,8 @@ Check each row, and say in the map when one is empty.
 | --- | --- |
 | Code | the daemon, the TUI, the desktop frontend (`desktop/src`) and backend (`desktop/src-tauri`), `xtask/`, `scripts/`, and the agent plugins and extensions the deck installs |
 | Tests | the tests, their fixtures, snapshots and helpers, and their `tests/CATALOG.md` entries with the `#[spec]` ids. Do not renumber the remaining ids or reuse a removed one. A test that also covers a shared part is narrowed, not deleted |
-| Surface | CLI commands and flags, key bindings, settings, config keys, environment variables, and the feature-flag wrapper in `src/features.rs` with its docs (CLAUDE.md rule 9) |
-| User docs | pages with their `docs/published.toml` entries and site area, mentions on other pages, the README and the landing page. [`docs-screenshots-review`](../docs-screenshots-review/SKILL.md) covers these edits. A deleted page needs a redirect in `RETIRED_PAGES` (`xtask/site/src/lib.rs`) |
+| Surface | CLI commands and flags, key bindings, settings, config keys, environment variables, and the feature-flag wrapper in `src/features.rs` with its docs ([`experimental-flag.md`](../../../docs/develop/experimental-flag.md)) |
+| User docs | pages with their `docs/published.toml` entries and site area, mentions on other pages, the README and the landing page. [`user-docs`](../user-docs/SKILL.md) and [`docs-screenshots-review`](../docs-screenshots-review/SKILL.md) cover these edits. A deleted page needs a redirect in `RETIRED_PAGES` (`xtask/site/src/lib.rs`) |
 | Developer docs and rules | `docs/develop/`, CLAUDE.md, skills, and linkage-check rules. A numbered CLAUDE.md or linkage-check rule is retired in place, so that citations of the later numbers stay valid |
 | Images | screenshots, their scenarios ([`docs-screenshots.md`](../../../docs/develop/docs-screenshots.md)), icons and other assets |
 | Build | dependencies nothing else uses, with their lockfiles, system packages in CI and the Nix and devbox files, permissions and entitlements, and CI steps |
@@ -41,7 +41,7 @@ For what the deletion orphaned, run the static tools `/code-cleanup` uses, `.cla
 ## 3. What deliberately stays
 
 - **Old config files keep loading.** A file that still names the feature is read as if the entry were not there, with at most a warning.
-- **Older clients, daemons and agents get a harmless answer.** Prefer withdrawing the feature's capability from `DAEMON_CAPABILITIES`, in the same commit as its handlers, over a `PROTOCOL_VERSION` bump. That is safe only if every client that sends the request checks the capability first, so verify it. CLAUDE.md rules 12 and 18 govern the change, including the cross-version run.
+- **Older clients, daemons and agents get a harmless answer.** Prefer withdrawing the feature's capability from `DAEMON_CAPABILITIES`, in the same commit as its handlers, over a `PROTOCOL_VERSION` bump. That is safe only if every client that sends the request checks the capability first, so verify it. Load [`cross-version`](../cross-version/SKILL.md) for the change, including the run it owes.
 - **Commands that installed hooks, plugins or extensions call** stay accepted as hidden no-ops, because those files are updated separately from the binary.
 - **Append-only and historical records** stay as they are: `CONTRACT_BREAKS` entries, `CHANGELOG.md`, and the wording of published What's new entries. One exception: when an old entry's `page` names a docs page you delete, point it at a surviving page, because the build refuses an entry whose page is not published, and a site redirect does not satisfy it.
 

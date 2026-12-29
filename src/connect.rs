@@ -166,9 +166,23 @@ pub enum RemoteConnectError {
     /// upgrade` because that re-runs the install pipeline against the same
     /// registry entry.
     #[error(
-        "Remote '{name}' is reachable but `dot-agent-deck` was not found at {install_path}. Run `dot-agent-deck remote upgrade {name}` to (re)install."
+        "Remote '{name}' is reachable but `dot-agent-deck` was not found at {install_path}. {fix}",
+        fix = reinstall_hint(name, install_path)
     )]
     RemoteBinaryMissing { name: String, install_path: String },
+    /// The remote ran the deck (or its shell tried to) and that failed, so
+    /// the host is reachable and trying again cannot help: a binary for
+    /// another platform, a missing library. `detail` is what the remote said,
+    /// escaped for a terminal.
+    #[error(
+        "Remote '{name}' is reachable but `{install_path} --version` failed there: {detail}\n{fix}",
+        fix = reinstall_hint(name, install_path)
+    )]
+    RemoteBinaryFailed {
+        name: String,
+        install_path: String,
+        detail: String,
+    },
     /// Could not even spawn ssh (e.g. ssh binary not on PATH, fork failed).
     /// Distinct from `HostUnreachable` — that one means ssh ran and
     /// reported a transport error, this one means ssh itself never started.
@@ -233,6 +247,17 @@ pub enum RemoteConnectError {
     Registry(#[from] RemoteConfigError),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+}
+
+/// How to put a working deck at `install_path` on remote `name`. A Windows
+/// path (a Unix one cannot hold a `\`, [`crate::remote::RemoteBinaryPath`])
+/// means a Windows host, where `remote upgrade` cannot install.
+fn reinstall_hint(name: &str, install_path: &str) -> String {
+    if install_path.contains('\\') {
+        "Install the deck on that machine with Scoop, or run `dot-agent-deck remote add` again so it records where the deck is.".to_string()
+    } else {
+        format!("Run `dot-agent-deck remote upgrade {name}` to (re)install.")
+    }
 }
 
 /// Resolve a remote by name from the registry at `path`. Errors with
@@ -406,6 +431,10 @@ pub const PROBE_VERSION_CAP: usize = 8 * 1024;
 /// - **Binary-missing** — ssh succeeded but the remote shell reported
 ///   "command not found" (exit 127) or stdout doesn't look like a version
 ///   line. Wrapped into `RemoteBinaryMissing` with a `remote upgrade` hint.
+/// - **Binary-failed** — ssh succeeded and the command failed in some other
+///   way. Wrapped into `RemoteBinaryFailed` with the remote's own words, and
+///   not into `HostUnreachable`: the host answered, so `connect` does not try
+///   again and `remote doctor` does not blame the connection.
 ///
 /// On success the parsed remote version string is returned (e.g. `0.31.0`).
 ///
@@ -448,13 +477,15 @@ pub fn probe_remote_version_in(
             install_path: install_path.to_string(),
         }),
         // Any other non-zero exit means the remote ran *something* and it
-        // failed; surface it as a host-unreachable-style error so the user
-        // sees the underlying message rather than a misleading "binary
-        // missing" hint.
-        Err(VersionProbeFailure::Failed { detail }) => Err(RemoteConnectError::HostUnreachable {
-            name: name.to_string(),
-            detail,
-        }),
+        // failed, so the user sees what it said rather than a misleading
+        // "binary missing" hint.
+        Err(VersionProbeFailure::Failed { detail }) => {
+            Err(RemoteConnectError::RemoteBinaryFailed {
+                name: name.to_string(),
+                install_path: install_path.to_string(),
+                detail,
+            })
+        }
     }
 }
 
@@ -481,10 +512,15 @@ pub enum VersionProbeFailure {
 /// named is not there. Exit 127 (and the typical bash "command not found"
 /// message) is the canonical signal; any non-zero exit whose stderr mentions
 /// "not found" or "no such file" counts too, because some shells use 126/127
-/// inconsistently for permission vs missing.
+/// inconsistently for permission vs missing. `cmd.exe` on a Windows host exits
+/// 1 with either of two sentences, which an English Windows prints as here.
 pub fn is_missing_binary(status: i32, stderr: &str) -> bool {
     let stderr = stderr.to_ascii_lowercase();
-    status == 127 || stderr.contains("not found") || stderr.contains("no such file")
+    status == 127
+        || stderr.contains("not found")
+        || stderr.contains("no such file")
+        || stderr.contains("is not recognized as an internal or external command")
+        || stderr.contains("the system cannot find the path specified")
 }
 
 /// Classify what one binary-version probe returned: the remote's version, or
@@ -939,8 +975,17 @@ impl ConnectSpawner for SystemConnectSpawner {
         keep_daemon: bool,
     ) -> Result<i32, std::io::Error> {
         let mut cmd = build_connect_command_in(target, install_path, shell, keep_daemon);
+        let terminal = crate::platform::tty_state::TtyState::capture();
+        // PRD #2828: Ctrl-Break ends ssh on Windows, and the terminal has to
+        // be put back after that too.
+        let _ctrl_break = crate::platform::tty_state::ignore_ctrl_break();
         let status = cmd.status()?;
-        Ok(exit_code_from_status(&status))
+        let mut stdout = std::io::stdout();
+        let draws =
+            stdout.is_terminal() && crate::platform::tty_state::make_stdout_read_escape_sequences();
+        Ok(end_session(&status, draws.then_some(&mut stdout), || {
+            terminal.restore()
+        }))
     }
 }
 
@@ -1179,29 +1224,52 @@ fn maybe_nudge_upgrade<R: BufRead, W: Write>(
     Ok(Some(outcome))
 }
 
-/// PRD #148: best-effort restore of a sane local terminal after auto-reconnect
-/// gives up.
+/// The exit code of an ssh session that ended with `status`, with the local
+/// terminal put back.
 ///
-/// When ssh dies on a transport failure, the *remote* TUI never ran its own
-/// teardown (leave alternate screen, show cursor, disable mouse reporting), so
-/// the laptop terminal is left in the remote app's screen state. A successful
-/// reconnect re-inits the terminal via the next `ssh -t`; but when we exhaust
-/// the retry budget there is no new session to fix it, so we reset it here.
+/// Whatever the status: a dropped connection and a killed ssh end the session
+/// without the remote TUI's own teardown, and so does Ctrl-Break on Windows,
+/// where ssh then exits 0 (PRD #2828). After a session that did run the
+/// teardown this changes nothing.
+fn end_session(
+    status: &std::process::ExitStatus,
+    out: Option<&mut impl Write>,
+    restore_settings: impl FnOnce(),
+) -> i32 {
+    take_back_terminal(out, restore_settings);
+    exit_code_from_status(status)
+}
+
+/// Put the local terminal back after a session that may have ended without the
+/// remote TUI's own teardown: first the sequences, to `out` when it is a
+/// terminal, then the settings. The old Windows console prints sequences as
+/// text once its settings are back (PRD #2828).
+fn take_back_terminal(out: Option<&mut impl Write>, restore_settings: impl FnOnce()) {
+    if let Some(out) = out {
+        restore_local_terminal(out);
+    }
+    restore_settings();
+}
+
+/// Undo the modes the remote TUI set on the local terminal, for a session that
+/// ended without the TUI's own teardown: ssh lost its connection, or was
+/// killed. Best effort; the line discipline is
+/// [`crate::platform::tty_state::TtyState`]'s.
 ///
-/// ssh normally restores the local line discipline itself (it owns the raw
-/// mode it set for `-t`), but we still attempt a cooked-mode restore in case
-/// it didn't. Everything is best-effort: errors are ignored (no controlling
-/// tty under tests; an unwritable terminal can't be helped on the give-up
-/// path anyway).
-fn restore_local_terminal() {
-    // Cooked-mode restore in case ssh's own cleanup didn't run.
-    let _ = crossterm::terminal::disable_raw_mode();
-    // Leave the alternate screen, show the cursor, disable the common
-    // mouse-tracking modes, and reset SGR attributes — the state a
-    // ratatui/crossterm TUI typically leaves set.
-    let mut out = std::io::stdout();
-    let _ =
-        out.write_all(b"\x1b[?1049l\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[0m");
+/// The modes are those `ui::TerminalModes` sets (mouse, bracketed paste, focus
+/// reports), the cursor, and the alternate screen. Left on, focus reports type
+/// `[I` and `[O` into the shell whenever the window gains or loses focus. The
+/// keyboard-enhancement push is not popped: the deck pushes it on the
+/// alternate screen, whose stack goes with it, and popping one that was never
+/// pushed would take another program's.
+///
+/// Cursor saving comes first because leaving the alternate screen restores the
+/// saved cursor, even when the TUI has left it already; the shell's cursor
+/// would then jump back over what the remote printed after its teardown.
+fn restore_local_terminal(out: &mut impl Write) {
+    let _ = out.write_all(
+        b"\x1b7\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1015l\x1b[?1006l\x1b[?2004l\x1b[?1004l\x1b[?1049l\x1b[?25h\x1b[0m",
+    );
     let _ = out.flush();
 }
 
@@ -1330,14 +1398,13 @@ fn retry_message(kind: TransportFailureKind, name: &str, attempt: usize) -> Stri
 /// the retry budget is exhausted (caller should `return Ok(code)`); returns
 /// `None` after backing off (caller should `continue` to the next attempt).
 ///
-/// On give-up it restores a sane local terminal — the remote TUI never got to
-/// leave alt screen / raw mode when the transport died — and prints the
-/// "giving up" line to stderr, so BOTH paths restore the terminal and surface
-/// the same give-up message (only the per-attempt "we'll retry" line, via
-/// [`retry_message`], differs by `kind`). Keeping this in one place is what
-/// guarantees a still-unreachable host on a reconnect can't escape the loop
-/// without counting against the budget, backing off, and (on exhaustion)
-/// restoring the terminal.
+/// On give-up it prints the "giving up" line to stderr, the same for both
+/// kinds (only the per-attempt "we'll retry" line, via [`retry_message`],
+/// differs by `kind`). Keeping this in one place is what guarantees a
+/// still-unreachable host on a reconnect can't escape the loop without
+/// counting against the budget and backing off. The local terminal is not
+/// restored here: [`SystemConnectSpawner`] does that as the session ends, so
+/// these lines are already on the user's own screen.
 fn on_transport_failure(
     attempt: usize,
     name: &str,
@@ -1346,7 +1413,6 @@ fn on_transport_failure(
 ) -> Option<i32> {
     if attempt >= MAX_CONNECT_ATTEMPTS {
         // Budget exhausted: the remote stayed unreachable across every attempt.
-        restore_local_terminal();
         eprintln!(
             "connection to '{}' lost and could not be re-established after {} attempts — giving up.",
             name, MAX_CONNECT_ATTEMPTS
@@ -1547,20 +1613,18 @@ fn on_probe_unreachable(
 /// **reachability** failure ([`is_reachability_error`]) folds into the SAME
 /// bounded-retry/backoff/give-up path a dropped session uses — otherwise a
 /// still-down network would let the connect escape the loop without counting
-/// against the budget, backing off, or restoring the terminal. Since issue
-/// #858 that covers the *initial* connect too, not only a reconnect: the first
-/// attempt used to be fatal, which is why `connect` regularly failed once and
-/// worked when the user immediately ran it again. What an exhausted initial
+/// against the budget or backing off. Since issue #858 that covers the
+/// *initial* connect too, not only a reconnect: the first attempt used to be
+/// fatal, which is why `connect` regularly failed once and worked when the user immediately ran it again. What an exhausted initial
 /// connect returns is unchanged — the actionable "Could not reach…" error, not
 /// a "connection lost" line about a session that never existed (see
 /// [`on_probe_unreachable`]). Genuine incompatibilities (protocol mismatch,
 /// missing binary) stay fatal on every attempt.
 ///
 /// Reconnection is bounded by [`MAX_CONNECT_ATTEMPTS`]. When exhausted we
-/// restore a sane local terminal (the remote TUI never got to leave alt
-/// screen / raw mode when ssh died mid-session), print a "giving up" line, and
-/// return [`SSH_TRANSPORT_FAILURE_EXIT_CODE`] — surfacing the transport
-/// failure as the process exit code rather than looping forever.
+/// print a "giving up" line and return [`SSH_TRANSPORT_FAILURE_EXIT_CODE`] —
+/// surfacing the transport failure as the process exit code rather than
+/// looping forever.
 ///
 /// `last_connected` is only updated on a genuine clean exit (status 0), never
 /// on an intermediate 255 reconnect:
@@ -1985,8 +2049,7 @@ mod tests {
     }
 
     /// PRD #164: on a Windows host the session is a `cmd.exe` line: each
-    /// variable as a `set "…" && ` prefix, the binary in quotes, and one more
-    /// pair of quotes around the whole line for `cmd /c` to remove. The kept
+    /// variable as a `set "…" && ` prefix and the binary in quotes. The kept
     /// daemon rides the same way. Pinned here because lane 1 cannot reach the
     /// kept-daemon line: only the upgrade question on a terminal sets it.
     #[test]
@@ -1994,18 +2057,18 @@ mod tests {
         let shim = r"C:\Users\deck\scoop\shims\dot-agent-deck.exe";
         assert_eq!(
             connect_remote_command(shim, RemoteShell::Cmd, false),
-            format!(r#""set "DOT_AGENT_DECK_VIA_DAEMON=1" && "{shim}"""#)
+            format!(r#"set "DOT_AGENT_DECK_VIA_DAEMON=1" && "{shim}""#)
         );
         assert_eq!(
             connect_remote_command(shim, RemoteShell::Cmd, true),
             format!(
-                r#""set "DOT_AGENT_DECK_VIA_DAEMON=1" && set "DOT_AGENT_DECK_KEEP_DAEMON=1" && "{shim}"""#
+                r#"set "DOT_AGENT_DECK_VIA_DAEMON=1" && set "DOT_AGENT_DECK_KEEP_DAEMON=1" && "{shim}""#
             )
         );
         let default = crate::remote::WINDOWS_DEFAULT_BINARY;
         assert_eq!(
             connect_remote_command(default, RemoteShell::Cmd, false),
-            r#""set "DOT_AGENT_DECK_VIA_DAEMON=1" && "%USERPROFILE%\scoop\shims\dot-agent-deck.exe"""#
+            r#"set "DOT_AGENT_DECK_VIA_DAEMON=1" && "%USERPROFILE%\scoop\shims\dot-agent-deck.exe""#
         );
         let args = args_of(&build_connect_command_in(
             &ssh_target("h", 22),
@@ -2214,6 +2277,158 @@ mod tests {
         assert!(lower.contains("allowtcpforwarding"));
         assert!(lower.contains("may") && lower.contains(" or "));
         assert!(message.contains("remote doctor prod"));
+    }
+
+    /// What a deck TUI switches on is all off again after
+    /// [`restore_local_terminal`], and a cursor already back on the shell's
+    /// screen stays where it is.
+    #[test]
+    fn restoring_the_terminal_undoes_what_the_remote_tui_set() {
+        let mut out = Vec::new();
+        restore_local_terminal(&mut out);
+        let mut terminal = crate::vt_grid::parser(24, 80, 0);
+        terminal.process(b"$ connect\r\n\x1b[?1049h\x1b[?25l\x1b[?1003h\x1b[?1006h\x1b[?2004h");
+        terminal.process(&out);
+        let screen = terminal.screen();
+        assert!(!screen.alternate_screen());
+        assert!(!screen.hide_cursor());
+        assert!(!screen.bracketed_paste());
+        assert!(screen.contents().contains("$ connect"));
+        let written = String::from_utf8(out.clone()).unwrap();
+        for mode in ["1000", "1002", "1003", "1004", "1006", "1015"] {
+            assert!(written.contains(&format!("\x1b[?{mode}l")), "{written:?}");
+        }
+
+        // After a teardown the TUI did itself, the text it printed next is
+        // not overwritten.
+        let mut terminal = crate::vt_grid::parser(24, 80, 0);
+        terminal.process(b"$ connect\r\n\x1b[?1049hTUI\x1b[?1049lerror: no daemon\r\n");
+        terminal.process(&out);
+        terminal.process(b"$ ");
+        let contents = terminal.screen().contents();
+        assert!(contents.contains("error: no daemon\n$"), "{contents:?}");
+    }
+
+    /// PRD #2828: the old Windows console draws escape sequences only while
+    /// the settings ssh left are in force.
+    #[test]
+    fn the_terminal_is_cleaned_up_before_its_settings_are_put_back() {
+        let out = std::cell::RefCell::new(Vec::new());
+        struct Screen<'a>(&'a std::cell::RefCell<Vec<u8>>);
+        impl Write for Screen<'_> {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.borrow_mut().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut written_before = None;
+        take_back_terminal(Some(&mut Screen(&out)), || {
+            written_before = Some(out.borrow().len());
+        });
+        assert!(written_before.unwrap() > 0);
+        assert_eq!(written_before, Some(out.borrow().len()));
+
+        let mut restored = false;
+        take_back_terminal(None::<&mut Vec<u8>>, || restored = true);
+        assert!(
+            restored,
+            "the settings come back without a terminal to draw on"
+        );
+    }
+
+    /// PRD #2828: Windows' ssh exits 0 when Ctrl-Break ends it, so a good exit
+    /// code does not show that the remote TUI put the terminal back.
+    #[test]
+    fn the_terminal_is_cleaned_up_whatever_ssh_exits_with() {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+
+        for code in [0, 1, 255] {
+            #[cfg(unix)]
+            let status = std::process::ExitStatus::from_raw(code << 8);
+            #[cfg(windows)]
+            let status = std::process::ExitStatus::from_raw(code as u32);
+            let mut out = Vec::new();
+            let mut restored = false;
+            let answer = end_session(&status, Some(&mut out), || restored = true);
+            assert_eq!(answer, code);
+            assert!(restored, "exit code {code}");
+
+            let mut terminal = crate::vt_grid::parser(24, 80, 0);
+            terminal.process(b"$ connect\r\n\x1b[?1049h\x1b[?25lremote picture");
+            terminal.process(&out);
+            let contents = terminal.screen().contents();
+            assert!(contents.contains("$ connect"), "{code}: {contents:?}");
+            assert!(!contents.contains("remote picture"), "{code}: {contents:?}");
+        }
+    }
+
+    /// A deck command the host's shell could not run, or that failed there, is
+    /// about the deck and not about the connection: `cmd.exe`'s two answers
+    /// read as a missing deck, anything else as a deck that failed, and
+    /// neither is the unreachable host `connect` would keep retrying.
+    #[test]
+    fn a_failed_version_command_does_not_read_as_an_unreachable_host() {
+        struct Answers(i32, &'static str);
+        impl SshExecutor for Answers {
+            fn run(&self, _: &SshTarget, _: &str) -> Result<SshOutput, SshError> {
+                Ok(SshOutput {
+                    status: self.0,
+                    stdout: String::new(),
+                    stderr: self.1.to_string(),
+                })
+            }
+        }
+        let probe = |shell, path, status, stderr| {
+            let error = probe_remote_version_in(
+                &Answers(status, stderr),
+                &ssh_target("h", 22),
+                "prod",
+                path,
+                shell,
+            )
+            .unwrap_err();
+            assert!(!is_reachability_error(&error), "{error:?}");
+            error
+        };
+        let shim = r"C:\Users\deck\scoop\shims\dot-agent-deck.exe";
+        for stderr in [
+            "'\"C:\\Users\\deck\\x.exe\"' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n",
+            "The system cannot find the path specified.\r\n",
+        ] {
+            let error = probe(RemoteShell::Cmd, shim, 1, stderr);
+            assert!(
+                matches!(error, RemoteConnectError::RemoteBinaryMissing { .. }),
+                "{error:?}"
+            );
+            let text = error.to_string();
+            assert!(
+                text.contains("Scoop") && !text.contains("remote upgrade"),
+                "{text}"
+            );
+        }
+        let error = probe(
+            RemoteShell::Posix,
+            REMOTE_INSTALL_PATH,
+            126,
+            "cannot execute binary file: Exec format error",
+        );
+        assert!(
+            matches!(error, RemoteConnectError::RemoteBinaryFailed { .. }),
+            "{error:?}"
+        );
+        let text = error.to_string();
+        assert!(
+            text.contains("is reachable")
+                && text.contains("Exec format error")
+                && text.contains("remote upgrade prod"),
+            "{text}"
+        );
     }
 
     // ----- signal exit-code mapping -----
@@ -2965,12 +3180,6 @@ mod tests {
             1,
             "only the initial connect spawned; reconnects fail at the probe before spawning"
         );
-        // restore_local_terminal() runs on this give-up path: it is the first
-        // line of `on_transport_failure`'s budget-exhausted branch, and the
-        // only way to reach a returned 255 here is through that branch — so the
-        // 255 return above proves restore ran (asserted by code inspection, not
-        // a separate observable seam, to avoid threading a restore-injection
-        // param through run_connect and every call site).
         let reloaded = RemotesFile::load(&path).expect("reload registry");
         assert!(
             reloaded.remotes[0].last_connected.is_none(),

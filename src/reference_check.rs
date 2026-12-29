@@ -625,6 +625,74 @@ impl ReferenceChecks {
     }
 }
 
+/// The reference `claim` (of kind `field_kind`) of an agent working in `cwd`
+/// names, and the pull request or issue it is of, as far as it is known:
+/// `None` for no GitHub reference at all.
+struct Claimed {
+    reference: GithubReference,
+    of: ClaimedOf,
+}
+
+enum ClaimedOf {
+    Resolved(ResolvedReference),
+    /// It names no repository, and the agent's folder is not probed yet.
+    Unprobed,
+    /// It names no repository, and the agent's folder gives none.
+    NoOrigin,
+}
+
+/// Read `claim`, recording in `wanted` what the monitor must resolve or look
+/// up for it. Copies no answer.
+fn claimed(
+    claim: &str,
+    field_kind: ReferenceKind,
+    cwd: Option<&str>,
+    view: &ReferenceView,
+    wanted: &mut WantedRefs,
+) -> Option<Claimed> {
+    let reference = GithubReference::parse(claim, field_kind)?;
+    let origin = match (&reference.repo, cwd) {
+        (Some(_), _) | (None, None) => None,
+        (None, Some(cwd)) => {
+            wanted.cwds.insert(cwd.to_string());
+            match view.origins.get(cwd) {
+                None => {
+                    return Some(Claimed {
+                        reference,
+                        of: ClaimedOf::Unprobed,
+                    });
+                }
+                Some(origin) => origin.as_deref(),
+            }
+        }
+    };
+    let of = match reference.resolve(origin) {
+        Some(resolved) => {
+            wanted.refs.insert(resolved.clone());
+            ClaimedOf::Resolved(resolved)
+        }
+        None => ClaimedOf::NoOrigin,
+    };
+    Some(Claimed { reference, of })
+}
+
+/// What [`check_reference`] records in `wanted` for `claim`, without the
+/// answer: for a producer that keeps the wanted set and shows nothing.
+pub fn want_reference(
+    claim: &str,
+    field_kind: ReferenceKind,
+    cwd: Option<&str>,
+    view: &ReferenceView,
+    wanted: &mut WantedRefs,
+) {
+    claimed(claim, field_kind, cwd, view, wanted);
+}
+
+/// What [`check_main_ci`] records in `wanted` for `repo`, without the answer.
+pub fn want_main_ci(repo: &str, wanted: &mut WantedRefs) {
+    wanted.main_ci.extend(main_ci_key(repo));
+}
+
 /// The projection's half: what reference field `field` (`claim`, of kind
 /// `field_kind`) of an agent working in `cwd` checks out as, given `view`.
 /// Records in `wanted` what the monitor must resolve or look up for it.
@@ -649,37 +717,25 @@ pub fn check_reference(
         url: None,
         result: CheckResult::Pending,
     };
-    let Some(reference) = GithubReference::parse(claim, field_kind) else {
+    let Some(claimed) = claimed(claim, field_kind, cwd, view, wanted) else {
         checked.result = unavailable(
             REASON_UNRECOGNISED,
             "not a GitHub pull request or issue reference",
         );
         return checked;
     };
-    checked.kind = reference.kind.as_str().to_string();
-    checked.number = Some(reference.number);
-    let origin = match (&reference.repo, cwd) {
-        (Some(_), _) => None,
-        (None, None) => {
+    checked.kind = claimed.reference.kind.as_str().to_string();
+    checked.number = Some(claimed.reference.number);
+    let resolved = match claimed.of {
+        ClaimedOf::Resolved(resolved) => resolved,
+        ClaimedOf::Unprobed => return checked,
+        ClaimedOf::NoOrigin => {
             checked.result = unavailable(REASON_UNRECOGNISED, NO_ORIGIN);
             return checked;
         }
-        (None, Some(cwd)) => {
-            wanted.cwds.insert(cwd.to_string());
-            match view.origins.get(cwd) {
-                // Not probed yet.
-                None => return checked,
-                Some(origin) => origin.as_deref(),
-            }
-        }
-    };
-    let Some(resolved) = reference.resolve(origin) else {
-        checked.result = unavailable(REASON_UNRECOGNISED, NO_ORIGIN);
-        return checked;
     };
     checked.repo = Some(resolved.repo.clone());
     checked.url = Some(resolved.url());
-    wanted.refs.insert(resolved.clone());
     let Some(entry) = view.answers.get(&resolved) else {
         return checked;
     };

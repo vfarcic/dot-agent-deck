@@ -90,7 +90,7 @@ RENOVATE_APP_ID="${RENOVATE_APP_ID:-2740}"
 # commas). Added to the live ruleset on
 # 2026-08-11; see docs/develop/governance.md step 6.
 #
-# These four are the jobs in ci.yml that establish *objective* correctness, two
+# These five are the jobs in ci.yml that establish *objective* correctness, two
 # of which (`build-macos`, `build-windows`) no local gate can replace at all.
 # `Greptile Review` is deliberately absent even though its check-run has a real
 # pending state and would be safe to require: an approval is the judgment call,
@@ -101,7 +101,7 @@ RENOVATE_APP_ID="${RENOVATE_APP_ID:-2740}"
 # override, so the job id is the check name. A context that never reports is
 # worse than one that fails: it leaves the pull request permanently unmergeable
 # with nothing red to fix (governance.md records #416, a fork whose workflows
-# had never run). A fork of this repository whose CI does not produce these four
+# had never run). A fork of this repository whose CI does not produce these five
 # check names therefore needs a way to apply the pull-request gate without them,
 # which is what ALLOW_NO_REQUIRED_CHECKS below exists for.
 #

@@ -1,13 +1,12 @@
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AgentOverview } from "./AgentOverview";
+import { BriefOverview as AgentOverview, visitBrief } from "../test/briefView";
 import { FLEET_CONTROL_UNCERTAIN, FLEET_PLACEHOLDER_COMPONENT, FLEET_PLACEHOLDER_TEXT, FleetDeckBody, parseFleetView, type FleetDeckControls } from "./FleetView";
 import { FleetControlUnanswered, normalizeFleetViews } from "../lib/bridge";
-import { useFleetView } from "../hooks/useFleetView";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { FLEET_LIMITS } from "../lib/fleetLimits";
-import { COMPOSED_AT, CONTROL_TEXT, DECK, PANE, SENT_AT, UNOWNED, VIEW_ID, fleetRuntime, fleetViews, messagesWith } from "../test/fleetView";
+import { COMPOSED_AT, CONTROL_TEXT, DECK, PANE, SENT_AT, VIEW_ID, fleetRuntime, fleetViews, messagesWith } from "../test/fleetView";
 import type { FleetViews } from "../types";
 
 beforeEach(() => {
@@ -16,7 +15,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); window.localStorage.clear(); });
 
-const openFleet = () => fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+const openFleet = () => fireEvent.click(screen.getByRole("tab", { name: "Brief" }));
 const dispatcher = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
 const draw = (runtime = fleetRuntime()) => render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
 /** `text` spelled in Unicode tags, which no browser draws. */
@@ -86,7 +85,7 @@ describe("desktop/fleet-view — exact prompts (review of 2026-11-28, blocker 1)
 function Deck({ views, onPress }: { views: FleetViews; onPress: () => void }) {
   const [values, setValues] = useState<Map<string, unknown>>(new Map());
   const controls: FleetDeckControls = { refresh: () => undefined, press: async () => { onPress(); return undefined; } };
-  return <FleetDeckBody views={views} unowned={null} controls={controls} values={() => values} setValue={(_pane, path, value) => setValues((current) => new Map(current).set(path, value))} />;
+  return <FleetDeckBody views={views} controls={controls} values={() => values} setValue={(_pane, path, value) => setValues((current) => new Map(current).set(path, value))} />;
 }
 
 describe("desktop/fleet-view — radio groups per drawn view (review of 2026-11-28, finding 3)", () => {
@@ -229,29 +228,6 @@ describe("desktop/fleet-view — a bounded renderer (review of 2026-11-28, findi
   });
 });
 
-describe("desktop/fleet-view — membership while Fleet is open (review of 2026-11-28, finding 2)", () => {
-  /// Scenario: open Fleet on a deck with no dispatcher, then a new listing arrives naming a dispatcher and an agent that belongs to none. Both are drawn without leaving Fleet, the new dispatcher is asked once without force, and a further listing does not ask it again.
-  it("a dispatcher and an unowned agent started while the no-dispatcher Fleet is open are listed", async () => {
-    const empty = fleetViews();
-    empty.dispatchers = [];
-    empty.unownedAgents = [];
-    const runtime = fleetRuntime(empty);
-    const view = draw(runtime);
-    openFleet();
-    expect(screen.getByTestId("fleet-view-no-dispatcher")).toBeTruthy();
-    expect(screen.queryByTestId("fleet-view-unowned")).toBeNull();
-    const started = fleetViews();
-    expect(started.unownedAgents).toEqual([UNOWNED]);
-    view.rerender(<AgentOverview runtime={{ ...runtime, fleetViews: { ...runtime.fleetViews, [Object.keys(runtime.fleetViews)[0]]: started } }} onNavigate={() => undefined} />);
-    expect(dispatcher()).toBeTruthy();
-    expect(within(screen.getByTestId("fleet-view-unowned")).getByText("Hand started agent")).toBeTruthy();
-    await waitFor(() => expect(runtime.requestFleetView.mock.calls).toEqual([[PANE, false]]));
-    view.rerender(<AgentOverview runtime={{ ...runtime, fleetViews: { ...runtime.fleetViews, [Object.keys(runtime.fleetViews)[0]]: structuredClone(started) } }} onNavigate={() => undefined} />);
-    await act(async () => { await Promise.resolve(); });
-    expect(runtime.requestFleetView.mock.calls).toEqual([[PANE, false]]);
-  });
-});
-
 describe("desktop/fleet-view — one admitted tree for drawing (round 4 of the 2026-11-28 review, findings 8 and B)", () => {
   const surface = (components: Record<string, unknown>[]) => [
     { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
@@ -334,7 +310,7 @@ describe("desktop/fleet-view — prose keeps its tabs and its joined text (round
 });
 
 describe("desktop/fleet-view — Refresh's notice names only what was skipped (round 10 of the 2026-11-28 review)", () => {
-  /// Scenario: two dispatchers are on Fleet. Refresh on the first is refused, then Refresh on the second asks it; the first's notice stays. Refresh on the first again is skipped by the deck (an earlier request is unanswered) and says so; a later Refresh that asks it clears the notice.
+  /// Scenario: refresh the first agent's Brief and get a refusal, visit the second agent and refresh successfully, then return to the first. Its refusal stays until its own Refresh is skipped and then succeeds, with no notice leaking between agents.
   it("a Refresh clears the notice only for the dispatcher it asked, and says when one was skipped", async () => {
     const views = fleetViews();
     const second = "pane-second-dispatcher";
@@ -349,15 +325,18 @@ describe("desktop/fleet-view — Refresh's notice names only what was skipped (r
     runtime.requestFleetView.mockImplementation(async (_pane: string, force: boolean) => (force ? answers.shift()!() : { asked: true, askedAt: SENT_AT }));
     draw(runtime);
     openFleet();
-    await waitFor(() => expect(runtime.requestFleetView).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(runtime.requestFleetView).toHaveBeenCalledTimes(1));
     const refresh = (pane: string) => fireEvent.click(within(screen.getByTestId(`fleet-view-dispatcher-${pane}`)).getByRole("button", { name: "Refresh" }));
     const notice = () => within(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).queryByTestId("fleet-view-notice")?.textContent ?? "";
 
     refresh(PANE);
     await waitFor(() => expect(notice()).toContain("the deck is gone"));
+    visitBrief("Second dispatcher");
+    expect(screen.queryByTestId(`fleet-view-dispatcher-${PANE}`)).toBeNull();
     refresh(second);
-    await waitFor(() => expect(runtime.requestFleetView).toHaveBeenLastCalledWith(second, true));
+    await waitFor(() => expect(runtime.requestFleetView.mock.calls.at(-1)?.slice(0, 2)).toEqual([second, true]));
     await act(async () => { await Promise.resolve(); });
+    visitBrief("Fleet dispatcher");
     expect(notice(), "asking another dispatcher keeps the refused one's notice").toContain("the deck is gone");
 
     refresh(PANE);
@@ -368,7 +347,7 @@ describe("desktop/fleet-view — Refresh's notice names only what was skipped (r
     expect(runtime.requestFleetView.mock.calls.filter(([, force]) => force).map(([pane]) => pane)).toEqual([PANE, second, PANE, PANE]);
   });
 
-  /// Scenario: two dispatchers are on Fleet. Refresh on the first is refused; Refresh on the second is skipped by the deck, then asked. Each notice shows on its own dispatcher: the first's refusal stays through the second's skip and success, and the second's success clears only its own notice.
+  /// Scenario: the first agent's Refresh is refused, then visit the second whose Refresh is skipped. Switching back and forth preserves each agent's own notice, and success on the second clears only that notice before the first is explicitly dismissed.
   it("keeps one notice per dispatcher, shown on that dispatcher (round 11)", async () => {
     const views = fleetViews();
     const second = "pane-second-dispatcher";
@@ -382,19 +361,23 @@ describe("desktop/fleet-view — Refresh's notice names only what was skipped (r
     runtime.requestFleetView.mockImplementation(async (_pane: string, force: boolean) => (force ? answers.shift()!() : { asked: true, askedAt: SENT_AT }));
     draw(runtime);
     openFleet();
-    await waitFor(() => expect(runtime.requestFleetView).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(runtime.requestFleetView).toHaveBeenCalledTimes(1));
     const card = (pane: string) => screen.getByTestId(`fleet-view-dispatcher-${pane}`);
     const refresh = (pane: string) => fireEvent.click(within(card(pane)).getByRole("button", { name: "Refresh" }));
     const notice = (pane: string) => within(card(pane)).queryByTestId("fleet-view-notice")?.textContent;
 
     refresh(PANE);
     await waitFor(() => expect(notice(PANE)).toContain("the deck is gone"));
+    visitBrief("Second dispatcher");
     refresh(second);
     await waitFor(() => expect(notice(second)).toContain("not asked again"));
+    visitBrief("Fleet dispatcher");
     expect(notice(PANE), "the second's skip does not replace the first's refusal").toContain("the deck is gone");
-
+    visitBrief("Second dispatcher");
+    expect(notice(second)).toContain("not asked again");
     refresh(second);
     await waitFor(() => expect(notice(second)).toBeUndefined());
+    visitBrief("Fleet dispatcher");
     expect(notice(PANE), "the second's success does not clear the first's refusal").toContain("the deck is gone");
     expect(screen.getAllByTestId("fleet-view-notice")).toHaveLength(1);
 
@@ -668,27 +651,22 @@ describe("desktop/fleet-view — a control's line shows only a send's answer; on
     expect(button()).toBeEnabled();
   });
 
-  /// Scenario: a press's answer is lost, and three Check agains cannot reach the deck. Each asks about that same press and sends nothing; the store keeps one unconfirmed press for that button and text, and a listing showing it delivered still settles it.
+  /// Scenario: a page press's answer is lost and three Check agains fail. One warning remains for that press and text; a later delivered ledger entry clears it without another send.
   it("repeated failed Check again of the same press keeps one entry", async () => {
     const runtime = fleetRuntime();
     runtime.sendFleetControl.mockRejectedValue(unanswered());
     runtime.typedPressStatus.mockRejectedValue(new Error("the deck did not answer within 5s"));
-    const rendered = renderHook(({ views }) => useFleetView({ runtime: { ...runtime, fleetViews: { [DECK]: views } } as never, shown: true, open: true }), { initialProps: { views: runtime.fleetViews[DECK] as FleetViews } });
-    const row = runtime.fleetViews[DECK].dispatchers[0] as never;
-    await act(async () => { await rendered.result.current.controlsFor(DECK).press(row, "send-control", CONTROL_TEXT, {}); });
-    for (let at = 0; at < 3; at += 1) {
-      await act(async () => { await rendered.result.current.controlsFor(DECK).sendAgain!(row, "send-control"); });
-    }
+    const drawn = draw(runtime); openFleet();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: CONTROL_TEXT })); });
+    for (let at = 0; at < 3; at += 1) await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Check again/ })); });
     expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
-    expect(runtime.typedPressStatus.mock.calls.map(([id]) => id)).toEqual(Array(3).fill(runtime.sendFleetControl.mock.calls[0][0].requestId));
-    const held = runtime.fleetPresses!.all();
-    expect(held, "one unconfirmed press per control and text").toHaveLength(1);
-    expect(held[0]).toEqual(expect.objectContaining({ text: CONTROL_TEXT, state: "uncertain", requestId: runtime.sendFleetControl.mock.calls[0][0].requestId }));
-
+    const requestId = runtime.sendFleetControl.mock.calls[0][0].requestId;
+    expect(runtime.typedPressStatus.mock.calls.map(([id]) => id)).toEqual(Array(3).fill(requestId));
+    expect(screen.getAllByTestId("fleet-view-uncertain-send-control")).toHaveLength(1);
     const delivered = fleetViews() as FleetViews;
-    delivered.dispatchers[0].deliveries = [{ requestId: runtime.sendFleetControl.mock.calls[0][0].requestId, sourceComponentId: "send-control", text: CONTROL_TEXT, sentAt: SENT_AT, state: "delivered" }];
-    rendered.rerender({ views: delivered });
-    await waitFor(() => expect(runtime.fleetPresses!.all()).toEqual([]));
+    delivered.dispatchers[0].deliveries = [{ requestId, sourceComponentId: "send-control", text: CONTROL_TEXT, sentAt: SENT_AT, state: "delivered" }];
+    drawn.rerender(<AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: delivered } } as never} />);
+    await waitFor(() => expect(screen.queryByTestId("fleet-view-uncertain-send-control")).toBeNull());
   });
 });
 
@@ -712,3 +690,5 @@ describe("desktop/fleet-view — a listing the deck did not refresh stays shown 
     expect(screen.queryByTestId("fleet-view-stale")).toBeNull();
   });
 });
+
+vi.mock("./TerminalViewport", () => ({ TerminalViewport: ({ agentId }: { agentId: string }) => <pre data-testid={`terminal-${agentId}`}>Retained terminal contents</pre> }));

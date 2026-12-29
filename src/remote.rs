@@ -99,7 +99,10 @@ impl SshTarget {
     pub fn host_key_remedy(&self) -> String {
         let mut line = String::from("ssh");
         if let Some(jump) = self.valid_jump() {
-            line.push_str(&format!(" -J {}", shell_word(jump.as_str())));
+            line.push_str(&format!(
+                " -J {}",
+                crate::platform::paths::pasted_command_word(jump.as_str(), cfg!(windows))
+            ));
         }
         if self.port != DEFAULT_SSH_PORT {
             line.push_str(&format!(" -p {}", self.port));
@@ -121,7 +124,8 @@ impl SshTarget {
     /// remote themselves: the registered port and identity file included, so
     /// it reaches the endpoint the deck talks to rather than port 22 (PR
     /// #1373 review — the same wrong-endpoint defect `host_key_remedy`
-    /// records). Every word is quoted for a POSIX shell whenever it holds
+    /// records). Every word is quoted for this machine's terminal
+    /// ([`crate::platform::paths::pasted_command_word`]) whenever it holds
     /// anything outside a plain set. For the destination and key path, which
     /// came from the user's `remote add`, that makes pasting the line run only
     /// `ssh` locally. For `remote_command`, it keeps a `~` for the REMOTE shell
@@ -132,25 +136,28 @@ impl SshTarget {
     /// position [`SystemSshExecutor::build_command`] passes it, so the line
     /// takes the deck's route (Qodo 4202060288).
     pub fn command_line(&self, remote_command: &str) -> String {
+        self.command_line_for(remote_command, cfg!(windows))
+    }
+
+    /// [`Self::command_line`] with the host as a parameter, so both spellings
+    /// are tested on every host.
+    fn command_line_for(&self, remote_command: &str, windows_host: bool) -> String {
+        let word = |text: &str| crate::platform::paths::pasted_command_word(text, windows_host);
         let mut line = String::from("ssh");
         if self.port != DEFAULT_SSH_PORT {
             line.push_str(&format!(" -p {}", self.port));
         }
         if let Some(key) = &self.key {
-            line.push_str(&format!(" -i {}", shell_word(&key.to_string_lossy())));
+            line.push_str(&format!(" -i {}", word(&key.to_string_lossy())));
         }
         if let Some(jump) = self.valid_jump() {
-            line.push_str(&format!(" -J {}", shell_word(jump.as_str())));
+            line.push_str(&format!(" -J {}", word(jump.as_str())));
         }
         let destination = self.user_host();
         if destination.starts_with('-') {
             line.push_str(" --");
         }
-        line.push_str(&format!(
-            " {} {}",
-            shell_word(&destination),
-            shell_word(remote_command)
-        ));
+        line.push_str(&format!(" {} {}", word(&destination), word(remote_command)));
         line
     }
 }
@@ -641,6 +648,20 @@ impl SystemSshExecutor {
             require_known_host_key: false,
             program: "ssh".into(),
         }
+    }
+
+    /// The executor `remote add` uses: a host that does not finish the ssh
+    /// handshake within [`crate::daemon_start::START_SSH_CONNECT_TIMEOUT`]
+    /// seconds, or falls silent afterwards, ends the command with an error
+    /// instead of holding it for as long as the host likes. No overall cap, as
+    /// [`Self::with_keepalive`] says, because the install may be a long
+    /// download.
+    pub fn for_add() -> Self {
+        Self::with_keepalive(
+            crate::daemon_start::START_SSH_CONNECT_TIMEOUT,
+            crate::daemon_upgrade::UPGRADE_SSH_ALIVE_INTERVAL,
+            crate::daemon_upgrade::UPGRADE_SSH_ALIVE_COUNT_MAX,
+        )
     }
 
     /// Make every session of this executor an **observation** session — the
@@ -1913,19 +1934,22 @@ impl RemoteShell {
 
 /// A command line for `cmd.exe` on a Windows host (PRD #164): a
 /// `set "NAME=value" && ` per variable in `env`, then `binary` in double
-/// quotes, then `args`, and the whole line inside one more pair of quotes.
+/// quotes, then `args`.
 ///
-/// The outer pair is there because `cmd /c`, which Windows OpenSSH runs the
-/// line through, removes the first and the last quote of a line that holds
-/// more than two. Without it, the quote opening the binary's path would be
-/// the one removed.
+/// `cmd /c` removes the first and the last quote of a line that holds more
+/// than two, so a line passed to it as it is would lose the quote opening the
+/// binary's path. This one is not: Windows' OpenSSH server runs
+/// `cmd.exe /c "<line>"`, and the pair it adds is the pair `cmd` removes. A
+/// pair of our own on top made `cmd.exe` look for a program by the quoted
+/// name of the whole line, so no deck command ran on a Windows host (measured
+/// on sshd 9.5 and 10.4, 2026-12-20).
 ///
 /// Nothing is escaped: `cmd.exe` still expands `%NAME%` inside quotes, and a
 /// `"` cannot be escaped there at all. Every value must pass
 /// [`cmd_value_is_safe`] first, which [`WindowsBinaryPath`] does by
 /// construction.
 pub fn cmd_line(env: &[(&str, &str)], binary: &str, args: &str) -> String {
-    let mut line = String::from("\"");
+    let mut line = String::new();
     for (name, value) in env {
         line.push_str(&format!("set \"{name}={value}\" && "));
     }
@@ -1936,8 +1960,20 @@ pub fn cmd_line(env: &[(&str, &str)], binary: &str, args: &str) -> String {
         line.push(' ');
         line.push_str(args);
     }
-    line.push('"');
     line
+}
+
+/// Run `line` as Windows' OpenSSH server runs the command a client sends it,
+/// `cmd.exe /c "<line>"`, so a test on Windows reads a line with the quoting
+/// the real server gives it.
+#[cfg(all(test, windows))]
+pub(crate) fn as_windows_sshd_runs(line: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    let mut cmd = Command::new(Path::new(&system).join("System32").join("cmd.exe"));
+    cmd.raw_arg(format!("/c \"{line}\""))
+        .stdin(std::process::Stdio::null());
+    cmd
 }
 
 /// Whether `value` can go inside double quotes on a `cmd.exe` command line
@@ -3152,6 +3188,9 @@ fn locate_windows_binary(
 /// The command line that would download `version` for `platform` (a
 /// `windows-*` tag) to `%TEMP%` and move it into
 /// `%LOCALAPPDATA%\Programs\dot-agent-deck\` on a Windows host (PRD #164).
+/// The `if` is in parentheses because `cmd.exe` otherwise takes the rest of
+/// the line as part of it, and would download nothing into a folder that is
+/// already there. No quotes go around the line, as [`cmd_line`] says.
 ///
 /// Nothing runs it: `remote add` refuses to install onto Windows until
 /// Windows releases are published, and the asset name
@@ -3172,7 +3211,7 @@ fn build_windows_install_command(
     let dir = r"%LOCALAPPDATA%\Programs\dot-agent-deck";
     let temp = format!(r"%TEMP%\dot-agent-deck-{version}.exe");
     let command = format!(
-        "\"if not exist \"{dir}\" mkdir \"{dir}\" && curl.exe -fsSL -o \"{temp}\" {url} && move /Y \"{temp}\" \"{dir}\\dot-agent-deck.exe\"\""
+        "(if not exist \"{dir}\" mkdir \"{dir}\") && curl.exe -fsSL -o \"{temp}\" {url} && move /Y \"{temp}\" \"{dir}\\dot-agent-deck.exe\""
     );
     Ok((url, command))
 }
@@ -3839,24 +3878,47 @@ mod tests {
     #[test]
     fn command_line_carries_the_registered_port_and_key() {
         assert_eq!(
-            SshTarget::parse("u@h", 22, None).command_line("rm x"),
+            SshTarget::parse("u@h", 22, None).command_line_for("rm x", false),
             "ssh u@h 'rm x'"
         );
         assert_eq!(
-            SshTarget::parse("u@h", 2222, Some(PathBuf::from("/k/it's key"))).command_line("rm x"),
+            SshTarget::parse("u@h", 2222, Some(PathBuf::from("/k/it's key")))
+                .command_line_for("rm x", false),
             "ssh -p 2222 -i '/k/it'\\''s key' u@h 'rm x'"
         );
         assert_eq!(
             SshTarget::parse("u@h", 22, Some(PathBuf::from("/home/u/.ssh/id_ed25519")))
-                .command_line("rm x"),
+                .command_line_for("rm x", false),
             "ssh -i /home/u/.ssh/id_ed25519 u@h 'rm x'"
         );
         // The destination is the user's own `remote add` input; pasting the
         // line must still run nothing but `ssh` locally.
-        let hostile = SshTarget::parse("u@h;touch pwned", 22, None).command_line("rm x");
+        let hostile = SshTarget::parse("u@h;touch pwned", 22, None).command_line_for("rm x", false);
         assert_eq!(hostile, "ssh 'u@h;touch pwned' 'rm x'");
-        let option = SshTarget::parse("-oProxyCommand=id", 22, None).command_line("rm x");
+        let option =
+            SshTarget::parse("-oProxyCommand=id", 22, None).command_line_for("rm x", false);
         assert_eq!(option, "ssh -- -oProxyCommand=id 'rm x'");
+    }
+
+    /// PRD #2828: on Windows the line pastes into `cmd.exe` as well as into
+    /// PowerShell, so a key's folder and the remote command are in double
+    /// quotes.
+    #[test]
+    fn a_command_line_on_windows_is_quoted_for_cmd_and_powershell() {
+        for (key, shown) in [
+            (r"C:\Users\u\.ssh\id", r"C:\Users\u\.ssh\id"),
+            (r"C:\my keys\id", r#""C:\my keys\id""#),
+        ] {
+            assert_eq!(
+                SshTarget::parse("u@h", 22, Some(PathBuf::from(key)))
+                    .command_line_for("rm ~/x", true),
+                format!(r#"ssh -i {shown} u@h "rm ~/x""#)
+            );
+        }
+        assert_eq!(
+            SshTarget::parse("u@h&calc", 22, None).command_line_for("rm x", true),
+            r#"ssh "u@h&calc" "rm x""#
+        );
     }
 
     /// Scenario: a deck reached through a jump host prints its remedy and its
@@ -3869,7 +3931,7 @@ mod tests {
         let mut routed = SshTarget::parse("u@h", 2222, Some(PathBuf::from("/k/id")));
         routed.jump = Some("bastion".to_string());
         assert_eq!(
-            routed.command_line("rm x"),
+            routed.command_line_for("rm x", false),
             "ssh -p 2222 -i /k/id -J bastion u@h 'rm x'"
         );
         assert_eq!(routed.host_key_remedy(), "ssh -J bastion -p 2222 u@h");
@@ -3883,7 +3945,7 @@ mod tests {
 
         let mut hostile = SshTarget::parse("u@h", 22, None);
         hostile.jump = Some("-oProxyCommand=id".to_string());
-        assert_eq!(hostile.command_line("rm x"), "ssh u@h 'rm x'");
+        assert_eq!(hostile.command_line_for("rm x", false), "ssh u@h 'rm x'");
         assert_eq!(hostile.host_key_remedy(), "ssh u@h");
     }
 
@@ -6516,7 +6578,7 @@ mod windows_host_tests {
 
     /// `"<binary>" <args>` as the deck sends it to `cmd.exe`.
     fn deck_line(binary: &str, args: &str) -> String {
-        format!("\"\"{binary}\" {args}\"")
+        format!("\"{binary}\" {args}")
     }
 
     fn add_options(service: bool, no_install: bool) -> AddOptions {
@@ -6567,32 +6629,54 @@ mod windows_host_tests {
         }
     }
 
-    /// The `cmd.exe` lines, golden: one more pair of quotes around each, for
-    /// `cmd /c` to remove.
+    /// `remote add`'s executor gives up on a host that never finishes the ssh
+    /// handshake and on one that falls silent, and does not cap a long install.
     #[test]
-    fn cmd_lines_wrap_the_whole_line_in_one_more_pair_of_quotes() {
+    fn the_add_executor_bounds_the_handshake_and_silence_but_not_the_install() {
+        let executor = SystemSshExecutor::for_add();
+        assert_eq!(executor.kill_deadline_secs(), None);
+        let target = SshTarget::parse("deck@box.example", 22, None);
+        let command = executor.build_command(&target, "uname -s -m");
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy())
+            .collect();
+        for option in [
+            "ConnectTimeout=10",
+            "ServerAliveInterval=15",
+            "ServerAliveCountMax=8",
+        ] {
+            assert!(args.iter().any(|arg| arg == option), "{option}: {args:?}");
+        }
+    }
+
+    /// The `cmd.exe` lines, golden: the binary in quotes and nothing around
+    /// the line, because the host's ssh server adds the pair `cmd /c` removes.
+    #[test]
+    fn cmd_lines_leave_the_outer_quotes_to_the_hosts_ssh_server() {
         let binary =
             RemoteDeckBinary::WindowsPath(WindowsBinaryPath::try_from(SHIM.to_string()).unwrap());
         assert_eq!(
             binary.command("--version"),
-            format!(r#"""{SHIM}" --version""#)
+            format!(r#""{SHIM}" --version"#)
         );
         assert_eq!(
             binary.command("hooks install"),
-            format!(r#"""{SHIM}" hooks install""#)
+            format!(r#""{SHIM}" hooks install"#)
         );
         assert_eq!(
             binary.command("daemon install"),
-            format!(r#"""{SHIM}" daemon install""#)
+            format!(r#""{SHIM}" daemon install"#)
         );
         assert_eq!(
             RemoteDeckBinary::WindowsDefault.command("--version"),
-            r#"""%USERPROFILE%\scoop\shims\dot-agent-deck.exe" --version""#
+            r#""%USERPROFILE%\scoop\shims\dot-agent-deck.exe" --version"#
         );
         assert_eq!(
             cmd_line(&[("A", "1"), ("B", r"\\.\pipe\x")], SHIM, ""),
-            format!(r#""set "A=1" && set "B=\\.\pipe\x" && "{SHIM}"""#)
+            format!(r#"set "A=1" && set "B=\\.\pipe\x" && "{SHIM}""#)
         );
+        assert_eq!(cmd_line(&[], SHIM, ""), format!(r#""{SHIM}""#));
         // A Unix binary's lines are what they were.
         assert_eq!(
             RemoteDeckBinary::DefaultInstall.command("--version"),
@@ -6817,7 +6901,7 @@ mod windows_host_tests {
         );
         assert_eq!(
             line,
-            r#""if not exist "%LOCALAPPDATA%\Programs\dot-agent-deck" mkdir "%LOCALAPPDATA%\Programs\dot-agent-deck" && curl.exe -fsSL -o "%TEMP%\dot-agent-deck-1.2.3.exe" https://stub.test/r/v1.2.3/dot-agent-deck-windows-arm64.exe && move /Y "%TEMP%\dot-agent-deck-1.2.3.exe" "%LOCALAPPDATA%\Programs\dot-agent-deck\dot-agent-deck.exe"""#
+            r#"(if not exist "%LOCALAPPDATA%\Programs\dot-agent-deck" mkdir "%LOCALAPPDATA%\Programs\dot-agent-deck") && curl.exe -fsSL -o "%TEMP%\dot-agent-deck-1.2.3.exe" https://stub.test/r/v1.2.3/dot-agent-deck-windows-arm64.exe && move /Y "%TEMP%\dot-agent-deck-1.2.3.exe" "%LOCALAPPDATA%\Programs\dot-agent-deck\dot-agent-deck.exe""#
         );
         assert!(
             build_windows_install_command("https://stub.test/r", "1.2.3 & calc", "windows-amd64")
@@ -6829,13 +6913,13 @@ mod windows_host_tests {
         );
     }
 
-    /// `cmd_line`'s quoting as `cmd.exe /c` itself reads it: a copy of
-    /// `cmd.exe` at a path with spaces and parentheses runs, and the variable
-    /// a `set "…" && ` prefix set reaches it.
+    /// `cmd_line`'s quoting as a Windows ssh server's `cmd.exe` reads it: a
+    /// copy of `cmd.exe` at a path with spaces and parentheses runs, with and
+    /// without a `set "…" && ` prefix and with and without arguments, and the
+    /// variable the prefix set reaches it.
     #[cfg(windows)]
     #[test]
-    fn a_cmd_line_runs_through_cmd_c_against_a_path_with_spaces() {
-        use std::os::windows::process::CommandExt;
+    fn a_cmd_line_runs_as_the_ssh_server_runs_it_against_a_path_with_spaces() {
         let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
         let cmd = std::path::Path::new(&system)
             .join("System32")
@@ -6848,22 +6932,51 @@ mod windows_host_tests {
         let binary = binary.to_str().unwrap();
         assert!(cmd_value_is_safe(binary), "{binary}");
 
-        let line = cmd_line(
-            &[("DAD_CMD_LINE_TEST", "set by the prefix")],
-            binary,
-            "/d /c set DAD_CMD_LINE_TEST",
-        );
-        let output = std::process::Command::new(&cmd)
-            .raw_arg("/d /c ")
-            .raw_arg(&line)
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains("DAD_CMD_LINE_TEST=set by the prefix"),
-            "{line}\nstatus {:?}\nstdout {stdout}\nstderr {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let env = [("DAD_CMD_LINE_TEST", "set by the prefix")];
+        // Without arguments the copy reads what it is to do from its input.
+        // `%CMDCMDLINE%` is the line it was itself started with, so only the
+        // copy can print its name here; neither depends on the language of
+        // Windows or on a message file, which a copy cannot find.
+        let input = "echo %CMDCMDLINE% [%DAD_CMD_LINE_TEST%]\r\n";
+        for (env, args, expected) in [
+            (
+                &env[..],
+                "/d /c set DAD_CMD_LINE_TEST",
+                "DAD_CMD_LINE_TEST=set by the prefix",
+            ),
+            (&[], "/d /c echo ran", "ran"),
+            (&env[..], "", "dot agent deck.exe\" [set by the prefix]"),
+            (&[], "", "dot agent deck.exe\" ["),
+        ] {
+            let line = cmd_line(env, binary, args);
+            let run = |line: &str| {
+                let mut child = as_windows_sshd_runs(line)
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                // Fails when the line started nothing that reads it.
+                let _ =
+                    std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes());
+                let output = child.wait_with_output().unwrap();
+                let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+                let ran = output.status.success() && stdout.contains(expected);
+                let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+                (
+                    ran,
+                    format!(
+                        "{line}\nstatus {:?}\nstdout {stdout}\nstderr {stderr}",
+                        output.status
+                    ),
+                )
+            };
+            let (ran, seen) = run(&line);
+            assert!(ran, "{seen}");
+            // The pair of quotes `cmd_line` once added around the whole line
+            // must not pass, or this test would prove nothing about it.
+            let (ran, seen) = run(&format!("\"{line}\""));
+            assert!(!ran, "{seen}");
+        }
     }
 }

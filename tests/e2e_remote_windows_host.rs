@@ -4,8 +4,8 @@
 //! `remote add`, `remote doctor` and `connect` against an ssh stand-in whose
 //! remote shell answers as cmd.exe (or PowerShell) on a Windows OpenSSH server.
 //!
-//! The stand-in (`tests/support/windows_host.rs`) parses each line the way
-//! `cmd /c` does and records it, so a case asserts both that the host ran it
+//! The stand-in (`tests/support/windows_host.rs`) runs each line the way
+//! the server does (`cmd.exe /c "<line>"`) and records it, so a case asserts both that the host ran it
 //! and the exact line the deck sent.
 
 dot_agent_deck_test_harness::link!();
@@ -49,15 +49,10 @@ const SKIPPED_ON_WINDOWS: &[&str] = &[
 /// The checks `remote doctor` still runs on a Windows host.
 const RUN_ON_WINDOWS: &[&str] = &["HostReachable", "RemoteBinary", "ProtocolCompatible"];
 
-/// `command` as the deck must send it to cmd.exe (PRD #164 design, section 4):
-/// wrapped in one more pair of quotes, which `cmd /c` strips.
-fn cmd_line(command: &str) -> String {
-    format!("\"{command}\"")
-}
-
-/// `"<binary>" <args>` in cmd form.
+/// `"<binary>" <args>`, as the deck must send it to a Windows host. Nothing
+/// goes around it: the host's ssh server adds the quotes `cmd /c` strips.
 fn deck_line(binary: &str, args: &str) -> String {
-    cmd_line(&format!("\"{binary}\" {args}"))
+    format!("\"{binary}\" {args}")
 }
 
 struct Host {
@@ -400,6 +395,31 @@ fn remote_doctor_013_a_windows_host_skips_the_forwarding_checks() {
     host.assert_ssh_reaped();
 }
 
+/// Scenario: Run `remote doctor sandbox` for a deck recorded as a Windows host from which the deck has since been removed, so cmd.exe cannot start it. HostReachable reads PASS, RemoteBinary reads FAIL and says to install the deck with Scoop rather than to run `remote upgrade`, and the run exits 1.
+#[spec("remote/doctor/014")]
+#[test]
+fn remote_doctor_014_a_windows_host_without_the_deck_is_still_reachable() {
+    let scratch = common::harness_tempdir().unwrap();
+    let socket = no_daemon(scratch.path());
+    let host = Host::new(
+        Some(WINDOWS_ROW_WITH_BINARY),
+        &WindowsHost {
+            installed: None,
+            ..WindowsHost::cmd(&socket, RemoteDeck::Current)
+        },
+    );
+    let output = host.deck(&["remote", "doctor", "sandbox"]);
+    let text = output_text(&output);
+    assert_eq!(doctor_line(&text, "HostReachable").0, "PASS", "{text}");
+    assert_eq!(doctor_line(&text, "RemoteBinary").0, "FAIL", "{text}");
+    assert!(
+        text.contains("Scoop") && !text.contains("remote upgrade"),
+        "{text}"
+    );
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    host.assert_ssh_reaped();
+}
+
 /// Scenario: Run `connect sandbox` with no terminal for a deck `remote add` registered on a Windows host with Scoop's binary. The deck checks that binary with a cmd.exe version line, then hands the session to `ssh -t` with the cmd.exe connect line that sets `DOT_AGENT_DECK_VIA_DAEMON=1` and runs the recorded binary, and exits with the session's 0.
 #[spec("remote/connect/005")]
 #[test]
@@ -413,9 +433,7 @@ fn remote_connect_005_a_windows_row_connects_with_a_cmd_line() {
     let text = output_text(&output);
     assert_eq!(output.status.code(), Some(0), "{text}");
 
-    let connect_line = cmd_line(&format!(
-        "set \"DOT_AGENT_DECK_VIA_DAEMON=1\" && \"{SCOOP_SHIM}\""
-    ));
+    let connect_line = format!("set \"DOT_AGENT_DECK_VIA_DAEMON=1\" && \"{SCOOP_SHIM}\"");
     let version = host.assert_sent(&deck_line(SCOOP_SHIM, "--version"), &text);
     let session = host.assert_sent(&connect_line, &text);
     assert!(
@@ -478,9 +496,7 @@ fn remote_connect_006_a_learned_windows_row_connects_to_the_deck_remote_test_fou
     assert_eq!(connected.status.code(), Some(0), "{text}");
     let version = host.assert_sent(&deck_line(DIRECT_INSTALL, "--version"), &text);
     let session = host.assert_sent(
-        &cmd_line(&format!(
-            "set \"DOT_AGENT_DECK_VIA_DAEMON=1\" && \"{DIRECT_INSTALL}\""
-        )),
+        &format!("set \"DOT_AGENT_DECK_VIA_DAEMON=1\" && \"{DIRECT_INSTALL}\""),
         &text,
     );
     assert!(version < session, "{:#?}\n{text}", host.commands());
@@ -533,9 +549,7 @@ fn remote_connect_007_a_windows_row_without_a_binary_connects_to_the_deck_remote
     assert_eq!(connected.status.code(), Some(0), "{text}");
     let version = host.assert_sent(&deck_line(DIRECT_INSTALL, "--version"), &text);
     let session = host.assert_sent(
-        &cmd_line(&format!(
-            "set \"DOT_AGENT_DECK_VIA_DAEMON=1\" && \"{DIRECT_INSTALL}\""
-        )),
+        &format!("set \"DOT_AGENT_DECK_VIA_DAEMON=1\" && \"{DIRECT_INSTALL}\""),
         &text,
     );
     assert!(version < session, "{:#?}\n{text}", host.commands());

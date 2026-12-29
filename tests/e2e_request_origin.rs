@@ -82,6 +82,7 @@ async fn journal_restore_216_a_blocked_origin_lookup_does_not_stall_another_clie
             Lookups {
                 session_of: |_| Some(1),
                 parent_of: if blocked { blocked_parent } else { |_| Some(1) },
+                ended: |_| false,
             },
         );
         let (events, _) = tokio::sync::broadcast::channel(16);

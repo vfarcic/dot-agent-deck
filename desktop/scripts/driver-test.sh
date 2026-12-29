@@ -9,6 +9,7 @@
 #   sh ./scripts/driver-test.sh              # build both binaries, then run
 #   sh ./scripts/driver-test.sh --no-build   # run against what is already built
 #   DAD_DRIVER_REPEAT=5 sh ./scripts/driver-test.sh --no-build   # flake check
+#   DAD_DRIVER_TEST_PATTERN=brief_016 sh ./scripts/driver-test.sh --no-build  # one scenario
 #
 # What it resolves, in order, and why each one is here rather than in the
 # harness:
@@ -146,9 +147,17 @@ export DAD_DRIVER_XDOTOOL=$xdotool
 if [ "$build" = 1 ]; then
   (cd "$REPO_ROOT" && cargo build --locked --bin dot-agent-deck)
   # `--no-bundle`: the binary is what tauri-driver launches, and a .deb would
-  # only add the bundling prerequisites desktop-gui.md says nothing else needs.
+  # only add the bundling prerequisites desktop-gui-packaging.md says no gate uses.
   # The seam variable is what compiles `window.__dadDriver` into THIS bundle.
   VITE_DAD_DRIVER_SEAM=1 pnpm tauri build --debug --no-bundle
+fi
+
+# The positional parameters hold the command, not a bash array, because the
+# documented call is `sh ./scripts/driver-test.sh` and sh may be dash.
+set -- pnpm test:driver
+if [ -n "${DAD_DRIVER_TEST_PATTERN:-}" ]; then
+  # Keep the same native/display resolver for a focused rerun, including local lane 2.
+  set -- pnpm exec node --test --test-concurrency=1 --test-name-pattern "$DAD_DRIVER_TEST_PATTERN" 'driver/**/*.test.ts'
 fi
 
 runs=${DAD_DRIVER_REPEAT:-1}
@@ -157,12 +166,12 @@ for i in $(seq 1 "$runs"); do
   echo "driver-test: run $i of $runs" >&2
   if [ -n "${DISPLAY:-}" ] && [ -z "${DAD_DRIVER_XVFB:-}" ]; then
     status=0
-    pnpm test:driver || status=$?
+    "$@" || status=$?
   else
     status=0
     # 96 DPI, not xvfb's default 100: see the devicePixelRatio check in
     # driver/harness.ts for what a scaled display does to every click.
-    xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" pnpm test:driver || status=$?
+    xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" "$@" || status=$?
   fi
   if [ "$status" = 0 ]; then
     passed=$((passed + 1))

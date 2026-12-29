@@ -21,16 +21,6 @@ const REQUEST = { dispatcherPaneId: "pane-1", revision: 3, viewId: "view-3", sou
 describe("desktop/fleet-view — the bridge marks an unanswered press", () => {
   beforeEach(() => invoke.mockReset());
 
-  /// Scenario: the field sends a message bound to the daemon process that supplied its listing. The native invoke receives that same incarnation, as inbox Retry and Cancel do, rather than dropping it before the daemon can refuse a restart.
-  it("desktop/fleet-view/023: a message invoke preserves its listed daemon incarnation", async () => {
-    const { TauriDeckBridge } = await import("./bridge");
-    const bridge = new TauriDeckBridge();
-    const request = { dispatcherPaneId: "pane-1", expectedAgentId: "1", incarnation: "listed-process", text: "Only for this dispatcher.", requestId: "message-bound-process" };
-    invoke.mockResolvedValueOnce("m-bound-process");
-    await bridge.sendFleetViewMessage(request, DECK);
-    expect(invoke).toHaveBeenLastCalledWith("send_fleet_view_message", { deckId: DECK, ...request });
-  });
-
   /** Scenario: the backend answers a press with the unanswered code, then with an ordinary refusal. The first rejects as `FleetControlUnanswered` with the code taken out of its words; the second rejects with the refusal unchanged. The backend's constant is the same word. */
   it("turns the backend's unanswered code into FleetControlUnanswered and leaves a refusal alone", async () => {
     const { TauriDeckBridge, FLEET_CONTROL_UNANSWERED, FleetControlUnanswered, isFleetControlUnanswered } = await import("./bridge");
@@ -52,7 +42,7 @@ describe("desktop/fleet-view — the bridge marks an unanswered press", () => {
     expect(isFleetControlUnanswered(refused)).toBe(false);
   });
 
-  /// Scenario: the backend answers a control press, then a message, with a refusal that carries the deck's refusal code. The bridge rejects with an Error whose `code` is that code and whose words are the deck's sentence alone, and it is not an unanswered press; a refusal with no code has none. The backend's marker is the same word.
+  /// Scenario: the backend answers a control press with a refusal that carries the deck's refusal code. The bridge rejects with an Error whose code is that code and whose words are the deck's sentence alone, and it is not an unanswered press; a refusal with no code has none. The backend's marker is the same word.
   it("desktop/fleet-view/049: a refusal's code reaches the webview beside the deck's sentence, never in it", async () => {
     const { TauriDeckBridge, isFleetControlUnanswered } = await import("./bridge");
     const bridge = new TauriDeckBridge();
@@ -63,10 +53,6 @@ describe("desktop/fleet-view — the bridge marks an unanswered press", () => {
     expect(stale).toBeInstanceOf(Error);
     expect({ code: stale?.code, message: stale?.message }).toEqual({ code: "stale_view", message: sentence });
     expect(isFleetControlUnanswered(stale)).toBe(false);
-
-    invoke.mockRejectedValueOnce("fleet_control_refused: (replaced) daemon returned error: another dispatcher is in that pane; nothing was sent");
-    const message = await caught(bridge.sendFleetViewMessage({ dispatcherPaneId: "pane-1", expectedAgentId: "1", text: "Status?", requestId: "message-refused" }, DECK));
-    expect({ code: message?.code, message: message?.message }, "a message's refusal shows no marker either").toEqual({ code: "replaced", message: "daemon returned error: another dispatcher is in that pane; nothing was sent" });
 
     invoke.mockRejectedValueOnce(sentence);
     const plain: unknown = await caught(bridge.sendFleetControl(REQUEST, DECK));
@@ -91,3 +77,25 @@ describe("desktop/fleet-view — the bridge marks an unanswered press", () => {
     }
   });
 });
+
+/// Scenario: the shell reads and requests one ordinary agent's Brief, passing its pane, expected agent, deck and captured process to the native bridge. Refresh carries force=true; the read returns the same saved row and requesting returns its freshness answer.
+it.each(["getBrief", "requestBrief"] as const)("desktop/fleet-view/003: native %s names the ordinary agent", async (method) => {
+  const { TauriDeckBridge } = await import("./bridge");
+  const bridge = new TauriDeckBridge() as TauriDeckBridgeContract;
+  expect(typeof bridge[method], `${method} must be implemented on the real Tauri bridge`).toBe("function");
+  if (method === "getBrief") {
+    const row = { dispatcherPaneId: "pane-ordinary", agentId: "ordinary", name: "Ordinary agent", status: "working", view: null, checkedRefs: {}, askedAt: null, notAnswering: false, deliveries: [] };
+    invoke.mockResolvedValueOnce(row);
+    expect(await bridge.getBrief("pane-ordinary", "ordinary", DECK, "listed-process")).toEqual(row);
+    expect(invoke).toHaveBeenLastCalledWith("get_brief", { deckId: DECK, paneId: "pane-ordinary", agentId: "ordinary", incarnation: "listed-process" });
+  } else {
+    const asked = { asked: true, askedAt: "2026-12-26T10:00:00Z" };
+    for (const force of [false, true]) {
+      invoke.mockResolvedValueOnce(asked);
+      expect(await bridge.requestBrief("pane-ordinary", "ordinary", force, DECK, "listed-process")).toEqual(asked);
+      expect(invoke).toHaveBeenLastCalledWith("request_brief", { deckId: DECK, paneId: "pane-ordinary", agentId: "ordinary", force, incarnation: "listed-process" });
+    }
+  }
+});
+
+type TauriDeckBridgeContract = import("./bridge").TauriDeckBridge & import("../test/briefView").BriefMethods;

@@ -15,7 +15,7 @@
 # Layers, each assuming the one before:
 #   1. apt: docker (Docker's repo), auditd, build-essential, nodejs/npm (runtime for npm-distributed agents);
 #      with --use-vals google-cloud-cli (Google's repo), with --desktop xvfb and the driver tier's runtime packages
-#   2. system: sysctl tuning, 8 GB swap, linger, the mem-sampler timer, the dad-box-cleanup user timer
+#   2. system: sysctl tuning (memory, and inotify limits for KinD), 8 GB swap, linger, the mem-sampler timer, the dad-box-cleanup user timer
 #   3. nix + devbox, then `devbox global` from devbox-global.json
 #   4. PATH (and, with --use-vals, USE_VALS; with --relay, OTEL_EXPORTER_OTLP_ENDPOINT)
 #      for non-interactive shells and systemd --user,
@@ -224,7 +224,7 @@ if [ "$USE_VALS_FLAG" = 1 ] && ! dpkg -s google-cloud-cli >/dev/null 2>&1; then
   APT_PACKAGES+=(google-cloud-cli)
 fi
 # --desktop: what the desktop app's driver tier needs at run time besides the
-# WebKitGTK build set devbox provides (docs/develop/desktop-gui.md): the set
+# WebKitGTK build set devbox provides (docs/develop/desktop-gui-driver-tier.md): the set
 # ci.yml's desktop-driver job installs, less the -dev packages. The
 # WebKitWebDriver package is webkitgtk-webdriver from Ubuntu 26.04 and
 # webkit2gtk-driver before it. The browser tier's runtime libraries and fonts
@@ -257,7 +257,9 @@ sudo systemctl enable --now docker auditd >/dev/null 2>&1
 step "system settings"
 if put_root_file /etc/sysctl.d/90-dad-box.conf "$(printf '%s\n' \
     '# dot-agent-deck dev box (PRD #1279): the dev box'"'"'s values.' \
-    'vm.swappiness = 10' 'vm.dirty_ratio = 10' 'vm.dirty_background_ratio = 5')"; then
+    'vm.swappiness = 10' 'vm.dirty_ratio = 10' 'vm.dirty_background_ratio = 5' \
+    '# KinD: more than one cluster at once runs out of inotify instances at the default 128.' \
+    'fs.inotify.max_user_instances = 512' 'fs.inotify.max_user_watches = 524288')"; then
   sudo sysctl --system >/dev/null
 fi
 if ! swapon --show=NAME --noheadings | grep -qx /swap.img; then
@@ -579,7 +581,7 @@ have pi    || npm_missing+=(@earendil-works/pi-coding-agent)
 [ ${#npm_missing[@]} -eq 0 ] || sudo npm install -g --no-fund --no-audit "${npm_missing[@]}"
 # An installed Codex older than the repo's minimum (require-codex-version.sh,
 # beside this script) is upgraded, not only a missing one: `codex-big` needs it
-# for its model. The upgrade replaces the root-global npm install; if the Codex
+# to start. The upgrade replaces the root-global npm install; if the Codex
 # on PATH is still too old afterwards, a user-local copy shadows it, and that is
 # reported rather than passed over.
 hash -r
@@ -831,7 +833,7 @@ if [ -n "$REPO_URL" ]; then
   [ -x "$REPO_DIR/scripts/install-reaper-timer.sh" ] && "$REPO_DIR/scripts/install-reaper-timer.sh"
   # --desktop: the desktop app's browser tier runs in Playwright's Chromium and
   # WebKit; `--with-deps` installs their runtime libraries and fonts with apt
-  # (docs/develop/desktop-gui.md, "The browser tier").
+  # (docs/develop/desktop-gui-browser-tier.md).
   if [ "$DESKTOP_FLAG" = 1 ] && [ -f "$REPO_DIR/desktop/package.json" ]; then
     step "Playwright browsers for $REPO_DIR/desktop"
     (cd "$REPO_DIR" && devbox run -- bash -c 'cd desktop && pnpm install --frozen-lockfile && pnpm exec playwright install --with-deps chromium webkit')

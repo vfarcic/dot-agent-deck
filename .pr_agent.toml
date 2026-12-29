@@ -1,8 +1,7 @@
 # Qodo code review — the primary automated reviewer, beside Greptile
 # (`greptile.json`), which reviews only when a PR opens (decided on issue #1256).
-# docs/develop/governance.md, "The automated reviewer", has the reasoning and
-# the measurements; the settings below keep Qodo from disturbing what this
-# repo's own tooling reads. How long the skills wait for it, and on what
+# docs/develop/automated-review.md has the reasoning and the measurements; the
+# settings below keep Qodo from disturbing what this repo's own tooling reads. How long the skills wait for it, and on what
 # signal, lives in .claude/skills/pr-create/reviewers.json, not here.
 #
 # Qodo reads this file from the default branch, so a change here takes effect

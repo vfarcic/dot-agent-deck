@@ -15,8 +15,8 @@
 //! it on review. The same hole was a denial of service: one malformed block
 //! from a stranger raised out of the selector and killed the whole sweep.
 //!
-//! That is the shape `docs/develop/e2e-lanes.md` ("`--workspace` on all three
-//! aliases, and the fast-tier exceptions") records for `clean_tmp.rs` and
+//! That is the shape `docs/develop/fast-tier-tests.md` ("What belongs
+//! here") records for `clean_tmp.rs` and
 //! `junit_strip.rs` — a safety property that exists only at runtime — so these
 //! tests put it in `cargo test-fast`, where a change that quietly reopens the
 //! boundary goes red on the per-task gate rather than after an unearned
@@ -1726,7 +1726,7 @@ fn the_rubric_forbids_fetching_a_withheld_artefact_by_another_route() {
     for rel in [
         ".github/pr-review-rubric.md",
         ".github/workflows/pr-review.md",
-        "docs/develop/governance.md",
+        "docs/develop/automated-review.md",
     ] {
         assert!(
             !flat(rel).contains("four reads"),
