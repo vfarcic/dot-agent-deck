@@ -8,8 +8,8 @@ use dot_agent_deck::doorbell_activation::{
     AGENT_FACTS, Activation, AgentFacts, Measurement, NoGo, RECORDED_RELEASES, facts_verdict,
 };
 use dot_agent_deck::doorbell_screen::{
-    CLAUDE_PROFILE, CODEX_PROFILE, ComposerText, Dialog, Grid, ScreenProfile, WidthsSeen,
-    WithdrawalRefusal, find_marker, strict_withdrawal,
+    CLAUDE_PROFILE, CODEX_PROFILE, ComposerText, Dialog, Grid, PastedText, ScreenProfile,
+    WidthsSeen, WithdrawalRefusal, codex_box_against, find_marker, strict_withdrawal,
 };
 use dot_agent_deck::event::AgentType;
 use dot_agent_deck::release_scanner::{
@@ -3265,5 +3265,114 @@ fn doorbell_042_a_starting_codex_is_told_from_a_started_one() {
         }
         assert!(early > 0 && started > 0, "{stem}: {early} {started}");
         assert_eq!(kept > 0, keeps, "{stem}");
+    }
+}
+
+/// The pastes recorded into Codex 0.180.0's input box at `size`: each one's
+/// name, its text and the screen it left, each read from an empty box.
+fn recorded_pastes(size: &str) -> Vec<(String, String, Grid)> {
+    let stem = format!("codex-inbox/release-0.180.0/codex-0.180.0-pasted-{size}");
+    let trace = fixture(&stem);
+    let index = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(format!("{stem}.json"));
+    let index: serde_json::Value = serde_json::from_slice(&std::fs::read(index).unwrap()).unwrap();
+    index["texts"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(name, text)| {
+            let grid = trace.grid_upto(trace.points[name]);
+            (name.clone(), text.as_str().unwrap().to_string(), grid)
+        })
+        .collect()
+}
+
+/// Scenario: Replay what Codex 0.180.0 drew for 50 pasted texts (line breaks, blank lines, wrapped lines, wide characters, numbered lists, pastes of over 1000 characters) and read its box against each text. Each box reads as exactly its own text and as no other recorded one, except a box Codex scrolled, a shell command and a character that takes no cell, which never read as exact.
+#[spec("fleet-view/typed/034")]
+#[test]
+fn typed_034_a_pasted_text_is_read_exactly_from_codexs_box() {
+    let mut wrong = Vec::new();
+    for size in ["40x100", "24x80", "40x100-ruled", "24x80-ruled"] {
+        let pastes = recorded_pastes(size);
+        for (name, text, grid) in &pastes {
+            let want = match name.as_str() {
+                // Scrolled, or a character of several with no cell of their own.
+                "tall" | "zwj" => PastedText::Unreadable,
+                // `!` starts a shell command: Codex draws another box.
+                "bang" => PastedText::Other,
+                // It ends in a blank, which only the cursor shows and which a
+                // press never pastes.
+                "wrapind" => PastedText::Other,
+                _ => PastedText::Exact,
+            };
+            let read = codex_box_against(grid, text.trim_end());
+            if read != want {
+                let rows: Vec<_> = (0..grid.rows).map(|r| grid.text_from(r, 0)).collect();
+                wrong.push(format!(
+                    "{size} {name}: {read:?} for {want:?}, cursor {:?}\n{}",
+                    grid.cursor,
+                    rows[rows.len() - 8..].join("\n")
+                ));
+            }
+            for (other, foreign, _) in &pastes {
+                // Two long pastes of one length look the same.
+                let same_length =
+                    foreign.chars().count() == text.chars().count() && text.chars().count() > 1000;
+                if other != name && !same_length {
+                    assert_ne!(
+                        codex_box_against(grid, foreign),
+                        PastedText::Exact,
+                        "{size}: the box of {name} read as {other}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// Scenario: Read a Codex box that shows a pasted text changed a little: another line break, a line more after a blank one, a word more or less, the cursor elsewhere, a second long paste, a dim placeholder. None reads as the pasted text.
+#[spec("fleet-view/typed/034")]
+#[test]
+fn typed_034_a_box_that_holds_anything_else_is_not_the_pasted_text() {
+    let read = |rows: &[&str], cursor: (u16, u16), text: &str| {
+        let mut bytes = String::from("\x1b[2J");
+        for (i, row) in rows.iter().enumerate() {
+            let glyph = if i == 0 { "\x1b[1m›\x1b[0m " } else { "  " };
+            bytes += &format!("\x1b[{};1H{glyph}{row}", i + 5);
+        }
+        bytes += &format!("\x1b[{};1H  gpt-test low · ~/work", rows.len() + 6);
+        bytes += &format!("\x1b[{};{}H", cursor.0 + 1, cursor.1 + 1);
+        codex_box_against(&Grid::parse(bytes.as_bytes(), 24, 80), text)
+    };
+    use PastedText::{Exact, Other};
+    assert_eq!(read(&["Merge PR 1"], (4, 12), "Merge PR 1"), Exact);
+    assert_eq!(read(&["Merge", "PR 1"], (5, 6), "Merge\nPR 1"), Exact);
+    for (rows, cursor, text) in [
+        (&["Merge", "PR 1"][..], (5, 6), "Merge PR 1"),
+        (&["Merge PR 1"], (4, 12), "Merge\nPR 1"),
+        (&["Merge PR 1", "", "and PR 2"], (6, 10), "Merge PR 1"),
+        (&["Merge PR 1", "", "and PR 2"], (4, 12), "Merge PR 1"),
+        (&["Merge PR 1 and PR 2"], (4, 21), "Merge PR 1"),
+        (&["Merge PR"], (4, 10), "Merge PR 1"),
+        (&["Merge PR 1"], (4, 2), "Merge PR 1"),
+        (&["my draft Merge PR 1"], (4, 21), "Merge PR 1"),
+        (
+            &["\x1b[2mAsk Codex to do anything\x1b[0m"],
+            (4, 2),
+            "Ask Codex to do anything",
+        ),
+    ] {
+        assert_eq!(read(rows, cursor, text), Other, "{rows:?} for {text:?}");
+    }
+    let long = "x".repeat(1203);
+    let shown = "[Pasted Content 1203 chars]";
+    assert_eq!(read(&[shown], (4, 29), &long), Exact);
+    assert_eq!(read(&[shown], (4, 29), &"x".repeat(1204)), Other);
+    for more in [" #2", shown, "!"] {
+        let row = format!("{shown}{more}");
+        let end = 2 + row.chars().count() as u16;
+        assert_eq!(read(&[&row], (4, end), &long), Other, "{row}");
     }
 }

@@ -23,6 +23,7 @@
 
 use super::*;
 use crate::doorbell_generation::Shown;
+use crate::doorbell_screen::PastedText;
 use crate::doorbell_txn as txn;
 
 /// A transaction job the writer started and has not answered after this
@@ -603,7 +604,7 @@ pub(super) async fn admission_now(admitted: &TypedAdmissionCheck) -> bool {
     loop {
         match admitted() {
             TypedAdmission::Holds => return true,
-            TypedAdmission::Lapsed => return false,
+            TypedAdmission::Lapsed | TypedAdmission::MovedByOutput => return false,
             TypedAdmission::Contended if Instant::now() >= until => return false,
             TypedAdmission::Contended => real_sleep(Duration::from_millis(1)).await,
         }
@@ -2332,12 +2333,10 @@ pub enum TypeOutcome {
     /// The text and one Enter were written, and the box did not read empty
     /// again within the wait.
     Unconfirmed,
-    /// The text was written and no Enter followed (a dialog opened, the box
-    /// never showed it, bytes other than the deck's reached it, or the
-    /// press's admission lapsed after the paste): it may still be in the
-    /// input box. The deck never presses Enter on text whose admission no
-    /// longer holds: an agent that turned busy, or a Fleet view replaced,
-    /// after the paste leaves the text in the box for the person to see.
+    /// The text was written and no Enter followed: a dialog opened, the box
+    /// never showed it or a Codex's showed something else, bytes other than
+    /// the deck's reached it, or the admission lapsed. It may still be in the
+    /// agent's input box.
     LeftInInput,
     /// Issue #2620 (review R4): the press's admission (the agent idle as it
     /// was when the driver admitted it, the Fleet view it was pressed in)
@@ -2455,6 +2454,8 @@ struct TypedWritesFacts<'a> {
     /// The press's delivery id, whose Enter is recorded in the typed
     /// delivery store as it is queued.
     delivery: &'a str,
+    /// For a Codex, what the Enter needs its box to show.
+    codex: Option<CodexPaste>,
 }
 
 /// Ends a typed press's doorbell transaction ([`AgentPtyRegistry::doorbell_txn_end`])
@@ -2509,6 +2510,8 @@ pub(super) struct BeforeFirstByte<'g> {
     pub(super) ledger: &'g crate::ingress_ledger::IngressLedger,
     pub(super) watermark: u64,
     pub(super) composer: Option<BoundComposer<'g>>,
+    /// Where the paste is noted as the press's first job (issue #2997).
+    pub(super) doorbell: &'g crate::doorbell_generation::GenerationDoorbell,
 }
 
 /// Issue #2620: the view a probe's empty read was bound to, and where to
@@ -2530,14 +2533,61 @@ impl BoundComposer<'_> {
     }
 }
 
-/// `text` as the one bracketed paste a press types: line breaks as LF
+/// Issue #2997: what a press pasted into a Codex, and where to read the box it
+/// went into. The Enter needs the box to hold exactly that text
+/// ([`crate::doorbell_screen::codex_box_against`]).
+#[derive(Clone)]
+struct CodexPaste {
+    bus: Arc<AgentBus>,
+    text: Arc<str>,
+}
+
+impl CodexPaste {
+    /// What the box shows of the text now; `None` when the bus state is locked
+    /// at this instant (read by `try_lock`, never waited on).
+    fn read(&self) -> Option<PastedText> {
+        let state = self.bus.state.try_lock().ok()?;
+        Some(match state.evidence.clean_frame() {
+            Some(grid) => crate::doorbell_screen::codex_box_against(&grid, &self.text),
+            None => PastedText::Other,
+        })
+    }
+
+    /// The press's admission for its Enter: `admitted`, and the box. One that
+    /// moved only on output stands while the box holds exactly the text. One
+    /// that didn't move also stands over a box that can't be read against it.
+    fn enter_admission(self, admitted: &TypedAdmissionCheck) -> TypedAdmissionCheck {
+        let admitted = Arc::clone(admitted);
+        Arc::new(move || {
+            let moved = match admitted() {
+                TypedAdmission::Holds => false,
+                TypedAdmission::MovedByOutput => true,
+                other => return other,
+            };
+            match self.read() {
+                Some(PastedText::Exact) => TypedAdmission::Holds,
+                Some(PastedText::Unreadable) if !moved => TypedAdmission::Holds,
+                Some(_) => TypedAdmission::Lapsed,
+                None => TypedAdmission::Contended,
+            }
+        })
+    }
+}
+
+/// `text` as a press types it: line breaks as LF
 /// ([`crate::pane_input::normalize_line_breaks`]), trailing blanks trimmed as
-/// the pane input's encoder trims them, and always wrapped, so a single line
-/// that starts with a command character goes in as pasted text and not as
-/// keys. `None` when the text holds a paste marker or an escape byte.
-pub fn press_paste(text: &str) -> Option<Vec<u8>> {
+/// the pane input's encoder trims them.
+fn press_text(text: &str) -> String {
     let text = crate::pane_input::normalize_line_breaks(text);
-    let trimmed = crate::submitted_prompt::normalize_for_match(&text);
+    crate::submitted_prompt::normalize_for_match(&text).to_string()
+}
+
+/// `text` ([`press_text`]) as the one bracketed paste a press types: always
+/// wrapped, so a single line that starts with a command character goes in as
+/// pasted text and not as keys. `None` when the text holds a paste marker or
+/// an escape byte.
+pub fn press_paste(text: &str) -> Option<Vec<u8>> {
+    let trimmed = press_text(text);
     if trimmed.is_empty() || trimmed.contains('\x1b') {
         return None;
     }
@@ -2629,6 +2679,21 @@ pub struct TypedScreen {
 }
 
 impl AgentPtyRegistry {
+    /// Issues #2995, #2997: the doorbell of `agent_id`'s generation in
+    /// `pane_id` when it is a wrapped Codex, whose status can be read off its
+    /// output, so that the echo of what the deck typed moves its admission.
+    pub(crate) fn wrapped_codex_doorbell(
+        &self,
+        pane_id: &str,
+        agent_id: &str,
+    ) -> Option<Arc<crate::doorbell_generation::GenerationDoorbell>> {
+        self.doorbell_generation(pane_id, agent_id)
+            .filter(|generation| {
+                generation.agent == Some(AgentType::Codex) && generation.doorbell.wrapped()
+            })
+            .map(|generation| generation.doorbell)
+    }
+
     /// Issue #2620: what `agent_id`'s screen in `pane_id` shows of its input
     /// box now, read as the doorbell reads it; `None` when the deck cannot
     /// read it (no profile for the agent, or the generation is gone). Whether
@@ -3031,6 +3096,10 @@ impl AgentPtyRegistry {
                     bound,
                     progress: &progress,
                     delivery: &delivery,
+                    codex: (generation.agent == Some(AgentType::Codex)).then(|| CodexPaste {
+                        bus: Arc::clone(&generation.bus),
+                        text: press_text(&text).into(),
+                    }),
                 },
             )
             .await;
@@ -3195,6 +3264,9 @@ impl AgentPtyRegistry {
             }
         };
         let queued = if is_paste {
+            if let Some(rule) = first_byte {
+                rule.doorbell.press_pastes(Some(&claim));
+            }
             guard.queue_typed_paste(bytes, Arc::clone(&claim), ring, admitted)
         } else {
             guard.queue_typed_job(bytes, Arc::clone(&claim), ring, admitted)
@@ -3274,6 +3346,7 @@ impl AgentPtyRegistry {
             bound,
             progress,
             delivery,
+            codex,
         }: TypedWritesFacts<'_>,
     ) -> TypeOutcome {
         use crate::typed_delivery::WaitReason;
@@ -3310,8 +3383,10 @@ impl AgentPtyRegistry {
                 agent: generation.agent.as_ref(),
                 shown,
             }),
+            doorbell: &generation.doorbell,
         };
         progress.may_have_written(TypedStage::Paste);
+        generation.doorbell.press_pastes(None);
         let paste = self
             .typed_job(guard, payload, ring, admitted, Some(first_byte), deadline)
             .await;
@@ -3334,7 +3409,8 @@ impl AgentPtyRegistry {
         }
         // The echo: the box no longer shows its empty placeholder, nor the
         // text a probe proved was not input when the press was admitted, and
-        // no dialog opened over it.
+        // no dialog opened over it. A Codex's box holds exactly the text, or
+        // can't be read against it (issue #2997).
         let echo_until = (Instant::now() + TYPE_ECHO_WAIT).min(deadline);
         loop {
             if !generation.open() {
@@ -3346,7 +3422,12 @@ impl AgentPtyRegistry {
                 if frame.dialog.is_some() {
                     return TypeOutcome::LeftInInput;
                 }
-                if shows_text(&frame)
+                let codex_reads = codex.as_ref().map(|paste| paste.read());
+                if codex_reads == Some(Some(PastedText::Exact)) {
+                    break;
+                }
+                if matches!(codex_reads, None | Some(Some(PastedText::Unreadable)))
+                    && shows_text(&frame)
                     && shown_at_admission.as_deref().is_none_or(|shown| {
                         frame
                             .composer
@@ -3368,19 +3449,23 @@ impl AgentPtyRegistry {
         // thread), the pane still reading single keys, then, synchronously,
         // still open, no dialog, and nobody else's bytes went in after the
         // text.
-        let still_admitted = admission_now(admitted).await;
+        let enter_admitted = match &codex {
+            Some(paste) => paste.clone().enter_admission(admitted),
+            None => Arc::clone(admitted),
+        };
+        let still_admitted = admission_now(&enter_admitted).await;
         let still_single_keys = mode_for_step(generation, deadline).await;
         let fit = still_admitted
             && still_single_keys
             && generation.open()
             && !written_since()
             && frame_now().is_some_and(|frame| {
+                // The profile's composer leaves out a numbered list, which
+                // `codex` reads.
+                let exact = |paste: &CodexPaste| paste.read() == Some(PastedText::Exact);
                 frame.clean
                     && frame.dialog.is_none()
-                    && frame
-                        .composer
-                        .as_ref()
-                        .is_some_and(|c| !c.placeholder && (c.hidden || !c.text.is_empty()))
+                    && (shows_text(&frame) || codex.as_ref().is_some_and(exact))
             });
         if !fit {
             return TypeOutcome::LeftInInput;
@@ -3390,7 +3475,7 @@ impl AgentPtyRegistry {
         // one read before this cannot be (`TypedDeliveryStore::note_prompt`).
         self.typed_deliveries().enter_queued(delivery);
         let enter = self
-            .typed_job(guard, b"\r".to_vec(), ring, admitted, None, deadline)
+            .typed_job(guard, b"\r".to_vec(), ring, &enter_admitted, None, deadline)
             .await;
         if enter.wrote_nothing() {
             progress.may_have_written(TypedStage::Paste);
