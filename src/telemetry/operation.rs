@@ -405,12 +405,11 @@ pub const MAX_COMMANDS: usize = 8;
 
 /// The tool names agents give their shell tool: Claude Code's `Bash`,
 /// OpenCode's and Pi's `bash`, Codex's `shell` (and the names its newer
-/// releases use), and Devin's `exec`.
+/// releases use).
 pub const SHELL_TOOLS: &[&str] = &[
     "Bash",
     "bash",
     "shell",
-    "exec",
     "exec_command",
     "shell_command",
     "local_shell",
@@ -2492,7 +2491,7 @@ mod tests {
 
     #[test]
     fn shell_tools_by_agent() {
-        for name in ["Bash", "bash", "shell", "exec"] {
+        for name in ["Bash", "bash", "shell", "exec_command"] {
             assert!(is_shell_tool(Some(name)), "{name}");
         }
         for name in ["Read", "Edit", "apply_patch", "write"] {

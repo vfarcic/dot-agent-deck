@@ -184,12 +184,7 @@ mod tests {
             codex: false,
             antigravity: false,
         };
-        for agent in [
-            AgentType::None,
-            AgentType::OpenCode,
-            AgentType::Pi,
-            AgentType::Devin,
-        ] {
+        for agent in [AgentType::None, AgentType::OpenCode, AgentType::Pi] {
             assert!(all_off.allows(&agent), "{agent:?}");
         }
     }

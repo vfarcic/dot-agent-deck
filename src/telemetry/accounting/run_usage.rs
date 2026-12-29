@@ -1229,7 +1229,7 @@ mod tests {
     /// same order, however it ended.
     #[test]
     fn a_run_with_nothing_to_read_gets_what_a_drain_gives() {
-        for agent in [AgentType::None, AgentType::Devin] {
+        for agent in [AgentType::None, AgentType::Antigravity] {
             let usage = RunUsage::new(&agent, UsageDirs::default(), 0);
             assert!(!usage.reads(), "{agent:?}");
             for end in [

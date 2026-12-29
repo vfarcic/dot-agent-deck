@@ -72,7 +72,6 @@ export const DASHBOARD_AGENT_TYPES: readonly { id: AgentTypeId; label: string }[
   { id: "codex", label: "Codex" },
   { id: "open_code", label: "OpenCode" },
   { id: "pi", label: "Pi" },
-  { id: "devin", label: "Devin" },
   { id: "antigravity", label: "Antigravity" },
 ];
 

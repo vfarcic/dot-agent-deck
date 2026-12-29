@@ -435,13 +435,6 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Does not assert:** real Codex export (018) or all TOML exporter forms.
 - **Platform coverage:** mac+linux.
 
-##### telemetry/otlp/017 — Devin launch uses a private temporary metadata-only overlay.
-- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_telemetry_export.rs`).
-- **Agent:** PATH stand-in named devin, a native program built with `cc` that runs a recorder, recording argv, env and config content/mode through direct, scripted and absolute-path launches.
-- **Asserts:** scripted and plain launches receive a 0600 overlay preserving JSONC settings, endpoint/resource identity and user OTel choices, excluding header values and disabling content logging by default; the overlay exists while running and is removed at pane close. In-script config-home, enabled:false, metric opt-outs and explicit --config are respected; absolute paths bypass activation; export off preserves PATH and argv without a shim directory.
-- **Does not assert:** authenticated Devin delivery (020) or crash-recovery cleanup.
-- **Platform coverage:** mac+linux.
-
 ##### telemetry/otlp/018 — Real interactive Codex safely joins its own telemetry to the deck run.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_telemetry_export_live.rs`).
 - **Agent:** real Codex called by name inside a wrapper shell script on the auth-compatible cheap model (ChatGPT default gpt-5.6-luna).
@@ -455,14 +448,6 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Asserts:** an inbox directive makes real bash copy a unique fixture, the pane completes and card settles, Pi's own resource run id joins the deck run, the deck exports a busy and an idle `agent.status` span for the Pi run (issue #2078) and prompt/file/output sentinels are absent from every captured body.
 - **Does not assert:** provider fallback or exact token/cost values.
 - **Platform coverage:** mac+linux with Anthropic credentials.
-
-##### telemetry/otlp/020 — Authenticated real Devin exports metadata joined to the deck run.
-- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_telemetry_export_live.rs`); authentication preflight becomes failure with DOT_AGENT_DECK_REQUIRE_REAL_E2E=1.
-- **Agent:** real Devin on its account-default model.
-- **Quarantined** (owner vfarcic, #2641, Devin support's planned removal on 2027-01-01): on Devin CLI 3000.11.3 it fails on 2026-12-19. Under `--permission-mode auto`, which approves read-only tools only, the write waits at Devin's approval prompt; under `dangerous` the typed prompt was not submitted by Enter in two runs.
-- **Asserts:** a real exec writes a proof file, the pane visibly completes and native telemetry resources carry the deck run id without prompt/output sentinels.
-- **Does not assert:** delivery on a logged-out host; that outcome is unverified, not a successful delivery check.
-- **Platform coverage:** mac+linux when authenticated.
 
 #### telemetry/usage
 
@@ -1195,7 +1180,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L1 pure-data unit (`src/interrupted_work_tests.rs`).
 - **Agent:** none; synthetic records for the supported agent types.
-- **Asserts:** Devin yields `start_over` with `agent-cannot-resume` (Pi and OpenCode resume since issue #2495, `journal/restore/070`), and Antigravity yields `resume` (#2629, `journal/restore/082`); a default shell yields `default-shell`; orchestration roles, multi-attempt dispatches and a single-attempt unit with a delegation yield `none` with `orchestration-later`, listing each distinct attempt once.
+- **Asserts:** an agent that cannot resume (OpenCode standing in) yields `start_over` with `agent-cannot-resume` (Pi and OpenCode resume since issue #2495, `journal/restore/070`), and Antigravity yields `resume` (#2629, `journal/restore/082`); a default shell yields `default-shell`; orchestration roles, multi-attempt dispatches and a single-attempt unit with a delegation yield `none` with `orchestration-later`, listing each distinct attempt once.
 - **Does not assert:** start-over execution or saved-task delivery.
 - **Platform coverage:** mac+linux.
 
@@ -1211,7 +1196,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L1 unit (`src/telemetry/shim.rs`), real temporary files, no child launched; registry inputs also pinned by `journal_restore_resume_specs_define_literal_arguments_and_safe_inputs` in `src/agent_registry.rs`.
 - **Agent:** synthetic executable files and shell-script launchers named Claude, Codex or `agy`.
-- **Asserts:** Claude gets `--resume <uuid>`, Codex gets `resume <uuid>` and Antigravity gets `--conversation <uuid>` followed by the shim's owner-only `--log-file` (#2629) before user and embedded args (the shim reads each agent's `session_args`); an applied Codex resume names its conversation's rollout file and that file's length before Codex starts, read back by the daemon (`an_applied_codex_resume_marks_its_rollout_file`, #2492); matching requests remove their one-shot variables from the child plan; private acknowledgement creation is exclusive; unmatched and absent requests pass through, and ordinary Claude gets no telemetry args. The existing installation tests also require Claude, Codex and Devin shims with telemetry on or off, while ordinary spawn PATH remains conditional on telemetry.
+- **Asserts:** Claude gets `--resume <uuid>`, Codex gets `resume <uuid>` and Antigravity gets `--conversation <uuid>` followed by the shim's owner-only `--log-file` (#2629) before user and embedded args (the shim reads each agent's `session_args`); an applied Codex resume names its conversation's rollout file and that file's length before Codex starts, read back by the daemon (`an_applied_codex_resume_marks_its_rollout_file`, #2492); matching requests remove their one-shot variables from the child plan; private acknowledgement creation is exclusive; unmatched and absent requests pass through, and ordinary Claude gets no telemetry args. The existing installation tests also require Claude and Codex shims with telemetry on or off, while ordinary spawn PATH remains conditional on telemetry.
 - **Does not assert:** `exec` applying the child plan, agent session confirmation, or a real conversation.
 - **Platform coverage:** mac+linux.
 
@@ -1391,7 +1376,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Layer:** L2 headless `daemon serve`, lane 1 (`tests/e2e_agent_restore.rs`); raw attach requests. Unit companions: `reopening_arguments_and_commands_are_told_from_a_fresh_start` (`src/agent_registry.rs`), `a_fresh_start_request_is_checked_at_the_real_arguments` (`src/telemetry/shim.rs`).
 - **Agent:** the synthetic fixture executable, also as `opencode` and `codex`; OpenCode panes (`agent_type: open_code`) running `opencode --continue`, `opencode --session ses_1` and a wrapper running `opencode --session ses_028`; Claude Code panes running `(codex resume --last)`, `true;codex resume --last` and `c=codex; $c resume --last`; two Claude Code panes started with no conversation reported (`no-hook`), one through a wrapper adding `--continue`, one through a wrapper calling the fixture by its full path.
 - **Asserts:** the four commands the deck can read are refused `command-reopens` with nothing started; the OpenCode wrapper, the variable-named Codex and the Claude `--continue` wrapper (whose item is `no-session-id`) are refused `command-reopens` once the shim sees their real arguments; the full-path wrapper, which the shim never sees, is refused `not-fresh`; every started agent is stopped, nothing is sent and every item stays listed (audit B3).
-- **Does not assert:** real OpenCode, Pi, Devin or Codex CLIs (their classifiers are unit-tested against each CLI's `--help`); a Codex-typed pane, whose start runs the deck's hooks trust probe; Antigravity and plain shells, which are started over unchecked.
+- **Does not assert:** real OpenCode, Pi or Codex CLIs (their classifiers are unit-tested against each CLI's `--help`); a Codex-typed pane, whose start runs the deck's hooks trust probe; Antigravity and plain shells, which are started over unchecked.
 - **Platform coverage:** mac+linux.
 
 ##### journal/restore/029 — Start over reads GitHub again under its claims.
@@ -1423,7 +1408,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Layer:** L2 headless `daemon serve`, lane 1 (`tests/e2e_agent_restore.rs`); raw attach requests; a user's script named `claude` ahead of the fixture on the daemon's `PATH`.
 - **Agent:** synthetic `claude`, started through that script, which runs the fixture by its full path with `--resume <earlier conversation>` in front of the arguments it is given.
 - **Asserts:** Start over reaches the script through the launch shim (the agent's arguments hold both the deck's `--session-id` and the script's `--resume`), the agent reports the earlier conversation, and Start over is refused `not-fresh`; the agent is stopped, nothing is sent and the item stays listed (round-4 F3/B1).
-- **Does not assert:** the same shape for Codex, OpenCode, Pi or Devin, which report no conversation the deck can check a Start over against: a script of the user's named after one of them that picks a conversation itself is not checked (`docs/interrupted-work.md`); a later program the user's launcher starts after the first Claude reported the new conversation, which is not checked for any agent.
+- **Does not assert:** the same shape for Codex, OpenCode or Pi, which report no conversation the deck can check a Start over against: a script of the user's named after one of them that picks a conversation itself is not checked (`docs/interrupted-work.md`); a later program the user's launcher starts after the first Claude reported the new conversation, which is not checked for any agent.
 - **Platform coverage:** mac+linux.
 
 ##### journal/restore/033 — One restore acts at a time across daemons.
@@ -1495,7 +1480,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Layer:** L2 headless `daemon serve`, restarted, lane 1 (`tests/e2e_agent_restore.rs`), through the launch shim's `opencode`.
 - **Agent:** two synthetic agents typed OpenCode (the `claude` stand-in under the name `opencode`), each in a known conversation of its own item: the first's every fresh start reports the old conversation, then one in a new conversation; the second's start over sends no hook (`no-hook`).
 - **Asserts:** Start over of the first is refused `not-fresh`, the agent it started is stopped, nothing is sent and the item stays listed; started over again in a new conversation, it is started and the item's close is recorded (PR #2497 review, Qodo: for an agent started without a new id that reports before its prompt, the first report is compared with the old conversation). Start over of the second, which reports nothing within the confirmation bound, is started on the shim's acknowledgement: recorded, still running, nothing sent, and the item leaves the list (whether those agents report before their prompt is not verified, so silence is not refused).
-- **Does not assert:** the real OpenCode, Pi or Devin (no lane-2 test covers their Start over); Codex, whose first report comes with its first prompt and is not waited for.
+- **Does not assert:** the real OpenCode or Pi (no lane-2 test covers their Start over); Codex, whose first report comes with its first prompt and is not waited for.
 - **Platform coverage:** mac+linux.
 
 ##### journal/restore/042 — A partly refused restore keeps the refused agent listed.
@@ -1663,10 +1648,10 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/104 — Automatic start over holds a unit's saved task until a person sends it.
 
 - **Layer:** L2 daemon, managed stand-in PTY, human CLI and attached TUI, lane 1 (`tests/e2e_agent_restore.rs`); desktop Rust bridge (`desktop/src-tauri/src/interrupted_work_tests.rs`), action registry (`desktop/src/lib/autoRestore.test.ts`) and Playwright fixture (`desktop/e2e/interrupted-work.spec.ts`).
-- **Agent:** synthetic Devin-typed unit; the fixture asserts a fresh start and no ResumeSpec.
+- **Agent:** synthetic unit of a stand-in agent without resume support; the fixture asserts a fresh start and no ResumeSpec.
 - **Asserts:** a fresh agent starts in its saved worktree, gets no task or note and leaves the saved task file untouched; the human-readable CLI list names the start over and its reason using the TUI's after-restart notice; Send saved task posts once and refuses replay; after a successor naturally exits, sending refuses, its task stops being offered and Interrupted work can start it over with the saved task; a person's close keeps the unit closed. An unsent task survives a second clean restart, an interruption during the next restore's planning, and a crash without a successor end event, with exactly one recovery route, no duplicate successor item, and one delivery to one agent. A managed stand-in's real CLI refuses Send saved task with both a valid agent caller and its identity stripped, with a sentence mentioning the person and no delivery or new launch; a person selects the named card in the attached TUI and presses `T`, sees `Saved task sent.` and delivers the saved task once. The desktop Rust bridge accepts a successful answer.
 - **Also asserts:** after a successor's natural exit leaves the original unit recoverable, CLI show explains the earlier start over and its reason with the TUI's per-agent outcome words.
-- **Does not assert:** real Devin; a failed resume's fallback (`105`); interrupting a successor between confirmation and publication of its saved-task offer.
+- **Does not assert:** a real agent; a failed resume's fallback (`105`); interrupting a successor between confirmation and publication of its saved-task offer.
 - **Platform coverage:** mac+linux.
 
 ##### journal/restore/105 — A failed automatic resume stays interrupted without a fresh fallback.
@@ -1768,7 +1753,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/117 — TUI snapshots respect the crash-loop hold.
 
 - **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`).
-- **Agent:** synthetic non-resumable Devin with bare `exec devin`, and shell; the fixture asserts a fresh start and no ResumeSpec.
+- **Agent:** synthetic non-resumable stand-in with a bare `exec <program>`, and shell; the fixture asserts a fresh start and no ResumeSpec.
 - **Asserts:** a saved agent pane cannot bypass Held after an automatic start over; its saved shell still appears; after removing that agent's launch evidence, a directly sent from_snapshot StartAgent modeling a failed client deferral read is refused by the held daemon, names Interrupted work and starts nothing.
 - **Does not assert:** real agent crashes.
 - **Platform coverage:** mac+linux.
@@ -1784,7 +1769,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/119 — TUI snapshots leave non-resumable interrupted items for a person.
 
 - **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`).
-- **Agent:** synthetic Claude, non-resumable Devin with bare `exec devin`, and shell; the fixture asserts a fresh start and no ResumeSpec.
+- **Agent:** synthetic Claude, a non-resumable stand-in with a bare `exec <program>`, and shell; the fixture asserts a fresh start and no ResumeSpec.
 - **Asserts:** an excluded older AgentCannotResume item is never launched by the snapshot; the latest conversation and saved shell run; a latest-run agent missing its launch record gets a planning-time not_restored outcome with the no-launch-record reason and sentence, stays listed, and is not launched when its own pane appears in the saved snapshot.
 - **Does not assert:** manual Start over UI.
 - **Platform coverage:** mac+linux.
@@ -1840,7 +1825,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/126 — Automatic start over needs the old process identity.
 
 - **Layer:** L2 headless daemon and manual start over, lane 1 (`tests/e2e_agent_restore.rs`).
-- **Agent:** synthetic non-resumable Devin; the fixture asserts a fresh start and no ResumeSpec.
+- **Agent:** synthetic non-resumable stand-in; the fixture asserts a fresh start and no ResumeSpec.
 - **Asserts:** a legacy record without pid and start time stays listed with old-process-unknown; manual Start over remains possible.
 - **Does not assert:** real legacy executable compatibility.
 - **Platform coverage:** mac+linux.
@@ -1848,7 +1833,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/127 — Automatic start over refuses an unknown process probe.
 
 - **Layer:** L2 headless daemon and manual start over, lane 1 (`tests/e2e_agent_restore.rs`).
-- **Agent:** synthetic non-resumable Devin; the fixture asserts a fresh start and no ResumeSpec.
+- **Agent:** synthetic non-resumable stand-in; the fixture asserts a fresh start and no ResumeSpec.
 - **Asserts:** pid zero and start zero produce an unknown probe; automatic start over starts nothing and reports old-process-unknown, while manual action remains possible.
 - **Does not assert:** permission-dependent process visibility.
 - **Platform coverage:** mac+linux.
@@ -1872,15 +1857,15 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/130 — Automatic start over refuses a command carrying a task.
 
 - **Layer:** L2 headless daemon, lane 1 (`tests/e2e_agent_restore.rs`).
-- **Agent:** synthetic non-resumable Devin; the fixture asserts a fresh start and no ResumeSpec.
-- **Asserts:** bare `exec devin` starts over waiting without any inbox message; `exec devin '<task>'` carries a positional task and does not execute again, remains listed and gets command-prompt. Devin's conservative default grammar treats every argument as a possible task.
+- **Agent:** synthetic non-resumable stand-in; the fixture asserts a fresh start and no ResumeSpec.
+- **Asserts:** a bare `exec <program>` starts over waiting without any inbox message; `exec <program> '<task>'` carries a positional task and does not execute again, remains listed and gets command-prompt. The conservative default grammar for an agent whose options the deck does not know treats every argument as a possible task.
 - **Does not assert:** real-agent task execution or manual Start over.
 - **Platform coverage:** mac+linux.
 
 ##### journal/restore/131 — Automatic start over rechecks the old process identity after its barrier.
 
 - **Layer:** L2 headless daemon with the existing restore barrier, lane 1 (`tests/e2e_agent_restore.rs`).
-- **Agent:** synthetic non-resumable Devin; the fixture asserts a fresh start and no ResumeSpec.
+- **Agent:** synthetic non-resumable stand-in; the fixture asserts a fresh start and no ResumeSpec.
 - **Asserts:** loss of the launch record's pid identity after the first eligibility check causes the fresh automatic check to refuse old-process-unknown; no successor starts and the item stays listed.
 - **Does not assert:** an operating-system process probe changing independently of the launch record.
 - **Platform coverage:** mac+linux.
@@ -1928,8 +1913,8 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/138 — Each agent launch in a persistent shell gets its own warning decision.
 
 - **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), plus fast-tier launch reducer (`tests/restore_warning.rs`).
-- **Agent:** synthetic Claude, twice in one shell pane, and Pi's actual finished/Idle lifecycle report shapes with an intervening non-resumable Devin report in the reducer.
-- **Asserts:** absolute-path then by-name clears the warning; by-name then absolute-path adds it. Checks the attached card, the ListAgents record used by fresh clients, and a fresh TUI after each Claude launch; checks the warning reason after successive Pi launches in both orders, and that the card of Devin's intervening report shows no warning (`launch_mark::card_warning`), without needing a Pi SessionEnd.
+- **Agent:** synthetic Claude, twice in one shell pane, and Pi's actual finished/Idle lifecycle report shapes with an intervening non-resumable agent's report in the reducer.
+- **Asserts:** absolute-path then by-name clears the warning; by-name then absolute-path adds it. Checks the attached card, the ListAgents record used by fresh clients, and a fresh TUI after each Claude launch; checks the warning reason after successive Pi launches in both orders, and that the card of that intervening report shows no warning (`launch_mark::card_warning`), without needing a Pi SessionEnd.
 - **Does not assert:** real-agent exit behavior or old-generation hook rejection.
 - **Platform coverage:** mac+linux (Unix).
 
@@ -1992,8 +1977,8 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/146 — A launcher's warning and forecast agree on startup slot use.
 
 - **Layer:** in-process state integration, fast tier (`tests/restore_forecast.rs`).
-- **Agent:** 65 synthetic journalled standalone candidates, with Claude conversations and a non-resumable Devin variant; no process spawned.
-- **Asserts:** once the first of 65 Claude startup candidates is marked `outside-launcher`, it forecasts no return for that reason and the other 64 forecast a conversation return. For a Devin carrying a previous launch's warning, its individual forecast determines whether the other 64 conversations fit: a promised start over consumes a slot, while a refusal leaves room. An unwarned 65-candidate batch, all `auto-too-many`, is the positive control.
+- **Agent:** 65 synthetic journalled standalone candidates, with Claude conversations and a non-resumable variant; no process spawned.
+- **Asserts:** once the first of 65 Claude startup candidates is marked `outside-launcher`, it forecasts no return for that reason and the other 64 forecast a conversation return. For a non-resumable agent carrying a previous launch's warning, its individual forecast determines whether the other 64 conversations fit: a promised start over consumes a slot, while a refusal leaves room. An unwarned 65-candidate batch, all `auto-too-many`, is the positive control.
 - **Does not assert:** which agents startup actually restores (`journal/restore/156` does).
 - **Platform coverage:** mac+linux (Unix).
 
@@ -2008,8 +1993,8 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/148 — A non-resumable agent with unknown old process identity still consumes a startup slot.
 
 - **Layer:** L1 in-process forecast, fast tier (`tests/restore_forecast.rs`).
-- **Agent:** none; persisted standalone Devin and Claude launch records and conversation reports.
-- **Asserts:** 65 ordinary startup candidates exceed the 64-slot limit; when the earliest candidate is a non-resumable Devin with no pid or process start, its forecast stays `old-process-unknown` and the last conversation stays `auto-too-many`. At the 64-candidate boundary the other 63 conversations still forecast a return.
+- **Agent:** none; persisted standalone non-resumable and Claude launch records and conversation reports.
+- **Asserts:** 65 ordinary startup candidates exceed the 64-slot limit; when the earliest candidate is a non-resumable agent with no pid or process start, its forecast stays `old-process-unknown` and the last conversation stays `auto-too-many`. At the 64-candidate boundary the other 63 conversations still forecast a return.
 - **Does not assert:** which agents automatic startup selects or actually restores; real agent execution, daemon startup or client rendering.
 - **Platform coverage:** mac+linux (Unix).
 
@@ -2136,8 +2121,8 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/198 — An idle clear worker's restart notice agrees with its forecast.
 
 - **Layer:** L2 sandbox daemon and client JSON, lane 1 (`tests/e2e_agent_restore.rs`).
-- **Agent:** synthetic Claude team and non-resumable Devin worker; no credentials.
-- **Asserts:** the after-restart outcome preserves the clear-worker reason from the forecast, supplying the correct explanation to both clients. Devin's idle clear worker also loses nothing at Stop despite having no resume support; desktop reason mapping is covered by `journal/restore/009`.
+- **Agent:** synthetic Claude team and non-resumable worker; no credentials.
+- **Asserts:** the after-restart outcome preserves the clear-worker reason from the forecast, supplying the correct explanation to both clients. A non-resumable idle clear worker also loses nothing at Stop despite having no resume support; desktop reason mapping is covered by `journal/restore/009`.
 - **Does not assert:** client-specific rendering of the shared reason sentence.
 - **Platform coverage:** mac+linux (Unix).
 
@@ -2768,7 +2753,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/292 — An idle worker comes back beside an open pull request; a mid-task one is not started over.
 
 - **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), automatic restore after SIGTERM (and a person's Start over with it off), with a `gh` stand-in on `PATH` that answers an open pull request for every branch and a GitHub `origin`; L1 `act_time_git_facts_refuse_a_gone_worktree_and_an_open_pr_start_over` (`src/agent_restore.rs`) over the act-time Git check.
-- **Agent:** synthetic resumable Claude orchestrator and `clear = true` worker; the mid-task worker's launch rewritten to the non-resumable Devin fixture.
+- **Agent:** synthetic resumable Claude orchestrator and `clear = true` worker; the mid-task worker's launch rewritten to the non-resumable stand-in.
 - **Asserts:** in a dispatched team, a `clear = true` worker that reported its task comes back `started_over` with reason `clear-worker`, is not sent the finished task, and the dispatcher reaches the team by its unit name afterwards (issue #2863); a worker that still owes a task and cannot resume is `not_restored` with reason `pr-open` and stays listed; with automatic restore off, a person's Start over of the idle worker is refused `pr-open` and starts nothing. The L1 tests pin that an open pull request refuses a start over that would repeat a task, and which team members start over without one (`only_a_worker_between_tasks_with_no_prompt_starts_over_without_a_task`, `src/team_restore_tests.rs`).
 - **Does not assert:** a worker launched through a wrapper that hides a prompt (the shim's check of the real arguments), or a dispatched unit's own agent started over beside a pull request (`journal/restore/029`).
 - **Platform coverage:** mac+linux (Unix).
@@ -2952,9 +2937,9 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/156 — Automatic restore agrees with the launch-warning forecast.
 
 - **Layer:** L2 headless `daemon serve` with the local forecast CLI, lane 1 (`tests/e2e_agent_restore.rs`).
-- **Agent:** synthetic Claude launched by absolute path with a journalled valid conversation; synthetic Claude executable with Devin launch records for the non-resumable variant.
-- **Asserts:** after the forecast says `outside-launcher`, a restart with automatic restore on starts nothing for the agent, claims no plan slot for it, keeps it listed in Interrupted work, and reports a `not_restored` outcome with reason `outside-launcher`. A non-resumable agent carrying a previous launch's `outside_launcher` bit is claimed and started over exactly when its forecast promises a start over; an unwarned Devin is the control.
-- **Does not assert:** a person's manual Restore of the listed agent, the clients' rendering of the outcome or native Pi-to-Devin hook delivery; the stale persisted record is planted explicitly, while `journal/restore/138` covers the launch transition.
+- **Agent:** synthetic Claude launched by absolute path with a journalled valid conversation; synthetic Claude executable with launch records of a stand-in agent for the non-resumable variant.
+- **Asserts:** after the forecast says `outside-launcher`, a restart with automatic restore on starts nothing for the agent, claims no plan slot for it, keeps it listed in Interrupted work, and reports a `not_restored` outcome with reason `outside-launcher`. A non-resumable agent carrying a previous launch's `outside_launcher` bit is claimed and started over exactly when its forecast promises a start over; an unwarned one is the control.
+- **Does not assert:** a person's manual Restore of the listed agent, the clients' rendering of the outcome or native hook delivery from one agent to another; the stale persisted record is planted explicitly, while `journal/restore/138` covers the launch transition.
 - **Platform coverage:** mac+linux (Unix).
 
 ##### journal/restore/157 — An agent run in a plain shell pane is not warned.
@@ -2976,8 +2961,8 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/166 — A nested non-resumable agent preserves its running parent's warning.
 
 - **Layer:** L1 public launch reducer, fast tier (`tests/restore_warning.rs`), plus L1 state and TestBackend dashboard rendering (`src/ui.rs`).
-- **Agent:** synthetic Pi or Claude reports followed by Devin in the same untyped launcher pane; no process spawned.
-- **Asserts:** an ordinary Devin Idle report or subagent-marked SessionStart keeps the still-running absolute-path parent's `outside-launcher` decision. Both map to the same reducer inputs as test 138's sequential Devin report, so the decision is kept for both and the card hides it instead: while Devin is the pane's latest reporter the dashboard card shows no launcher warning, including on a TUI hydrated from the daemon's listing (whose snapshot names Devin as the reporter), and the warning is back once Pi reports again.
+- **Agent:** synthetic Pi or Claude reports followed by a non-resumable agent's in the same untyped launcher pane; no process spawned.
+- **Asserts:** an ordinary Idle report of the nested agent or subagent-marked SessionStart keeps the still-running absolute-path parent's `outside-launcher` decision. Both map to the same reducer inputs as test 138's sequential report, so the decision is kept for both and the card hides it instead: while the nested agent is the pane's latest reporter the dashboard card shows no launcher warning, including on a TUI hydrated from the daemon's listing (whose snapshot names it as the reporter), and the warning is back once Pi reports again.
 - **Does not assert:** real nested-agent hook delivery, the desktop tile (covered by `agent_view::tests::a_non_resumable_reporter_hides_the_launch_warning_on_the_tile`), or a way to attribute a nested agent's report to its parent, which the deck does not have.
 - **Platform coverage:** all.
 
@@ -2992,8 +2977,8 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/174 — Shell activity preserves the latest real reporter's warning visibility.
 
 - **Layer:** L1 TestBackend dashboard rendering (`src/ui.rs`) and desktop tile DTO (`desktop/src-tauri/src/agent_view.rs`), fast tier.
-- **Agent:** synthetic Pi and Devin reports followed by sixty agent-less ShellBusy/ShellIdle events; no process spawned.
-- **Asserts:** a warned Pi followed by Devin stays unwarned after journal churn without a pinned reporter; a TUI hydrated or desktop fetched while Devin last reported, followed by Pi, stays warned after the same churn. Pre-churn rendered/DTO controls pin the expected visibility.
+- **Agent:** synthetic Pi and non-resumable agent reports followed by sixty agent-less ShellBusy/ShellIdle events; no process spawned.
+- **Asserts:** a warned Pi followed by the non-resumable agent stays unwarned after journal churn without a pinned reporter; a TUI hydrated or desktop fetched while that agent last reported, followed by Pi, stays warned after the same churn. Pre-churn rendered/DTO controls pin the expected visibility.
 - **Does not assert:** live shell monitoring, actual nested-agent hook delivery or desktop webview rendering.
 - **Platform coverage:** all.
 
@@ -3008,8 +2993,8 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/182 — Delayed startup hydration preserves a newer reporter's warning.
 
 - **Layer:** L1 reconnect carding, startup hydration and TestBackend dashboard rendering (`src/ui.rs`), fast tier.
-- **Agent:** synthetic Devin snapshot and a strictly newer Pi Idle report in one untyped launcher pane, registry agent `7` and one named daemon incarnation; no process spawned.
-- **Asserts:** reconnect creates the card from the captured Devin snapshot with its stored Pi-launch warning hidden, a newer Pi report makes the warning visible, and applying the delayed startup snapshot keeps that warning visible. The same sequence without the delayed snapshot is the control, and the launcher card remains visible in both cases.
+- **Agent:** synthetic snapshot of a non-resumable agent and a strictly newer Pi Idle report in one untyped launcher pane, registry agent `7` and one named daemon incarnation; no process spawned.
+- **Asserts:** reconnect creates the card from the captured snapshot with its stored Pi-launch warning hidden, a newer Pi report makes the warning visible, and applying the delayed startup snapshot keeps that warning visible. The same sequence without the delayed snapshot is the control, and the launcher card remains visible in both cases.
 - **Does not assert:** live subscriber/startup scheduling, hook transport, a different daemon incarnation or desktop webview rendering.
 - **Platform coverage:** all.
 
@@ -3508,7 +3493,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### dashboard/pane/008 — Agent cards retain their registry-colored type badges even when they have friendly display names (PRD #20 M7, review finding 9).
 - **Layer:** L1 (ratatui `TestBackend` + color-aware `insta` snapshot).
-- **Agent:** none (synthetic Claude Code, OpenCode, Pi, Codex, Devin, Antigravity and unidentified `SessionState` fixtures, including friendly display names).
+- **Agent:** none (synthetic Claude Code, OpenCode, Pi, Codex, Antigravity and unidentified `SessionState` fixtures, including friendly display names).
 - **Asserts:** the unnamed Codex card and named Claude Code, OpenCode, Pi and Codex cards contain their registry identity; every badge cell uses that registry entry's `badge_color`; complete color-aware buffers are snapshotted. A friendly-named Antigravity card shows the exact `Antigravity` badge with a uniform foreground distinct from the rendered badges of all five existing agents and the unidentified placeholder.
 - **Does not assert:** wrapper event delivery or real Codex execution (covered by `codex/wrap/001` and `codex/live/001`).
 - **Platform coverage:** mac+linux+windows.
@@ -3917,14 +3902,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### dashboard/filter/003 — `type:<agent>` filters mixed sessions by registry identity and composes with ordinary text (PRD #20 M9).
 - **Layer:** L1 (in-process `filter_sessions` pure-data matrix).
-- **Agent:** none (synthetic Claude Code, OpenCode, Pi, Codex, Devin and Antigravity session states).
+- **Agent:** none (synthetic Claude Code, OpenCode, Pi, Codex and Antigravity session states).
 - **Asserts:** `type:claude`, `type:claudecode`, `type:opencode`, `type:pi`, and `type:codex` each select only that agent; type matching is case-insensitive; a remaining text term is ANDed with the type; conflicting `type:codex type:claude` constraints use true AND semantics and yield no matches; an unknown type yields no matches; plain id/cwd/status/display-name matching is unchanged.
 - **Does not assert:** the rendered dashboard result (covered by `dashboard/filter/004`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/filter/004 — Typing `type:<agent>` in the `/` search visibly narrows the dashboard to that agent's cards (PRD #20 M9, PRD #211).
 - **Layer:** L1 (in-process keyboard handlers + ratatui `TestBackend` dashboard render).
-- **Agent:** none (synthetic Claude Code, OpenCode, Pi, Codex, Devin and Antigravity session states).
+- **Agent:** none (synthetic Claude Code, OpenCode, Pi, Codex and Antigravity session states).
 - **Asserts:** the unfiltered dashboard shows all six cards with Antigravity's badge present; `/` enters filter mode; typing each agent's `type:` query through the filter input leaves only that agent's card visible in the rendered buffer. Antigravity's query is case-insensitive, composes with an ordinary matching text term, and keeps its badge visible after filtering.
 - **Does not assert:** accepting or clearing the filter (covered by `dashboard/filter/002` and `dashboard/selection/004`).
 - **Platform coverage:** mac+linux+windows.
@@ -4708,7 +4693,7 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Layer:** L1.
 - **Agent:** none.
 - **Asserts:** the same sequence with the trailing call from the main thread — once plain, once from an `--agent` session whose payload carries `agent_type` but no `agent_id` — leaves the card Working with `Bash` as its active tool, so what keeps `/001` Idle is the subagent attribution rather than a `ToolStart` that stopped counting.
-- **Does not assert:** anything about Codex or Devin payloads.
+- **Does not assert:** anything about Codex payloads.
 - **Platform coverage:** mac+linux.
 
 ##### status/subagent/003 — A background subagent's FAILED tool call after the turn went Idle leaves the card Idle rather than Error.
@@ -6631,7 +6616,7 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Layer:** L2.
 - **Agent:** none (a stub `codex` on `PATH` makes the Codex installer fire; two stub executables stand in for the launching install and a second one).
 - **Asserts:** real startup consolidates the installed `PreToolUse` event to one current deck command, refreshing it in place while the user's handler stays at `…:0:1` with its matcher. A second valid deck pin is removed from that installed event. Under retired `SessionEnd`, the user's handler and the other installation's existing rule survive the current installation's retired-event sweep.
-- **Does not assert:** the Claude, OpenCode or Devin writers (the strip is shared and unit-covered for all four in `agent_hook_config`'s `mod tests`); the trust write, which needs a `codex app-server` the stub does not implement; that a repointed pin would actually have been detected by Codex.
+- **Does not assert:** the Claude or OpenCode writers (the strip is shared and unit-covered in `agent_hook_config`'s `mod tests`); the trust write, which needs a `codex app-server` the stub does not implement; that a repointed pin would actually have been detected by Codex.
 - **Platform coverage:** linux.
 
 #### hooks/containment
@@ -6639,7 +6624,7 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 ##### hooks/containment/001 — A real Codex wrapper writes only its sandbox home, and repeat startup leaves current definitions untouched.
 - **Layer:** L2, lane 1 (real binary with a pane id, piped input/output).
 - **Agent:** none (`/bin/true` stands in for the wrapped child).
-- **Asserts:** hooks are installed in an owned sandbox and name its installed binary; a second automatic install preserves bytes, inode and mtime. Separate fake operator Codex, Claude, Devin, OpenCode and Pi files preserve bytes, inode and mtime.
+- **Asserts:** hooks are installed in an owned sandbox and name its installed binary; a second automatic install preserves bytes, inode and mtime. Separate fake operator Codex, Claude, OpenCode and Pi files preserve bytes, inode and mtime.
 - **Does not assert:** real Codex trust screens, PTY rendering, or model execution.
 - **Platform coverage:** mac+linux.
 
@@ -6670,7 +6655,7 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Layer:** fast real-binary-subprocess integration (the REAL `dot-agent-deck hooks install --agent claude-code` CLI as a subprocess against an isolated `HOME`; no PTY, no daemon, no LLM, no `e2e` feature gate).
 - **Agent:** none (the freshly built binary is the subject, hard-linked — or copied across a device boundary — to a scratch path standing in for the report's `/var/tmp/dad-branch/bin/`; a stub executable at `$HOME/.local/bin/dot-agent-deck` is the install).
 - **Asserts:** run from a path that is outside `target/`, outside `$HOME/.local/bin` and not on the child's (`env_clear`ed) `PATH`, the command succeeds and every deck-owned command in `~/.claude/settings.json` names the seeded install; the scratch directory appears nowhere in the file. This is the **uninjected** `current_exe()` path — the resolver's own tests all inject it, so nothing else in the suite execs a deck that genuinely lives somewhere scratch.
-- **Does not assert:** the Codex, Devin or OpenCode writers (the resolver is shared and unit-covered); the duplication arithmetic in a pre-seeded config (`durable_hook_binary_path.rs`'s install-seam units); that the seeded executable actually runs.
+- **Does not assert:** the Codex or OpenCode writers (the resolver is shared and unit-covered); the duplication arithmetic in a pre-seeded config (`durable_hook_binary_path.rs`'s install-seam units); that the seeded executable actually runs.
 - **Platform coverage:** mac+linux.
 
 ##### hooks/install/008 — The same scratch copy with nothing to fall back to pins ITSELF as a last resort, rather than refusing (issue #1140).
@@ -6684,21 +6669,21 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Layer:** L2 (the REAL binary as a `daemon serve` subprocess against an isolated `HOME` and sockets; no PTY, no TUI, no LLM).
 - **Agent:** none (the freshly built binary is the subject, hard-linked — or copied across a device boundary — to `…/Agent Deck.app/Contents/MacOS/dot-agent-deck`, the v0.42.0 `.dmg`'s sidecar layout, space included; `~/.claude/` and `~/.opencode/` seeded; no install and an empty `PATH`).
 - **Asserts:** once the daemon binds its attach socket, every deck-owned command in `~/.claude/settings.json` names the sidecar, single-quoted because the path holds a space, and the OpenCode plugin's `BINARY_PATH` names it too. With only `~/.opencode/` seeded, the plugin is written to the XDG root `~/.config/opencode/plugin/`, which the daemon creates, and not to `~/.opencode/` (PRD #2050). Until #1157 only the TUI ran the Claude Code and OpenCode installers, so a desktop-only user — whose desktop starts its bundled sidecar as `daemon serve` and never launches a TUI — got neither; measured against the v0.42.0 `.deb`'s sidecar before the fix.
-- **Does not assert:** the Codex and Devin installers, which `daemon serve` already ran (`hooks/install/004`–`006` cover their writers); the desktop app's own spawn of the sidecar (`daemon_bridge::resolve_daemon_executable`, which needs a display and WebKitGTK); where macOS's `current_exe()` actually points for an installed or translocated bundle, which is unverified (#1157).
+- **Does not assert:** the Codex installer, which `daemon serve` already ran (`hooks/install/004`–`006` cover their writers); the desktop app's own spawn of the sidecar (`daemon_bridge::resolve_daemon_executable`, which needs a display and WebKitGTK); where macOS's `current_exe()` actually points for an installed or translocated bundle, which is unverified (#1157).
 - **Platform coverage:** mac+linux.
 
 ##### hooks/install/010 — A refused `hooks install` exits non-zero and leaves a user's own `settings.json.bak` alone (issue #537).
 - **Layer:** as `hooks/install/007` (the REAL `dot-agent-deck hooks install --agent claude-code` CLI as a subprocess against an isolated `HOME`).
 - **Agent:** none (the freshly built binary at a scratch path, with a stub install seeded at `$HOME/.local/bin/dot-agent-deck` so binary resolution succeeds and the run reaches the settings file).
 - **Asserts:** with `~/.claude/settings.json` made invalid by a trailing comma and a valid `settings.json.bak` beside it — the copy a user makes before hand-editing — the command exits non-zero, says the file is not valid JSON, leaves both files byte-for-byte as they were, and does not claim a backup (`preserved at`). Before #537 the refusal replaced that `.bak` with the malformed bytes and the message named it as the deck's backup.
-- **Does not assert:** the Codex and Devin installers, which share the backup helper (`agent_hook_config::backup_malformed`, unit-covered there); the `.bak` the deck writes when the name is free (`hook_rule_identification_017`); the startup install's logged form of the same refusal.
+- **Does not assert:** the Codex installer, which shares the backup helper (`agent_hook_config::backup_malformed`, unit-covered there); the `.bak` the deck writes when the name is free (`hook_rule_identification_017`); the startup install's logged form of the same refusal.
 - **Platform coverage:** mac+linux.
 
 ##### hooks/install/011 — Hook commands run the binary `DOT_AGENT_DECK_BIN` names when it is an absolute path, and the install otherwise (PRD #1497).
 - **Layer:** as `hooks/install/007` (the REAL `dot-agent-deck hooks install --agent claude-code` CLI as a subprocess against an isolated `HOME`), then each written command run through `/bin/sh -c`, the way Claude Code runs a hook on Linux and macOS.
 - **Agent:** none (recording stubs stand in for the install at `$HOME/.local/bin/dot-agent-deck` and for a build at a path with a space in it).
 - **Asserts:** every deck command is the installed path behind `platform::paths::HOOK_BIN_OVERRIDE_PREFIX`; run with `DOT_AGENT_DECK_BIN` unset, empty, a bare name the build's directory on `PATH` would resolve, or a path relative to the build's directory as the working directory, it executes the install, and set to an absolute path it executes the binary it names, each with `hook --agent claude-code` and the hook payload on stdin intact. This is what lets `task run-all`'s agents report through the build under test while every other session keeps the installed release.
-- **Does not assert:** the Codex and Devin writers (`*_hooks_manage`'s `install_migrates_the_plain_form_and_uninstall_removes_both_forms`), the outer shells other than `sh` (`agent_hook_config`'s `the_override_command_runs_the_override_else_the_installed_binary` runs bash, zsh and fish where installed), the OpenCode plugin and Pi extension (their own unit tests), or a real Claude Code firing the hook.
+- **Does not assert:** the Codex writer (`codex_hooks_manage`'s `install_migrates_the_plain_form_and_uninstall_removes_both_forms`), the outer shells other than `sh` (`agent_hook_config`'s `the_override_command_runs_the_override_else_the_installed_binary` runs bash, zsh and fish where installed), the OpenCode plugin and Pi extension (their own unit tests), or a real Claude Code firing the hook.
 - **Platform coverage:** mac+linux.
 
 ##### hooks/install/012 — A re-install over the plain hook command an older release wrote migrates it in place, without a duplicate (PRD #1497).
@@ -6712,14 +6697,14 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Layer:** as `hooks/install/007`, running `hooks uninstall --agent claude-code`.
 - **Agent:** none.
 - **Asserts:** with one plain and one override-form deck command and a user hook seeded, the uninstall leaves only the user hook.
-- **Does not assert:** the Codex and Devin uninstallers (their `install_migrates_the_plain_form_and_uninstall_removes_both_forms` units).
+- **Does not assert:** the Codex uninstaller (its `install_migrates_the_plain_form_and_uninstall_removes_both_forms` units).
 - **Platform coverage:** mac+linux.
 
 ##### hooks/install/014 — An install from a deck path containing a backslash is refused and the settings are kept (PRD #1497).
 - **Layer:** as `hooks/install/007`, the deck run from a scratch copy in a directory named `back\'; touch PWNED; #` with no installed deck to prefer, so that path is the one the install would pin.
 - **Agent:** none.
 - **Asserts:** `hooks install --agent claude-code` exits non-zero with an error naming the path and the backslash, `settings.json` (seeded with an earlier deck entry and a user hook) is byte for byte as it was, and no `PWNED` file appears. fish, which Codex may run a hook in, reads a backslash inside single quotes as an escape, and the deck's hook command quoting does not keep a backslash safe under fish, so the installers refuse such a path.
-- **Does not assert:** the Codex and Devin installers and the startup install, which make the same check (`agent_hook_config`'s `every_installer_refuses_a_backslash_path_and_leaves_the_config_alone`), or fish running a written command (`the_override_command_runs_the_override_else_the_installed_binary`, where fish is installed).
+- **Does not assert:** the Codex installer and the startup install, which make the same check (`agent_hook_config`'s `every_installer_refuses_a_backslash_path_and_leaves_the_config_alone`), or fish running a written command (`the_override_command_runs_the_override_else_the_installed_binary`, where fish is installed).
 - **Platform coverage:** mac+linux.
 
 ##### hooks/install/015 — Automatic startup takes over an older pin only from a newer installed durable copy.
@@ -6754,14 +6739,14 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Layer:** fast real-binary subprocess integration (`tests/scratch_binary_hook_install.rs`), the real `hooks refresh --json` from a copy in an isolated HOME's `.local/bin`.
 - **Agent:** none; a stand-in `codex` on `PATH` makes Codex count as installed.
 - **Asserts:** malformed Claude settings alone, the same beside a Codex whose hooks it updates, and settings already naming this copy in a folder it cannot write each give a non-zero exit, `ok: false`, `Claude Code's hooks could not be updated…`, a `hooks install --agent claude-code` command and no `now run this copy` line for Claude Code; Codex is reported as updated and gets no command; the settings are left byte for byte.
-- **Does not assert:** OpenCode's or Devin's failures (their `refresh_install` reuses the same startup install), an upgrade client showing the report (`self_upgrade::agent_hooks` unit tests, `upgrade/cli-upgrade/008`).
+- **Does not assert:** OpenCode's failures (its `refresh_install` reuses the same startup install), an upgrade client showing the report (`self_upgrade::agent_hooks` unit tests, `upgrade/cli-upgrade/008`).
 - **Platform coverage:** mac+linux.
 
 ##### hooks/install/020 — `hooks refresh` reports an agent whose config folder it cannot inspect, rather than leaving it out (PRD #1666 part 3, R-3).
 - **Layer:** fast real-binary subprocess integration (`tests/scratch_binary_hook_install.rs`), the real `hooks refresh --json` from a copy in an isolated HOME's `.local/bin`.
 - **Agent:** none.
 - **Asserts:** with no Claude Code or OpenCode folder the report is ok and says no installed agent was found; an OpenCode XDG root under a `~/.config` that cannot be searched (no legacy `~/.opencode`), and a `~/.claude` symlink into a folder that cannot be searched, each give a non-zero exit, `ok: false`, `<agent>'s hooks could not be updated…` and that agent's `hooks install` command, and no `No installed agent` line.
-- **Does not assert:** Codex or Devin, which count as installed by an executable on `PATH` rather than by a config folder, and whose install creates and reports on that folder itself; a root run, which prints `SKIP:` because root ignores the directory modes.
+- **Does not assert:** Codex, which counts as installed by an executable on `PATH` rather than by a config folder, and whose install creates and reports on that folder itself; a root run, which prints `SKIP:` because root ignores the directory modes.
 - **Platform coverage:** mac+linux.
 
 ##### hooks/install/021 — The TUI says when its startup install changed an agent's hooks, and says nothing when they were already current (PRD #91).
@@ -6834,7 +6819,7 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Layer:** L2 headless e2e, lane 1 (`tests/e2e_daemon_hook_repair.rs`), the real `daemon serve` from `common::spawn_daemon_serve_with_env` with a durable `~/.local/bin/dot-agent-deck` in an isolated HOME and no `~/.claude` when it starts; no TUI is started.
 - **Agent:** none; a stand-in `claude`, first on the daemon's `PATH` and run as a scheduled task's command through `RunNow`, answers `--version` and exits, and otherwise copies `~/.claude/settings.json` (or `absent`) the moment it starts.
 - **Asserts:** with no `~/.claude` at daemon start no `settings.json` is written; after `~/.claude` is created, the first scheduled Claude Code agent starts with deck hook commands that all run the daemon's `~/.local/bin/dot-agent-deck`; a second scheduled start sees the same file and leaves its bytes, inode and mtime unchanged.
-- **Does not assert:** a real Claude Code reading the hooks; Codex and Devin, which take the same path (unit-tested in `hooks_refresh::tests::the_agents_repaired_before_a_start_are_claude_codex_devin_and_antigravity` and `agent_pty::spawn_tests::a_claude_code_devin_or_antigravity_spawn_asks_for_its_hooks_to_be_repaired`); Antigravity (`hooks/install/035`); a settings file the deck cannot write, which is logged (unit-tested in `hooks_refresh::tests::the_repair_runs_the_install_only_when_the_pins_need_it`); a launcher command with no declared agent type, which is not checked.
+- **Does not assert:** a real Claude Code reading the hooks; Codex, which takes the same path (unit-tested in `hooks_refresh::tests::the_agents_repaired_before_a_start_are_claude_codex_and_antigravity` and `agent_pty::spawn_tests::a_claude_code_or_antigravity_spawn_asks_for_its_hooks_to_be_repaired`); Antigravity (`hooks/install/035`); a settings file the deck cannot write, which is logged (unit-tested in `hooks_refresh::tests::the_repair_runs_the_install_only_when_the_pins_need_it`); a launcher command with no declared agent type, which is not checked.
 - **Platform coverage:** mac+linux.
 
 ##### hooks/install/029 — A Claude Code agent whose hooks name a deleted copy of the deck starts with them repaired, keeping the user's own hooks and settings (issue #1973).
@@ -8204,7 +8189,7 @@ without depending on the config struct API.
 ##### orchestration/on-demand/011 — A restart brings back the instances that were not idle, and leaves idle ones stopped.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached, clean detach followed by a fresh daemon and saved-session restore (`tests/e2e_on_demand_workers.rs`).
-- **Agent:** bare synthetic `devin` executables run the shell orchestrator and reviewer command loops, exercising the supported non-resumable fresh-start policy; no genuine agent binary or credential.
+- **Agent:** bare synthetic `pi` executables, which the daemon is told to treat as unable to resume, run the shell orchestrator and reviewer command loops, exercising the supported non-resumable fresh-start policy; no genuine agent binary or credential.
 - **Asserts:** with reviewer-1 idle after its report, reviewer-2 owing its report and reviewer-3 closed, a restart brings back the orchestrator and reviewer-2 (listed as reviewer/busy); reviewer-1 has no agent and no card and is the one outcome reported not brought back, with reason `idle-instance` (issue #2951); reviewer-3 and never-started coder stay absent, and the next delegate creates reviewer-4.
 - **Test:** `on_demand_011_restart_restores_working_instances_and_leaves_idle_ones`.
 - **Does not assert:** real-agent conversation resumption, a crash rather than a stop, or desktop rendering; which statuses count as idle (orchestration/on-demand/022) and the plan and forecast (024) are unit-tested.
@@ -8231,7 +8216,7 @@ without depending on the config struct API.
 ##### orchestration/on-demand/014 — A restored instance is an instance before anything lists it, and a closed number is not reused after a restart.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached, clean detach followed by a fresh daemon and saved-session restore (`tests/e2e_on_demand_workers.rs`).
-- **Agent:** bare synthetic `devin` executables run the shell orchestrator and reviewer command loops, as in orchestration/on-demand/011; no genuine agent binary or credential.
+- **Agent:** bare synthetic `pi` executables, which the daemon is told to treat as unable to resume, run the shell orchestrator and reviewer command loops, as in orchestration/on-demand/011; no genuine agent binary or credential.
 - **Asserts:** create reviewer-1 and reviewer-2, close reviewer-2 (the highest number) and leave reviewer-1 on its task; after automatic restore reports that it has settled, with no `instance list` run, a `--supersede` follow-up to reviewer-1 arrives wrapped in the reviewer role's `prompt_template`, reviewer-1's report reaches the orchestrator naming it and saying it stays open until closed, and the next delegate creates reviewer-3 while no second reviewer-2 appears. The public Interrupted Work restore status gates readiness because a registry record appears before its role registration finishes; listing Interrupted Work does not adopt instances.
 - **Test:** `on_demand_014_a_restored_instance_is_an_instance_before_anything_lists_it`.
 - **Does not assert:** a delegate sent while the restore is still bringing agents back (the daemon's reservation of those names is unit-tested in `src/state_on_demand.rs`), real-agent conversation resumption or desktop rendering.
@@ -8257,7 +8242,7 @@ without depending on the config struct API.
 ##### orchestration/on-demand/017 — A follow-up sent while the restore is registering the instance is held or refused, never lost.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`), e2e-only `auto-restore-role-registration` pause between a restored agent being published and its role being registered.
-- **Agent:** synthetic Devin stand-ins for the orchestrator and reviewer, no agent credential.
+- **Agent:** synthetic `pi` stand-ins, which the daemon is told to treat as unable to resume, for the orchestrator and reviewer, no agent credential.
 - **Asserts:** with reviewer-1 owing its report across a restart and the restore held at reviewer-1's registration, a `--supersede` follow-up to reviewer-1 sent as soon as it appears, without waiting for Settled, fails with "still bringing back reviewer-1 … send it again" and not "reached no worker", and is not delivered; after the restore goes on, the same follow-up reaches reviewer-1 once, in the reviewer role's prompt template.
 - **Test:** `on_demand_017_a_follow_up_while_the_restore_registers_the_instance_is_not_lost`.
 - **Does not assert:** the hold's success path within its one-second bound (unit `the_hold_ends_when_the_role_is_back_or_at_its_bound`), a declared role restored in an orchestration without `on_demand`, or desktop rendering.
@@ -8266,7 +8251,7 @@ without depending on the config struct API.
 ##### orchestration/on-demand/018 — A delegate refused while the restore registers one of its targets starts no new instance.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`), e2e-only `auto-restore-role-registration` pause, as in orchestration/on-demand/017.
-- **Agent:** synthetic Devin stand-ins for the orchestrator and reviewer, no agent credential.
+- **Agent:** synthetic `pi` stand-ins, which the daemon is told to treat as unable to resume, for the orchestrator and reviewer, no agent credential.
 - **Asserts:** with reviewer-1 owing its report across a restart and the restore held at its registration, `delegate --supersede --to reviewer --to reviewer-1` is refused with "send it again" and no reviewer other than reviewer-1 is live; after the restore goes on, the same delegate succeeds, starts reviewer-2 (the next number, so no refused attempt took one) and reaches both reviewer-2 and reviewer-1, leaving exactly two reviewers.
 - **Test:** `on_demand_018_a_mixed_delegate_refused_during_the_restore_starts_nothing`.
 - **Does not assert:** a delegate whose fresh start fails (unit `a_failed_start_does_not_block_a_follow_up_in_the_same_delegate`), or desktop rendering.
@@ -8275,7 +8260,7 @@ without depending on the config struct API.
 ##### orchestration/on-demand/019 — A worker closed while the restore is registering it stays closed.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`), e2e-only `auto-restore-role-registration` pause, as in orchestration/on-demand/017.
-- **Agent:** synthetic Devin stand-ins for the orchestrator and reviewer, no agent credential.
+- **Agent:** synthetic `pi` stand-ins, which the daemon is told to treat as unable to resume, for the orchestrator and reviewer, no agent credential.
 - **Asserts:** with reviewer-1 owing its report across a restart and the restore held after its agent is published and before its role is registered, `close --pane <reviewer-1> --force` closes it; after the restore goes on and settles, `instance list --json` does not name reviewer-1 and no reviewer-1 card is visible.
 - **Test:** `on_demand_019_a_worker_closed_while_the_restore_registers_it_stays_closed`.
 - **Does not assert:** a crash, rather than a close, in that window, or desktop rendering.
@@ -8456,7 +8441,7 @@ without depending on the config struct API.
 - **Layer:** fast integration (the daemon's real `StopAgent` handler over its attach socket, the real `handle_delegate_with_state`, and daemon-owned PTYs; no LLM and no `e2e` feature gate).
 - **Agent:** none — a worker stand-in that IGNORES SIGTERM (`trap '' TERM; exec cat`), so `close_agent` spends its full 3 s `AGENT_TERMINATE_GRACE` and the close is genuinely still in flight 200 ms later. A plain `cat` dies on the first signal and the whole close is over well inside that window, so it cannot reproduce the race at all — the stand-in's stubbornness is the fixture's entire point. The replacement's readiness signal is injected over the hook socket, as the rest of the fast delegate suite does for a stand-in.
 - **Asserts:** the precondition that the close IS still in flight when the delegate lands (`pane_close_in_flight`), so the test cannot silently degrade into an ordinary post-close delegate; then that the worker pane gets a live agent again, that agent physically receives the `worker-task-coder.md` pointer, and the role is STILL registered in `pane_role_map` afterwards — the last one because without it the delivery succeeds while the NEXT delegate is rejected with `reached no worker for role(s)`, which is the permanent breakage #606 reports. Since issue #960 it also asserts the RE-CREATED pane's rebuilt `TabMembership` — its `display_title`, `role_index` and `orchestration_id` — because `PaneRecreateIdentity` hardcoded `display_title: None`, so a re-created worker silently dropped its tab's run-identifying label. That loss is invisible at first (`partition_hydrated_panes` keeps the first non-`None` title it finds, and the orchestrator pane still has one) and lands only once every title-carrying pane has exited or been re-created this way — which is why the fixture now carries a title distinct from the orchestration name, and why the assertion is on the re-created pane rather than on the bucket. Verified load-bearing: reverting the recreate, or only the settle-wait that precedes it, turns it red; reverting the title carry-forward alone fails the membership assertion at `left: (None, 1, Some("recovery-instance-1"))`. Since issue #962 the orchestrator stand-in EXITS before the delegate lands, so no live sibling carries the title when the worker is re-created — #960 read it off one, and lost it exactly here — and both roles are started through the daemon's real `StartAgent` handler over the attach socket rather than spawned and registered by hand, because that handler is where the daemon now records the title beside the role maps. Reverting the re-create path to its #960 source fails at the same `left: (None, …)`.
-- **Does not assert:** what the TUI paints for the recovered card (the daemon-side re-creation is what is under test; live surfacing of a daemon-spawned pane is PRD #222's); the close's own outcome, which is awaited only so the test does not outrun it; the reattach that would actually reveal a dropped title (`orchestration/dispatch/005` drives the hydration round trip, and the title store's scoping rules are unit-tested in `src/state.rs`); and, since issue #1114, either of the two OTHER ways a `clear = true` delegate reaches the same end state — landing before `close_agent` removed the record (`orchestration/delegate/032`) or meeting a close that outran the settle window (`/033`). This test enters the window through the real `StopAgent` over the socket, which is why it cannot aim at either.
+- **Does not assert:** what the TUI paints for the recovered card (the daemon-side re-creation is what is under test; live surfacing of a daemon-spawned pane is PRD #222's); the close's own outcome, which is awaited only so the test does not outrun it; the reattach that would actually reveal a dropped title (`orchestration/dispatch/005` drives the hydration round trip, and the title store's scoping rules are unit-tested in `src/state.rs`); and, since issue #1114, either of the two OTHER ways a `clear = true` delegate reaches the same end state — landing before `close_agent` removed the record (`orchestration/delegate/032`) or meeting a close that outran the settle window (`/033`). This test enters the window through the real `StopAgent` over the socket, which is why it cannot aim at either. Nor does it aim at the moment after the close when the stop's worktree cleanup looks at the role's folder, where a hold on it once refused the re-created agent now and then (issue #3071); that is unit-tested in `src/worktree.rs` and `src/agent_pty.rs`.
 - **Platform coverage:** mac+linux (unix-only — the stand-in is a POSIX shell script).
 
 ##### orchestration/delegate/023 — A `clear = true` replacement worker that dies before it is ready is REPORTED to the orchestrator, promptly, instead of costing 31 s of silence and then nothing (issue #584).
@@ -8587,7 +8572,7 @@ without depending on the config struct API.
 - **Agent:** Claude Code on `claude-haiku-4-5-20251001` with `--allowedTools Bash Read Write`, interactive in its pane, seeded with onboarding and folder trust; the orchestrator is a shell stand-in, because the question is what the worker does with an addendum, not how an orchestrator decides to send one.
 - **Asserts:** the task creates sentinel `addendum-1784-first-5b0e2c.txt` and tells the worker to wait for more without running `work-done`; the addendum, sent while it waits, exits 0 and creates `addendum-1784-second-5b0e2c.txt`; the worker's pane holds the same agent id before and after the addendum (no restart); the orchestrator's inbox holds exactly one `completed task <task-id>` report, and no second one arrives within 5 s.
 - **Why it exists:** CLAUDE.md rule 4's real-scenario test for `delegate --addendum`: a live agent keeping its conversation across an addendum is what the feature is for, and `cat` stand-ins (`orchestration/delegate/052`, `/054`) have no conversation to keep.
-- **Does not assert:** an orchestrator agent choosing `--addendum` from its instructions (the instructions' text is unit-tested in `src/orchestrator_context.rs`); Codex, OpenCode, Pi, Devin or Antigravity workers, which take an addendum through the same inbox path as a task; what the report says beyond its task id.
+- **Does not assert:** an orchestrator agent choosing `--addendum` from its instructions (the instructions' text is unit-tested in `src/orchestrator_context.rs`); Codex, OpenCode, Pi or Antigravity workers, which take an addendum through the same inbox path as a task; what the report says beyond its task id.
 - **Platform coverage:** mac+linux (unix-only PTY/UDS), on a developer machine with Claude Code credentials; runs nowhere in CI (CLAUDE.md rule 5). Run with `cargo test-e2e-live delegate_055`.
 
 #### orchestration/work-done
@@ -8880,7 +8865,7 @@ without depending on the config struct API.
 - **Asserts:** delegated a directive task with a unique sentinel file, the worker creates the file and reports with `work-done --task-id` as its instructions say; the orchestrator's inbox lists a report whose provenance is that task's id; a plain follow-up delegate to the worker is accepted.
 - **Test:** `work_done_037_a_real_worker_reports_the_task_it_was_given` in `tests/e2e_task_report_live.rs`.
 - **Why it exists:** PRD #1666 part 3, round 5 (plan §9, CLAUDE.md rule 4): the accounting a real agent drives — that a real worker follows the footer's `--task-id`, so its task is completed and its debt released.
-- **Does not assert:** the report rendered in an attached client; Codex, OpenCode, Pi or Devin workers; the desktop app.
+- **Does not assert:** the report rendered in an attached client; Codex, OpenCode or Pi workers; the desktop app.
 - **Platform coverage:** mac+linux.
 
 ##### orchestration/work-done/038 — The answer is written only after the commit.
@@ -11858,7 +11843,7 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 - **Layer:** L1/fast, real separate processes (`src/codex_hooks_manage.rs`): the test re-executes its own binary eight times, each child (`trust_race_child_writer`) recording twenty trust records through `edit_trust_state` into one shared temp Codex home.
 - **Agent:** none; the deck's trust write as eight starting Codex panes run it.
 - **Asserts:** all 160 `[hooks.state."<key>"]` records are in `config.toml` afterwards, and no `.tmp.` file is left beside it. RED before the fix: 127 of 160 records lost to a concurrent writer's rename.
-- **Does not assert:** Codex's own writes to `config.toml` (`/hooks` in its UI), which take no part in the deck's lock; the Claude and Devin writers, which share the lock helper (`agent_hook_config::lock_config`) and its unit tests (`the_config_lock_*`, `stale_temp_pid_recognises_only_the_deck_temp_shape`) but have no multi-process test of their own.
+- **Does not assert:** Codex's own writes to `config.toml` (`/hooks` in its UI), which take no part in the deck's lock; the Claude writer, which shares the lock helper (`agent_hook_config::lock_config`) and its unit tests (`the_config_lock_*`, `stale_temp_pid_recognises_only_the_deck_temp_shape`) but have no multi-process test of their own.
 - **Platform coverage:** mac+linux+windows.
 
 ##### codex/trust/009 — The wrapper's trust write waits for a `codex app-server` that is slow to answer (PRD #1631).
@@ -12374,26 +12359,17 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 - **Platform coverage:** mac+linux+windows.
 
 ##### antigravity/windows/002 — On native Windows, an installed Antigravity hook run as `agy` runs it reports to the deck (PRD #164 item 7).
-- **Layer:** L1/fast process integration (`tests/windows_antigravity_devin_hooks.rs`): the deck's Antigravity install into a temp config folder, the installed `SessionStart` command run through `cmd.exe /c "<command>"` from that folder, the built `dot-agent-deck.exe` as the hook, a named pipe served through `IpcListener` as the deck's endpoint and `DOT_AGENT_DECK_PANE_ID` set as in a deck pane; no daemon process or LLM.
+- **Layer:** L1/fast process integration (`tests/windows_antigravity_hooks.rs`): the deck's Antigravity install into a temp config folder, the installed `SessionStart` command run through `cmd.exe /c "<command>"` from that folder, the built `dot-agent-deck.exe` as the hook, a named pipe served through `IpcListener` as the deck's endpoint and `DOT_AGENT_DECK_PANE_ID` set as in a deck pane; no daemon process or LLM.
 - **Agent:** none; the payload is `tests/fixtures/antigravity/session-start.json`, captured from a real `agy` 1.5.9, with a unique conversation id.
 - **Asserts:** with the deck in folders named `plain`, `with space`, `(paren) x` and `r&d`, the deck's endpoint receives the event, as Antigravity, with the conversation id from stdin.
 - **Does not assert:** that a real `agy` on Windows reads `%USERPROFILE%\.gemini\config\hooks.json` or invokes `cmd.exe` exactly this way (the PRD's VM checklist); a deck under a folder holding `%` or `!`, which `cmd.exe` expands inside quotes; the turn reply and inbox hand-over, which are Unix-only.
 - **Platform coverage:** windows only (runs on the `build-windows` CI job, never on a Linux or macOS host).
 
 ##### antigravity/windows/003 — On native Windows, `hooks install --agent antigravity` writes into the user's profile where `agy` reads it (PRD #164 item 7).
-- **Layer:** L1/fast process integration (`tests/windows_antigravity_devin_hooks.rs`): the built `dot-agent-deck.exe hooks install --agent antigravity` with `USERPROFILE` set to a temp folder, a copy of the deck in another temp folder first on `PATH` (the install refuses to pin a cargo build artifact, PRD #381), the deck's test-write containment (`DOT_AGENT_DECK_TEST_CONFIG_ROOT`) pointed at the profile folder, `HOME` removed; the real profile's `agy` hooks file is compared before and after, and put back if a run changed it.
+- **Layer:** L1/fast process integration (`tests/windows_antigravity_hooks.rs`): the built `dot-agent-deck.exe hooks install --agent antigravity` with `USERPROFILE` set to a temp folder, a copy of the deck in another temp folder first on `PATH` (the install refuses to pin a cargo build artifact, PRD #381), the deck's test-write containment (`DOT_AGENT_DECK_TEST_CONFIG_ROOT`) pointed at the profile folder, `HOME` removed; the real profile's `agy` hooks file is compared before and after, and put back if a run changed it.
 - **Agent:** none.
 - **Asserts:** the install succeeds without "HOME is unset", writes `<USERPROFILE>\.gemini\config\hooks.json` with a deck `SessionStart` command naming the deck on `PATH`, ending `hook --agent antigravity` and not single-quoted, says `Hooks file: <that path>`, and leaves the real profile's file alone; with `USERPROFILE` unset it fails with an error naming `USERPROFILE` rather than "HOME is unset".
 - **Does not assert:** the automatic install at startup (it also needs `agy` on `PATH`); that `agy` reads this file (the PRD's VM checklist).
-- **Platform coverage:** windows only (runs on the `build-windows` CI job, never on a Linux or macOS host).
-
-#### devin/windows
-
-##### devin/windows/001 — On native Windows, `hooks install --agent devin` installs nothing and says Windows is not covered yet (PRD #164 item 7).
-- **Layer:** L1/fast process integration (`tests/windows_antigravity_devin_hooks.rs`): the built `dot-agent-deck.exe hooks install --agent devin` with `USERPROFILE`, `APPDATA` and `LOCALAPPDATA` set to a temp folder, a copy of the deck first on `PATH`, so a refusal to pin a build artifact cannot stand in for the gap, the deck's test-write containment pointed at it, and `HOME` removed.
-- **Agent:** none.
-- **Asserts:** the command fails, writes no file under that folder, and its error names Windows rather than "HOME is unset".
-- **Does not assert:** which shell Devin runs hooks with on Windows (unmeasured, the reason for the gap); the automatic install, which skips without a config folder.
 - **Platform coverage:** windows only (runs on the `build-windows` CI job, never on a Linux or macOS host).
 
 #### codex/status
@@ -14315,7 +14291,7 @@ Since PRD #1666 S5 the deck types nothing into the orchestrator: its idle, waiti
 - **Layer:** L2 headless, lane 1 (`tests/e2e_add_deck.rs`).
 - **Agent:** fake Codex and Pi executables; no credential.
 - **Asserts:** a Claude configuration directory and fake executable `codex` and `pi` yield exactly `claude`, `codex`, and `pi` in `installed_agents`; a clean HOME and agent-free PATH omit the optional field.
-- **Does not assert:** login state, OpenCode, Devin or Antigravity detection, or desktop selection.
+- **Does not assert:** login state, OpenCode or Antigravity detection, or desktop selection.
 - **Platform coverage:** mac+linux.
 
 #### newagent/authoring
@@ -15355,7 +15331,7 @@ The typed-delivery entries `orchestration/delegate/040–041` and `orchestration
 ##### inbox/doorbell/002 — Unknown, busy, blocked and dialog statuses suppress the doorbell.
 - **Layer:** L2 lane 1 (`tests/e2e_inbox_doorbell.rs`), real binary and daemon-owned PTY, byte capture and vt100 replay.
 - **Agent:** none (the e2e stand-in profile's Python editor (selected by `DOT_AGENT_DECK_TEST_COMPOSER_PROFILE=standin` with `DOT_AGENT_DECK_TEST_COMPOSER_BINARY` naming the executable the pane runs); no agent executable or credential).
-- **Asserts:** Before any hook and during WaitingForInput, PermissionRequest, Thinking, Working, Compacting and Blocked, the pane receives no bytes; Idle releases the doorbell line, which the stand-in submits. Synthetic status events cover Claude Code, OpenCode, Pi, Codex and Devin, the stand-in profile standing in for each agent's screen.
+- **Asserts:** Before any hook and during WaitingForInput, PermissionRequest, Thinking, Working, Compacting and Blocked, the pane receives no bytes; Idle releases the doorbell line, which the stand-in submits. Synthetic status events cover Claude Code, OpenCode, Pi and Codex, the stand-in profile standing in for each agent's screen.
 - **Does not assert:** a real agent editor or real-model response; native agent adapters and producer migration have separate coverage.
 - **Platform coverage:** mac+linux.
 
@@ -15390,7 +15366,7 @@ The typed-delivery entries `orchestration/delegate/040–041` and `orchestration
 ##### inbox/doorbell/007 — An outstanding ring re-rings with a fresh token, and no bare CR goes before or after.
 - **Layer:** L2 lane 1 (`tests/e2e_inbox_doorbell.rs`), real binary and daemon-owned PTY, byte capture and vt100 replay.
 - **Agent:** none (the e2e stand-in profile's Python editor (selected by `DOT_AGENT_DECK_TEST_COMPOSER_PROFILE=standin` with `DOT_AGENT_DECK_TEST_COMPOSER_BINARY` naming the executable the pane runs); no agent executable or credential).
-- **Asserts:** For each of Claude Code, OpenCode, Pi, Codex and Devin as the reported type, the byte capture is exactly two token-led lines naming the task, with different tokens, each followed by one CR; after another consumer fetches the task nothing more arrives over 1.8 s (no cleanup CR), the pane has two submitted rings, and no empty composer was submitted.
+- **Asserts:** For each of Claude Code, OpenCode, Pi and Codex as the reported type, the byte capture is exactly two token-led lines naming the task, with different tokens, each followed by one CR; after another consumer fetches the task nothing more arrives over 1.8 s (no cleanup CR), the pane has two submitted rings, and no empty composer was submitted.
 - **Does not assert:** a real agent editor or real-model response; native agent adapters and producer migration have separate coverage.
 - **Platform coverage:** mac+linux.
 
@@ -15751,7 +15727,7 @@ S-21 re-oracles the attached draft/no-cap and empty-navigation functions in `tes
 - **Gate removal (gaterm):** until PRD #1666 part 3's `gaterm` unit the table decided each release from a record of its own and held every release without one as `unmeasured_release` (SC-00). The deck now types into every release of Claude Code and Codex on that agent's facts; the per-release records are conformance inputs (`RECORDED_RELEASES`). The edited assertions are listed in that unit's report; `docs/develop/doorbell-admission.md` says what an unrecorded release is trusted on.
 - **Layer:** Fast (`tests/doorbell_activation_table.rs`, `tests/editor_probe_permission.rs`), pure (`src/doorbell_activation.rs`, `src/composer_probe/mod.rs`).
 - **Agent:** none.
-- **Asserts:** with no committing key and its settle within the cap, an agent's facts are Go exactly when their nine required facts are verified (every combination of verified, absent, unverified and failed), naming the first unmet one; an unlatched or conflicting header, and one whose scanner went over its cell budget or was dropped at its work budget, is held with its own clause (`scanner_budget` for the last); capability fields absent leave Go; a committing first-stage key (a token letter or a parenthesis) is `first_stage_commits` naming the dialog and key, a committing byte of the line's fixed text after the token (`n`) or a committing digit makes the line staged, and a settle over 30 s is `settle_over_cap`; in a table with both agents each keeps its own settle window. Staged facts are Go only with the head echo verified (`missing_measurement` or `unverified_measurement` naming `head_echo` otherwise), unstaged facts are Go without it. Every latched release of an agent gets its facts (Codex at distance 1 to 5, patches, another major, older ones; Claude Code patches, minors, majors, older ones), incomplete facts hold every release alike, and an agent with no facts (OpenCode, Pi, Devin, or Codex in a table without its facts) is `agent_not_supported` whatever its latch. In every dialog of the shipped facts and of every recorded release, both parentheses and every token letter are classified, and classified inert. As shipped: Claude Code is Go, unstaged, with no settle window, for 2.1.310, 2.1.311, 2.1.317, 2.1.318, 2.1.319 and 2.2.0, and its editor-probe fact is the probe measured on 2.1.317 and 2.1.318 (equal); Codex is Go, staged, with a 6.69 s settle window for 0.160.0, 0.164.0, 0.166.0 and 0.200.1, through the table and a generation's verdict alike, and its editor-probe fact is the probe measured on 0.164.0; the measured 0.164.0 record holds that probe (Codex's `editor/` export and selection, two paste-mode disables and one enable, its four key-binding sources, no bindings-loaded-at-start premise, no inert form, the pasted BEL absent), 0.160.0's record has none, and 0.160.0, 0.164.0 and 0.166.0 are armable once bound (`doorbell_053_the_measured_0_164_0_editor_record`). Conformance: the recorded releases are exactly Codex 0.164.0 and 0.160.0 and Claude Code 2.1.310, 2.1.312, 2.1.317 and 2.1.318, and each conforms to its agent's facts; Codex's settle fact faster than 0.160.0's slowest first dialog, a committing update key called inert, 0.164.0's folder-trust table (whose `2` dismisses where 0.160.0's commits), a dialog missing from the facts, the wrong profile, an editor probe other than the measured one (Claude Code's, failing on 2.1.317 and passing on 2.1.310; Codex's, failing on 0.164.0 and passing on 0.160.0, the revcxact review's LOW-2, for its paste toggles, its export shape and its editor selection each wrong alone, the revcxfix review's NIT-2), a release whose echo failed, and a release of an agent with no facts each fail conformance, and only for the release that contradicts it. A fact's `editor_probe` decides no ring: every kind of facts (Go, staged, each required fact unmet, a committing first-stage key, a settle over the cap, staged without the head echo) has the same verdict under every editor-probe state, from the table and a generation's verdict, and over every small table of both agents' facts and every assignment of a verified or missing editor probe no verdict moves. The composer probe's permission is armable for a header that latched any single release of an agent whose facts have a verified editor probe, with the agent root bound; it waits while the header has not arrived or the root is being looked for, and is inert at once for a header that latched nothing (`unknown_release`), facts whose editor probe is absent, unverified or failed (a test's own facts; neither shipped agent's since the Codex activation), an agent with no facts (`UnsupportedAgent`), or a root never bound; incomplete ring facts do not affect it. Every Claude Code and every Codex release, recorded or not, is armable as shipped. The e2e assumption accepts `claude@` entries naming any bare release and refuses a whole list with any other agent (Codex included, since the Codex activation) or spelling, a pre-release or build, a missing part, an empty entry or a repeat; applied, it gives the stand-ins' editor probe to exactly the named agent and release, leaves other releases and the other agent their facts' probe, and supplies no release: a generation that has not latched the named release itself stays pending or inert.
+- **Asserts:** with no committing key and its settle within the cap, an agent's facts are Go exactly when their nine required facts are verified (every combination of verified, absent, unverified and failed), naming the first unmet one; an unlatched or conflicting header, and one whose scanner went over its cell budget or was dropped at its work budget, is held with its own clause (`scanner_budget` for the last); capability fields absent leave Go; a committing first-stage key (a token letter or a parenthesis) is `first_stage_commits` naming the dialog and key, a committing byte of the line's fixed text after the token (`n`) or a committing digit makes the line staged, and a settle over 30 s is `settle_over_cap`; in a table with both agents each keeps its own settle window. Staged facts are Go only with the head echo verified (`missing_measurement` or `unverified_measurement` naming `head_echo` otherwise), unstaged facts are Go without it. Every latched release of an agent gets its facts (Codex at distance 1 to 5, patches, another major, older ones; Claude Code patches, minors, majors, older ones), incomplete facts hold every release alike, and an agent with no facts (OpenCode, Pi, or Codex in a table without its facts) is `agent_not_supported` whatever its latch. In every dialog of the shipped facts and of every recorded release, both parentheses and every token letter are classified, and classified inert. As shipped: Claude Code is Go, unstaged, with no settle window, for 2.1.310, 2.1.311, 2.1.317, 2.1.318, 2.1.319 and 2.2.0, and its editor-probe fact is the probe measured on 2.1.317 and 2.1.318 (equal); Codex is Go, staged, with a 6.69 s settle window for 0.160.0, 0.164.0, 0.166.0 and 0.200.1, through the table and a generation's verdict alike, and its editor-probe fact is the probe measured on 0.164.0; the measured 0.164.0 record holds that probe (Codex's `editor/` export and selection, two paste-mode disables and one enable, its four key-binding sources, no bindings-loaded-at-start premise, no inert form, the pasted BEL absent), 0.160.0's record has none, and 0.160.0, 0.164.0 and 0.166.0 are armable once bound (`doorbell_053_the_measured_0_164_0_editor_record`). Conformance: the recorded releases are exactly Codex 0.164.0 and 0.160.0 and Claude Code 2.1.310, 2.1.312, 2.1.317 and 2.1.318, and each conforms to its agent's facts; Codex's settle fact faster than 0.160.0's slowest first dialog, a committing update key called inert, 0.164.0's folder-trust table (whose `2` dismisses where 0.160.0's commits), a dialog missing from the facts, the wrong profile, an editor probe other than the measured one (Claude Code's, failing on 2.1.317 and passing on 2.1.310; Codex's, failing on 0.164.0 and passing on 0.160.0, the revcxact review's LOW-2, for its paste toggles, its export shape and its editor selection each wrong alone, the revcxfix review's NIT-2), a release whose echo failed, and a release of an agent with no facts each fail conformance, and only for the release that contradicts it. A fact's `editor_probe` decides no ring: every kind of facts (Go, staged, each required fact unmet, a committing first-stage key, a settle over the cap, staged without the head echo) has the same verdict under every editor-probe state, from the table and a generation's verdict, and over every small table of both agents' facts and every assignment of a verified or missing editor probe no verdict moves. The composer probe's permission is armable for a header that latched any single release of an agent whose facts have a verified editor probe, with the agent root bound; it waits while the header has not arrived or the root is being looked for, and is inert at once for a header that latched nothing (`unknown_release`), facts whose editor probe is absent, unverified or failed (a test's own facts; neither shipped agent's since the Codex activation), an agent with no facts (`UnsupportedAgent`), or a root never bound; incomplete ring facts do not affect it. Every Claude Code and every Codex release, recorded or not, is armable as shipped. The e2e assumption accepts `claude@` entries naming any bare release and refuses a whole list with any other agent (Codex included, since the Codex activation) or spelling, a pre-release or build, a missing part, an empty entry or a repeat; applied, it gives the stand-ins' editor probe to exactly the named agent and release, leaves other releases and the other agent their facts' probe, and supplies no release: a generation that has not latched the named release itself stays pending or inert.
 - **Does not assert:** the production build's stubs of the Claude Code and Codex assumptions (they read no variable; they are compiled by the bare-clippy jobs, not run here), the e2e build's reading of a set `DOT_AGENT_DECK_E2E_ASSUME_EDITOR_PROBE` (`inbox/probe/066`), where admission consults the table (`inbox/doorbell/055`, `inbox/doorbell/056`), or that a release nobody measured really behaves like its agent's facts (that is what a conformance test against a newly recorded release finds).
 - **Platform coverage:** mac+linux.
 
@@ -15796,7 +15772,7 @@ S-21 re-oracles the attached draft/no-cap and empty-navigation functions in `tes
 ##### inbox/doorbell/059 — The per-agent doorbell switch resolves from the config and the environment, and a turned-off agent is `turned_off` whatever its screen.
 - **Layer:** Fast (`src/doorbell_switch.rs`, `src/doorbell_generation.rs`), pure.
 - **Agent:** none.
-- **Asserts:** with no `[doorbell]` table and no variable both agents are on; `doorbell.claude = false` turns Claude Code off and leaves Codex on; `DOT_AGENT_DECK_DOORBELL_CLAUDE` / `DOT_AGENT_DECK_DOORBELL_CODEX` set to `0`, `false` or `off` (any case, spaces around ignored) turn their agent off and `1`, `true` or `on` turn it on, over the file in either direction, while any other value leaves the file's and one agent's variable leaves the other agent alone; OpenCode, Pi, Devin and an unknown agent are never turned off by it. A generation's verdict for Claude Code and Codex at a latched release nobody measured is Go with the switch on, and `turned_off` for the agent whose switch is off, an unseen header included, while the other agent's verdict is unchanged; agents with no facts stay `agent_not_supported`.
+- **Asserts:** with no `[doorbell]` table and no variable both agents are on; `doorbell.claude = false` turns Claude Code off and leaves Codex on; `DOT_AGENT_DECK_DOORBELL_CLAUDE` / `DOT_AGENT_DECK_DOORBELL_CODEX` set to `0`, `false` or `off` (any case, spaces around ignored) turn their agent off and `1`, `true` or `on` turn it on, over the file in either direction, while any other value leaves the file's and one agent's variable leaves the other agent alone; OpenCode, Pi and an unknown agent are never turned off by it. A generation's verdict for Claude Code and Codex at a latched release nobody measured is Go with the switch on, and `turned_off` for the agent whose switch is off, an unseen header included, while the other agent's verdict is unchanged; agents with no facts stay `agent_not_supported`.
 - **Does not assert:** that the daemon reads the switch at each spawn (`inbox/doorbell/056`, through the config file), installation under it (`inbox/probe/064`), or the live path (`inbox/claude/050`, `inbox/probe/044`).
 - **Platform coverage:** all.
 
@@ -16776,11 +16752,11 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 
 ##### inbox/probe/037 — Touched Claude and Codex boxes the deck doesn't check hold with their delivery-route explanations.
 
-- **Layer:** L2 synthetic, lane 1 (`tests/e2e_probe_delivery.rs` for Claude/Codex; `tests/e2e_inbox_doorbell.rs` for OpenCode/Pi/Devin); desktop bridge/card display control in `desktop/src/components/InboxSurfaces.test.tsx`.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_probe_delivery.rs` for Claude/Codex; `tests/e2e_inbox_doorbell.rs` for OpenCode/Pi); desktop bridge/card display control in `desktop/src/components/InboxSurfaces.test.tsx`.
 - **Agent:** native synthetic Claude in two shapes, since PRD #1666 part 3's `gaterm` unit gave every Claude Code release a verified editor probe, so no release leaves a direct Claude's box unchecked: its doorbell turned off with `DOT_AGENT_DECK_DOORBELL_CLAUDE=0`, and started through a launcher that replaces the file its command names with a copy before running it (an `sh -c` launcher handed the fixture's path, which the deck pins at spawn, moving a copy over it: since issue #2620 the rollout installs a launched Claude, and the deck refuses to bind an executable other than its pin, `Inert(Unbound)`); and native synthetic Codex with its doorbell turned off (`DOT_AGENT_DECK_DOORBELL_CODEX=0`), since the Codex activation installs a direct Codex and checks its box; synthetic native components in the route controls; no real agent or credential.
-- **Asserts:** the daemon's hold and attached TUI name cannot-type for the turned-off Claude without a waiter and for the turned-off Codex's prompt route, and needs-fetch for the launcher-started Claude without a waiter (the Claude `needs_fetch` hold through the real binary and an attached TUI); a further clear permits neither probe nor notice, while a real prompt still hands over mail. OpenCode/Pi retain native-stream delivery and null wake-hold after typed edits. Untouched Devin retains its existing turn-end route and cannot-type explanation. The deliberately waiter-less Claude fixture must remain waiter-less after Q35-25. Desktop cards render synthetic snapshot reasons without possible-draft remedies; this display control passes before the switch and does not prove daemon production of the reasons.
+- **Asserts:** the daemon's hold and attached TUI name cannot-type for the turned-off Claude without a waiter and for the turned-off Codex's prompt route, and needs-fetch for the launcher-started Claude without a waiter (the Claude `needs_fetch` hold through the real binary and an attached TUI); a further clear permits neither probe nor notice, while a real prompt still hands over mail. OpenCode/Pi retain native-stream delivery and null wake-hold after typed edits. The deliberately waiter-less Claude fixture must remain waiter-less after Q35-25. Desktop cards render synthetic snapshot reasons without possible-draft remedies; this display control passes before the switch and does not prove daemon production of the reasons.
 - **Does not assert:** an activated observer, a launcher binding that succeeds (`fleet-view/typed/010`), a native desktop window, or a real agent.
-- **Platform coverage:** Linux (Claude/Codex daemon/TUI); mac+linux (OpenCode/Pi/Devin controls); desktop vitest.
+- **Platform coverage:** Linux (Claude/Codex daemon/TUI); mac+linux (OpenCode/Pi controls); desktop vitest.
 
 ##### inbox/probe/047 — A user's submit or clear recovers a suspended notice without authorizing an unchecked box.
 
@@ -17187,7 +17163,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 ##### inbox/boundary/036 — A stream from a component that cannot stream is refused.
 - **Layer:** Fast (`src/inbox_engine_tests.rs`), `serve_waiter` over in-memory duplexes.
 - **Agent:** none.
-- **Asserts:** a stream from each component that takes its mail one batch at a time (Claude's waiter and hooks, Codex and Devin hooks, an unknown component) is answered `refused: unsupported`, arms nothing and leaves the queued task queued. Its legacy once half went with Claude's waiter onto receipts (part 2's H3): inbox/boundary/051 and /052 pin a once batch that never reached its peer.
+- **Asserts:** a stream from each component that takes its mail one batch at a time (Claude's waiter and hooks, Codex hooks, an unknown component) is answered `refused: unsupported`, arms nothing and leaves the queued task queued. Its legacy once half went with Claude's waiter onto receipts (part 2's H3): inbox/boundary/051 and /052 pin a once batch that never reached its peer.
 - **Does not assert:** the refusal over the real hook socket (inbox/opencode/009).
 - **Platform coverage:** all.
 
@@ -17292,7 +17268,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 ##### inbox/boundary/049 — Every hook receiver below the integration floor is refused before issue.
 - **Layer:** Fast (`src/inbox_engine_tests.rs`), `serve_hook` over in-memory duplexes, a real spool (PRD #1666 part 3, H4).
 - **Agent:** none.
-- **Asserts:** Claude Code's prompt hook, Codex's prompt hook and Stop, and a model-run fetch served as Devin's or an unknown agent's hook, each declaring no or a lower `HOOK_INTEGRATION`, are refused `hooks_too_old` with no batch; no attempt is issued and the task stays queued; an agent's own hook raises the `hooks_too_old` notice, a model-run fetch leaves the card without one.
+- **Asserts:** Claude Code's prompt hook, Codex's prompt hook and Stop, and a model-run fetch served as an unknown agent's hook, each declaring no or a lower `HOOK_INTEGRATION`, are refused `hooks_too_old` with no batch; no attempt is issued and the task stays queued; an agent's own hook raises the `hooks_too_old` notice, a model-run fetch leaves the card without one.
 - **Does not assert:** the daemon's routing to `serve_hook` (`inbox/claude/031`, `inbox/codex/023`).
 - **Platform coverage:** all.
 
@@ -17317,11 +17293,11 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Does not assert:** the `MAX_LIVE_HOOKS` bound itself (`inbox/attempts/031`), or a full stream queue on an interleaving.
 - **Platform coverage:** all.
 
-##### inbox/boundary/054 — A Devin pane's model-run fetch is a one-shot receiver.
+##### inbox/boundary/054 — An unidentified agent's model-run fetch is a one-shot receiver.
 - **Layer:** L2 lane 1 (`tests/e2e_inbox_boundary.rs`), real daemon, the real `inbox fetch` CLI run with the pane's identity and receipt spool (PRD #1666 part 3, H4).
-- **Agent:** python stand-in spawned with agent type Devin, which reports Idle through Devin's status hook and has no inbox hooks.
+- **Agent:** python stand-in spawned by a command the deck recognises as no agent, which reports Idle and has no inbox hooks.
 - **Asserts:** the doorbell is typed and submitted; a fetch whose stdout is closed before its first byte exits non-zero with `CLI_NOTHING_PRINTED` and the task is queued again at once; a second fetch prints the block naming its attempt, and the task is acknowledged by its receipt (`ack_how` `plugin_confirmed`).
-- **Does not assert:** a real Devin, whose live inbox delivery is unverified: no one available has a Devin account.
+- **Does not assert:** a real agent.
 - **Platform coverage:** mac+linux.
 
 ##### inbox/boundary/052 — A newer waiter supersedes, and a spent one takes nothing.
@@ -17443,14 +17419,14 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Platform coverage:** mac+linux.
 
 ##### inbox/boundary/072 — A once wait from a hook component is refused.
-- **Layer:** Fast (`src/inbox_engine_tests.rs`), `serve_waiter` for Codex's, Devin's and an unknown component's once wait over an in-memory duplex (PRD #1666 part 3, H5).
+- **Layer:** Fast (`src/inbox_engine_tests.rs`), `serve_waiter` for Codex's and an unknown component's once wait over an in-memory duplex (PRD #1666 part 3, H5).
 - **Agent:** none.
 - **Asserts:** each is refused `unsupported` and the connection ends; nothing arms, the task stays queued with no hand-over counted and no attempt is issued for it.
 - **Platform coverage:** mac+linux.
 
 ##### inbox/boundary/073 — Every old way to take mail is refused and takes nothing.
 - **Layer:** L2 lane 1 (`tests/e2e_inbox_boundary.rs`), an isolated daemon and raw hook-socket verbs as an older `dot-agent-deck` sends them (PRD #1666 part 3, H5).
-- **Agent:** none (Codex, Devin and bare-command panes running a stand-in).
+- **Agent:** none (Codex and bare-command panes running a stand-in).
 - **Asserts:** a plain `inbox_fetch` (with and without `ack`) is refused `cli_too_old`, a doorbell or turn-end hook fetch declaring no integration `hooks_too_old`, a once wait from a hook component `unsupported`, and `get_seed` answers no seed with `get_seed_removed`; each answers at once, the task stays queued with no hand-over counted, the card shows the out-of-date hooks notice naming Codex's own `hooks install` for the Codex pane and no command for the others, and a current receipt fetch from the same pane is then handed the task.
 - **Platform coverage:** mac+linux.
 
@@ -18508,13 +18484,6 @@ The question an agent is waiting on — a permission prompt, a menu, a form — 
 - **Does not assert:** a real Pi (`question/live/*`); the JS half where Node is older than 23.6, which prints `SKIP:`.
 - **Platform coverage:** mac+linux.
 
-##### question/detect/009 — A Devin permission request uses the docs-derived table.
-- **Layer:** L1/fast unit (`src/hook.rs`).
-- **Agent:** none (Devin is not logged in on any measured host).
-- **Asserts:** a Permission question on the keys channel with Devin's eight documented options, Allow once first and Deny last; a newer minor turns the channel `unsupported`.
-- **Does not assert:** anything about a real Devin: the table is documentation-derived and untested.
-- **Platform coverage:** mac+linux.
-
 ##### question/detect/010 — A keys-channel question leaves the hook through the provenance gate, with a plain fallback.
 - **Layer:** L1/fast unit (`src/hook.rs`, stand-in daemons on a Unix socket).
 - **Agent:** none (a captured Codex payload).
@@ -18945,7 +18914,7 @@ Per Decision 27, documented user-facing behaviors that are deliberately not cata
 ##### inbox/route/004 — Each supported agent starts with one inbox seed, without typed task content.
 - **Layer:** L2 synthetic, lane 1 (real binary, isolated daemon, scripted agent; no credential).
 - **Agent:** none.
-- **Asserts:** One queued seed bound to each generation before SessionStart, for Claude Code, OpenCode, Pi, Codex and Devin. Pi's legacy GetSeed alias is refused and leaves the seed queued. Codex, wrapped so the stand-in profile is not selected, gets zero bytes after its Idle over one second, its seed queued until a receiver fetches it; the other panes fetch after their token-led doorbell, without typed task content.
+- **Asserts:** One queued seed bound to each generation before SessionStart, for Claude Code, OpenCode, Pi and Codex. Pi's legacy GetSeed alias is refused and leaves the seed queued. Codex, wrapped so the stand-in profile is not selected, gets zero bytes after its Idle over one second, its seed queued until a receiver fetches it; the other panes fetch after their token-led doorbell, without typed task content.
 - **Test:** `route_004_start_agent_seed_is_first_message_for_every_agent_type` in `tests/e2e_inbox_route.rs`; shared binary-only fixture `tests/support/inbox_route.rs` records PTY input and runs the real `inbox fetch` CLI in the recipient pane.
 - **Does not assert:** real-model compliance or native agent component integration (S6–S9); desktop client seeds.
 - **Platform coverage:** mac+linux.
@@ -20096,7 +20065,7 @@ PRD #1666 part 3, round 5: where the deck keeps a worker's report, or a dispatch
 
 - **Layer:** L2 lane 1 (`tests/e2e_editor_installation.rs`), plus the production-feature subprocess control in `tests/editor_probe_permission.rs` (compiled only without `e2e`). The latter deliberately runs in the fast tier because that is the build without the test feature; on Linux it uses the same installation fixture and contained daemon as the e2e test to check the shipping feature boundary rather than an e2e binary with a disabled knob.
 - **Agent:** Python stand-ins named OpenCode, Pi and wrapper (and, in the second test, a shell); no real agent or credential. A direct Claude is not among them since the Claude activation (Q35-28), nor a direct Codex since the Codex activation (Q35-29), nor a Claude launcher since typed delivery (issue #2620): the shipped rollout installs all three, which `inbox/probe/033` and this ID's production-feature control cover.
-- **Asserts:** without an assumption, unset, exported-empty and nonempty VISUAL/EDITOR reach each stand-in unchanged, no CLAUDE_ENV_FILE is injected, and the complete argv equals the fixture's original executable and three positional arguments, with a direct Codex's embedded-mode pair (#2002) after its executable. In a build without `e2e`, isolated subprocesses set a Claude list, a Codex list and a malformed value and exercise the actual production reader: each yields no assumed records, and every recorded Claude Code and Codex release is Armable with its root bound, on its agent's verified editor-probe fact. On Linux each child also runs the production-feature daemon with that same variable set and checks all five command kinds and all three editor states (45 spawns total); environment and argv stay unchanged, except that the direct Claude command is installed by the Claude activation's rollout (the helper as `VISUAL` and `EDITOR`, a `CLAUDE_ENV_FILE`, argv unchanged) and the direct Codex command by the Codex activation's (the helper as `VISUAL` and `EDITOR`, no `CLAUDE_ENV_FILE`, and after its own arguments one `-c shell_environment_policy.set.<NAME>=` per set value). Since the Codex activation the lane-1 half starts OpenCode, Pi and wrapper stand-ins only (a direct Codex is installed by the shipped rollout, which `inbox/probe/033` covers). This uses the default debug profile without `e2e`, so it does not conflict with the prohibition on `e2e` builds without debug assertions.
+- **Asserts:** without an assumption, unset, exported-empty and nonempty VISUAL/EDITOR reach each stand-in unchanged, no CLAUDE_ENV_FILE is injected, and the complete argv equals the fixture's original executable and three positional arguments, with a direct Codex's embedded-mode pair (#2002) after its executable. In a build without `e2e`, three tests, one each for a Claude list, a Codex list and a malformed value, set it in an isolated subprocess and exercise the actual production reader: each yields no assumed records, and every recorded Claude Code and Codex release is Armable with its root bound, on its agent's verified editor-probe fact. On Linux each child also runs the production-feature daemon with that same variable set and checks all five command kinds and all three editor states (45 spawns total); environment and argv stay unchanged, except that the direct Claude command is installed by the Claude activation's rollout (the helper as `VISUAL` and `EDITOR`, a `CLAUDE_ENV_FILE`, argv unchanged) and the direct Codex command by the Codex activation's (the helper as `VISUAL` and `EDITOR`, no `CLAUDE_ENV_FILE`, and after its own arguments one `-c shell_environment_policy.set.<NAME>=` per set value). Since the Codex activation the lane-1 half starts OpenCode, Pi and wrapper stand-ins only (a direct Codex is installed by the shipped rollout, which `inbox/probe/033` covers). This uses the default debug profile without `e2e`, so it does not conflict with the prohibition on `e2e` builds without debug assertions.
 - **Does not assert:** absence of every instance artifact, or optimized-profile behavior separately from the no-`e2e` feature boundary. Shell exclusion is covered by `033`.
 - **Platform coverage:** spawn controls on Linux; production reader and permission control on all.
 
@@ -20996,7 +20965,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 ##### fleet-view/typed/006 — Missing input facts wait transiently or choose inbox delivery.
 - **Layer:** fast pure policy (`tests/typed_delivery_policy.rs`).
 - **Agent:** none; registry agent types are policy inputs.
-- **Asserts:** an otherwise eligible press with an inconclusive composer reading waits with cannot_check_input and becomes typeable after an empty reading; Devin and unidentified agents with no input signal or native user-turn integration route to inbox, while Claude Code, Codex and Antigravity route to typing.
+- **Asserts:** an otherwise eligible press with an inconclusive composer reading waits with cannot_check_input and becomes typeable after an empty reading; unidentified agents with no input signal or native user-turn integration route to inbox, while Claude Code, Codex and Antigravity route to typing.
 - **Does not assert:** actual probe recovery or inbox delivery (existing control/message tests cover the latter).
 
 ##### fleet-view/typed/007 — Agent-written command prefixes are refused; user messages stay verbatim.
@@ -21251,13 +21220,6 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_fleet_view_agents_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live", unix))]`): a real interactive dispatcher started with the deck's dispatcher seed; the decision is posted as a deck message, Fleet is requested at the latest catalog version, and the press uses the capability-gated `DaemonClient::typed_press` bound to the scratch daemon's incarnation.
 - **Agent:** Pi on `pi_test_model()` (`openai-codex/gpt-5.6-luna` by default), `--approve`; its login seeded into the scratch HOME.
 - **Asserts:** the pane is listed as a dispatcher with no view; its seed and decision are acknowledged; an ordinary open asks it, and the bound compose request is acknowledged; its own `fleet send` stores a view at that version with a button for the decision, either a PromptButton or a page button carrying `data-fleet-prompt`, not marked not answering. Pressing `Delete <sentinel>` returns route `native` and exactly the button text with nothing appended, without inbox framing; the returned delivery ID reaches `typed_state: delivered` (submitted user-prompt evidence), and Pi deletes the uniquely named sentinel it was told to leave alone until the user decides.
-- **Does not assert:** the idle-listing cost property (`fleet-view/live/001`); the view's layout beyond its buttons; desktop drawing; that the first send was accepted (the test reports whether a refusal appeared on the dispatcher's screen).
-- **Platform coverage:** linux, on a developer's machine only (lane 2 runs nowhere in CI).
-
-##### fleet-view/live/005 — A real Devin dispatcher composes the fleet view it is asked for and acts on a pressed control.
-- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_fleet_view_agents_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live", unix))]`): a real interactive dispatcher started with the deck's dispatcher seed; the decision is posted as a deck message, Fleet is requested at the latest catalog version, and the press uses the capability-gated `DaemonClient::typed_press` bound to the scratch daemon's incarnation.
-- **Agent:** Devin on `swe-2-flash-medium` (free), `--permission-mode dangerous`, workspace trust waived; host credentials imported and the deck's Devin hooks installed.
-- **Asserts:** the pane is listed as a dispatcher with no view; its seed and decision are acknowledged; an ordinary open asks it, and the bound compose request is acknowledged; its own `fleet send` stores a view at that version with a button for the decision, either a PromptButton or a page button carrying `data-fleet-prompt`, not marked not answering. Pressing `Delete <sentinel>` through `typed-press` explicitly returns route `inbox`; the matching delivery ID reads delivered, and Devin deletes the uniquely named sentinel. After each deck message (seed, decision, compose request, pressed text), the test types `Run dot-agent-deck inbox fetch …` into its pane. This tests the documented fallback, not user-turn delivery for Devin.
 - **Does not assert:** the idle-listing cost property (`fleet-view/live/001`); the view's layout beyond its buttons; desktop drawing; that the first send was accepted (the test reports whether a refusal appeared on the dispatcher's screen).
 - **Platform coverage:** linux, on a developer's machine only (lane 2 runs nowhere in CI).
 
@@ -21900,7 +21862,7 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 - **Layer:** fast tier (`tests/claude_tool_failure.rs`), the real `dot-agent-deck hook --agent claude-code` CLI feeding `AppState::apply_event`.
 - **Agent:** none (Claude Code-shaped hook payloads; the `PostToolUseFailure` shape recorded from 2.1.314).
 - **Asserts:** after `SessionStart` and a Bash `PreToolUse`, a `PostToolUseFailure` becomes a `ToolEnd` carrying the call's `tool_use_id`, and the card drops the command as its running tool, counts it and keeps the status a `PostToolUse` (the control) leaves, never Error.
-- **Does not assert:** the rendered card (`telemetry/otlp/045` checks the grid has no Error), subagent calls, or Codex and Devin failed calls, which arrive as a failed `PostToolUse`.
+- **Does not assert:** the rendered card (`telemetry/otlp/045` checks the grid has no Error), subagent calls, or Codex failed calls, which arrive as a failed `PostToolUse`.
 - **Platform coverage:** mac+linux.
 
 ##### telemetry/otlp/045 — A failed Claude Code call's operation ends when the call does.
@@ -21924,7 +21886,7 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 - **Layer:** L2 PTY-attached synthetic, lane 1 (`tests/e2e_telemetry_failed_operation.rs`); real hook CLI, the TUI's own input path and a local OTLP/JSON receiver.
 - **Agent:** none; a raw-mode `cat` stand-in receives synthetic Claude Code hooks, in the sequence Claude Code 2.1.322 fires for a Bash call interrupted with Escape (`PreToolUse`, then nothing until the next turn's `UserPromptSubmit` and `Stop`).
 - **Asserts:** after a Bash `PreToolUse` and, once the daemon has broadcast its `ToolStart`, an Escape typed through the TUI, the next `UserPromptSubmit` exports nothing (checked once a later call that started and ended after it has exported); the following `Stop` exports the call's operation while the run is open, with `deck.operation.end=interrupted` and an end at the Escape, before the `Stop`. A second call left open with no Escape exports at its turn's `Stop` with `deck.operation.end=turn_end`.
-- **Does not assert:** a real agent's hooks (`telemetry/otlp/050`), subagent calls or the wrapper's output-derived Idle (unit tests `a_running_call_outlives_prompts_siblings_and_other_threads` in `src/telemetry/tracker.rs`), or Codex's, OpenCode's, Devin's or Pi's turn ends, which reach the same tracker path as `Idle`.
+- **Does not assert:** a real agent's hooks (`telemetry/otlp/050`), subagent calls or the wrapper's output-derived Idle (unit tests `a_running_call_outlives_prompts_siblings_and_other_threads` in `src/telemetry/tracker.rs`), or Codex's, OpenCode's or Pi's turn ends, which reach the same tracker path as `Idle`.
 - **Platform coverage:** mac+linux.
 
 ##### telemetry/otlp/050 — A command interrupted with Escape in real interactive Claude Code ends its operation at the Escape.

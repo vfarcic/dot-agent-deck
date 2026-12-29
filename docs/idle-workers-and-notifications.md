@@ -23,7 +23,7 @@ Each report arrives in the orchestrator's pane as a deck notice, in both clients
 | `⚠ delegated worker blocked by a provider usage limit` | A worker with an unfinished task shows **Blocked**. | If it is still Blocked, use another role or tell you. |
 | `This orchestration has agents that have been idle for 30 minutes or more` | [On-demand workers](orchestration-on-demand.md#reminders-about-idle-instances) only: a worker with no task has been idle for 30 minutes, then 1, 6 and 24 hours after each reminder. One reminder covers all of them. | List them, and close the ones it no longer needs. |
 
-For Claude Code, "waiting for input" means a permission prompt; a question asked in plain text just ends the turn, so only the timeout report covers it. Pi and Devin report no failed turn, so the timeout report covers them too ([Which agents report which status](session-management.md#which-agents-report-which-status)). The `⚠` reports name the worker by pane id; the [daemon log](troubleshooting.md#enabling-debug-logs) names its role.
+For Claude Code, "waiting for input" means a permission prompt; a question asked in plain text just ends the turn, so only the timeout report covers it. Pi reports no failed turn, so the timeout report covers it too ([Which agents report which status](session-management.md#which-agents-report-which-status)). The `⚠` reports name the worker by pane id; the [daemon log](troubleshooting.md#enabling-debug-logs) names its role.
 
 ## Change how long a worker may take
 

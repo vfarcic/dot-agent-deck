@@ -187,6 +187,16 @@ desktopScenario("dashboard-filter", async (page) => {
   await expect(page.getByRole("button", { name: "Show all" })).toBeVisible();
 });
 
+// The Filter menu open, with the agents it lists.
+desktopScenario("dashboard-filter-menu", async (page) => {
+  await overview(page, "docs-fleet");
+  await page.getByTestId("dashboard-filter-toggle").click();
+  const menu = page.getByTestId("dashboard-filter-menu");
+  // The agent types are at the end of a menu taller than its box.
+  await menu.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+  await expect(menu.getByText("Antigravity", { exact: true })).toBeInViewport({ ratio: 1 });
+});
+
 // PR #2491 decision 2026-11-25 — the Dashboard's ⋯ menu, right of Refresh,
 // open on Needs you only (not ticked), with the count of agents that need
 // you on the ⋯.
@@ -302,7 +312,7 @@ desktopScenario("restore-not-recorded", async (page) => {
 
 // PRD #1790 — the daemon brought the `docs` agents back on its own after a
 // restart (`interrupted=auto-docs`): the two Claude Code agents and the Codex
-// with their conversations, the Devin unit started over, its saved task held. The corner notice says so, as the TUI's footer does.
+// with their conversations, the Pi unit started over, its saved task held. The corner notice says so, as the TUI's footer does.
 desktopScenario("auto-restore-notice", async (page) => {
   await overview(page, "docs", "&interrupted=auto-docs");
   const toast = page.getByTestId("restart-toast");
@@ -554,7 +564,7 @@ async function refusedStop(page: Page, agents: Record<string, unknown>[], heldBy
 // agents that hold it up.
 desktopScenario("stop-refusal", async (page) => {
   const refused = await refusedStop(page, [
-    { id: "7", displayName: "reviewer", agentType: "devin", status: "idle" },
+    { id: "7", displayName: "reviewer", agentType: "pi", status: "idle" },
     { id: "8", displayName: "scratch-shell", agentType: "shell", status: "idle" },
   ], [
     "reviewer — starts over without its conversation; its saved task is not sent. The agent cannot be restored with its conversation yet.",

@@ -241,7 +241,7 @@ ssh could not set up a `RemoteForward` from your `~/.ssh/config` with `ExitOnFor
 
 ## Hooks on the remote
 
-Agents report to the daemon on the same host over a local socket, so a dropped connection loses nothing. `remote add` and `remote upgrade` install Claude Code's hooks; each time the deck starts on the host, it writes hooks for each of Claude Code, OpenCode, Codex, Devin and Antigravity it finds there. Pi needs none.
+Agents report to the daemon on the same host over a local socket, so a dropped connection loses nothing. `remote add` and `remote upgrade` install Claude Code's hooks; each time the deck starts on the host, it writes hooks for each of Claude Code, OpenCode, Codex and Antigravity it finds there. Pi needs none.
 
 If you install an agent on the host while connected, reconnect, or install its hooks on the host directly:
 
@@ -249,7 +249,7 @@ If you install an agent on the host while connected, reconnect, or install its h
 ssh deck@198.51.100.10 '~/.local/bin/dot-agent-deck hooks install --agent opencode'
 ```
 
-`--agent` takes `claude-code` (default), `opencode`, `codex`, `devin` or `antigravity`. If a card never leaves its first status, see [Hooks](troubleshooting-agents.md#hooks).
+`--agent` takes `claude-code` (default), `opencode`, `codex` or `antigravity`. If a card never leaves its first status, see [Hooks](troubleshooting-agents.md#hooks).
 
 ## Pull requests on the remote
 

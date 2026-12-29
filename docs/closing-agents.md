@@ -89,7 +89,7 @@ With no confirmation dialog, `close` refuses what a dialog would make you think 
 
 `--force` overrides only `not-reported`, `busy` and `strands-orchestration`, and a forced close says so, such as `(forced: was Working)`.
 
-"Has it reported back" works the same for every agent. `busy` depends on the status each agent reports: Pi does not report **Blocked**, Devin reports neither **Blocked** nor **Error**, Antigravity does not report **Blocked**, and a Codex agent whose deck hooks are not trusted reads **Idle** at a permission prompt ([Codex events not showing](troubleshooting-agents.md#codex-events-not-showing)). Those states are not refused as busy, so read `--dry-run` or the card when it matters.
+"Has it reported back" works the same for every agent. `busy` depends on the status each agent reports: Pi does not report **Blocked**, Antigravity does not report **Blocked**, and a Codex agent whose deck hooks are not trusted reads **Idle** at a permission prompt ([Codex events not showing](troubleshooting-agents.md#codex-events-not-showing)). Those states are not refused as busy, so read `--dry-run` or the card when it matters.
 
 ## Worktrees
 

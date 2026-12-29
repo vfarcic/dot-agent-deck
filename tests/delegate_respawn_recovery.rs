@@ -649,7 +649,7 @@ async fn delegate_022_delegate_during_an_in_flight_close_brings_the_role_back() 
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    delegate(&fx, "list the files in this directory").await;
+    let answer = delegate_with(&fx, "list the files in this directory", false).await;
 
     let replacement = wait_for_replacement_agent(
         &fx.daemon.registry,
@@ -677,10 +677,12 @@ async fn delegate_022_delegate_during_an_in_flight_close_brings_the_role_back() 
         panic!(
             "delegating to a `clear = true` role while its pane was mid-close left the role with \
              no live agent at all — the pane is dead for the rest of the session (#606). \
-             close still in flight = {}, stop_agent finished = {}, records = {:?}",
+             close still in flight = {}, stop_agent finished = {}, records = {:?}, \
+             the daemon's answer = {answer:?}, the orchestrator's messages = {:?}",
             fx.daemon.registry.pane_close_in_flight(WORKER_PANE),
             closing.is_finished(),
-            fx.daemon.registry.agent_records()
+            fx.daemon.registry.agent_records(),
+            fx.daemon.registry.inbox().list(ORCH_PANE)
         )
     });
 

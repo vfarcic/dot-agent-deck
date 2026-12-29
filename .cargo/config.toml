@@ -135,7 +135,8 @@ docs-screenshots = "run --quiet --package xtask-screenshots --"
 # `scripts/rustc-gate.sh` runs in front of every `rustc` cargo starts, however
 # cargo was invoked (`cargo build`, a raw `cargo nextest run`, the aliases,
 # `cargo clippy`, whose `clippy-driver` cargo nests inside this wrapper,
-# rust-analyzer's `cargo check`). For `--crate-name dot_agent_deck` it takes one
+# rust-analyzer's `cargo check`). For `--crate-name dot_agent_deck`, except the
+# small `src/main.rs` binary of the same name (issue #3074), it takes one
 # of `DAD_RUSTC_JOBS` slots (default 2) in a pool every checkout on the machine
 # shares, held by a `flock(2)` lock that dies with the compiler; every other
 # crate passes straight through with no lock. Like the linker path, cargo

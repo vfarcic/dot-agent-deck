@@ -441,7 +441,6 @@ enum CredentialImport {
     ClaudeCode,
     OpenCode,
     Codex,
-    Devin,
     Pi,
 }
 
@@ -652,15 +651,6 @@ impl TuiDeckBuilder {
         if let Some((key, value)) = pi_env_key() {
             self = self.with_env(key, value);
         }
-        self
-    }
-
-    /// Import the host user's Devin credentials into the isolated per-test HOME
-    /// and seed a config that runs unattended (setup wizard skipped, workspace
-    /// trust waived). Pair with [`check_devin_available`] so a host without
-    /// Devin skips cleanly instead of failing during TUI launch.
-    pub fn with_imported_devin_credentials(mut self) -> Self {
-        self.credential_imports.push(CredentialImport::Devin);
         self
     }
 
@@ -1156,7 +1146,7 @@ impl TuiDeck {
                         .extend(import_opencode_credentials(&home).map_err(|e| e.to_string())?);
                 }
                 // Issue #502/#785 audit S2: the Codex importer now returns
-                // redactions like the OpenCode and Devin ones. It used to
+                // redactions like the OpenCode one. It used to
                 // return none at all — and since a key-only host provisions
                 // `~/.codex/auth.json` FROM the raw OPENAI_API_KEY, and this
                 // importer copies those bytes into every isolated Codex HOME,
@@ -1165,10 +1155,6 @@ impl TuiDeck {
                 CredentialImport::Codex => {
                     recording_redactions
                         .extend(import_codex_credentials(&home).map_err(|e| e.to_string())?);
-                }
-                CredentialImport::Devin => {
-                    recording_redactions
-                        .extend(import_devin_credentials(&home).map_err(|e| e.to_string())?);
                 }
                 CredentialImport::Pi => {
                     recording_redactions.extend(
@@ -1179,7 +1165,7 @@ impl TuiDeck {
             }
         }
         // Issue #502/#785 — the API-key sink, closed the same way the OpenCode
-        // and Devin ones are. Two strings, both registered whenever a key is
+        // one is. Two strings, both registered whenever a key is
         // present, because `inherit_pass` now puts the key into every deck this
         // harness spawns:
         //
@@ -1332,7 +1318,7 @@ impl TuiDeck {
         let startup_notice_path = work.join("startup-notice-state.json");
         // Pin the XDG config root inside the isolated HOME. `env_clear` above
         // already drops the host's value, but an agent adapter that resolves its
-        // config the XDG way (Devin does — see `devin_hooks_manage`) would then
+        // config the XDG way (OpenCode does) would then
         // fall back to `$HOME/.config` only by luck of the variable being unset.
         // Setting it explicitly makes the isolation intentional, so no test can
         // ever write hooks into the developer's real config.
@@ -5929,8 +5915,8 @@ pub fn contain_path(path: &str) -> String {
 
 /// Whether the `PATH` entry `dir` is a deck's telemetry shim directory, as
 /// `telemetry::shim::install` writes one, whichever deck wrote it: it can be
-/// read, and everything in it a lookup by name can reach is a `codex` or
-/// `devin` that reads as a shim script ([`is_deck_telemetry_shim_script`]),
+/// read, and everything in it a lookup by name can reach is an agent's
+/// name that reads as a shim script ([`is_deck_telemetry_shim_script`]),
 /// at least one of them. Anything else in it (a real agent binary, another
 /// program, a file that cannot be read or a link that does not resolve) keeps
 /// the directory: a lookup by name may need it.
@@ -5953,13 +5939,15 @@ pub fn is_deck_telemetry_shim_dir(dir: &Path) -> bool {
         // Any other hidden file is a program a lookup by name can reach.
         let staged = name.strip_prefix('.').and_then(|rest| rest.split_once('.'));
         if staged.is_some_and(|(program, pid)| {
-            shim::PROGRAMS.contains(&program)
+            shim::shimmed_programs().any(|p| p == program)
                 && !pid.is_empty()
                 && pid.bytes().all(|b| b.is_ascii_digit())
         }) {
             continue;
         }
-        if !shim::PROGRAMS.contains(&name) || !is_deck_telemetry_shim_script(&entry.path()) {
+        if !shim::shimmed_programs().any(|p| p == name)
+            || !is_deck_telemetry_shim_script(&entry.path())
+        {
             return false;
         }
         shims += 1;
@@ -6954,8 +6942,6 @@ pub(crate) fn claude_scratch_login(
 /// Every test gated on this function pays the probe, each in its own nextest
 /// process, so the cost is one cheap turn per gated test that a lane-2 run
 /// selects (`grep -rn 'check_opencode_available()' tests/` lists them).
-/// [`check_devin_available`] documents the case where that trade goes the other
-/// way.
 pub fn check_opencode_available() -> Result<(), String> {
     install_credential_redaction();
     // PRD #2050: the binary `DOT_AGENT_DECK_OPENCODE_TEST_BIN` picks, and its
@@ -8379,115 +8365,6 @@ pub fn check_codex_available() -> Result<(), String> {
     Ok(())
 }
 
-/// Whether a real Devin CLI can run in this environment. Pair with
-/// `skip_unless!` so a host without Devin skips the real-agent test cleanly.
-///
-/// Deliberately does NOT run a model probe the way [`check_codex_available`]
-/// does. Devin bills every inference call to the user's Cognition account, so a
-/// probe would spend real money on every `cargo test-e2e` run just to decide
-/// whether to spend more. `devin auth status` reaches the account without
-/// inference and distinguishes a logged-out host from a logged-in one.
-pub fn check_devin_available() -> Result<(), String> {
-    install_credential_redaction();
-    if !cli_invocable("devin") {
-        return Err("Devin CLI not installed (could not invoke `devin --version`)".into());
-    }
-
-    let creds = host_home()
-        .join(".local")
-        .join("share")
-        .join("devin")
-        .join("credentials.toml");
-    let creds_is_regular = std::fs::symlink_metadata(&creds)
-        .map(|meta| meta.file_type().is_file())
-        .unwrap_or(false);
-    if !creds_is_regular {
-        return Err("Devin credentials not found at \
-                    ~/.local/share/devin/credentials.toml — log in with `devin auth login`"
-            .into());
-    }
-
-    let status = std::process::Command::new("devin")
-        .args(["auth", "status"])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| format!("could not check Devin auth status: {e}"))?;
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&status.stdout),
-        String::from_utf8_lossy(&status.stderr)
-    );
-    if !status.status.success() || !text.to_ascii_lowercase().contains("logged in") {
-        return Err("Devin is not authenticated — log in with `devin auth login`".into());
-    }
-    Ok(())
-}
-
-/// Import the host user's Devin credentials into the isolated per-test HOME and
-/// seed a config that can run unattended. Returns the strings a successful-run
-/// recording must redact.
-///
-/// Two pieces are non-obvious, and both were measured against devin 3000.3.27
-/// rather than inferred:
-///
-/// - The host `config.json` is copied for its `version` / `devin.org_id` /
-///   `shell.setup_complete` keys. Without them Devin runs its first-run setup
-///   wizard instead of the prompt, and the run ends without doing any work.
-/// - `respect_workspace_trust` is written `false`. Devin refuses to run in an
-///   untrusted directory and the per-test fixture dir is always untrusted. This
-///   is belt-and-braces alongside the CLI flag the test passes — only the flag
-///   is documented to take effect in print mode.
-///
-/// `devin.org_id` identifies the user's Cognition org, so it is returned as a
-/// redaction rather than being allowed into a recorded cast.
-pub fn import_devin_credentials(test_home: &Path) -> std::io::Result<Vec<String>> {
-    let share = host_home().join(".local").join("share").join("devin");
-    let bytes = read_credential_file_no_symlink(
-        &share.join("credentials.toml"),
-        "Devin credentials not found at ~/.local/share/devin/credentials.toml — log in with \
-         `devin auth login`",
-        "~/.local/share/devin/credentials.toml",
-    )?;
-    let dst_share = test_home.join(".local").join("share").join("devin");
-    std::fs::create_dir_all(&dst_share)?;
-    write_credential_file_atomic_0o600(&dst_share.join("credentials.toml"), &bytes)?;
-
-    // Seed the config from the host's so the setup wizard stays out of the way.
-    // A missing or unparsable host config is fine: those keys are simply absent
-    // on a machine that has never run setup, and `check_devin_available` has
-    // already established the account itself is usable.
-    let host_config = host_home()
-        .join(".config")
-        .join("devin")
-        .join("config.json");
-    let mut root: serde_json::Value = std::fs::read(&host_config)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_else(|| serde_json::json!({}));
-    if !root.is_object() {
-        root = serde_json::json!({});
-    }
-    let mut redactions = Vec::new();
-    if let Some(org) = root
-        .get("devin")
-        .and_then(|d| d.get("org_id"))
-        .and_then(|v| v.as_str())
-        && !org.is_empty()
-    {
-        redactions.push(org.to_string());
-    }
-    root["respect_workspace_trust"] = serde_json::Value::Bool(false);
-
-    let dst_config_dir = test_home.join(".config").join("devin");
-    std::fs::create_dir_all(&dst_config_dir)?;
-    write_credential_file_atomic_0o600(
-        &dst_config_dir.join("config.json"),
-        serde_json::to_string_pretty(&root)?.as_bytes(),
-    )?;
-    register_diagnostic_redactions(redactions.clone());
-    Ok(redactions)
-}
-
 /// Helper: returns true when `bin --version` exits 0, false otherwise
 /// (binary missing, returns non-zero, etc.). Used by the
 /// `check_*_available()` helpers — extracted so the BoolNot trait
@@ -8644,8 +8521,8 @@ fn host_home() -> PathBuf {
 ///
 /// # Returns the credential values the recording must redact (issue #502/#785)
 ///
-/// Same contract as [`import_codex_credentials`], [`import_opencode_credentials`]
-/// and [`import_devin_credentials`], and it is the last of the four to get one.
+/// Same contract as [`import_codex_credentials`] and
+/// [`import_opencode_credentials`], and it is the last of them to get one.
 /// This importer used to register NOTHING from the documents it copies, on the
 /// stated ground that "the Claude credential set itself is never rendered (it is
 /// a file the agent reads)". The security audit of PR #805 named that as a
@@ -9592,7 +9469,7 @@ fn write_credential_file_atomic_0o600(dst: &Path, bytes: &[u8]) -> std::io::Resu
 #[derive(Clone, Copy)]
 pub(crate) enum CredentialScope {
     /// Every string of 16 bytes or more, sensitive key name or not. Right for an
-    /// AUTH document — `~/.codex/auth.json`, OpenCode's `auth.json`, Devin's,
+    /// AUTH document — `~/.codex/auth.json`, OpenCode's `auth.json`,
     /// `~/.claude/.credentials.json` — where the floor is what sweeps up
     /// whatever token-shaped field a future release adds under a name this code
     /// does not know. It over-redacts on purpose; the reasoning is in the
@@ -9973,7 +9850,7 @@ fn import_opencode_credentials(test_home: &Path) -> std::io::Result<Vec<String>>
 /// this function copies those bytes verbatim into every isolated Codex HOME, so
 /// anything that renders codex's auth state — codex itself, an API error body,
 /// a test dumping the file — puts the raw key into `final-grid.*` and
-/// `full-stream.cast`. Same treatment as the OpenCode and Devin importers,
+/// `full-stream.cast`. Same treatment as the OpenCode importer,
 /// through the same `collect_credential_values` policy, and registered for
 /// DIAGNOSTIC redaction here as well so an in-process caller with no `TuiDeck`
 /// (`e2e_codex_worker.rs`) is covered without having to remember to.

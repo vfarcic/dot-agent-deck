@@ -469,17 +469,15 @@ pub enum UsageSource {
     NoChannel,
 }
 
-/// The [`UsageSource`] for a run of `agent`. Devin's own telemetry is
-/// documented to carry token counts, but the deck receives none of it and
-/// found no local record of Devin's usage, so a Devin run has no channel;
-/// nor has an arbitrary command. Antigravity has none wired yet (PRD #211).
+/// The [`UsageSource`] for a run of `agent`. An arbitrary command has no
+/// channel, and Antigravity has none wired yet (PRD #211).
 pub fn usage_source(agent: &crate::event::AgentType) -> UsageSource {
     use crate::event::AgentType;
     match agent {
         AgentType::ClaudeCode => UsageSource::ClaudeTranscript,
         AgentType::Codex => UsageSource::CodexRollout,
         AgentType::Pi | AgentType::OpenCode => UsageSource::UsageFile,
-        AgentType::Devin | AgentType::Antigravity | AgentType::None => UsageSource::NoChannel,
+        AgentType::Antigravity | AgentType::None => UsageSource::NoChannel,
     }
 }
 
@@ -778,8 +776,8 @@ pub fn combine_sessions(parts: Vec<AgentUsage>) -> AgentUsage {
 }
 
 /// The usage of a run whose agent the deck has no usage channel for — an
-/// arbitrary command, or Devin, whose own telemetry the deck does not
-/// receive: every value [`Unavailable::NoChannel`], never zero.
+/// arbitrary command, or Antigravity, whose usage the deck does not
+/// read: every value [`Unavailable::NoChannel`], never zero.
 pub fn no_usage_channel() -> AgentUsage {
     AgentUsage {
         models: usage_unavailable(Unavailable::NoChannel),
@@ -5650,7 +5648,10 @@ mod tests {
         assert_eq!(usage_source(&AgentType::Codex), UsageSource::CodexRollout);
         assert_eq!(usage_source(&AgentType::Pi), UsageSource::UsageFile);
         assert_eq!(usage_source(&AgentType::OpenCode), UsageSource::UsageFile);
-        assert_eq!(usage_source(&AgentType::Devin), UsageSource::NoChannel);
+        assert_eq!(
+            usage_source(&AgentType::Antigravity),
+            UsageSource::NoChannel
+        );
         assert_eq!(usage_source(&AgentType::None), UsageSource::NoChannel);
         let record = RunRecord {
             termination: command_termination(Some(EndReason::Exited), Some(0)),

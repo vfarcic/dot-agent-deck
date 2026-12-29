@@ -4291,7 +4291,6 @@ impl InboxHub {
                 Some(crate::event::AgentType::ClaudeCode)
             }
             InboxComponent::CodexHooks => Some(crate::event::AgentType::Codex),
-            InboxComponent::DevinHooks => Some(crate::event::AgentType::Devin),
             InboxComponent::AntigravityHooks => Some(crate::event::AgentType::Antigravity),
             _ => None,
         };
@@ -7725,7 +7724,7 @@ pub async fn serve_waiter<R, W, P>(
     // engine at the one-shot integration floor; below it nothing registers or
     // is issued, and its card names the command that updates the hooks. A
     // one-shot component never streams. PRD #1666 part 3 (H5): nor does any
-    // other one-shot component wait: Codex's, Devin's and an unknown
+    // other one-shot component wait: Codex's and an unknown
     // component's hooks are receivers of their own fetch, so a once wait from
     // one (which only an older dot-agent-deck sends) is refused before
     // anything arms, and the hook mapping grants none of them a native wake.

@@ -586,7 +586,7 @@ fn route_003_exited_bound_agent_is_undeliverable_and_notifies_sender() {
 #[test]
 fn route_004_start_agent_seed_is_first_message_for_every_agent_type() {
     let daemon = daemon_unbound(&[]);
-    for agent_type in ["claude_code", "open_code", "pi", "codex", "devin"] {
+    for agent_type in ["claude_code", "open_code", "pi", "codex"] {
         let extra = json!({"seed":route::TASK,"agent_type":agent_type});
         let pane = route::start(&daemon, agent_type, extra);
         let messages = route::count(&daemon, &pane, 1);

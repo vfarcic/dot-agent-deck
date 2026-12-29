@@ -3204,9 +3204,9 @@ fn capture_project_trust(scene: &str, full_text: bool) {
 // PRD #1790: the daemon brings agents back on its own after a restart.
 // ---------------------------------------------------------------------------
 
-/// The stand-in `claude` (and, copied, `devin`) the automatic-restore
+/// The stand-in `claude` (and, copied, `pi`) the automatic-restore
 /// scenes run: never a real agent. It reports `SessionStart` through the real
-/// hook, as the agent it was started as, with a fixed conversation on its
+/// hook with a fixed conversation on its
 /// first fresh start (a new one on every later fresh start), the
 /// conversation it was given on `--resume`,
 /// and draws an empty prompt. `__ROOT__` and `__DECK__` are JSON strings.
@@ -3248,8 +3248,7 @@ if os.path.exists(trust) and open(trust).read() == session:
     signal.pause()
 payload = {'hook_event_name':'SessionStart', 'session_id':session,
            'source':source, 'cwd':os.getcwd()}
-agent = 'devin' if os.path.basename(sys.argv[0]) == 'devin' else 'claude-code'
-hook = subprocess.run([deck, 'hook', '--agent', agent],
+hook = subprocess.run([deck, 'hook', '--agent', 'claude-code'],
                       input=json.dumps(payload).encode(), capture_output=True, timeout=8)
 if hook.returncode:
     sys.exit(97)
@@ -3279,8 +3278,9 @@ struct AutoRestoreScene {
 impl AutoRestoreScene {
     /// A daemon running two stand-in Claude Code agents, `Plan /
     /// architecture` and `Contract review`, side by side in one project, and
-    /// a dispatched unit, `user-path-verification`, recorded as a Devin
-    /// agent so the deck can only start it over.
+    /// a dispatched unit, `user-path-verification`, recorded as a Pi
+    /// agent, which this deck takes for one it cannot resume, so it can only
+    /// start it over.
     fn start() -> Self {
         let scene = Self::without_agents();
         scene.start_claude("plan", "Plan / architecture");
@@ -3305,7 +3305,7 @@ impl AutoRestoreScene {
                 "__DECK__",
                 &serde_json::to_string(common::contained_deck_binary()).unwrap(),
             );
-        for name in ["claude", "devin"] {
+        for name in ["claude", "pi"] {
             std::fs::write(bin.join(name), &script).unwrap();
             std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o700))
                 .unwrap();
@@ -3363,7 +3363,7 @@ impl AutoRestoreScene {
     }
 
     /// Dispatch a single-agent unit from a dispatcher pane, then record its
-    /// agent as Devin, which the deck cannot bring back with its
+    /// agent as Pi, which this deck is told it cannot bring back with its
     /// conversation, so the restart starts it over and holds its task.
     fn dispatch_unit(&self, name: &str) {
         let before: Vec<String> = self.starts();
@@ -3423,10 +3423,8 @@ impl AutoRestoreScene {
             let mut record: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(entry.path()).unwrap()).unwrap();
             if record["attempt"] == attempt {
-                record["agent_type"] = serde_json::json!("devin");
-                // The bare program: Devin's options are not known to the deck.
-                record["command"] =
-                    serde_json::json!(common::capability_export_command("exec devin"));
+                record["agent_type"] = serde_json::json!("pi");
+                record["command"] = serde_json::json!(common::capability_export_command("exec pi"));
                 std::fs::write(entry.path(), serde_json::to_vec(&record).unwrap()).unwrap();
                 changed = true;
             }
@@ -3594,6 +3592,10 @@ fn auto_restore_daemon(state: &Path, path: &str, extra: &[(&str, &str)]) -> comm
     let mut env = vec![
         ("DOT_AGENT_DECK_STATE_DIR", state.to_str().unwrap()),
         ("PATH", path),
+        (
+            dot_agent_deck::agent_registry::without_resume_for_test::ENV,
+            "pi",
+        ),
     ];
     env.extend_from_slice(extra);
     inbox::daemon_unbound(&env)

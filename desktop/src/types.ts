@@ -934,10 +934,10 @@ export type AgentTab =
 /**
  * PRD #1541 — the daemon's agent-type identity (`DesktopAgent.agent_type`):
  * snake_case wire values, not names anybody reads. `none` covers an
- * unrecognised command and any type a newer daemon names that this app does
- * not know.
+ * unrecognised command and any type another daemon version names that this app
+ * does not know.
  */
-export type AgentTypeId = "claude_code" | "open_code" | "pi" | "codex" | "devin" | "antigravity" | "none";
+export type AgentTypeId = "claude_code" | "open_code" | "pi" | "codex" | "antigravity" | "none";
 
 
 

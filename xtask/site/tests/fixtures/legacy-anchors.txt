@@ -9,6 +9,7 @@
 # feature they described; their anchors were dropped from this baseline on purpose.
 # Issue #3013 did the same for the desktop/agent-cards page, and issue #3015 for the
 # sections on the pull request page the desktop app had and its GitHub sign-in.
+# Issue #2641 did the same for the Devin section of the telemetry page.
 # PRD #3014 renamed the fleet-view page to brief: its anchors are listed under the
 # new slug, and RETIRED_PAGES redirects the old one, which keeps the fragment.
 # The headings that page and dispatcher-mode gained after f58b56c1 and PRD #3014
@@ -290,7 +291,6 @@ telemetry#connections
 telemetry#count-detached-work-exactly-linux
 telemetry#cpu-memory-and-disk-per-run
 telemetry#daemonhealth
-telemetry#devin
 telemetry#example-honeycombs-free-plan
 telemetry#install-the-collector
 telemetry#macos

@@ -141,7 +141,7 @@
 //!
 //! **Start over.** The recorded command, in the verified folder. For an
 //! agent with a [`crate::agent_registry::FreshSpec`] (Claude Code, Codex,
-//! OpenCode, Pi, Devin), the spawn carries a one-shot fresh-start request
+//! OpenCode, Pi), the spawn carries a one-shot fresh-start request
 //! ([`crate::telemetry::shim::FRESH_ENV_KEYS`]) and the shim directory first
 //! on its `PATH`: the shim checks the arguments the program it stands in
 //! front of is started with (the first program of the agent's name on
@@ -149,7 +149,7 @@
 //! ones that select an existing conversation, and starts Claude Code under a
 //! new conversation id the deck chose. A refusal answers
 //! `command-reopens`; a shim not reached, a Claude Code whose first
-//! attested conversation is not the new one, or an OpenCode, Pi or Devin
+//! attested conversation is not the new one, or an OpenCode or Pi
 //! whose first attested conversation is the old one, answers `not-fresh`;
 //! either stops the agent before anything is posted to it
 //! ([`confirm_fresh`], audit B3). Antigravity and a plain shell carry no request and are not
@@ -194,7 +194,7 @@
 //! agent called by an absolute path, `PATH` replaced) gets no
 //! acknowledgement, so it is not confirmed (`not-resumed`, `not-fresh`). A
 //! Claude Code start over is confirmed by the first conversation the launch
-//! reports; for Codex, OpenCode, Pi and Devin the check is of the arguments
+//! reports; for Codex, OpenCode and Pi the check is of the arguments
 //! the shim sees, and, for the last three when the old conversation is
 //! known, of the first conversation the launch reports within
 //! [`CONFIRM_TIMEOUT`] ([`confirm_fresh`]), so a script of the user's named
@@ -6721,8 +6721,10 @@ mod tests {
         let lost = Fence::new(["s".to_string()]).unknown_unless(false);
         assert!(lost.clone().of(Some(&AgentType::ClaudeCode)).unknown);
         assert!(lost.clone().of(None).unknown, "a kind not known");
+        let _cannot_resume =
+            crate::agent_registry::without_resume_for_test::stand_in(AgentType::OpenCode);
         assert!(
-            !lost.of(Some(&AgentType::Devin)).unknown,
+            !lost.of(Some(&AgentType::OpenCode)).unknown,
             "no restore of its kind exists to fence"
         );
     }

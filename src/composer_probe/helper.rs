@@ -854,7 +854,7 @@ impl Exchange {
         let generation: u64 = generation.parse().map_err(drop)?;
         let pane_id = std::env::var(crate::agent_pty::DOT_AGENT_DECK_PANE_ID).map_err(drop)?;
         let token = crate::hook_provenance::token_from_env();
-        let deadline = Deadline::after(Instant::now(), EXCHANGE_BOUND);
+        let deadline = Deadline::after(Instant::now(), seams.budget(EXCHANGE_BOUND));
         let mut conn = Conn::connect(&crate::platform::paths::socket_path(), daemon, deadline)?;
         let question = DaemonMessage::HookCapabilities(HookCapabilitiesRequest {
             pane_id: pane_id.clone(),
@@ -1117,7 +1117,7 @@ fn editor_path(
         }
     };
     let t0 = Instant::now();
-    let deadline = Deadline::after(t0, POST_EDITOR);
+    let deadline = Deadline::after(t0, seams.budget(POST_EDITOR));
     seams.trace(&format!("t0 {}", seam::mono_ns_at(t0)));
     seams.pause(seam::Point::PostEditor);
     let (report, end) = match phase {
@@ -1138,7 +1138,7 @@ fn editor_path(
         Phase::WaitUnknown => (None, End::Status(FAILED_STATUS)),
         Phase::Reaped(status) => {
             let tree = if subreaper {
-                reap_tree(deadline)
+                reap_tree(deadline, seams.budget(REAP_BUDGET))
             } else {
                 EditorTree::Unknown
             };
@@ -1351,12 +1351,12 @@ fn wait_editor(child: libc::pid_t, seams: &seam::Seams) -> Result<libc::c_int, (
 
 /// Account for the editor's descendants (amendment 3 §3.2 step 3,
 /// amendment 4 §7.5): reap what has exited until `ECHILD` (clean) or a live
-/// child (survivors), within [`REAP_BUDGET`] of `D`'s start and
+/// child (survivors), within `budget` ([`REAP_BUDGET`]) of `D`'s start and
 /// [`REAP_MAX`] reaps, anything else being unknown.
-fn reap_tree(deadline: Deadline) -> EditorTree {
+fn reap_tree(deadline: Deadline, budget: Duration) -> EditorTree {
     let started = Instant::now();
     for _ in 0..=REAP_MAX {
-        if started.elapsed() >= REAP_BUDGET || deadline.remaining().is_none() {
+        if started.elapsed() >= budget || deadline.remaining().is_none() {
             return EditorTree::Unknown;
         }
         let mut status = 0;
@@ -1442,6 +1442,10 @@ pub mod seam {
     /// `1`: SIGUSR1 gets a no-op handler without `SA_RESTART`, so a test can
     /// interrupt the helper's calls.
     pub const EINTR: &str = "DOT_AGENT_DECK_E2E_HELPER_EINTR";
+    /// A whole number the helper's exchange, post-editor and reap budgets are
+    /// multiplied by, for a test whose subject is not a budget running out on
+    /// a busy machine. The armed alarm keeps its length.
+    pub const BUDGET_SCALE: &str = "DOT_AGENT_DECK_E2E_HELPER_BUDGET_SCALE";
     /// `a5-alarm`: after a failed start, run amendment 5 §3.4's diagnostic
     /// write, the history amendment 6 removed: a no-op SIGALRM handler, the
     /// timer, then one write(2) to fd 2. A RED control, never the design.
@@ -1477,6 +1481,7 @@ pub mod seam {
         wait_errno: Option<i32>,
         sndbuf: Option<i32>,
         pad: usize,
+        budget_scale: u32,
         mutant: bool,
     }
 
@@ -1526,8 +1531,14 @@ pub mod seam {
                 wait_errno: number(WAIT_ERRNO),
                 sndbuf: number(SNDBUF),
                 pad: number(PAD).unwrap_or(0),
+                budget_scale: number(BUDGET_SCALE).unwrap_or(1),
                 mutant: std::env::var(MUTANT).as_deref() == Ok("a5-alarm"),
             }
+        }
+
+        /// `budget` as this helper keeps it ([`BUDGET_SCALE`]).
+        pub fn budget(&self, budget: std::time::Duration) -> std::time::Duration {
+            budget.saturating_mul(self.budget_scale)
         }
 
         pub fn trace(&self, event: &str) {
@@ -1711,6 +1722,7 @@ pub mod seam {
                 wait_errno: None,
                 sndbuf: None,
                 pad: 0,
+                budget_scale: 1,
                 mutant: false,
             }
         }
@@ -1768,6 +1780,10 @@ mod seam {
         #[inline]
         pub fn read() -> Seams {
             Seams
+        }
+        #[inline]
+        pub fn budget(&self, budget: std::time::Duration) -> std::time::Duration {
+            budget
         }
         #[inline]
         pub fn trace(&self, _: &str) {}

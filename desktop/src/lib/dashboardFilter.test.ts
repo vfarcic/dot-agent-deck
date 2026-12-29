@@ -67,11 +67,10 @@ describe("dashboard filter", () => {
     expect(ids(filter({ agentTypes: [agentType] }))).toEqual(expected);
   });
 
-  /// Scenario: choose the Antigravity and Devin agent types against a fleet that also runs Claude Code. Each keeps only its own agent, and the Antigravity option is offered under its registry label (PRD #211).
+  /// Scenario: choose the Antigravity agent type against a fleet that also runs Claude Code and Pi. It keeps only its own agent, and the Antigravity option is offered under its registry label (PRD #211).
   it("shows only Antigravity agents and offers the type by its label", () => {
-    const fleet = [agent("claude"), agent("devin", { agentType: "devin" }), agent("agy", { agentType: "antigravity" })];
+    const fleet = [agent("claude"), agent("pi", { agentType: "pi" }), agent("agy", { agentType: "antigravity" })];
     expect(ids(filter({ agentTypes: ["antigravity"] }), fleet)).toEqual(["agy"]);
-    expect(ids(filter({ agentTypes: ["devin"] }), fleet)).toEqual(["devin"]);
     expect(ids(filter({ agentTypes: ["antigravity", "claude_code"] }), fleet)).toEqual(["claude", "agy"]);
     expect(DASHBOARD_AGENT_TYPES).toContainEqual({ id: "antigravity", label: "Antigravity" });
   });

@@ -810,10 +810,12 @@ mod tests {
         assert!(tile.get("restoreWarning").is_none(), "{tile}");
     }
 
-    /// Scenario: an untyped launcher pane's Pi was started outside the deck's launcher, so its tile carries the warning (PRD #1790 PR C, journal/restore/166). Devin then reports in that pane: the tile carries none while Devin is the latest reporter, including after a fetch whose record says Devin reports, and carries it again once Pi reports; sixty synthetic shell reports preserve that visibility both with and without a fetched reporter snapshot.
+    /// Scenario: an untyped launcher pane's Pi was started outside the deck's launcher, so its tile carries the warning (PRD #1790 PR C, journal/restore/166). An agent the deck cannot resume then reports in that pane: the tile carries none while it is the latest reporter, including after a fetch whose record says it reports, and carries it again once Pi reports; sixty synthetic shell reports preserve that visibility both with and without a fetched reporter snapshot.
     #[spec("journal/restore/174")]
     #[test]
     fn a_non_resumable_reporter_hides_the_launch_warning_on_the_tile() {
+        let _cannot_resume =
+            dot_agent_deck::agent_registry::without_resume_for_test::stand_in(AgentType::OpenCode);
         let now = Instant::now();
         let reason = dot_agent_deck::launch_mark::OUTSIDE_LAUNCHER_REASON;
         let reported = |agent: AgentType| {
@@ -833,7 +835,7 @@ mod tests {
         view.apply(&BroadcastMsg::Event(reported(AgentType::Pi)));
         assert_eq!(tile(&view)["restoreWarning"], reason, "control");
 
-        view.apply(&BroadcastMsg::Event(reported(AgentType::Devin)));
+        view.apply(&BroadcastMsg::Event(reported(AgentType::OpenCode)));
         assert!(
             tile(&view).get("restoreWarning").is_none(),
             "{}",
@@ -847,7 +849,7 @@ mod tests {
                 .live
                 .as_ref()
                 .and_then(|live| live.reporting_agent_type.clone()),
-            Some(AgentType::Devin)
+            Some(AgentType::OpenCode)
         );
         view.install(listing(vec![fetched]), now);
         assert!(
@@ -873,17 +875,17 @@ mod tests {
                 reason,
                 "control: Pi is warned"
             );
-            view.apply(&BroadcastMsg::Event(reported(AgentType::Devin)));
+            view.apply(&BroadcastMsg::Event(reported(AgentType::OpenCode)));
             assert!(
                 tile(&view).get("restoreWarning").is_none(),
-                "control: Devin hides it"
+                "control: the other agent hides it"
             );
             if pinned {
                 warned.live = view.records().into_iter().next().unwrap().live;
                 view.install(listing(vec![warned]), now);
                 assert!(
                     tile(&view).get("restoreWarning").is_none(),
-                    "control: fetched Devin hides it"
+                    "control: the fetched reporter hides it"
                 );
                 view.apply(&BroadcastMsg::Event(reported(AgentType::Pi)));
             }

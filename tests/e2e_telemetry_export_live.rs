@@ -1019,50 +1019,6 @@ fn telemetry_otlp_019_real_pi_metadata_joins_deck_run() {
     );
 }
 
-/// Scenario: When Devin is authenticated, start its real interactive pane, ask it to write a unique proof file and visibly complete, then close it. Its own metadata export must carry the deck's resource run id and omit the directive and output markers; missing authentication is reported as unverified by the required-real gate.
-#[spec("telemetry/otlp/020")]
-#[test]
-#[ignore = "quarantined: vfarcic, #2641"]
-fn telemetry_otlp_020_real_devin_telemetry_join_when_authenticated() {
-    skip_unless!(common::check_devin_available());
-    let receiver = Receiver::start();
-    let deck = TuiDeck::builder()
-        .with_pty_size(180, 50)
-        .with_imported_devin_credentials()
-        .with_env("OTEL_EXPORTER_OTLP_ENDPOINT", &receiver.endpoint)
-        .with_env("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json")
-        .with_continue_session(
-            "telemetry-devin-live",
-            "devin --respect-workspace-trust false --permission-mode auto",
-        )
-        .launch_with_fixture("minimal");
-    assert!(
-        deck.wait_for_grid_string_within("Ask Devin", Duration::from_secs(60)),
-        "Devin did not become ready:\n{}",
-        deck.snapshot_grid()
-    );
-    const PROMPT: &str = "PRIVATE_DEVIN_PROMPT_1741_e8ac";
-    const OUTPUT: &str = "PRIVATE_DEVIN_OUTPUT_1741_a18b";
-    let directive = format!(
-        "{PROMPT}: Use exec once to write exactly TELEMETRY_DEVIN_OK to telemetry_devin_proof_1741.txt. Then reply exactly {OUTPUT} and end the turn."
-    );
-    deck.send_keys(directive.as_bytes());
-    deck.wait_for_string(PROMPT);
-    deck.send_keys(b"\r");
-    common::wait_for_file_trimmed_eq(
-        &deck.workdir().join("telemetry_devin_proof_1741.txt"),
-        "TELEMETRY_DEVIN_OK",
-        Duration::from_secs(100),
-    )
-    .expect("real Devin sentinel work");
-    assert!(
-        deck.wait_for_grid_string_within(OUTPUT, Duration::from_secs(30)),
-        "Devin did not visibly finish:\n{}",
-        deck.snapshot_grid()
-    );
-    finish_native_join(&receiver, &deck, "Devin", &[PROMPT, OUTPUT], false);
-}
-
 /// Type `input` into the pane of agent `agent_id`, as a person at that pane
 /// would, through the daemon's attach socket. The connection is held while
 /// the pane streams, so the daemon reads the input before it sees the

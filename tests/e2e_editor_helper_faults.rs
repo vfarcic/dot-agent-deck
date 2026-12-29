@@ -17,13 +17,79 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
+use std::time::Instant;
 
 fn run(case: &str) {
     run_with(case, |_| {});
 }
 
+/// How many times a case is tried while the machine is busy.
+const ATTEMPTS: usize = 5;
+
 /// [`run`], with the instance's daemon record changed first.
-fn run_with(case: &str, record: impl FnOnce(&mut DaemonId)) {
+///
+/// The cases hold the helper to sub-second bounds of real time, and a starved
+/// box has frozen one for six seconds. So a failure counts only when the
+/// machine was not measurably busy while the case ran; otherwise the case is
+/// tried again in a fresh root, and the last failure stands.
+fn run_with(case: &str, record: impl Fn(&mut DaemonId)) {
+    for attempt in 1..=ATTEMPTS {
+        let pressure = Pressure::now();
+        let Err(failure) = attempt_case(case, &record) else {
+            return;
+        };
+        let busy = pressure.busy_since();
+        assert!(busy && attempt < ATTEMPTS, "{failure}");
+        eprintln!("{case}: attempt {attempt} failed on a busy machine: {failure}");
+    }
+}
+
+/// The kernel's running totals of time spent stalled (`/proc/pressure`), in
+/// microseconds: `cpu some`, `io full` and `memory full`.
+struct Pressure {
+    at: Instant,
+    stalled_us: [Option<u64>; 3],
+}
+
+impl Pressure {
+    fn now() -> Self {
+        let total = |file: &str, kind: &str| {
+            std::fs::read_to_string(format!("/proc/pressure/{file}"))
+                .ok()?
+                .lines()
+                .find(|line| line.starts_with(kind))?
+                .rsplit_once("total=")?
+                .1
+                .parse()
+                .ok()
+        };
+        Pressure {
+            at: Instant::now(),
+            stalled_us: [
+                total("cpu", "some"),
+                total("io", "full"),
+                total("memory", "full"),
+            ],
+        }
+    }
+
+    /// Whether the time since `self` reads as busy, by the shares the
+    /// harness's own load report calls CONTENDED (`tests/common/load_context.rs`).
+    /// Without pressure counters nothing is known to be busy.
+    fn busy_since(&self) -> bool {
+        let window = self.at.elapsed().as_micros() as f64;
+        std::iter::zip(self.stalled_us, Pressure::now().stalled_us)
+            .zip([0.20, 0.05, 0.05])
+            .any(|((before, after), limit)| {
+                before.zip(after).is_some_and(|(before, after)| {
+                    after.saturating_sub(before) as f64 / window >= limit
+                })
+            })
+    }
+}
+
+/// One run of `case` in a root of its own, or what it printed on failing.
+fn attempt_case(case: &str, record: impl Fn(&mut DaemonId)) -> Result<(), String> {
     let dir = common::race_safe_tempdir();
     let mut daemon = DaemonId::this_process().unwrap();
     record(&mut daemon);
@@ -70,12 +136,14 @@ fn run_with(case: &str, record: impl FnOnce(&mut DaemonId)) {
         });
     }
     let output = command.output().unwrap();
-    assert!(
-        output.status.success(),
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(format!(
         "{case}: stdout={}\nstderr={}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
-    );
+    ))
 }
 
 /// Scenario: The agent's own Ctrl+G, with no arm, reaches a daemon peer that answers, and starting the user's editor fails with EACCES through the seam. The helper reports `spawn_failed` with that errno on its connection, opens no editor, writes nothing to stdout or stderr, and exits 127 within a second of the failure.
@@ -183,7 +251,7 @@ fn probe_067_an_unread_peer_costs_at_most_the_deadline() {
     run("unread-peer");
 }
 
-/// Scenario: A peer that reads exactly half of the padded report and stops: the helper sends what the peer takes, gives up at the deadline with the report unsent, and exits 37 within a second of the editor's exit.
+/// Scenario: A peer that reads part of the padded report and stops: the helper sends what the peer takes, gives up at the deadline with the report unsent, and exits 37 within a second of the editor's exit.
 #[spec("inbox/probe/067")]
 #[test]
 fn probe_067_a_peer_that_reads_half_a_frame_costs_at_most_the_deadline() {

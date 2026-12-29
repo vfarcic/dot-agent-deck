@@ -177,6 +177,10 @@ mod filed_issues;
 /// Issue #1850: the OpenTelemetry spans `affected-checks --run` sends, off
 /// unless the standard `OTEL_*` variables turn them on.
 mod gate_telemetry;
+/// Issue #3074: what a gate command waited for (a build slot, or a machine
+/// short of memory, disk or CPU), which `affected-checks --run` prints and
+/// records on the command's span.
+mod gate_waits;
 /// Issues #1774 and #1808: no gh-aw workflow source quotes the API proxy's
 /// credit-exceeded error, frontmatter included, because gh-aw's conclusion job
 /// reads it back from the agent's output as a credit failure. Tests only — the
@@ -2734,14 +2738,13 @@ mod tests {
         assert!(covers("tests/daemon_protocol.rs", false));
         assert!(covers("src/dispatch.rs", false));
 
-        // The six converted in the same commit that widened this rule, and a
+        // Those converted in the same commit that widened this rule, and a
         // name that does not exist yet — the whole point of a directory rule is
         // that a new file under `tests/` inherits it without being listed.
         assert!(covers("tests/rehydration.rs", false));
         assert!(covers("tests/pane_close.rs", false));
         assert!(covers("tests/codex_hooks_safety.rs", false));
         assert!(covers("tests/features.rs", false));
-        assert!(covers("tests/devin_hook_ingestion.rs", false));
         assert!(covers("tests/codex_hook_ingestion.rs", false));
         assert!(covers("tests/some_future_suite.rs", false));
 
