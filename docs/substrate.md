@@ -157,7 +157,7 @@ The agent's card in the TUI, its row in the desktop app and its pane in both car
 | `Substrate · wake failed` | The deck could not wake the agent; the pane's last line says why, for example that the cluster has no room for it. Type in the pane to try again. Mail for it tries again on its own. |
 | `Substrate · blocked` | The agent tried to reach a site it may not reach; its card or row says which ([When an agent is blocked](substrate-credentials.md#when-an-agent-is-blocked)). |
 | `Substrate · start failed` | The agent never started; its card or row says why ([When an agent does not start](#when-an-agent-does-not-start)). |
-| `Substrate · link lost` | The deck lost the agent after it started, for example because its sandbox restarted. The card or row and the pane's last line say why, and the deck keeps its sandbox until you close the agent ([Keep the agent's work](#keep-the-agents-work)). Start a new one to carry on. |
+| `Substrate · link lost` | The deck lost the agent after it started, for example because its sandbox restarted, failed or was deleted. The card or row and the pane's last line say why, and whether the sandbox was kept until you close the agent ([Keep the agent's work](#keep-the-agents-work)). Start a new one to carry on. |
 | `Substrate · out of memory` | The agent used more memory than its sandbox has, and was stopped ([When an agent runs out of memory](#when-an-agent-runs-out-of-memory)). |
 | `Substrate · ended` | The agent ended by itself and was not closed. The deck keeps its sandbox until you close the agent ([Keep the agent's work](#keep-the-agents-work)). |
 
