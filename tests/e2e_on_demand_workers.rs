@@ -1954,7 +1954,7 @@ fn reminders(deck: &TuiDeck, pane: &str) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-/// Scenario: With the reminder steps shortened to one and two seconds, delegate twice. While both reviewers owe their reports the orchestrator gets no reminder; once both have reported it gets one, not one per reviewer, naming the list, ask and close commands, and no second one while that waits unread. After it fetches its inbox the second step's reminder comes and then no more, until reviewer-1 gets a follow-up and reports, when its schedule starts over; both reviewers stay open throughout.
+/// Scenario: With the reminder steps shortened to one and two seconds, delegate twice. While both reviewers owe their reports the orchestrator gets no reminder; once both have reported it gets one, not one per reviewer, naming the list, ask and close commands, and no second one while that waits unread. After it fetches its inbox the second step's reminder comes and then no more, but for reviewer-2's own when it reported a look later, until reviewer-1 gets a follow-up and reports, when its schedule starts over; both reviewers stay open throughout.
 #[test]
 #[spec("orchestration/on-demand/023")]
 fn on_demand_023_an_orchestrator_is_reminded_of_idle_instances() {
@@ -2015,6 +2015,18 @@ fn on_demand_023_an_orchestrator_is_reminded_of_idle_instances() {
         2
     );
     cli(&deck, &orchestrator, &["inbox", "fetch"]).succeeds("read the last reminder");
+    // The reviewers reported one after the other. When the daemon looked in
+    // between, reviewer-2 is a step behind and its last one comes alone.
+    if common::wait_until(quiet, || reminders(&deck, &pane).len() > seen.len()) {
+        seen.extend(reminders(&deck, &pane));
+        assert_eq!(
+            seen.len(),
+            3,
+            "{}",
+            view::text(deck.attach_socket_path(), &pane)
+        );
+        cli(&deck, &orchestrator, &["inbox", "fetch"]).succeeds("read reviewer-2's last one");
+    }
     assert!(
         !common::wait_until(quiet, || reminders(&deck, &pane)
             .iter()
