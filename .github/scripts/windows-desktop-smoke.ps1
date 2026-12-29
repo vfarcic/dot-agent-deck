@@ -39,19 +39,25 @@ $webviewArguments = 'HKLM:\Software\Policies\Microsoft\Edge\WebView2\AdditionalB
 
 function Step([string] $text) { Write-Host "`n== $text" }
 
+# A failed check is reported and the rest still runs, since a run takes long. What
+# the next steps cannot do without throws.
+$failed = [System.Collections.Generic.List[string]]::new()
 function Check([bool] $condition, [string] $text) {
-    if (-not $condition) { throw "FAILED: $text" }
-    Write-Host "   ok: $text"
+    if (-not $condition) { $failed.Add($text) }
+    Write-Host "   $(if ($condition) { 'ok' } else { 'FAILED' }): $text"
 }
 
 # Runs $condition until it holds, for at most $seconds.
 function WaitFor([string] $text, [scriptblock] $condition, [int] $seconds = 60) {
     $end = (Get-Date).AddSeconds($seconds)
     while (-not (& $condition)) {
-        if ((Get-Date) -gt $end) { throw "FAILED: not after $seconds s: $text" }
+        if ((Get-Date) -gt $end) {
+            Check $false "$text (not after $seconds s)"
+            return
+        }
         Start-Sleep -Milliseconds 300
     }
-    Write-Host "   ok: $text"
+    Check $true $text
 }
 
 # An installer or uninstaller that hangs (a dialog nobody sees) must fail here
@@ -66,6 +72,14 @@ function RunSetup([string] $file, [string[]] $arguments) {
 }
 
 function Asides { @(Get-ChildItem -LiteralPath $dir -Filter 'dot-agent-deck.old-*.exe' -ErrorAction SilentlyContinue) }
+
+# What is in the folder, and the file the daemon runs from under its name now.
+function Show($daemon) {
+    Get-ChildItem -LiteralPath $dir -ErrorAction SilentlyContinue |
+        ForEach-Object { Write-Host "   $($_.CreationTime.ToString('HH:mm:ss.fff')) $($_.Length) $($_.Name)" }
+    Get-CimInstance Win32_Process -Filter "ProcessId = $($daemon.Id)" |
+        ForEach-Object { Write-Host "   the daemon runs from $($_.ExecutablePath)" }
+}
 
 function RunOnceCommand {
     $key = Get-Item -LiteralPath $runOnce -ErrorAction SilentlyContinue
@@ -158,10 +172,11 @@ CloseApp $running
 Check (Alive $daemon) 'the daemon outlives the app'
 RunSetup $Installer '/S'
 Check (Alive $daemon) "the daemon (pid $($daemon.Id)) is still running"
+Show $daemon
 CheckInstalled
-$aside = @(Asides)
-Check ($aside.Count -eq 1) "the running program was set aside as $($aside.Name)"
-Check ($aside[0].Name -cmatch '^dot-agent-deck\.old-[0-9a-f]{16}\.exe$') 'under the name src/self_upgrade/replace_running.rs sweeps'
+$aside = @(Asides | ForEach-Object Name)
+Check ($aside.Count -eq 1) "the running program was set aside: $aside"
+Check ("$aside" -cmatch '^dot-agent-deck\.old-[0-9a-f]{16}\.exe$') 'under the name src/self_upgrade/replace_running.rs sweeps'
 
 Step 'Stop that daemon and start the next one'
 & $cli daemon stop | Out-Host
@@ -215,4 +230,5 @@ WaitFor 'the uninstall entry is gone' { -not (Test-Path -LiteralPath "HKCU:\$uni
 WaitFor 'the uninstaller has ended' { @(Get-Process -Name 'Au_', 'Un_*' -ErrorAction SilentlyContinue).Count -eq 0 }
 Check (-not (RunOnceCommand)) 'nothing is left for the next sign-in'
 foreach ($link in $shortcuts) { Check (-not (Test-Path -LiteralPath $link)) "$link is gone" }
+if ($failed.Count) { throw "$($failed.Count) checks failed:`n$($failed -join "`n")" }
 Write-Host "`nAll checks passed."

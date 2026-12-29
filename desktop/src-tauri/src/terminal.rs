@@ -2613,14 +2613,17 @@ mod tests {
         .expect("bounded attach")
         .expect("a compatible terminal");
         let _old_writer = original.await.expect("original scripted daemon");
+        // Held on Unix, so nothing tells the app of the replacement. A pipe's
+        // name is free only once the old end closed, which nobody reads here.
+        #[cfg(windows)]
+        drop(_old_writer);
         assert_eq!(
             state.daemon.held().await,
             1,
             "precondition: the deck is trusted"
         );
 
-        std::fs::remove_file(&socket).unwrap();
-        let listener = crate::test_listener::bind_owner_only(&socket).unwrap();
+        let listener = crate::test_listener::bind_successor(&socket).await;
         let admissions = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&admissions);
         let replacement = tokio::spawn(async move {
@@ -2727,6 +2730,10 @@ mod tests {
             .expect("bounded attach")
             .expect("a compatible terminal");
             let _old_writer = original.await.expect("original scripted daemon");
+            // Held on Unix, so nothing tells the app of the replacement. A pipe's
+            // name is free only once the old end closed, which nobody reads here.
+            #[cfg(windows)]
+            drop(_old_writer);
             assert_eq!(
                 state.daemon.held().await,
                 1,
@@ -2736,8 +2743,7 @@ mod tests {
                 crate::daemon_bridge::allow_build_mismatch_this_session();
             }
 
-            std::fs::remove_file(&socket).unwrap();
-            let listener = crate::test_listener::bind_owner_only(&socket).unwrap();
+            let listener = crate::test_listener::bind_successor(&socket).await;
             let admissions = Arc::new(AtomicUsize::new(0));
             let count = Arc::clone(&admissions);
             let unchecked = Arc::new(AtomicUsize::new(0));
@@ -2895,8 +2901,7 @@ mod tests {
             // Run the reader's real cleanup. No independent watcher runs;
             // a fix at this EOF boundary or at reopen can satisfy the pin.
             terminal_stream_ended(&state, &first.result.session_id, first.result.generation).await;
-            std::fs::remove_file(&socket).unwrap();
-            let listener = crate::test_listener::bind_owner_only(&socket).unwrap();
+            let listener = crate::test_listener::bind_successor(&socket).await;
             let admissions = Arc::new(AtomicUsize::new(0));
             let count = Arc::clone(&admissions);
             let hellos = Arc::new(AtomicUsize::new(0));

@@ -4370,8 +4370,7 @@ mod tests {
 
         // The daemon is gone and so is its socket: the trust check now fails on
         // the missing inode, before anything connects.
-        #[cfg(unix)]
-        std::fs::remove_file(&socket).expect("remove the endpoint");
+        crate::test_listener::remove_endpoint(&socket);
         links.invalidate(&endpoint).await;
         let err = links
             .trusted(&endpoint)

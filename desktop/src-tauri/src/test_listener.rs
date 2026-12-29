@@ -45,46 +45,73 @@ pub(crate) fn bind_owner_only(socket: &Path) -> std::io::Result<IpcListener> {
 /// inode. A scripted daemon that answers its connections in order would take
 /// that one for the first request, and one that counts them would count it.
 pub(crate) async fn accept_client(listener: &IpcListener) -> std::io::Result<IpcStream> {
-    let stream = listener.accept().await?;
+    #[cfg(unix)]
+    {
+        listener.accept().await
+    }
     #[cfg(windows)]
-    let stream = {
-        let mut stream = stream;
-        while !sends_something(&stream).await? {
-            stream = listener.accept().await?;
+    loop {
+        use windows_sys::Win32::Foundation::ERROR_NO_DATA;
+        match listener.accept().await {
+            Ok(stream) if sends_something(&stream).await? => return Ok(stream),
+            Ok(_closed) => {}
+            // It was gone before its connection was taken.
+            Err(error) if error.raw_os_error() == Some(ERROR_NO_DATA as i32) => {}
+            Err(error) => return Err(error),
         }
-        stream
-    };
-    Ok(stream)
+    }
 }
 
-/// Whether the client at the other end of `stream` has sent something, which
-/// stays there to be read, rather than closed the connection without.
+/// Whether the client at the other end of `stream` sent something, which stays
+/// there to be read, rather than closed the connection without. One that sends
+/// something and closes the connection without waiting for the answer counts as
+/// the second, and no client here does that.
 #[cfg(windows)]
 async fn sends_something(stream: &IpcStream) -> std::io::Result<bool> {
     use std::os::windows::io::AsRawHandle as _;
     use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+    // Tokio reads ahead, so what the client sent may have left the pipe
+    // already: the pipe is asked only whether it is still open.
+    match stream {
+        IpcStream::Server(pipe) => pipe.readable().await?,
+        IpcStream::Client(pipe) => pipe.readable().await?,
+    }
+    // SAFETY: the stream keeps its handle open for the whole call, and every
+    // pointer is absent, which the call allows.
+    let open = unsafe {
+        PeekNamedPipe(
+            stream.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    Ok(open != 0)
+}
+
+/// Take the address of a daemon that has ended away. A pipe's name goes with
+/// its last open end, so on Windows there is nothing to do.
+pub(crate) fn remove_endpoint(socket: &Path) {
+    if cfg!(unix) {
+        std::fs::remove_file(socket).expect("remove the endpoint");
+    }
+}
+
+/// The listener of the daemon that comes after the one at `socket`, whose
+/// connections the caller has closed: a pipe's name is taken until they are.
+pub(crate) async fn bind_successor(socket: &Path) -> IpcListener {
+    remove_endpoint(socket);
+    let mut tries = 0;
     loop {
-        let mut waiting = 0;
-        // SAFETY: the stream keeps its handle open for the whole call, the
-        // buffer is absent as its length of 0 says, and the count is an
-        // out-parameter.
-        let open = unsafe {
-            PeekNamedPipe(
-                stream.as_raw_handle(),
-                std::ptr::null_mut(),
-                0,
-                std::ptr::null_mut(),
-                &mut waiting,
-                std::ptr::null_mut(),
-            )
-        };
-        if open == 0 {
-            return Ok(false);
+        match bind_owner_only(socket) {
+            Ok(listener) => return listener,
+            // Windows closes a pipe's ends a moment after their owners let go.
+            Err(_) if cfg!(windows) && tries < 100 => tries += 1,
+            Err(error) => panic!("bind the next daemon at {}: {error}", socket.display()),
         }
-        if waiting > 0 {
-            return Ok(true);
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 }
 

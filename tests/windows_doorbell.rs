@@ -71,7 +71,19 @@ fn a_console_record_is_read_as_the_key_it_stands_for() {
     let (first, rest) = "\x1b[0;0;98;1;0;1_".split_at(5);
     assert_eq!(read.plain(first), "");
     assert_eq!(read.plain(rest), "b");
-    assert_eq!(read.plain("\x1b"), "\x1b");
+    // A read of the console takes 512 characters at most, so a long paste is cut
+    // anywhere, also right after a record's Escape.
+    let sent = "\x1b[67;46;99;1;0;1_\x1b[67;46;99;0;0;1_x\x1b[200~";
+    for cut in 0..=sent.len() {
+        let typed: String = [&sent[..cut], &sent[cut..]]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .map(|part| read.plain(part))
+            .collect();
+        assert_eq!(typed, "cx\x1b[200~", "cut after {cut}");
+    }
+    assert_eq!(read.plain("\x1b"), "");
+    assert_eq!(read.plain(""), "\x1b", "an Escape nothing followed");
 }
 
 /// Not a test of its own: the `codex app-server` the deck asks for its hooks.
@@ -846,26 +858,6 @@ fn windows_doorbell_017_the_deck_goes_by_what_this_windows_says_of_pastes() {
         assert!(answer.starts_with("false"), "{}", agent.state());
         assert_held_for(&agent, &id, HoldCause::PasteAsKeys);
     }
-}
-
-/// A read of the console takes 512 characters at most, so a long paste handed
-/// over as key records is cut anywhere, also right after a record's Escape.
-#[test]
-fn the_stand_in_reads_a_record_cut_at_any_character() {
-    let sent = "\x1b[67;46;99;1;0;1_\x1b[67;46;99;0;0;1_x\x1b[200~";
-    for cut in 0..=sent.len() {
-        let mut records = pane_stand_in::Records::default();
-        let read = [&sent[..cut], &sent[cut..]]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .map(|part| records.plain(part))
-            .collect::<String>();
-        assert_eq!(read, "cx\x1b[200~", "cut after {cut}");
-    }
-
-    let mut records = pane_stand_in::Records::default();
-    assert_eq!(records.plain("\x1b"), "");
-    assert_eq!(records.plain(""), "\x1b", "an Escape nothing followed");
 }
 
 /// The processes `parent` started that run the deck's program.
