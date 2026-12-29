@@ -111,7 +111,7 @@ mod tests {
             .find_map(|line| line.strip_prefix("rust-version = \""))
             .unwrap()
             .trim_end_matches('"');
-        let from = format!("\nFROM rust:{version}-bookworm@sha256:");
+        let from = format!("\nFROM rust:{version}-trixie@sha256:");
         assert!(read("images/Dockerfile").contains(&from), "wants {from}");
     }
 

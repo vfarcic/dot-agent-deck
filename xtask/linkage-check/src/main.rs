@@ -281,6 +281,10 @@ mod reap_orphans;
 /// validator is `scripts/release-channel-vars.sh`, driven here under `bash`.
 #[cfg(all(test, unix))]
 mod release_channel_vars;
+/// PRD #2662: the script that publishes a release's images and chart, and the
+/// two workflows that run it. Tests only, and Unix only.
+#[cfg(all(test, unix))]
+mod release_images;
 /// Issue #2878: a release is published only when every asset is on its
 /// draft. `scripts/release-publish-gate.sh` driven under `bash` against an
 /// offline `gh`, and the job graph of `release.yml` and `release-publish.yml`

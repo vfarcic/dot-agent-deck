@@ -94,6 +94,14 @@
       "matchStrings": ["OPENCODE_2_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
       "datasourceTemplate": "npm",
       "depNameTemplate": "@opencode/cli"
+    },
+    {
+      "customType": "regex",
+      "description": "PRD #2662: the BuildKit image scripts/release-images.sh builds a release's images with, pinned by tag and digest. The base images themselves are in images/Dockerfile, which Renovate's own dockerfile manager reads.",
+      "managerFilePatterns": ["/^scripts/release-images\\.sh$/"],
+      "matchStrings": ["BUILDKIT_IMAGE=moby/buildkit:(?<currentValue>v\\d+\\.\\d+\\.\\d+)@(?<currentDigest>sha256:[0-9a-f]{64})"],
+      "datasourceTemplate": "docker",
+      "depNameTemplate": "moby/buildkit"
     }
   ],
   "packageRules": [
@@ -349,13 +357,20 @@
       "description": "Issues #2790 and #2948: OpenCode 2.x PATCH AND MINOR releases automerge, both halves of the `OpenCode 2.x (lane-1 pin and box bootstrap)` group together (scripts/opencode-pins/v2 and bootstrap.sh's `OPENCODE_2_VERSION`). Its majors stay with the OpenCode 2.x rule above, which this rule overrides for patches and minors only, and OpenCode 1.x (`opencode-ai`) stays held by its own rule. So it MUST STAY AFTER the OpenCode 2.x rule, because later packageRules override earlier ones, and before the release.yml artifact-actions hold, which the release-workflow wiring guard requires to stay the last rule. The three-day `minimumReleaseAge` that the OpenCode 2.x rule sets on both halves still applies, so they become eligible together (#2566). What green means here: the `e2e-deterministic` shards install the v2 pin and run tests/e2e_opencode_real_binary.rs against it, and pin_lockstep fails a PR that moves one half alone. What green does not cover: no test in CI runs OpenCode against a model, so a minor that changes how a real OpenCode agent behaves is found by the next lane-2 run on a developer's machine, after it is on `main`. The maintainer accepted that for minors on 2026-12-21 (#2948); #2790 had held them. `platformAutomerge: false` for the reason the npm automerge rule gives, and `labels` drops the `manual-review` label the OpenCode 2.x rule sets."
     },
     {
+      "matchManagers": ["custom.regex"],
+      "matchPackageNames": ["moby/buildkit"],
+      "automerge": false,
+      "labels": ["dependencies", "manual-review"],
+      "description": "PRD #2662: BuildKit builds the images people install, in release.yml's `images` job, so a person reads its update, as with that job's actions in the rule below."
+    },
+    {
       "matchManagers": ["github-actions"],
       "matchFileNames": [".github/workflows/release.yml"],
-      "matchPackageNames": ["actions/download-artifact", "actions/upload-artifact"],
+      "matchPackageNames": ["actions/download-artifact", "actions/upload-artifact", "sigstore/cosign-installer", "anchore/sbom-action"],
       "groupName": null,
       "automerge": false,
       "labels": ["dependencies", "manual-review"],
-      "description": "The two artifact actions in release.yml are held for a human even on a digest, pin, patch or minor update, overriding the automerging `GitHub Actions` rule above. WHY: `desktop-sign` (PRD #757) is the one job that holds the Apple Developer ID private key, and it runs `actions/download-artifact` and `actions/upload-artifact` — the download before anything else, where it can change what every later step executes (through `$GITHUB_PATH` or `$GITHUB_ENV`, for instance), and the upload while the throwaway keychain holding that key and `AuthKey.p8` are still on the runner. Those two actions are the only third-party code in that job; everything else is its own inline steps and the macOS runner's system tools. An automerged digest bump is a change to code that runs next to the key, landed with no human reading it, which is exactly what the job was split out of `desktop-bundle` to avoid. `matchFileNames` scopes it to release.yml, so these actions keep automerging in every other workflow; within release.yml it also holds every other job's uses of the same two actions, because the rule matches by file rather than by job, and holding a few extra PRs is the cheap direction to be wrong in. `groupName: null` takes these updates out of the `GitHub Actions` group, so they get their own PR rather than riding a grouped, automerged one — the same shape as the `Devbox toolchain packages` rule. It is LAST in the list on purpose: later packageRules override earlier ones, so nothing below can hand these back to the group. BEFORE MERGING one of these PRs, verify the new digest is the commit the release tag names in the action's own repository (`gh api repos/actions/upload-artifact/commits/<tag> --jq .sha`, which dereferences an annotated tag), and read the diff between the old and new digest. docs/develop/desktop-signing.md, 'Dependency updates on the signing runner'. If `desktop-sign` gains another action, add it here."
+      "description": "The two artifact actions in release.yml are held for a human even on a digest, pin, patch or minor update, overriding the automerging `GitHub Actions` rule above. WHY: `desktop-sign` (PRD #757) is the one job that holds the Apple Developer ID private key, and it runs `actions/download-artifact` and `actions/upload-artifact` — the download before anything else, where it can change what every later step executes (through `$GITHUB_PATH` or `$GITHUB_ENV`, for instance), and the upload while the throwaway keychain holding that key and `AuthKey.p8` are still on the runner. Those two actions are the only third-party code in that job; everything else is its own inline steps and the macOS runner's system tools. An automerged digest bump is a change to code that runs next to the key, landed with no human reading it, which is exactly what the job was split out of `desktop-bundle` to avoid. `matchFileNames` scopes it to release.yml, so these actions keep automerging in every other workflow; within release.yml it also holds every other job's uses of the same two actions, because the rule matches by file rather than by job, and holding a few extra PRs is the cheap direction to be wrong in. `groupName: null` takes these updates out of the `GitHub Actions` group, so they get their own PR rather than riding a grouped, automerged one — the same shape as the `Devbox toolchain packages` rule. It is LAST in the list on purpose: later packageRules override earlier ones, so nothing below can hand these back to the group. BEFORE MERGING one of these PRs, verify the new digest is the commit the release tag names in the action's own repository (`gh api repos/actions/upload-artifact/commits/<tag> --jq .sha`, which dereferences an annotated tag), and read the diff between the old and new digest. docs/develop/desktop-signing.md, 'Dependency updates on the signing runner'. If `desktop-sign` gains another action, add it here. PRD #2662: the last two run in the `images` job, beside the token that can push the images and the chart people install and the identity that signs them, so they are held for the same reason."
     }
   ]
 }

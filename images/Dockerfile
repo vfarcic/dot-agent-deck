@@ -22,11 +22,14 @@
 # image's allowlist). Every base image is pinned by digest, so an image built
 # later starts from the same one.
 
-# The binary is built here rather than copied from the host's target/: both
-# runtimes below are Debian bookworm (glibc 2.36), and a binary linked against
-# a newer host glibc does not start in them. Pinned to the workspace's
-# rust-version.
-FROM rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS build
+# The binary is built here rather than copied from the host's target/: a binary
+# linked against a newer glibc than the runtimes below have does not start in
+# them. Pinned to the workspace's rust-version. A release replaces this stage
+# with its own binaries (scripts/release-images.sh), which are linked on GitHub's
+# `ubuntu-latest`: both runtimes are Debian trixie (glibc 2.41) because
+# bookworm's 2.36 is older than that, and each runs the binary once so that a
+# base too old for it fails the build.
+FROM rust:1.100.1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS build
 WORKDIR /src
 COPY . .
 ARG DAD_VERSION=""
@@ -55,7 +58,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
       && install -m 0755 target/release/dot-agent-deck /usr/local/bin/dot-agent-deck; \
     fi
 
-FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS agent
+FROM node:22-trixie-slim@sha256:45721e27b64d8e502e2f73c1662ecc4ec1e21da6c750402cbff7b508b4e42298 AS agent
 # setpriv (util-linux) drops the agent to its own user; procps for the
 # process listing; git and curl for the agent's own work.
 RUN apt-get update \
@@ -70,14 +73,16 @@ RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" && npm cac
 # under the name the host expects.
 RUN usermod -l agent -d /home/agent -m node && groupmod -n agent node
 COPY --from=build /usr/local/bin/dot-agent-deck /usr/local/bin/dot-agent-deck
+RUN ["/usr/local/bin/dot-agent-deck", "--version"]
 ENTRYPOINT ["/usr/local/bin/dot-agent-deck", "agent-host"]
 
 # The deck's daemon. distroless's `nonroot` user is uid and gid 65532, which
 # the chart's pod runs as; its CA certificates are there for the deck's own
 # HTTPS. No agent and no shell runs in this image: the deck starts its agents
 # in Substrate.
-FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f AS deck
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS deck
 COPY --from=build /usr/local/bin/dot-agent-deck /usr/local/bin/dot-agent-deck
+RUN ["/usr/local/bin/dot-agent-deck", "--version"]
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/dot-agent-deck"]
 CMD ["daemon", "serve", "--cluster"]

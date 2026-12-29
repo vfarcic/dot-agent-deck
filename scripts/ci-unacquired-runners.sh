@@ -63,7 +63,7 @@ AGGREGATES='["build","e2e-deterministic"]'
 # release.yml: `release_needs_match_the_workflow` in xtask/linkage-check fails
 # when they differ. A job missing here never counts by the needs rule, which is
 # the safe direction: its red stays OTHER.
-RELEASE_NEEDS='{"prepare":[],"build":["prepare"],"finalize":["prepare","build"],"desktop-bundle":["prepare"],"desktop-sign":["desktop-bundle"],"desktop-publish":["prepare","finalize","desktop-bundle","desktop-sign"],"attest":["prepare","finalize","desktop-publish"],"publish":["prepare","finalize","desktop-publish","attest"]}'
+RELEASE_NEEDS='{"prepare":[],"build":["prepare"],"finalize":["prepare","build"],"desktop-bundle":["prepare"],"desktop-sign":["desktop-bundle"],"desktop-publish":["prepare","finalize","desktop-bundle","desktop-sign"],"attest":["prepare","finalize","desktop-publish"],"images":["prepare","build"],"publish":["prepare","finalize","desktop-publish","attest","images"]}'
 
 # GitHub's annotation on a job it gave up queueing.
 NOT_ACQUIRED='was not acquired by Runner'

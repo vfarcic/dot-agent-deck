@@ -75,6 +75,17 @@ esac
 if [ "$expr" = "." ]; then cat "$f"; else jq -r "$expr" "$f"; fi
 "#;
 
+/// A stand-in for `scripts/release-images.sh check`: the three packages from
+/// `packages`, or its refusal when there is no such file.
+const FAKE_IMAGES: &str = r#"#!/usr/bin/env bash
+[ "$*" = "check 1.2.3" ] || { echo "fake check: unexpected $*" >&2; exit 1; }
+[ -f "$FAKE_GH_DIR/packages" ] || { echo "release-images: the deck image cannot be read without an account" >&2; exit 1; }
+cat "$FAKE_GH_DIR/packages"
+"#;
+
+/// What a release publishes to ghcr.io.
+const PACKAGES: [&str; 3] = ["deck-image", "agent-image", "chart"];
+
 struct Fake {
     dir: tempfile::TempDir,
 }
@@ -136,11 +147,21 @@ impl Fake {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("bin")).unwrap();
-        let gh = dir.path().join("bin/gh");
-        fs::write(&gh, FAKE_GH).unwrap();
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
-        Fake { dir }
+        for (name, body) in [("gh", FAKE_GH), ("images-check", FAKE_IMAGES)] {
+            let path = dir.path().join("bin").join(name);
+            fs::write(&path, body).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let fake = Fake { dir };
+        let packages = PACKAGES.map(|name| (name.to_string(), name.to_string()));
+        let lines: String = packages
+            .iter()
+            .map(|(name, content)| format!("{name}:1.2.3 sha256:{}\n", digest(content)))
+            .collect();
+        fs::write(fake.dir.path().join("packages"), lines).unwrap();
+        fake.attest(&packages, &[]);
+        fake
     }
 
     /// The listing holds `releases`, each `(tag, draft, body, assets)`, all on
@@ -195,6 +216,10 @@ impl Fake {
             .env("PATH", path)
             .env("FAKE_GH_DIR", self.dir.path())
             .env("GITHUB_REPOSITORY", "owner/repo")
+            .env(
+                "RELEASE_IMAGES_CHECK",
+                self.dir.path().join("bin/images-check"),
+            )
             .env("BODY_OUT", self.body_path())
             .env("EVENT_NAME", "push")
             .env("LEFT_OUT_BY", "")
@@ -524,6 +549,42 @@ fn release_gate_007_the_release_it_checks_is_exactly_one() {
 
     let out = fake.run(&["1.2.3; rm -rf /", ""], &[]);
     assert_eq!(out.status.code(), Some(1), "a version that is not one");
+}
+
+/// Scenario: PRD #2662. The draft carries every asset, but an image cannot be
+/// read by a user (never pushed, or its package is private), or the chart has
+/// no attestation because the images job stopped before its last step. Each is
+/// refused with its reason, for a person leaving the desktop out too.
+#[test]
+fn release_gate_012_a_missing_image_or_chart_keeps_the_release_a_draft() {
+    let assets = full_release();
+    let fake = Fake::new();
+    fake.release("v1.2.3", true, BODY, &assets)
+        .attest(&assets, &[]);
+    fs::remove_file(
+        fake.dir
+            .path()
+            .join(format!("att-{}.json", digest("chart"))),
+    )
+    .unwrap();
+    let out = fake.run(&["1.2.3", ""], &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+    assert!(
+        verdict(&out).starts_with("REFUSE no provenance attestation found for chart:1.2.3;"),
+        "{}",
+        verdict(&out)
+    );
+
+    fs::remove_file(fake.dir.path().join("packages")).unwrap();
+    for leave_out in ["", "desktop-macos-arm64"] {
+        let out = fake.run(&["1.2.3", leave_out], PERSON);
+        assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+        assert!(
+            verdict(&out).contains("the deck image cannot be read without an account"),
+            "{}",
+            verdict(&out)
+        );
+    }
 }
 
 // ---- What the gate waits for, against release.yml ----

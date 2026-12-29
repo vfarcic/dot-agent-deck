@@ -2222,6 +2222,94 @@ jobs:
         with:
           subject-path: ${{ steps.subjects.outputs.paths }}
 
+  # PRD #2662: the deck's image, its agents' image and the Helm chart that
+  # `dot-agent-deck cluster-deck prepare` of this version installs, built from
+  # the binaries the `build` job made (scripts/release-images.sh).
+  #
+  # A registry has no drafts, so these are readable a little before the release
+  # is. Nothing points at them until then: there is no `latest` tag, and the only
+  # build that asks for this version is the one the draft still holds back. A
+  # failure here leaves the release a draft, because the gate refuses it
+  # (scripts/release-publish-gate.sh). Provenance comes last, so a digest that
+  # has it, which is what the gate looks for, was signed and has its SBOM.
+  #
+  # A rerun pushes the version again while the release is a draft. Once it is
+  # published nothing here is replaced: every later step is skipped.
+  #
+  # The only job with `packages: write`; `id-token: write` signs, with no key
+  # of ours (as in `attest`), and `contents` is read-only.
+  images:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Ask whether this version is already published
+        id: published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          published="$(scripts/release-images.sh published "$VERSION")"
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+          if [ "$published" = true ]; then
+            echo "::notice::v$VERSION is published; its images and chart are left as they are."
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: steps.published.outputs.published == 'false'
+        with:
+          pattern: dot-agent-deck-linux-*
+          path: dist
+          merge-multiple: true
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: steps.published.outputs.published == 'false'
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        id: syft
+        if: steps.published.outputs.published == 'false'
+      - name: Build and push the images and the chart
+        if: steps.published.outputs.published == 'false'
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          GHCR_USER: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USER" --password-stdin
+          scripts/release-images.sh push "$VERSION" dist out
+      - name: Write the SBOMs
+        if: steps.published.outputs.published == 'false'
+        env:
+          SYFT: ${{ steps.syft.outputs.cmd }}
+        run: PATH="$(dirname "$SYFT"):$PATH" scripts/release-images.sh sbom "$VERSION" out
+      - name: Sign them and attach the SBOMs
+        if: steps.published.outputs.published == 'false'
+        run: scripts/release-images.sh sign "$VERSION" out
+      # Tried twice, since an action cannot be retried in a loop. Attesting the
+      # same digests again is harmless.
+      - name: Attest their provenance
+        id: provenance
+        if: steps.published.outputs.published == 'false'
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: out/subjects.txt
+      - name: Wait before attesting again
+        if: steps.provenance.outcome == 'failure'
+        run: sleep 60
+      - name: Attest their provenance again
+        if: steps.provenance.outcome == 'failure'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: out/subjects.txt
+
   # Issue #2878: the one job that makes the release visible. It waits for every
   # job that uploads or attests an asset, and calls release-publish.yml, whose
   # gate (`scripts/release-publish-gate.sh`) publishes the draft only when it
@@ -2240,7 +2328,7 @@ jobs:
   # desktop platforms, and the release body says the release has no desktop
   # app. On a tag push `inputs` is empty and nothing is left out.
   publish:
-    needs: [prepare, finalize, desktop-publish, attest]
+    needs: [prepare, finalize, desktop-publish, attest, images]
     if: ${{ !cancelled() && needs.finalize.result == 'success' }}
     # A called workflow's permissions can only narrow the caller's: these are
     # the most any of its jobs needs (the gate reads attestations, publishing

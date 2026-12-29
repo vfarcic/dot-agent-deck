@@ -405,6 +405,32 @@ fn write_values(path: &Path, text: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// The release publishes the chart where `prepare`'s `helm` command looks
+    /// for it: the same address and version, build metadata left out of both.
+    #[cfg(unix)]
+    #[test]
+    fn the_release_publishes_the_chart_prepare_asks_for() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let out = std::process::Command::new("bash")
+            .arg(root.join("scripts/release-images.sh"))
+            .args(["refs", env!("DAD_VERSION")])
+            .env_remove("RELEASE_REGISTRY")
+            .output()
+            .unwrap();
+        let refs = String::from_utf8(out.stdout).unwrap();
+        let chart = CHART.strip_prefix("oci://").unwrap();
+        let want = format!("chart={chart}:{}", chart_version());
+        assert!(
+            refs.lines().any(|line| line == want),
+            "{want} is not in\n{refs}"
+        );
+        // Helm names a pushed chart after its Chart.yaml.
+        let manifest =
+            std::fs::read_to_string(root.join("charts/dot-agent-deck/Chart.yaml")).unwrap();
+        let name = chart.rsplit('/').next().unwrap();
+        assert!(manifest.lines().any(|line| line == format!("name: {name}")));
+    }
+
     /// The shown `helm` command hides what the deck list hides, says to put
     /// in the saved value, and is the command itself when it hides nothing.
     #[test]
