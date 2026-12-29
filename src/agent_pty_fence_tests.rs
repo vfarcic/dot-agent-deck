@@ -1009,7 +1009,11 @@ async fn typed_delivery_a_contended_paste_retry_rechecks_human_input_before_the_
         let guard = Arc::new(tokio::sync::Mutex::new(rig.writer))
             .lock_owned()
             .await;
-        let doorbell = crate::doorbell_generation::GenerationDoorbell::new(true, None);
+        let doorbell = crate::doorbell_generation::GenerationDoorbell::new(
+            true,
+            #[cfg(unix)]
+            None,
+        );
         let first_byte = paste.then_some(BeforeFirstByte {
             ledger: &ledger,
             watermark,

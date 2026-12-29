@@ -270,7 +270,7 @@ describe("desktop/fleet-view — a cancelled press is settled at once (PRD #2737
     };
   }
   const LEFT = { state: "not_delivered", typedState: "failed", failReason: "left_in_input" };
-  const LEFT_WORDS = "the text was left in its input box. Check its terminal, and press Enter there to send it.";
+  const LEFT_WORDS = "the text was left in its input box. Check its terminal: if the box holds only that text, press Enter there to send it.";
   const clockOf = (at: number) => new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 
   /// Scenario: a structured button's press, loses its answer. While Check again is being answered, a listing shows it waiting and the next one lacks it; five minutes after the press the answer is that it was cancelled or failed. Its line says when it was sent, not when Check again was answered.

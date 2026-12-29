@@ -364,10 +364,11 @@ fn codex_032_live_interrupted_stop_hand_over_is_handed_again() {
 fn typed_034_live_a_message_reaches_a_codex_started_in_another_folder() {
     skip_unless!(common::check_codex_available());
     skip_unless!(live::codex_facts_admit_installed_release());
-    let cd =
-        |dir: &std::path::Path, flags: &str| format!("cd '{}' && codex {flags}", dir.display());
-    let dash_c =
-        |dir: &std::path::Path, flags: &str| format!("codex -C '{}' {flags}", dir.display());
+    let quoted = |dir: &std::path::Path| {
+        dot_agent_deck::composer_probe::install::shell_quote(&dir.display().to_string())
+    };
+    let cd = |dir: &std::path::Path, flags: &str| format!("cd {} && codex {flags}", quoted(dir));
+    let dash_c = |dir: &std::path::Path, flags: &str| format!("codex -C {} {flags}", quoted(dir));
     type Launch<'l> = &'l dyn Fn(&std::path::Path, &str) -> String;
     let launches: [(&str, Launch); 2] = [("cd", &cd), ("dash-c", &dash_c)];
     for (label, launch) in launches {

@@ -307,7 +307,7 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
     expect(receipt()).toHaveTextContent("Delivered");
     expect(within(receipt()).queryByRole("button", { name: "Cancel" })).toBeNull();
     update(withDeliveries([pressed({ route: "typed", typedState: "failed", failReason: "left_in_input" }, "not_delivered")]));
-    expect(receipt()).toHaveTextContent("Not sent: the text was left in its input box. Check its terminal, and press Enter there to send it.");
+    expect(receipt()).toHaveTextContent("Not sent: the text was left in its input box. Check its terminal: if the box holds only that text, press Enter there to send it.");
     update(withDeliveries([pressed({ route: "typed", typedState: "cancelled" }, "not_delivered")]));
     expect(receipt()).toHaveTextContent("Cancelled: nothing was sent");
     expect(within(receipt()).queryByRole("button", { name: "Cancel" })).toBeNull();

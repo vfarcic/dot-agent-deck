@@ -28753,7 +28753,11 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         let (mut state, decided) = output_read_codex();
         let registry = Arc::new(crate::agent_pty::AgentPtyRegistry::new());
-        let codex = crate::doorbell_generation::GenerationDoorbell::new(true, None);
+        let codex = crate::doorbell_generation::GenerationDoorbell::new(
+            true,
+            #[cfg(unix)]
+            None,
+        );
         let epoch = AtomicU64::new(0);
         let read = |state: &Arc<tokio::sync::RwLock<AppState>>| {
             crate::typed_delivery_daemon::admission_snapshot(

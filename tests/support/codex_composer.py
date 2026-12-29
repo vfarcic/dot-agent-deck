@@ -632,6 +632,7 @@ while True:
                 if line and not flag('.swallow'):
                     submitted = line
             elif value == 21:
+                long_pastes.clear()
                 composer.clear()
             elif value in (8, 127):
                 if composer:

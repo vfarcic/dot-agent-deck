@@ -73,7 +73,7 @@ export function typedFailWords(reason: string | undefined, who: string): string 
     case "agent_gone": return `Not sent: ${who} exited or was replaced before it was sent.`;
     case "view_replaced": return "Not sent: the agent sent a newer view first. Press again in the new view if you still want it.";
     case "not_taken": return `Not sent: ${who} did not take it.`;
-    case "left_in_input": return "Not sent: the text was left in its input box. Check its terminal, and press Enter there to send it.";
+    case "left_in_input": return "Not sent: the text was left in its input box. Check its terminal: if the box holds only that text, press Enter there to send it.";
     case "screen_not_recognised": return "Not sent: the deck doesn't recognise its screen, so it typed nothing. Press again and it goes to its inbox.";
     default: return "Not sent.";
   }
