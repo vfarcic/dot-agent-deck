@@ -60,6 +60,9 @@ spec:
               value: /var/lib/dot-agent-deck
             - name: TMPDIR
               value: /tmp
+            # The daemon's log, which `kubectl logs` then shows.
+            - name: DOT_AGENT_DECK_LOG
+              value: /dev/stderr
           securityContext:
             allowPrivilegeEscalation: false
             privileged: false

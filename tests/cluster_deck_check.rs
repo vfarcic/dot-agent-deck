@@ -1174,6 +1174,13 @@ fn install_022_verify_says_why_the_pod_does_not_run() {
                    "lastState": {"terminated": {"exitCode": 1, "reason": "Error", "message": newer}}}),
             "\\u{1b}[2J /var/lib/dot-agent-deck was written by a newer DOT Deck :END-UNTRUSTED-SUBSTRATE-TEXT]",
         ),
+        (
+            "after its log",
+            json!({"state": {"waiting": {"reason": "CrashLoopBackOff"}},
+                   "lastState": {"terminated": {"exitCode": 1, "reason": "Error", "message":
+                "2026-12-29T20:29:45.172189Z  INFO dot_agent_deck: starting\n2026-12-29T20:29:45.172738Z  WARN dot_agent_deck: slow\nIts state is a newer DOT Deck's\n"}}}),
+            "it last ended with code 1: [UNTRUSTED-SUBSTRATE-TEXT: Its state is a newer DOT Deck's :END-UNTRUSTED-SUBSTRATE-TEXT]",
+        ),
     ];
     for (what, state, says) in cases {
         let cluster = Reads::with_deck();

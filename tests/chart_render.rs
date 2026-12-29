@@ -300,6 +300,11 @@ fn install_007_the_chart_renders_exactly_the_designs_objects() {
         env.contains(&("HOME", "/var/lib/dot-agent-deck")),
         "{env:?}"
     );
+    // `kubectl logs` shows the daemon's log.
+    assert!(
+        env.contains(&("DOT_AGENT_DECK_LOG", "/dev/stderr")),
+        "{env:?}"
+    );
 
     let volumes = get(spec, "volumes").as_vec().unwrap();
     let volume = |name: &str| volumes.iter().find(|v| str_at(v, "name") == name).unwrap();

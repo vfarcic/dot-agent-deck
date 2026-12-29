@@ -328,9 +328,25 @@ fn pod_line(pod: &Value, workload: &str) -> Line {
 /// The end of what a stopped container left, where its error is, as
 /// [`outside_text`] shows it. The whole of it is searched for a token, since a
 /// cut can fall inside one.
+///
+/// The deck's log is on the same stream, and what it stopped for is printed
+/// after the last line of it, so that alone is shown when it is there.
 fn last_words(said: &str) -> String {
     const LIMIT: usize = 400;
-    let said = said.trim();
+    let logged = |line: &str| {
+        let mut words = line.split_whitespace();
+        let time = words.next().unwrap_or_default();
+        chrono::DateTime::parse_from_rfc3339(time).is_ok()
+            && matches!(
+                words.next(),
+                Some("ERROR" | "WARN" | "INFO" | "DEBUG" | "TRACE")
+            )
+    };
+    let after = match said.lines().rfind(|line| logged(line)) {
+        Some(line) => said.rsplit(line).next().unwrap_or_default().trim(),
+        None => "",
+    };
+    let said = if after.is_empty() { said.trim() } else { after };
     let cut = said.chars().count().saturating_sub(LIMIT);
     if cut == 0 || crate::deck_list::hides(said) {
         return outside_text(said);
