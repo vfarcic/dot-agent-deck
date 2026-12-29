@@ -38,7 +38,11 @@ PRD #2662. `release.yml`'s `images` job publishes three packages for each releas
 
 **A registry has no drafts.** The version is therefore readable on ghcr.io some minutes before the release is published, and stays there if the release never is. Nothing points at it in that time: no `latest` tag is pushed, and the build that asks for this version is on the draft. Both architectures are pushed without a tag, and the binary checked, before the version's tag exists.
 
-**The gate** reads the three back with no credential, renders the chart, checks it installs exactly those two digests, and looks for each one's attestation. That comes last in the job, so a digest that has it was also signed and has its SBOM. `leave_out` does not cover the images or the chart.
+**A version with build metadata (`+…`) is refused**, in `prepare` and again by the script, because a registry tag holds no `+`: `1.2.3+one` and `1.2.3+two` would both be published as `1.2.3`.
+
+**The tools are pinned by digest**: BuildKit and Syft as images in `scripts/release-images.sh`, the Dockerfile's frontend on its first line. Renovate moves all three.
+
+**The gate** reads the three back with no credential, renders the chart, checks it installs exactly those two digests, and looks for each one's attestation. That comes last in the job, so a digest that has it was also signed and has its SBOM. `leave_out` does not cover the images or the chart. `publish` also waits for the `images` job to succeed, because the gate cannot tell what an earlier run pushed from what this one did.
 
 **A rerun** builds and pushes the version again while the release is a draft. Once it is published the job skips every step that pushes, signs or attests.
 
@@ -46,10 +50,11 @@ PRD #2662. `release.yml`'s `images` job publishes three packages for each releas
 
 **On a pull request**, `release-images-check.yml` runs the same script against a registry inside the job when the images, the chart, the script or `release.yml` change, with the latest release's binaries. It does not sign, because that needs the release's identity, and it does not run on any other pull request.
 
-To check a published version by hand (the identity is the workflow at the release's tag):
+To check a published version by hand, name the ref the release ran from. A tag push signs as the workflow at that tag, and a release dispatched by hand as the workflow at the branch it was dispatched from, whatever version it was given. The first command is for a tag push, the second for a dispatch from `main`:
 
 ```bash
 cosign verify ghcr.io/vfarcic/dot-agent-deck/deck:<version> --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity https://github.com/vfarcic/dot-agent-deck/.github/workflows/release.yml@refs/tags/v<version>
+cosign verify ghcr.io/vfarcic/dot-agent-deck/deck:<version> --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity https://github.com/vfarcic/dot-agent-deck/.github/workflows/release.yml@refs/heads/main
 gh attestation verify oci://ghcr.io/vfarcic/dot-agent-deck/deck:<version> --repo vfarcic/dot-agent-deck
 ```
 

@@ -136,7 +136,13 @@ jobs:
             # `%q` escapes the rejected value, so it cannot start a line with
             # `::` and forge a workflow command, nor span multiple lines.
             printf 'Rejected version (escaped): %q\n' "$VERSION" >&2
-            echo "::error::Refusing to release: version is not valid SemVer. Expected X.Y.Z with no leading 'v', optionally -prerelease and +build. The escaped value is in this step's log."
+            echo "::error::Refusing to release: version is not valid SemVer. Expected X.Y.Z with no leading 'v', optionally -prerelease. The escaped value is in this step's log."
+            exit 1
+          fi
+          # The images and the chart are published as registry tags, which hold no
+          # `+`; scripts/release-images.sh refuses this too, after the build.
+          if [[ "$VERSION" == *+* ]]; then
+            echo "::error::Refusing to release: a version with build metadata (+...) cannot be published as an image or a chart. Leave the + and what follows it out."
             exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -2272,9 +2278,6 @@ jobs:
           merge-multiple: true
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         if: steps.published.outputs.published == 'false'
-      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-        id: syft
-        if: steps.published.outputs.published == 'false'
       - name: Build and push the images and the chart
         if: steps.published.outputs.published == 'false'
         env:
@@ -2286,9 +2289,7 @@ jobs:
           scripts/release-images.sh push "$VERSION" dist out
       - name: Write the SBOMs
         if: steps.published.outputs.published == 'false'
-        env:
-          SYFT: ${{ steps.syft.outputs.cmd }}
-        run: PATH="$(dirname "$SYFT"):$PATH" scripts/release-images.sh sbom "$VERSION" out
+        run: scripts/release-images.sh sbom "$VERSION" out
       - name: Sign them and attach the SBOMs
         if: steps.published.outputs.published == 'false'
         run: scripts/release-images.sh sign "$VERSION" out
@@ -2318,18 +2319,19 @@ jobs:
   # `workflow_dispatch` of that workflow is the person-only way to publish
   # without a desktop platform, and does not rebuild anything.
   #
-  # `!cancelled()` and `finalize` succeeding, and NOT the success of the jobs
-  # it waits for: `needs` on the desktop matrix resolves to the aggregate, and
-  # when a desktop leg fails this job should still run and say, in the gate's
-  # REFUSE line, exactly what the draft lacks. A skipped job would say nothing.
-  # When `finalize` did not succeed there is no draft to check.
+  # `!cancelled()` with `finalize` and `images` succeeding, and NOT the success
+  # of every job it waits for: `needs` on the desktop matrix resolves to the
+  # aggregate, and when a desktop leg fails this job should still run and say,
+  # in the gate's REFUSE line, exactly what the draft lacks. A skipped job would
+  # say nothing. When `finalize` did not succeed there is no draft to check, and
+  # when `images` did not, the gate could find what an earlier run pushed.
   #
   # `skip_desktop` is a person's dispatch input, so here it leaves out both
   # desktop platforms, and the release body says the release has no desktop
   # app. On a tag push `inputs` is empty and nothing is left out.
   publish:
     needs: [prepare, finalize, desktop-publish, attest, images]
-    if: ${{ !cancelled() && needs.finalize.result == 'success' }}
+    if: ${{ !cancelled() && needs.finalize.result == 'success' && needs.images.result == 'success' }}
     # A called workflow's permissions can only narrow the caller's: these are
     # the most any of its jobs needs (the gate reads attestations, publishing
     # edits the release, the docs job reads the tree).

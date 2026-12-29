@@ -45,8 +45,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-        id: syft
       - name: Fetch the latest release's binaries
         env:
           GH_TOKEN: ${{ github.token }}
@@ -61,6 +59,4 @@ jobs:
       - name: Read them back and render the chart
         run: scripts/release-images.sh check "$VERSION"
       - name: Write the SBOMs
-        env:
-          SYFT: ${{ steps.syft.outputs.cmd }}
-        run: PATH="$(dirname "$SYFT"):$PATH" scripts/release-images.sh sbom "$VERSION" out
+        run: scripts/release-images.sh sbom "$VERSION" out

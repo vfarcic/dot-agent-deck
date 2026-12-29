@@ -218,7 +218,8 @@ fn permissions(job: &Yaml) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Scenario: reads release.yml. Only `images` may write packages; it takes the
+/// Scenario: reads release.yml. `publish` runs only when `images` succeeded.
+/// Only `images` may write packages; it takes the
 /// `build` job's binaries, compiles nothing, asks first whether the version is
 /// published and skips every later step when it is, attests last, and no value
 /// reaches a shell as `${{ }}` text. No tag but the version's is pushed.
@@ -276,6 +277,12 @@ fn release_images_004_the_release_job_is_the_only_one_that_pushes() {
         assert!(!run.contains("cargo"), "the images job compiles: {run}");
     }
     assert!(!read("scripts/release-images.sh").contains(":latest"));
+
+    let when = release["jobs"]["publish"]["if"].as_str().unwrap();
+    for job in ["finalize", "images"] {
+        let want = format!("needs.{job}.result == 'success'");
+        assert!(when.contains(&want), "publish does not ask for {want}");
+    }
 }
 
 /// Scenario: reads release-images-check.yml. It can only read the repository,
@@ -317,5 +324,79 @@ fn release_images_005_a_pull_request_rehearses_without_publishing() {
     }
     for no in ["release-images.sh sign", "docker login", "cargo ", "${{"] {
         assert!(!runs.contains(no), "{no}");
+    }
+}
+
+/// Scenario: asks the script and release.yml's first job for a version with
+/// build metadata, which no registry tag can hold, so two of them would be
+/// published as one. Both refuse and say why, and the script starts nothing.
+/// The first job still takes a version without it.
+#[test]
+fn release_images_006_build_metadata_is_refused_before_anything_is_pushed() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    for arch in ["amd64", "arm64"] {
+        fs::write(at(&format!("dot-agent-deck-linux-{arch}")), "x").unwrap();
+    }
+    let (binaries, out) = (at(""), at("out"));
+    let started = r#"echo "$0 $*" >> "$DIR/started"; exit 1"#;
+    let refused = script(
+        dir.path(),
+        &[
+            "push",
+            "1.2.3+one",
+            binaries.to_str().unwrap(),
+            out.to_str().unwrap(),
+        ],
+        &[("docker", started), ("helm", started)],
+        &[("HELM", at("helm").to_str().unwrap())],
+    );
+    assert_eq!(refused.status.code(), Some(1));
+    let why = complained(&refused);
+    assert!(why.contains("build metadata"), "{why}");
+    assert!(!at("started").exists() && !out.exists(), "{why}");
+
+    let release = workflow(".github/workflows/release.yml");
+    let steps = release["jobs"]["prepare"]["steps"].as_vec().unwrap();
+    let step = steps
+        .iter()
+        .find(|step| step["id"].as_str() == Some("version"))
+        .unwrap();
+    let extract = |version: &str| {
+        let output = Command::new("bash")
+            .args(["-e", "-c", step["run"].as_str().unwrap()])
+            .env("EVENT_NAME", "workflow_dispatch")
+            .env("INPUT_VERSION", version)
+            .env("GITHUB_OUTPUT", at("output"))
+            .output()
+            .unwrap();
+        (output.status.success(), said(&output))
+    };
+    assert!(extract("1.2.3-rc.1").0);
+    let (taken, why) = extract("1.2.3+one");
+    assert!(!taken && why.contains("build metadata"), "{why}");
+}
+
+/// Scenario: reads what a release builds and lists its images with. BuildKit,
+/// Syft and the Dockerfile's frontend are images pinned by digest, Renovate's
+/// managers find the two the script names, and no workflow fetches Syft
+/// another way.
+#[test]
+fn release_images_007_the_tools_are_pinned_by_digest() {
+    let renovate: serde_json::Value = serde_json::from_str(&read("renovate.json")).unwrap();
+    let managers = renovate["customManagers"].as_array().unwrap();
+    let script = read("scripts/release-images.sh");
+    for image in ["moby/buildkit", "ghcr.io/anchore/syft"] {
+        let manager = managers
+            .iter()
+            .find(|manager| manager["depNameTemplate"] == image)
+            .unwrap_or_else(|| panic!("no Renovate manager for {image}"));
+        let pin = regex::Regex::new(manager["matchStrings"][0].as_str().unwrap()).unwrap();
+        assert_eq!(pin.find_iter(&script).count(), 1, "{image}");
+    }
+    let frontend = regex::Regex::new(r"^# syntax=docker/dockerfile:[\d.]+@sha256:[0-9a-f]{64}\n");
+    assert!(frontend.unwrap().is_match(&read("images/Dockerfile")));
+    for file in ["release.yml", "release-images-check.yml"] {
+        assert!(!read(&format!(".github/workflows/{file}")).contains("anchore/"));
     }
 }

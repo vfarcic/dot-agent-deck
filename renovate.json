@@ -102,6 +102,14 @@
       "matchStrings": ["BUILDKIT_IMAGE=moby/buildkit:(?<currentValue>v\\d+\\.\\d+\\.\\d+)@(?<currentDigest>sha256:[0-9a-f]{64})"],
       "datasourceTemplate": "docker",
       "depNameTemplate": "moby/buildkit"
+    },
+    {
+      "customType": "regex",
+      "description": "PRD #2662: the Syft image scripts/release-images.sh writes a release's SBOMs with, pinned as BuildKit is above.",
+      "managerFilePatterns": ["/^scripts/release-images\\.sh$/"],
+      "matchStrings": ["SYFT_IMAGE=ghcr\\.io/anchore/syft:(?<currentValue>v\\d+\\.\\d+\\.\\d+)@(?<currentDigest>sha256:[0-9a-f]{64})"],
+      "datasourceTemplate": "docker",
+      "depNameTemplate": "ghcr.io/anchore/syft"
     }
   ],
   "packageRules": [
@@ -358,15 +366,15 @@
     },
     {
       "matchManagers": ["custom.regex"],
-      "matchPackageNames": ["moby/buildkit"],
+      "matchPackageNames": ["moby/buildkit", "ghcr.io/anchore/syft"],
       "automerge": false,
       "labels": ["dependencies", "manual-review"],
-      "description": "PRD #2662: BuildKit builds the images people install, in release.yml's `images` job, so a person reads its update, as with that job's actions in the rule below."
+      "description": "PRD #2662: BuildKit builds the images people install, and Syft reads them with the release's registry login, in release.yml's `images` job, so a person reads its update, as with that job's actions in the rule below."
     },
     {
       "matchManagers": ["github-actions"],
       "matchFileNames": [".github/workflows/release.yml"],
-      "matchPackageNames": ["actions/download-artifact", "actions/upload-artifact", "sigstore/cosign-installer", "anchore/sbom-action"],
+      "matchPackageNames": ["actions/download-artifact", "actions/upload-artifact", "sigstore/cosign-installer"],
       "groupName": null,
       "automerge": false,
       "labels": ["dependencies", "manual-review"],
