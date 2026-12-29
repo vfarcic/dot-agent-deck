@@ -12,8 +12,8 @@ import { promisify } from "node:util";
 import { test } from "node:test";
 import { type Deck, WAIT_MS, waitFor, withDeck } from "./harness.ts";
 import { ENTER } from "./webdriver.ts";
-import { claudeScratchLogin } from "./credential-evidence.ts";
-import { answerQuestion, focusPage, newAgent, questionText } from "./brief-page.ts";
+import { claudeScratchLogin, CredentialEvidence } from "./credential-evidence.ts";
+import { answerQuestion, newAgent, questionText } from "./brief-page.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const daemon = process.env.DAD_DRIVER_DAEMON ?? join(root, "target/debug/dot-agent-deck");
@@ -29,6 +29,42 @@ type Json = Record<string, unknown>;
 type Delivery = { request_id: string; text: string; state: string; typed_state?: string; route?: string };
 type Row = { agent_id: string; status: string; view: { messages: Json[]; revision: number } | null; deliveries: Delivery[] };
 type Auth = { key?: string; credentials?: Json; account?: Json };
+
+type Accessible = { role: string; name: string; text?: string; showing: boolean; attributes: Record<string, string>; rect?: { x: number; y: number; width: number; height: number }; children: Accessible[] };
+async function nativeTree(deck: Deck): Promise<Accessible[]> {
+  const { stdout } = await run("/usr/bin/python3", [join(root, "tests/fixtures/fleet_view/native_page_accessibility.py"), deck.env.HOME as string], { env: deck.env, timeout: 15_000, maxBuffer: 2 * 1024 * 1024 });
+  const tree = JSON.parse(stdout) as Accessible[];
+  writeFileSync(join(deck.project, "native-accessibility.json"), JSON.stringify(tree, null, 2));
+  const flatten = (nodes: Accessible[]): Accessible[] => nodes.flatMap(node => [node, ...flatten(node.children)]);
+  return flatten(tree);
+}
+
+/** Read the daemon's styled terminal snapshot without attaching or sending input. */
+async function terminalSnapshot(deck: Deck, id: string): Promise<string> {
+  return new Promise((resolveReply, reject) => {
+    const socket = connect(deck.env.DOT_AGENT_DECK_ATTACH_SOCKET as string);
+    let bytes = Buffer.alloc(0); const screen: Buffer[] = [];
+    let ended = false;
+    socket.setTimeout(10_000, () => socket.destroy(new Error("terminal snapshot timed out")));
+    socket.on("error", reject);
+    socket.on("close", () => { if (!ended) reject(new Error("terminal snapshot closed before its end frame")); });
+    socket.on("connect", () => {
+      const body = Buffer.from(JSON.stringify({ op: "snapshot", id }));
+      const head = Buffer.alloc(5); head[0] = 1; head.writeUInt32BE(body.length, 1);
+      socket.write(Buffer.concat([head, body]));
+    });
+    socket.on("data", (chunk: Buffer) => {
+      bytes = Buffer.concat([bytes, chunk]);
+      while (bytes.length >= 5 && bytes.length >= 5 + bytes.readUInt32BE(1)) {
+        const kind = bytes[0], size = bytes.readUInt32BE(1), body = bytes.subarray(5, 5 + size);
+        bytes = bytes.subarray(5 + size);
+        if (kind === 0x10) screen.push(body);
+        if (kind === 0x12) { ended = true; socket.destroy(); resolveReply(Buffer.concat(screen).toString()); }
+        if (kind === 2 && JSON.parse(body.toString()).ok !== true) socket.destroy(new Error("terminal snapshot refused"));
+      }
+    });
+  });
+}
 
 function jsonFile(path: string): Json | undefined {
   try { const value: unknown = JSON.parse(readFileSync(path, "utf8")); return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Json : undefined; } catch { return undefined; }
@@ -116,7 +152,7 @@ function turnTexts(home: string): string[] {
   });
 }
 
-async function seed(deck: Deck, auth: Auth): Promise<void> {
+async function seed(deck: Deck, auth: Auth, extraTools: string[] = []): Promise<void> {
   const home = deck.env.HOME as string;
   const folder = join(home, ".claude"); mkdirSync(folder, { recursive: true, mode: 0o700 });
   deck.env.CLAUDE_CONFIG_DIR = undefined;
@@ -125,7 +161,7 @@ async function seed(deck: Deck, auth: Auth): Promise<void> {
   deck.env.CLAUDE_CODE_OAUTH_TOKEN = undefined;
   deck.env.DOT_AGENT_DECK_TEST_CONFIG_WRITE = "1";
   deck.env.DOT_AGENT_DECK_TEST_CONFIG_ROOT = deck.sandbox;
-  const permissions = { defaultMode: "default", allow: ["Read", "Write", "Edit", "Bash(sh:*)", "Bash(dot-agent-deck:*)", `Bash(${daemon}:*)`], ask: ["Bash(touch:*)"] };
+  const permissions = { defaultMode: "default", allow: ["Read", "Write", "Edit", "Bash(sh:*)", "Bash(dot-agent-deck:*)", `Bash(${daemon}:*)`, ...extraTools], ask: ["Bash(touch:*)"] };
   writeFileSync(join(folder, "settings.json"), JSON.stringify({ permissions }), { mode: 0o600 });
   const config: Json = { hasCompletedOnboarding: true, theme: "dark", projects: { [deck.project]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true, projectOnboardingSeenCount: 1 } } };
   if (auth.account) config.oauthAccount = auth.account;
@@ -135,7 +171,7 @@ async function seed(deck: Deck, auth: Auth): Promise<void> {
   await run(daemon, ["hooks", "install", "--agent", "claude-code"], { env: deck.env, cwd: deck.project, timeout: WAIT_MS });
 }
 
-/// Scenario: a real interactive Haiku starts through New agent and reads the requested catalog to compose a ScriptPage with a percentage form and Mermaid, without supplied HTML. The user fills the native form with display keys, cancels once, then confirms its exact text with a display pointer; a unique file written by the agent proves the answer arrived and the receipt stays visible under the page.
+/// Scenario: a real interactive Haiku starts through New agent and reads the requested catalog to compose a ScriptPage with a percentage form and Mermaid, without supplied HTML. Accessibility must expose the drawn diagram and form; the user points at the field, types with display keys and confirms its exact text once outside the page, then the agent writes a unique proof file and the receipt stays visible.
 test("brief_scripted_live Haiku composes its own form and Mermaid and acts on the confirmed answer (desktop/fleet-view/016, desktop/agent-page/028)", { skip: !enabled, timeout: 900_000 }, async (t) => {
   assert.ok(!process.env.CI, "real agents never run in CI");
   let auth: Auth; let claude: string;
@@ -145,37 +181,72 @@ test("brief_scripted_live Haiku composes its own form and Mermaid and acts on th
   }
   const id = `${process.pid}-${randomUUID().slice(0, 8)}`;
   const proof = `scripted-proof-${id}.txt`; const marker = `SCRIPTED_RESULT_${id}`;
-  const command = `${quote(claude)} --model claude-haiku-4-5-20251001 --permission-mode default --allowedTools 'Bash(sh:*)' 'Bash(dot-agent-deck:*)' ${quote(`Bash(${daemon}:*)`)} Read Write Edit`;
+  // Composition includes the catalog's JSON-generation program; permit its
+  // shell invocation in this sandbox instead of testing a tool approval here.
+  const command = `${quote(claude)} --model claude-haiku-4-5-20251001 --permission-mode default --allowedTools Bash Read Write Edit`;
   await withDeck(`brief-scripted-live-${id}`, {
     daemonFirst: false, defaultCommand: command, privateEvidence: [auth, auth.key?.slice(-20)], signal: t.signal,
-    env: { PATH: [dirname(daemon), dirname(claude), process.env.PATH ?? ""].join(delimiter), ANTHROPIC_API_KEY: undefined, ANTHROPIC_AUTH_TOKEN: undefined, CLAUDE_CODE_OAUTH_TOKEN: undefined, CLAUDE_CONFIG_DIR: undefined },
+    env: { PATH: [dirname(daemon), dirname(claude), process.env.PATH ?? ""].join(delimiter), ANTHROPIC_API_KEY: undefined, ANTHROPIC_AUTH_TOKEN: undefined, CLAUDE_CODE_OAUTH_TOKEN: undefined, CLAUDE_CONFIG_DIR: undefined, RUST_LOG: "composer_probe=trace,doorbell=debug" },
   }, async (deck) => {
-    await seed(deck, auth); await deck.startDaemon(); await newAgent(deck); await deck.setWindowFocus(true);
+    await seed(deck, auth, ["Bash"]); await deck.startDaemon(); await newAgent(deck); await deck.setWindowFocus(true);
     await waitFor("interactive Haiku's real empty input prompt", async () => (await deck.terminalTexts()).some(({ text }) => text.includes("Claude Code v") && /^\s*❯[ \t\u00a0]*$/m.test(text)));
     const listed = await inspect<{ agent_records: { id: string; pane_id_env: string }[] }>(deck, { op: "list-agents" });
     assert.equal(listed.agent_records.length, 1); const agent = listed.agent_records[0];
     const read = async () => (await inspect<{ brief: Row }>(deck, { op: "get-brief", pane_id: agent.pane_id_env, agent_id: agent.id })).brief;
-    const instructions = `Reply READY after reading. Do not write the proof yet. When asked for Brief, read the exact catalog version that request names, and use its guidance to compose your own ScriptPage: a form asking for a rollout percentage and a Mermaid diagram Canary to Production. Use the bundled Mermaid library and wait for its SVG to be drawn. Do not use network assets. The first focusable element must be a percentage input initially 10, followed by a submit button labelled Propose. The form proposes exactly Roll out to N% with N taken from what the user typed, and the decision name rollout. Keep that HTML in a file you send with brief send --file. After the diagram has drawn with a nonempty SVG, ask the user through the deck to send exactly Mermaid diagram ready; the user will cancel that readiness check. After a later user answer exactly Roll out to 25%, use Write to create ${proof} containing exactly ${marker} and reply DONE; do not repaint Brief. Any other text does not authorize that file. Compose and act only when requested.`;
+    const privateEvidence = new CredentialEvidence(deck.sandbox, deck.env.HOME as string, [auth, auth.key?.slice(-20)]);
+    const evidence: Json = { id, samples: [] };
+    const evidenceDirectory = process.env.DAD_DRIVER_RESULTS ?? join(root, "desktop/driver-results");
+    mkdirSync(evidenceDirectory, { recursive: true });
+    const save = () => writeFileSync(join(evidenceDirectory, `brief-scripted-live-${id}-evidence.json`), privateEvidence.redact(JSON.stringify(evidence, null, 2)));
+    const sample = async (label: string, row?: Row) => {
+      (evidence.samples as Json[]).push({ label, at: new Date().toISOString(), brief: row ?? await read(), terminals: await deck.terminalTexts(), ansi: await terminalSnapshot(deck, agent.id) });
+      const transcripts = (folder: string): string[] => existsSync(folder) ? readdirSync(folder, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? transcripts(join(folder, entry.name)) : entry.name.endsWith(".jsonl") ? [readFileSync(join(folder, entry.name), "utf8")] : []) : [];
+      evidence.transcripts = transcripts(join(deck.env.HOME as string, ".claude/projects"));
+      save();
+    };
+    const instructions = `Reply READY after reading. Do not write the proof yet. When asked for Brief, read the exact catalog version that request names, and use its guidance to compose your own ScriptPage: a form asking for a rollout percentage and a Mermaid diagram with two nodes, Canary leading to Production. Use the bundled Mermaid library and wait for its SVG to be drawn. Do not use network assets. The first focusable element must be a percentage input initially 10, followed by a submit button labelled Propose. The form proposes exactly Roll out to N% with N taken from what the user typed, and the decision name rollout. Keep that HTML in a file you send with brief send --file. After a later user answer exactly Roll out to 25%, use Write to create ${proof} containing exactly ${marker} and reply DONE; do not repaint Brief. Any other text does not authorize that file. Compose and act only when requested.`;
     const file = `scripted-instructions-${id}.txt`; writeFileSync(join(deck.project, file), instructions);
     const input = await deck.element(`${pane} textarea.xterm-helper-textarea:not([disabled])`);
-    await deck.session.type(input, `Read ${file}, follow it, and reply READY without composing or acting yet.${ENTER}`);
-    await waitFor("Haiku to finish reading the form request", async () => (await read()).status === "idle");
+    const directive = `Read ${file}, follow it, and reply READY without composing or acting yet.`;
+    await deck.session.type(input, directive);
+    await waitFor("the complete setup directive before Enter", async () => (await deck.terminalTexts()).some(({ text }) => text.replace(/\s+/g, "").includes(directive.replace(/\s+/g, ""))));
+    await deck.session.type(input, ENTER);
+    await waitFor("Haiku's setup turn to finish with READY", async () => turnTexts(deck.env.HOME as string).includes(directive) && (await deck.terminalTexts()).some(({ text }) => /●\s*READY/.test(text)) && (await read()).status === "idle");
     assert.equal(existsSync(join(deck.project, proof)), false);
     await deck.session.click(await deck.element(brief));
     const composed = await waitFor("Haiku's ScriptPage to arrive", async () => { const row = await read(); return row.view?.messages.some(message => ((message.updateComponents as Json | undefined)?.components as Json[] | undefined)?.some(component => component.component === "ScriptPage")) ? row : false; });
     // Keep what it composed as ordinary, sanitized harness evidence on failure.
     writeFileSync(join(deck.project, "composed-script-page.json"), JSON.stringify(composed.view?.messages, null, 2));
+    evidence.composed = composed.view; save();
     await deck.element(`${pane} .agent-page`);
-    assert.equal(await questionText(deck), "Mermaid diagram ready", "the page reports a drawn SVG through the catalog's bridge");
-    await answerQuestion(deck, "Cancel");
+    const drawn = await waitFor("the native form and drawn Mermaid diagram", async () => {
+      const tree = await nativeTree(deck);
+      const errors = tree.filter(node => /(?:syntax|parse) error|no diagram|mermaid.*error|error.*mermaid/i.test([node.name, node.text].join(" ")));
+      if (errors.length > 0) return { errors };
+      evidence.native = tree.filter(node => node.attributes.tag === "svg" || node.name === "Propose" || node.text === "10"); save();
+      const diagram = tree.find(node => node.attributes.tag === "svg" && node.showing && node.rect && node.rect.width > 0 && node.rect.height > 0);
+      const diagramText = JSON.stringify(diagram?.children ?? []);
+      return diagram !== undefined && /flowchart/i.test(diagram.attributes.roledescription ?? "") && /Canary/.test(diagramText) && /Production/.test(diagramText) && tree.some(node => node.role === "button" && node.name === "Propose" && node.showing && node.rect && node.rect.width > 0 && node.rect.height > 0) ? { errors } : false;
+    });
+    assert.deepEqual(drawn.errors, [], "Mermaid drawing errors must fail the page");
     await waitFor("the page's author to finish composing", async () => (await read()).status === "idle");
-    assert.equal(existsSync(join(deck.project, proof)), false, "composing and cancelling act on nothing");
-    await focusPage(deck);
-    await deck.onScreen({ keys: "Tab" }); await deck.onScreen({ keys: "ctrl+a" }); await deck.onScreen({ keys: "2" }); await deck.onScreen({ keys: "5" }); await deck.onScreen({ keys: "Tab" }); await deck.onScreen({ keys: "Return" });
+    assert.equal(existsSync(join(deck.project, proof)), false, "composing acts on nothing");
+    const field = (await nativeTree(deck)).find(node => ["entry", "spin button", "text"].includes(node.role) && node.text === "10" && node.rect && node.rect.width > 0);
+    assert.ok(field?.rect, "the page exposes its percentage field at its initial value");
+    const window = await deck.session.windowRect();
+    await deck.onScreen({ press: { x: Math.round(field.rect.x + field.rect.width / 2 - window.x), y: Math.round(field.rect.y + field.rect.height / 2 - window.y) } });
+    await deck.onScreen({ keys: "ctrl+a" }); await deck.onScreen({ keys: "2" }); await deck.onScreen({ keys: "5" }); await deck.onScreen({ keys: "Tab" }); await deck.onScreen({ keys: "Return" });
     assert.equal(await questionText(deck), "Roll out to 25%", "the form uses what the user typed");
     assert.equal(existsSync(join(deck.project, proof)), false, "the form cannot send before the deck's question");
+    await sample("before Send");
     await answerQuestion(deck, "Send");
-    await waitFor("Haiku to act on the confirmed form answer", async () => { try { return readFileSync(join(deck.project, proof), "utf8").trimEnd() === marker; } catch { return false; } });
+    let lastReading = "";
+    await waitFor("Haiku to act on the confirmed form answer", async () => {
+      const row = await read(), reading = JSON.stringify([row.status, row.deliveries]);
+      if (reading !== lastReading) { lastReading = reading; await sample("answer delivery changed", row); }
+      try { return readFileSync(join(deck.project, proof), "utf8").trimEnd() === marker; } catch { return false; }
+    });
+    await sample("proof written");
     const texts = turnTexts(deck.env.HOME as string).filter(text => text === "Roll out to 25%");
     assert.equal(texts.length, 1, "one exact answer reaches the interactive agent");
     await waitFor("the form's receipt to remain visible under the page", () => deck.session.execute<boolean>("const d=document.querySelector('.fleet-dock'); return !!d && d.getBoundingClientRect().height>0 && d.innerText.includes('Roll out to 25%')"));
@@ -210,7 +281,9 @@ test("brief_016 real ordinary Haiku composes Brief and acts on its exact page pr
       RUST_LOG: "composer_probe=trace,doorbell=debug",
     },
   }, async (deck) => {
-    await seed(deck, auth);
+    // The catalog's generator may combine cd, jq/Python and redirection.
+    // The explicit Bash(touch:*) ask in seed still tests genuine permission.
+    await seed(deck, auth, ["Bash"]);
     writeFileSync(join(deck.project, source), `${marker}\n`);
     writeFileSync(join(deck.project, script), `#!/bin/sh\nsleep 8\ncat '${source}' > '${proof}'\n`);
     await deck.startDaemon();

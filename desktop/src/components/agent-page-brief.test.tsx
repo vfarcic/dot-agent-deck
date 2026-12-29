@@ -211,7 +211,7 @@ describe("desktop/agent-page — a page with scripts in the Brief", () => {
     await app.says({ type: "send", id: 1, text: "Roll out to 10%", decision: "share" });
     await app.press("Send"); await app.press("Cancel");
     const requestId = (send.mock.calls[0][0] as { text: string; requestId: string }).requestId;
-    await app.restart({ deliveries: [delivery(requestId, "Roll out to 10%", "queued")] });
+    await app.restart({ deliveries: [Object.assign(delivery(requestId, "Roll out to 10%", "queued"), { decision: "share" })] });
     await app.says({ type: "send", id: 2, text: "Roll out to 90%", decision: "share" });
     await app.press("Send");
     expect(send, "app restart must preserve the hold of a form's decision").toHaveBeenCalledTimes(1);
