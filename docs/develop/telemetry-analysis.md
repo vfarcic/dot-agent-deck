@@ -1,11 +1,12 @@
 # Telemetry analysis
 
-This page is the procedure for the recurring analysis of this project's telemetry, CI and GitHub data. It covers how a round runs, the traps the first round hit, and the queries worth keeping. Each round has its own issue. That issue carries the round's phases, its decisions and one comment per source; this page holds what stays true from round to round (CLAUDE.md rule 13).
+This page is the procedure for the recurring analysis of this project's telemetry, CI and GitHub data. It covers how a round runs, the traps earlier rounds hit, and the queries worth keeping. Each round has its own issue. That issue carries the round's phases, its decisions and one comment per source; this page holds what stays true from round to round (CLAUDE.md rule 13).
 
 The rounds so far:
 
 - **Round 1: #1980.** Window 2026-10-30 21:15 → 2026-11-03 03:10 UTC. It filed its improvements as issues labelled `telemetry`, listed in the index comment on #1980.
-- **Round 2: #2112.** It starts once the round 1 improvements have taken effect (rules below).
+- **Round 2: #2112.** Window 2026-11-29 11:47 → 2026-12-27 15:47 UTC, ending where the agent instructions were trimmed (#3043). It holds the baselines for judging that trim. Its improvements are #3074 to #3079.
+- **Round 3: #3070.** It starts on 2027-03-29 at the earliest, once the round 2 improvements have been in effect for a month (rules below).
 
 ## Why it repeats, and when the next round may start
 
@@ -69,7 +70,7 @@ Round 1's issues also give the cost, the type (which sets when the change takes 
   - For "runs open at once", sample the roots plus the open runs. Honeycomb's `CONCURRENCY` on closed `agent.run` roots misses the open ones.
 - **`list_spans` covers at most 24 hours.** Use `run_query` for the whole window.
 - **`$timestamp` cannot be used in a calculated field.** Do time arithmetic on downloaded rows.
-- **On the `metrics` dataset, Honeycomb takes `LAST` per time bucket before aggregating.** A percentile over a coarse granularity is a percentile of bucket-end samples. Round 1's load average read max 29.8 at 6-hour buckets and 93.6 at 5-minute buckets. Use 5-minute buckets (the floor for a 24-hour query), query per day and combine.
+- **On the `metrics` dataset, Honeycomb takes `LAST` per time bucket before aggregating.** A percentile over a coarse granularity is a percentile of bucket-end samples. Round 1's load average read max 29.8 at 6-hour buckets and 93.6 at 5-minute buckets. An ended run's last value is 0, so in round 2 coarse buckets made a run's memory look like 0 (this is what #2106 was about). Use 5-minute buckets (the floor for a 24-hour query), query per day and combine.
 - **The query API refuses a bare `COUNT` on `metrics`,** so that dataset's event volume was not measured. For the other datasets use `usage_mode` queries: raw ingested events, with every dataset at sample rate 1.
 - **Shell spans closed at run end.** After v0.49.4 (2026-10-31 14:38 UTC, #1835), exclude `deck.operation.end=run_end` from shell-time figures. Before it, those spans held most of the shell time, so pre-fix shell-time figures are not comparable.
 - **Shell spans closed at a turn's end (#2093).** From `deck.telemetry.schema_version` `5`, a shell call the agent never reported the end of ends when the agent's turn does, as `deck.operation.end=turn_end`, or at the Escape or Ctrl+C that interrupted it, as `interrupted`, instead of waiting for the run's end. Measured on Claude Code 2.1.322: an Escape that interrupts a running Bash call fires no post-tool hook and no `Stop`; parallel Bash calls whose sibling failed were not cancelled, and Codex 0.163 `cargo fmt` calls all fired their end, so neither of the issue's other hypotheses reproduced. So a `run_end` count from `4` or older is not comparable with one from `5`: count `run_end`, `turn_end` and `interrupted` together for the old metric. `interrupted` spans end at the key and keep close to the command's time; `turn_end` spans run to the turn's end and overstate it.
@@ -78,12 +79,18 @@ Round 1's issues also give the cost, the type (which sets when the change takes 
 - **Skill names are redacted.** Claude Code exports `skill_activated` with `skill.name=custom_skill` for project skills (#2087).
 - **`cost_usd` is an estimate.** It is Claude Code's API-price estimate. On a subscription account it is a relative measure, not spend.
 - **`deck.instructions.commit` moved on script-only commits until #2086.** In data with `deck.telemetry.schema_version` `3` or older, a change to only a script or pin under `.claude/skills` also moves it, so check what changed between two values before comparing them. From `4` on, only `CLAUDE.md`, `AGENTS.md` and Markdown under `.claude/skills` move it; do not compare values across the two.
+- **Numbered roles are one role.** Instances of an on-demand role report as `coder-1`, `coder-2` and so on. Group them under the base role before comparing with a round that had one `coder`.
+- **Hourly rates move with how long panes stay open.** In round 2 panes stayed open longer than in round 1, which lowers a rate per hour with no change in behaviour. Report the rate per hand-off or per run beside it.
+- **The deck's own log records have an empty `body` by design** (`src/telemetry/logs.rs`). It is not missing data.
+- **`deck.skill` events carry no `deck.run.id`,** and in round 2 OpenCode's carried no skill name either. Count them per agent, not per run.
 - **The `renovate` dataset is not the hosted Renovate.** In round 1 it held one local trace, so Renovate figures come from its PRs.
-- **Triggers and boards:** round 1 found none in `test` (#2080). Check with `get_triggers` and `list_boards`, not from an issue's checklist.
+- **Triggers and boards:** round 1 found none in `test`. #2080 added two triggers, the most the plan allows, and round 2 found the volume one disabled (#3078). Check with `get_triggers` and `list_boards`, not from an issue's checklist.
 
 ### GitHub
 
 - **A check rollup is a commit's current state.** A red that a re-run cleared reads green, so a count of red commits is a lower bound.
+- **A cancelled job can read as a failed run.** The summary jobs `build` and `e2e-deterministic`, and `build-macos` while it was one (until 2026-12-16), report a failure when a job they wait for was cancelled. In round 2 that made 25.0 % of `main` pushes red on the first attempt, against 8.9 % without them. Look at the jobs under a red summary job before counting it.
+- **Make long downloads resumable.** Round 2's job download stopped at one failed API call. Write one line per run, skip runs already written, and check the count at the end.
 - **Commit times carry their own offset.** `git log` printed a commit as `2026-10-27T21:11:27+01:00`, which is 20:11 UTC; round 1 first wrote 21:11 and had to correct two comments. Convert to UTC before comparing with a window.
 - **Pull requests' Linux CI ran on RWX for part of the time between 2026-10-27 and 2026-12-01.** A PR of that period may carry a commit status `RWX: linux` as its Linux verdict, with `build` and `e2e-deterministic` skipped, and have no per-test results on GitHub. Issue #2647 removed RWX, so its runs are not a source any more. In the same period an agent's gates may have run in an RWX sandbox: `gates.runner.used` on its `affected_checks.run` span says so, and `dev.remote_exec` says what its environment asked for.
 - **`workflow_dispatch` runs of `ci.yml` are agents' pre-PR sweeps.** Report them apart from push and PR runs: in round 1 they were 65 % of GitHub job-minutes, and most of their e2e failures were in test files that existed only on their branches.
@@ -92,6 +99,7 @@ Round 1's issues also give the cost, the type (which sets when the change takes 
 
 ### Compile measurements
 
+- **Reserve a quiet box first.** Round 2 could not repeat the compile, coverage and mutant measurements because other agents were building.
 - **Round 1's compiles ran in an RWX sandbox, removed by issue #2647.** There, each command rebuilt the root crate (21 of 21 measured, about 86 s with nothing changed), because of `build.rs`'s git watches (#2072), and the builds were not incremental until #2103. Compare a baseline measured there with a local build only after saying both.
 - **The root `lib (test)` unit waits for the root library.** The test harness (`tests/common`) depends on the root library and is a dev-dependency of the root package, so cargo cannot start the in-crate test unit until the library is fully built, although no `src/` test uses the harness. On 2026-11-28 (incremental off) the library finished at 43 s and the test unit started at 66.5 s, after the 250-odd test binaries that became ready at the same moment. Moving the in-crate tests into a package without the harness dependency was measured as an experiment and not taken: `cargo build --all-targets` still built the root `lib (test)` unit with `[lib] test = false`, so it needs the library split into its own package, and the experiment, with both test units building, rebuilt in 161.0, 196.5 and 161.5 s against 176.4, 199.9 and 173.6 s.
 - **Estimate `cargo-mutants` before running it.**
@@ -123,7 +131,7 @@ Honeycomb `query_url`s expire with the data, so these are written as specs: they
 | cost and `prompt_suggestion` share | `claude-code` | `api_request` `SUM(cost_usd)` by `query_source` |
 | 429s and rate-limit stops | `claude-code`, `dot-agent-deck` | `api_error` by `status_code`; `agent.run` with `deck.run.termination=failed` by `error.type` |
 | event volume, run-id share, relay bypass | environment-wide `usage_mode` | `COUNT` by `service.name`, `meta.signal_type`, `deck.run.id exists`; a `COUNT` of the relay filter's dropped span names should be 0 |
-| host load | `metrics` | `system.cpu.load_average.*` and `system.memory.utilization` (`state=used`), `host.name=inmotion`, 5-minute granularity, one query per day |
+| host load | `metrics` | `system.cpu.load_average.*` and `system.memory.utilization` (`state=used`), `host.name` of the box, 5-minute granularity, one query per day. The box was replaced on 2026-12-03, so look its current name up with `get_dataset_columns` first |
 | per-run CPU, memory, disk | `metrics` | the collector's `deck.run.cpu.time`, `deck.run.memory.pss`, `deck.run.processes` by `deck.run.id`, and `deck.worktree.disk.usage`; 5-minute granularity |
 
 GitHub, as commands:
