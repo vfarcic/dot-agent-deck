@@ -47,12 +47,12 @@ fn is_busy(error: &io::Error) -> bool {
 }
 
 /// Whether a program runs from the file at `path`, under this name or another
-/// it has: Windows opens no such file for writing. Something that has the file
-/// open for a moment looks the same.
+/// it has: Windows opens no such file for writing its data, though it does for
+/// appending. Something that has the file open for a moment looks the same.
 fn runs(path: &Path) -> bool {
     cfg!(windows)
         && std::fs::OpenOptions::new()
-            .append(true)
+            .write(true)
             .open(path)
             .is_err_and(|error| is_busy(&error))
 }
