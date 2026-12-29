@@ -754,6 +754,15 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Does not assert:** `dispatch --single` or `--command` (not gated).
 - **Platform coverage:** mac+linux.
 
+#### config-trust/versions
+
+##### config-trust/versions/001 — Two worktrees run on two approved versions of one orchestration, listed with their teams and revoked one by one.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_config_trust.rs`): a real `daemon serve`, run-now schedules and the real `trust` and `delegate` CLI.
+- **Agent:** stand-ins.
+- **Asserts:** with the main checkout's text and a linked worktree's different text both approved, a `delegate` from each team succeeds; `trust list` shows a version for each with `used by team` naming its directory; `trust revoke --version` of the worktree's version makes that team's `delegate` refuse with `changed since you approved it` while the main checkout's still succeeds.
+- **Does not assert:** the seven-day expiry (`project_trust` and `trust_usage` unit tests); the review's wording for an expired approval (`trust_prompt` unit test, `desktop/src/lib/projectTrust.test.tsx`).
+- **Platform coverage:** mac+linux.
+
 #### config-trust/request
 
 The deck asks for the approval itself when it refuses to start an unapproved orchestration (issue #2330).

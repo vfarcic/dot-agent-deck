@@ -3073,7 +3073,7 @@ prompt_template = "Write a failing test for the task, then report it."
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_project_trust() {
-    capture_project_trust("project-trust", false);
+    capture_project_trust("project-trust", TrustScene::Changes);
 }
 
 /// Scenario: As `project-trust`, then press `f` and capture the full text of
@@ -3081,10 +3081,29 @@ fn docs_screenshot_project_trust() {
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
 fn docs_screenshot_project_trust_full_text() {
-    capture_project_trust("project-trust-full-text", true);
+    capture_project_trust("project-trust-full-text", TrustScene::FullText);
 }
 
-fn capture_project_trust(scene: &str, full_text: bool) {
+/// Scenario: As `project-trust`, but the text as it now reads was approved and
+/// that approval was last used eight days ago, so opening `team` shows the
+/// review with `approval expired` (issue #3058).
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_project_trust_expired() {
+    capture_project_trust("project-trust-expired", TrustScene::Expired);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum TrustScene {
+    Changes,
+    FullText,
+    Expired,
+}
+
+fn capture_project_trust(scene: &str, what: TrustScene) {
+    let full_text = what == TrustScene::FullText;
+    let state = tempfile::tempdir().expect("create the scene's state folder");
+    let state_dir = state.path().to_str().expect("UTF-8 path").to_string();
     html_dir();
     // The prompt prints the project's whole path. A `/tmp` folder whose path is
     // exactly as long as the displayed one is written over by it in the HTML,
@@ -3123,6 +3142,7 @@ fn capture_project_trust(scene: &str, full_text: bool) {
             // Two rows short of the whole review at the scenes' usual size.
             .with_pty_size(COLS, ROWS + 4)
             .with_launch_subdir(project.path())
+            .with_env("DOT_AGENT_DECK_STATE_DIR", &state_dir)
             .trusting_project(project.path())
     });
     deck.wait_for_string("No active agents");
@@ -3131,6 +3151,17 @@ fn capture_project_trust(scene: &str, full_text: bool) {
         PROJECT_TRUST_CHANGED,
     )
     .expect("write the changed config");
+    if what == TrustScene::Expired {
+        deck.approve_project_trust(project.path());
+        dot_agent_deck::project_trust::TrustStore::at(state.path())
+            .update(|store| {
+                for approval in &mut store.approvals {
+                    approval.last_used_at = Some(chrono::Utc::now() - chrono::Duration::days(8));
+                }
+                ((), true)
+            })
+            .expect("age the approvals");
+    }
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
@@ -3147,6 +3178,15 @@ fn capture_project_trust(scene: &str, full_text: bool) {
         let grid = screen.contents();
         let title = format!("{scene} (TUI)");
         let rendered = || render_page(screen, &title, &RenderOptions::default());
+        if what == TrustScene::Expired {
+            return (grid.contains(&shown_path)
+                && grid.contains("approval expired: no running team used it for 7 days")
+                && grid.contains("Role: orchestrator")
+                && grid.contains("Role: coder")
+                && grid.contains("a approve and start")
+                && !STARTUP_HOOK_NOTES.iter().any(|note| grid.contains(note)))
+            .then(rendered);
+        }
         if full_text {
             return (grid.contains("f changes only")
                 && grid.contains(&shown_path)
