@@ -8105,10 +8105,12 @@ fn agent_in_a_sandbox() -> (tempfile::TempDir, TuiDeck, PathBuf) {
     );
     deck.wait_for_string("Running the tests.");
     deck.send_keys(b"\x04");
-    let hosts = deck.workdir().join("state/sd");
-    let mut hosts = std::fs::read_dir(hosts).unwrap().map(|e| e.unwrap().path());
-    let current = hosts.find(|path| path.extension().is_some_and(|e| e == "current"));
-    let host = std::fs::read_to_string(current.unwrap()).unwrap();
+    // The sandbox that read the repository has a directory there, too.
+    let asked = serde_json::json!({"op":"list-agents"});
+    let agents = repository::request(deck.attach_socket_path(), asked);
+    let pane = agents["agent_records"][0]["pane_id_env"].as_str().unwrap();
+    let current = deck.workdir().join(format!("state/sd/{pane}.current"));
+    let host = std::fs::read_to_string(current).unwrap();
     (fixture, deck, PathBuf::from(host.trim()))
 }
 
