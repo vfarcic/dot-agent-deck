@@ -705,6 +705,37 @@ fn fleet_view_cli_003_script_catalog_teaches_pages_and_bundled_libraries() {
         "catalog four is missing facts:\n{}",
         missing.join("\n")
     );
+    let dir = common::harness_tempdir().unwrap();
+    for json in [false, true] {
+        let mut command = Command::new(common::contained_deck_binary());
+        command.args(["brief", "catalog", "--catalog-version", "4"]);
+        if json {
+            command.arg("--json");
+        }
+        let out = command
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", dir.path())
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "catalog four flag: {}",
+            describe(&out)
+        );
+        let body = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            body.contains("ScriptPage") && body.contains("deck.send("),
+            "CLI catalog four: {body}"
+        );
+        if json {
+            assert_eq!(
+                serde_json::from_slice::<Value>(&out.stdout).unwrap()["catalog_version"],
+                4
+            );
+        }
+    }
 }
 
 /// A page-only composition, so a version refusal is about the page rather than Item.
@@ -781,6 +812,46 @@ fn fleet_view_send_006_script_page_names_its_catalog_version() {
                     ));
                 }
             }
+        }
+    }
+    for (name, html, valid) in [
+        ("empty", Some(String::new()), false),
+        ("missing", None, false),
+        (
+            "exact byte limit",
+            Some("x".repeat(HTML_PAGE_MAX_BYTES)),
+            true,
+        ),
+        (
+            "over byte limit",
+            Some("x".repeat(HTML_PAGE_MAX_BYTES + 1)),
+            false,
+        ),
+        (
+            "wide over byte limit",
+            Some("é".repeat(HTML_PAGE_MAX_BYTES / 2 + 1)),
+            false,
+        ),
+    ] {
+        let mut composition = page_component_view("ScriptPage", html.as_deref().unwrap_or(""));
+        if html.is_none() {
+            composition[1]["updateComponents"]["components"][1]
+                .as_object_mut()
+                .unwrap()
+                .remove("html");
+        }
+        let result = dot_agent_deck::fleet_view::validate_view_at(
+            &serde_json::to_vec(&composition).unwrap(),
+            4,
+        );
+        assert_eq!(result.is_ok(), valid, "ScriptPage {name}: {result:?}");
+        if let Err(refusals) = result {
+            assert!(
+                refusals
+                    .iter()
+                    .any(|refusal| refusal.component_id.as_deref() == Some("page")),
+                "ScriptPage {name}: refusal identifies page: {refusals:?}"
+            );
         }
     }
     assert!(
@@ -899,7 +970,9 @@ fn stored_page_html(test: &FleetDeck, pane: &Pane) -> String {
         .iter()
         .filter_map(|message| message["updateComponents"]["components"].as_array())
         .flatten()
-        .find(|component| component["component"] == "HtmlPage")
+        .find(|component| {
+            component["component"] == "HtmlPage" || component["component"] == "ScriptPage"
+        })
         .and_then(|component| component["html"].as_str())
         .unwrap_or_else(|| panic!("the stored view has an HtmlPage: {row}"))
         .to_owned()
@@ -976,7 +1049,7 @@ fn fleet_view_send_007_fleet_get_prints_the_held_page_and_revision() {
     );
 }
 
-/// Scenario: A dispatcher sends a page with sections a and b, then sends a section update carrying only b. The view the deck serves holds a unchanged and b replaced, at a new revision; an update naming an id the page lacks is refused naming that id, and an update from a dispatcher with no stored page is refused, both leaving what the deck holds unchanged.
+/// Scenario: An agent sends static and scripted pages with sections a and b, then updates b. The saved page keeps a and the script, replaces b at a new revision, and remains readable through the CLI; unknown sections and sections without a saved page are refused.
 #[test]
 #[spec("fleet-view/send/008")]
 fn fleet_view_send_008_a_section_update_replaces_only_its_section() {
@@ -1065,6 +1138,40 @@ fn fleet_view_send_008_a_section_update_replaces_only_its_section() {
     assert!(
         entry(&test, &fresh)["view"].is_null(),
         "nothing is stored for the dispatcher without a page"
+    );
+    let scripted = test.dispatcher("script-sections");
+    assert_eq!(
+        request_version(&test, &scripted, false, Some(4))["asked"],
+        true
+    );
+    let script = "<script>/* keep the form running */</script>";
+    accepted(
+        &test,
+        &scripted,
+        &page_component_view("ScriptPage", &format!("{SECTION_A}{SECTION_B}{script}")),
+        1,
+    );
+    let update = send_sections(&test, &scripted, NEW_B);
+    assert!(
+        update.status.success(),
+        "ScriptPage sections: {}",
+        describe(&update)
+    );
+    let merged = stored_page_html(&test, &scripted);
+    assert!(
+        merged.contains(SECTION_A) && merged.contains(NEW_B) && merged.contains(script),
+        "ScriptPage update preserves siblings and scripts: {merged}"
+    );
+    assert!(
+        !merged.contains("beta-before-2737"),
+        "old scripted section was replaced"
+    );
+    assert_eq!(entry(&test, &scripted)["view"]["revision"], 2);
+    let got = fleet_get(&test, &scripted);
+    assert!(
+        got.status.success() && String::from_utf8_lossy(&got.stdout).contains(&merged),
+        "ScriptPage is printed by get: {}",
+        describe(&got)
     );
 }
 
@@ -2332,7 +2439,7 @@ fn fleet_view_request_002_ordinary_agent_freshness_refresh_and_read() {
     );
 }
 
-/// Scenario: Ask one dispatcher for catalog version two and another without a version, from a repository with guidance. Their short inbox requests name versions two and one without embedding the guidance; a lower-version request before the first dispatcher answers sends no second message and causes Item to be refused.
+/// Scenario: RequestFleetView names the viewer's catalog without embedding repository guidance, and a pending request takes the lower version without a duplicate. Item at one and ScriptPage at three are refused with both versions named; a static page still publishes when old and new apps meet in either order.
 #[test]
 #[spec("fleet-view/request/004")]
 fn fleet_view_request_004_catalog_version_is_named_and_lowered_while_pending() {
@@ -2386,6 +2493,38 @@ fn fleet_view_request_004_catalog_version_is_named_and_lowered_while_pending() {
         "pending version must lower to the oldest viewing app: {reason}"
     );
     assert!(entry(&test, &dispatcher)["view"].is_null());
+    for (first, second) in [(4, 3), (3, 4)] {
+        let pane = test.dispatcher(&format!("mixed-{first}-{second}"));
+        assert_eq!(
+            request_version(&test, &pane, false, Some(first))["asked"],
+            true
+        );
+        let before = ids(&test, &pane);
+        assert_eq!(
+            request_version(&test, &pane, false, Some(second))["asked"],
+            false
+        );
+        assert_eq!(
+            ids(&test, &pane),
+            before,
+            "mixed viewers share one pending request"
+        );
+        let refused = send(
+            &test,
+            &pane,
+            &page_component_view("ScriptPage", "<script>/* a form */</script>"),
+        );
+        let reason = describe(&refused);
+        assert!(
+            !refused.status.success()
+                && reason.contains("ScriptPage")
+                && reason.contains("version 3")
+                && reason.contains("version 4"),
+            "both viewer orders negotiate three: {reason}"
+        );
+        accepted(&test, &pane, &page_component_view("HtmlPage", HTML_PAGE), 1);
+        assert_eq!(entry(&test, &pane)["view"]["catalog_version"], 3);
+    }
 }
 
 /// Scenario: Open Brief with a viewer that supports catalog three, then with one that supports four. Each agent receives one short compose request naming the viewer's catalog and making free HTML design the default, and reopening while that request is pending sends no duplicate.
@@ -2555,7 +2694,7 @@ fn fleet_view_request_006_brief_commands_are_exact_on_every_path() {
     exercise_request_spelling("brief");
 }
 
-/// Scenario: A catalog-three dispatcher publishes pages the deck accepts but holds no element a section update could replace (no id, a shared id, an element never closed). Once the small configured maximum age passes, opening Fleet again asks for the whole page with fleet send --file, not for a catch-up by sections with fleet get.
+/// Scenario: An agent publishes a page that has no replaceable section, or an executable page the asking app's catalog cannot keep. Once the maximum age passes, opening Brief asks for a whole page; a page both versions can keep still gets a usable section update.
 #[test]
 #[spec("fleet-view/request/006")]
 fn fleet_view_request_006_an_aged_page_without_a_section_is_asked_for_whole() {
@@ -2594,9 +2733,85 @@ fn fleet_view_request_006_an_aged_page_without_a_section_is_asked_for_whole() {
             wrong.push(format!("{page}: {text}"));
         }
     }
+    for (name, component, held, asking, scripted, sections) in [
+        ("older app with ScriptPage", "ScriptPage", 4, 3, true, false),
+        ("new app with legacy scripts", "HtmlPage", 3, 4, true, false),
+        (
+            "new app with static legacy page",
+            "HtmlPage",
+            3,
+            4,
+            false,
+            true,
+        ),
+        ("new app with ScriptPage", "ScriptPage", 4, 4, true, true),
+    ] {
+        let dispatcher = test.dispatcher(&name.replace(' ', "-"));
+        assert_eq!(
+            request_version(&test, &dispatcher, false, Some(held))["asked"],
+            true
+        );
+        let html = format!(
+            "<section id=\"answer\">Before</section>{}",
+            if scripted {
+                "<script>/* a form */</script>"
+            } else {
+                ""
+            }
+        );
+        accepted(
+            &test,
+            &dispatcher,
+            &page_component_view(component, &html),
+            1,
+        );
+        let saved = Instant::now();
+        assert!(
+            common::wait_until(common::load_scaled(WAIT), || saved.elapsed()
+                >= Duration::from_millis(3200)),
+            "page reaches maximum age"
+        );
+        let before = ids(&test, &dispatcher);
+        assert_eq!(
+            request_version(&test, &dispatcher, false, Some(asking))["asked"],
+            true
+        );
+        let added: Vec<_> = messages(&test, &dispatcher)
+            .into_iter()
+            .filter(|message| !before.contains(&message["id"].as_str().unwrap().to_owned()))
+            .collect();
+        assert_eq!(added.len(), 1, "{name}: one request");
+        let text = message_body(&added[0]);
+        if text.contains("--sections") != sections || (!sections && !text.contains("send --file")) {
+            wrong.push(format!(
+                "{name}: expected {}, got {text}",
+                if sections {
+                    "section catch-up"
+                } else {
+                    "whole-page request"
+                }
+            ));
+        }
+        if sections {
+            let updated =
+                send_sections(&test, &dispatcher, "<section id=\"answer\">After</section>");
+            assert!(
+                updated.status.success(),
+                "{name}: compatible catch-up accepted: {}",
+                describe(&updated)
+            );
+            assert!(
+                fleet_get(&test, &dispatcher)
+                    .stdout
+                    .windows(5)
+                    .any(|bytes| bytes == b"After"),
+                "updated page can be read back"
+            );
+        }
+    }
     assert!(
         wrong.is_empty(),
-        "an aged page with no section the deck would accept must be asked for whole:\n{}",
+        "an aged page incompatible with the viewer needs a whole-page request:\n{}",
         wrong.join("\n")
     );
 }
@@ -2955,6 +3170,88 @@ fn fleet_view_request_003_unanswered_marker_clears_on_publication() {
     accepted(&test, &dispatcher, &view(), 1);
     assert_eq!(entry(&test, &dispatcher)["not_answering"], false);
     assert_eq!(ids(&test, &dispatcher), after_request);
+}
+
+/// Scenario: Two apps on one deck confirm a form's answers on an agent's ScriptPage, one with typed-press and one with the inbox verb, each naming its decision. Every app's listing then names both decisions, the agent receives only the texts, a decision over the limit or an empty one is refused with nothing sent, and a repeated press under another decision is not taken for the first.
+#[test]
+#[spec("fleet-view/control/004")]
+fn fleet_view_control_004_a_form_decision_is_listed_and_never_sent() {
+    let test = FleetDeck::new(&[]);
+    let dispatcher = test.dispatcher("fleet-dispatcher");
+    let html = "<section id=\"ask\"><form></form></section><script>/* a form */</script>";
+    assert_eq!(
+        request_version(&test, &dispatcher, false, Some(4))["asked"],
+        true
+    );
+    accepted(
+        &test,
+        &dispatcher,
+        &page_component_view("ScriptPage", html),
+        1,
+    );
+    let view_id = view_id_of(&test, &dispatcher);
+    let typed = |id: &str, text: &str, decision: &str| {
+        json!({"op":"typed-press", "request_id":id, "decision":decision, "press":{
+            "kind":"fleet_control", "dispatcher_pane_id":dispatcher.id, "revision":1,
+            "view_id":view_id, "source_component_id":"page", "text":text}})
+    };
+    let inbox_verb = |id: &str, text: &str, decision: &str| {
+        json!({"op":"fleet-control", "dispatcher_pane_id":dispatcher.id, "revision":1,
+            "view_id":view_id, "source_component_id":"page", "text":text,
+            "request_id":id, "decision":decision})
+    };
+    let before = ids(&test, &dispatcher);
+    let most = "é".repeat(256);
+    for refused in [String::new(), format!("{most}é")] {
+        let reply = inbox::attach(&test.daemon, typed("bad-typed", "Keep 1 day", &refused));
+        assert_eq!(reply["typed_press"]["outcome"], "refused", "{reply}");
+        let reply = inbox::attach(
+            &test.daemon,
+            inbox_verb("bad-inbox", "Keep 1 day", &refused),
+        );
+        assert_eq!(reply["ok"], false, "{reply}");
+    }
+    assert_eq!(ids(&test, &dispatcher), before, "nothing was sent");
+    assert_eq!(entry(&test, &dispatcher)["deliveries"], json!([]));
+
+    let reply = inbox::attach(
+        &test.daemon,
+        typed("form-typed", "Keep 14 days", "retention"),
+    );
+    assert_eq!(reply["typed_press"]["outcome"], "accepted", "{reply}");
+    let reply = inbox::attach(&test.daemon, typed("form-typed", "Keep 14 days", "another"));
+    assert_eq!(
+        reply["typed_press"]["outcome"], "refused",
+        "one id, two presses: {reply}"
+    );
+    let reply = inbox::attach(
+        &test.daemon,
+        inbox_verb("form-inbox", "Archive them", &most),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    let listed: Vec<_> = entry(&test, &dispatcher)["deliveries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| (d["text"].clone(), d["decision"].clone()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (json!("Keep 14 days"), json!("retention")),
+            (json!("Archive them"), json!(most)),
+        ]
+    );
+    for message in messages(&test, &dispatcher)
+        .iter()
+        .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
+    {
+        let text = message_body(message);
+        assert!(
+            ["Keep 14 days", "Archive them"].contains(&text),
+            "the agent reads the text alone: {text}"
+        );
+    }
 }
 
 /// Scenario: Use the legacy fleet-control verb to press a button containing punctuation, Unicode and a newline, then retry its request id. The inbox receives the exact previewed text once without appended instructions, while the listing tracks acknowledgement.

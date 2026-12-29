@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { agentPageTextProblem, type AgentPageRequest, type AgentPageSendCallback } from "../lib/agentPage";
 import type { FleetPageTarget } from "../lib/fleetPage";
-import { ExactText, ExactTextNote } from "./ExactText";
+import { SendReview } from "./SendReview";
 
 /*
  * PRD #3038 — the app's own questions about what a page with scripts asks for.
@@ -18,10 +18,10 @@ const READ_FOR = 500;
  * One question: what the page asks, in full, with Cancel and the button that
  * does it. That button never takes the keyboard, and does it once.
  */
-function AgentPageQuestion({ label, asks, shown, problem, action, onAccept, onCancel }: {
+function AgentPageQuestion({ label, asks, text, problem, action, onAccept, onCancel }: {
   label: string;
   asks: string;
-  shown: ReactNode;
+  text: string;
   /** Why it cannot be done at all. */
   problem?: string;
   action: string;
@@ -63,13 +63,13 @@ function AgentPageQuestion({ label, asks, shown, problem, action, onAccept, onCa
   const why = problem ?? refused;
   return (
     <div ref={panel} role="dialog" aria-label={label} tabIndex={-1} className="agent-page-question fleet-page-review">
-      <span className="fleet-page-review-label">{asks}</span>
-      <div className="agent-page-question-text fleet-delivery-text">{shown}</div>
-      {why !== undefined && <p role="alert" className="agent-page-question-problem">{why}</p>}
-      <div className="fleet-page-review-actions">
-        <button type="button" className="button secondary compact" onClick={onCancel}>Cancel</button>
-        <button type="button" className="button primary compact" aria-disabled={!readable} disabled={problem !== undefined} onClick={accept}>{action}</button>
-      </div>
+      <SendReview
+        asks={asks}
+        text={text}
+        problem={why}
+        onCancel={onCancel}
+        accept={<button type="button" className="button primary compact" aria-disabled={!readable} disabled={problem !== undefined} onClick={accept}>{action}</button>}
+      />
     </div>
   );
 }
@@ -80,7 +80,7 @@ export function AgentPageSend({ request, onSend, onCancel }: { request: AgentPag
     <AgentPageQuestion
       label="Send what the page asks to send"
       asks="The page asks to send this text:"
-      shown={<><ExactText text={request.text} /><ExactTextNote text={request.text} /></>}
+      text={request.text}
       problem={agentPageTextProblem(request.text)}
       action="Send"
       onAccept={async () => {
@@ -105,7 +105,7 @@ export function AgentPageOpen({ address, target, problem, onOpen, onCancel }: { 
     <AgentPageQuestion
       label="Open what the page asks to open"
       asks={opens(target)}
-      shown={<><ExactText text={address} /><ExactTextNote text={address} /></>}
+      text={address}
       problem={problem}
       action="Open"
       onAccept={onOpen}

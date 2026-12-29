@@ -39,8 +39,10 @@ const terminal = () => screen.getByRole("tab", { name: /^Terminal/ });
 const draw = (runtime = briefRuntime()) => render(<BriefShell runtime={runtime} />);
 
 /** Use the shell's ordinary Brief response, replacing only the daemon's page payload. */
-function pageBrief(component: "ScriptPage" | "HtmlPage", html: string, browser = false) {
-  const views = fleetViews(messagesWith([{ id: "page", component, html }]));
+function pageBrief(component: "ScriptPage" | "HtmlPage", html: string, browser = false, root = false) {
+  const messages = messagesWith([{ id: "page", component, html }]);
+  if (root) (messages[1] as { updateComponents: { components: unknown[] } }).updateComponents.components = [{ id: "root", component, html }];
+  const views = fleetViews(messages);
   Object.assign(views.dispatchers[0].view!, { catalogVersion: component === "ScriptPage" ? 4 : 3 });
   const runtime = briefRuntime(views);
   if (!browser) {
@@ -53,9 +55,9 @@ function pageBrief(component: "ScriptPage" | "HtmlPage", html: string, browser =
   return runtime;
 }
 
-/// Scenario: open a catalog-four ScriptPage with its own scripts through an agent's real Brief tab. The user gets the native page's keyboard entry control, with no static iframe in its place.
-it("desktop/agent-page/001: the Brief tab opens a scripted ScriptPage in the native host", async () => {
-  pageBrief("ScriptPage", '<section id="answer"><input id="typed"></section><script>/* a form */</script>');
+/// Scenario: open a catalog-four ScriptPage with its own scripts through an agent's real Brief tab, as a child of a layout or as root itself. The user gets the native page's keyboard entry control, with no static iframe in its place.
+it.each([false, true])("desktop/agent-page/001: the Brief tab opens a scripted ScriptPage in the native host (root=%s)", async (root) => {
+  pageBrief("ScriptPage", '<section id="answer"><input id="typed"></section><script>/* a form */</script>', false, root);
   await act(async () => undefined);
   expect(screen.queryByRole("button", { name: /Move the keyboard into the page/ }), `Brief must expose the native page's keyboard control; shown: ${screen.getByRole("tabpanel", { name: "Brief" }).textContent}`).not.toBeNull();
   expect(document.querySelector("iframe.fleet-page-frame")).toBeNull();

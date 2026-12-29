@@ -1,0 +1,154 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { expect, type Page } from "@playwright/test";
+import { build } from "esbuild";
+import { test } from "./support/load-budget";
+
+/**
+ * PRD #3038 — the examples `brief catalog --catalog-version 4` shows an agent,
+ * read from the files the catalog prints and run with the libraries the app
+ * bundles, under the policy the native view serves a page with. An agent
+ * copies what it is shown, so a library update that breaks one is red here.
+ */
+
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const read = (file: string) => readFileSync(path.join(root, file), "utf8");
+const example = (name: string) => read(`src/catalog_examples/${name}`);
+const ADDRESS = "https://page.invalid/";
+const POLICY = `default-src 'none'; script-src 'unsafe-inline' ${ADDRESS}lib/; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox allow-scripts allow-forms`;
+
+/** The bundled libraries by the name a page loads each under, from the app's own list. */
+const LIBRARIES = new Map([...read("src/page_libraries.rs").matchAll(/package: "([^"]+)",\s+file: "([^"]+)",\s+global: "[^"]+",\s+dist: "([^"]+)"/g)]
+  .map(([, name, file, dist]) => [file, `desktop/node_modules/${name}/${dist}`]));
+
+type Sent = { type: string; id?: number; text?: string; decision?: string };
+type Viewed = Window & { said: string[]; tell(told: unknown): void };
+type Documents = { agentPageDocument(html: string, theme: unknown): string };
+
+/** Shows `html` as the native view would. Answers what went wrong in it, what it asked to send, and a way to answer that. */
+async function show(view: Page, html: string) {
+  const { outputFiles } = await build({ entryPoints: [path.join(root, "desktop/src/lib/agentPageDocument.ts")], bundle: true, write: false, format: "iife", globalName: "documents" });
+  const maker = await view.context().newPage();
+  await maker.goto("about:blank");
+  await maker.evaluate(`${outputFiles[0].text}; window.documents = documents;`);
+  const body = await maker.evaluate(
+    (source) => (window as unknown as { documents: Documents }).documents.agentPageDocument(source, { dark: false, vars: [["--deck-accent", "#336699"], ["--deck-text", "#111111"]] }),
+    html,
+  );
+  const wrong: string[] = [];
+  view.on("pageerror", (error) => wrong.push(error.message));
+  view.on("console", (message) => { if (message.type() === "error") wrong.push(message.text()); });
+  await view.addInitScript(() => {
+    const hears: ((text: string) => void)[] = [];
+    const said: string[] = [];
+    Object.assign(window, { said, tell: (told: unknown) => { for (const hear of hears) hear(JSON.stringify(told)); } });
+    Object.defineProperty(window, "ipc", { value: Object.freeze({ postMessage: (text: string) => said.push(text), listen: (hear: (text: string) => void) => hears.push(hear) }) });
+  });
+  await view.route(`${ADDRESS}**`, (route) => {
+    const file = LIBRARIES.get(new URL(route.request().url()).pathname.replace(/^\/lib\//, ""));
+    if (file !== undefined) return route.fulfill({ contentType: "text/javascript", body: read(file) });
+    return new URL(route.request().url()).pathname === "/"
+      ? route.fulfill({ contentType: "text/html", headers: { "content-security-policy": POLICY }, body })
+      : route.fulfill({ status: 404, body: "" });
+  });
+  await view.goto(ADDRESS);
+  return {
+    wrong,
+    asked: () => view.evaluate(() => (window as unknown as Viewed).said.map((text) => JSON.parse(text) as Sent).filter(({ type }) => type === "send")),
+    answer: (told: unknown) => view.evaluate((told) => (window as unknown as Viewed).tell(told), told),
+  };
+}
+
+/** The labels of the drawing in `selector`, once it takes up room. */
+async function drawn(view: Page, selector: string, labels: string[]) {
+  const svg = view.locator(`${selector} svg`);
+  await expect(svg).toBeVisible();
+  for (const label of labels) await expect(svg).toContainText(label);
+  const box = await svg.boundingBox();
+  expect(box!.width).toBeGreaterThan(50);
+  expect(box!.height).toBeGreaterThan(10);
+}
+
+/// Scenario: open the catalog's form beside a diagram as an agent would send it. The diagram is drawn; typing 30 and pressing Send asks the deck to send exactly that answer under its decision, and the page then shows what came of it.
+test("desktop/agent-page/033: the catalog's form beside a diagram draws and sends", async ({ page }) => {
+  const shown = await show(page, example("form-and-diagram.html"));
+  await drawn(page, "#flow", ["Write", "Archive", "Delete"]);
+  await page.locator("#days").fill("30");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect.poll(shown.asked).toMatchObject([{ text: "Keep 30 days of logs", decision: "log-retention" }]);
+  const [{ id }] = await shown.asked();
+  await shown.answer({ type: "answer", id, status: "refused", reason: "The deck is busy." });
+  await expect(page.locator("#said")).toHaveText("The deck is busy.");
+  expect(shown.wrong).toEqual([]);
+});
+
+/// Scenario: open the same page with a diagram Mermaid cannot read, and once more with a library name the app does not bundle. The page says there is no diagram in the first case, and in both the form still asks the deck to send its answer.
+for (const [what, change] of [
+  ["a diagram that cannot be read", (html: string) => html.replace("Write --> Archive", "Write --> --> [")],
+  ["a library that is not there", (html: string) => html.replace("lib/mermaid.js", "lib/missing.js")],
+] as const) {
+  test(`desktop/agent-page/033: the catalog's form works beside ${what}`, async ({ page }) => {
+    const html = change(example("form-and-diagram.html"));
+    expect(html).not.toBe(example("form-and-diagram.html"));
+    const shown = await show(page, html);
+    if (html.includes("lib/mermaid.js")) await expect(page.locator("#flow")).toContainText("No diagram:");
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect.poll(shown.asked).toMatchObject([{ text: "Keep 14 days of logs", decision: "log-retention" }]);
+  });
+}
+
+/// Scenario: open the catalog's Mermaid, Chart.js and D3 examples, each on a page of its own. Each draws with the bundled library: the diagram's steps, ink on the chart's canvas, and a labelled bar for each job.
+test("desktop/agent-page/033: the catalog's Mermaid example draws", async ({ page }) => {
+  const shown = await show(page, example("mermaid.html"));
+  await drawn(page, "#stages", ["Build", "Test", "Release"]);
+  expect(shown.wrong).toEqual([]);
+});
+
+/// Scenario: colour a step of the Mermaid example the way the catalog says to, in hex. The diagram is drawn with that colour.
+test("desktop/agent-page/033: a diagram takes the colour the catalog tells agents to write", async ({ page }) => {
+  const colour = /`(style Build fill:#[0-9a-f]+)`/.exec(read("src/fleet_view.rs"))![1];
+  const shown = await show(page, example("mermaid.html").replace("Test --> Release", `Test --> Release; ${colour}`));
+  await drawn(page, "#stages", ["Build", "Test", "Release"]);
+  expect(await page.locator("#stages .node rect").first().evaluate((step) => getComputedStyle(step).fill)).toBe("rgb(204, 221, 238)");
+  expect(shown.wrong).toEqual([]);
+});
+
+test("desktop/agent-page/033: the catalog's Chart.js example draws", async ({ page }) => {
+  const shown = await show(page, example("chart.html"));
+  await expect.poll(() => page.locator("#runs").evaluate((canvas: HTMLCanvasElement) => {
+    const { data } = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
+    let ink = 0;
+    for (let at = 3; at < data.length; at += 4) if (data[at] > 0) ink += 1;
+    return ink / (data.length / 4);
+  })).toBeGreaterThan(0.05);
+  expect((await page.locator("#runs").boundingBox())!.height).toBeGreaterThan(200);
+  expect(shown.wrong).toEqual([]);
+});
+
+test("desktop/agent-page/033: the catalog's D3 example draws", async ({ page }) => {
+  const shown = await show(page, example("d3.html"));
+  await expect(page.locator("#jobs text")).toHaveText(["build 12 min", "test 30 min"]);
+  const widths = await page.locator("#jobs rect").evaluateAll((bars) => bars.map((bar) => bar.getBoundingClientRect().width));
+  expect(widths.map(Math.round)).toEqual([80, 200]);
+  expect(shown.wrong).toEqual([]);
+});
+
+/// Scenario: open the page of the view the catalog prints as its example, tick a third choice and submit; then clear them all and submit. The first asks the deck to send all three names in one answer, the second asks nothing and says what is missing.
+test("desktop/agent-page/033: the catalog's example view sends several answers at once", async ({ page }) => {
+  const view = JSON.parse(example("view.json")) as { updateComponents?: { components: { component: string; html?: string }[] } }[];
+  const html = view.flatMap(({ updateComponents }) => updateComponents?.components ?? []).find(({ component }) => component === "ScriptPage")!.html!;
+  const shown = await show(page, html);
+  await page.getByLabel(/menu_005/).check();
+  await page.getByRole("button", { name: "Fix these" }).click();
+  await expect.poll(shown.asked).toMatchObject([{ text: "Fix the flaky tests login_002, sync_011, menu_005", decision: "flaky-tests" }]);
+  const [{ id }] = await shown.asked();
+  await shown.answer({ type: "answer", id, status: "sent" });
+  await expect(page.locator("#said")).toHaveText("Sent.");
+  for (const box of await page.getByRole("checkbox").all()) await box.uncheck();
+  await page.getByRole("button", { name: "Fix these" }).click();
+  await expect(page.locator("#said")).toHaveText("Choose at least one.");
+  expect(await shown.asked()).toHaveLength(1);
+  expect(shown.wrong).toEqual([]);
+});

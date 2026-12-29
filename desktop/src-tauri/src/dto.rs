@@ -2798,6 +2798,11 @@ pub struct FleetDeliveryDto {
     /// which no component of a view may have, and the revision shown when it
     /// was sent.
     pub revision: u64,
+    /// PRD #3038: the decision the press answers, as the app that made it
+    /// named it; absent for a press that answers none, and from a daemon
+    /// that predates it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
     /// Issue #2620: how the press reached the dispatcher (`typed`, `native`
     /// or `inbox`); absent for a press made with an inbox verb.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3369,6 +3374,13 @@ impl FleetDispatcherDto {
                         String::new()
                     },
                     revision: delivery.revision,
+                    // Whole or not at all: one that was cut could read as
+                    // another question's.
+                    decision: delivery.decision.filter(|name| {
+                        !name.is_empty()
+                            && name.chars().count()
+                                <= dot_agent_deck::fleet_view::MAX_BUTTON_NAME_CHARS
+                    }),
                     route: typed_word(&delivery.typed.route),
                     inbox_reason: typed_word(&delivery.typed.inbox_reason),
                     typed_state: typed_word(&delivery.typed.typed_state),
@@ -6648,6 +6660,42 @@ mod fleet_view_dto_tests {
             agent,
             json!({"kind": "agent", "agent": "coder", "paneId": "p2", "agentId": "a2", "status": "working"})
         );
+    }
+
+    /// PRD #3038: a listed press names its decision whole, or none: one longer
+    /// than a decision may be is dropped, since cut it could read as another
+    /// question's. A daemon that sends none leaves the field out.
+    #[test]
+    fn a_listed_press_names_its_decision_whole_or_not_at_all() {
+        let most = "é".repeat(dot_agent_deck::fleet_view::MAX_BUTTON_NAME_CHARS);
+        let press = |id: &str, decision: serde_json::Value| {
+            let mut press = json!({
+                "request_id": id, "source_component_id": "page", "text": "Keep 14 days",
+                "sent_at": "2026-12-28T10:00:00Z", "state": "queued", "message_id": id, "revision": 3
+            });
+            if !decision.is_null() {
+                press["decision"] = decision;
+            }
+            press
+        };
+        let row = agent_row(
+            json!({"revision": 3, "view_id": "a1-3-00ff", "composed_at": "2026-12-28T10:00:00Z", "messages": example_view()}),
+            json!([
+                press("r1", json!(null)),
+                press("r2", json!(most)),
+                press("r3", json!(format!("{most}é"))),
+                press("r4", json!("")),
+            ]),
+        );
+        let brief = BriefDto::admit(row, Incarnation::from(None), false).expect("an agent");
+        let wire = serde_json::to_value(&brief).unwrap();
+        let named: Vec<_> = wire["deliveries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|press| press.get("decision").cloned())
+            .collect();
+        assert_eq!(named, [None, Some(json!(most)), None, None]);
     }
 
     /// PRD #3014: a Brief serialises in camelCase as one flat row, with the

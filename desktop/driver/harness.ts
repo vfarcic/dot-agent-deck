@@ -961,9 +961,7 @@ export class Deck {
     }
     await stopChild(this.driver);
     if (this.daemon) {
-      // `daemon stop` identifies the daemon by the peer pid of the sandbox
-      // socket it connects to, so it cannot reach any other deck on the box.
-      await run(paths.daemon, ["daemon", "stop", "--force"], this.env);
+      // Stop the sandbox child recorded when this scenario started.
       await stopChild(this.daemon);
     }
     await this.far?.close();
@@ -987,7 +985,6 @@ export class Deck {
         if (!this.interrupted) await attempt(async () => this.session?.close());
         await attempt(() => stopChild(this.driver));
         if (this.daemon) {
-          await attempt(() => run(paths.daemon, ["daemon", "stop", "--force"], this.env));
           await attempt(() => stopChild(this.daemon));
         }
         await attempt(async () => this.far?.close());

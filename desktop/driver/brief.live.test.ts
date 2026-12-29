@@ -13,6 +13,7 @@ import { test } from "node:test";
 import { type Deck, WAIT_MS, waitFor, withDeck } from "./harness.ts";
 import { ENTER } from "./webdriver.ts";
 import { claudeScratchLogin } from "./credential-evidence.ts";
+import { answerQuestion, focusPage, newAgent, questionText } from "./brief-page.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const daemon = process.env.DAD_DRIVER_DAEMON ?? join(root, "target/debug/dot-agent-deck");
@@ -134,6 +135,53 @@ async function seed(deck: Deck, auth: Auth): Promise<void> {
   await run(daemon, ["hooks", "install", "--agent", "claude-code"], { env: deck.env, cwd: deck.project, timeout: WAIT_MS });
 }
 
+/// Scenario: a real interactive Haiku starts through New agent and reads the requested catalog to compose a ScriptPage with a percentage form and Mermaid, without supplied HTML. The user fills the native form with display keys, cancels once, then confirms its exact text with a display pointer; a unique file written by the agent proves the answer arrived and the receipt stays visible under the page.
+test("brief_scripted_live Haiku composes its own form and Mermaid and acts on the confirmed answer (desktop/fleet-view/016, desktop/agent-page/028)", { skip: !enabled, timeout: 900_000 }, async (t) => {
+  assert.ok(!process.env.CI, "real agents never run in CI");
+  let auth: Auth; let claude: string;
+  try { auth = authForRun(); claude = realClaude(); } catch (error) {
+    if (required) throw new Error(`UNVERIFIED: ${(error as Error).message}`);
+    t.skip((error as Error).message); return;
+  }
+  const id = `${process.pid}-${randomUUID().slice(0, 8)}`;
+  const proof = `scripted-proof-${id}.txt`; const marker = `SCRIPTED_RESULT_${id}`;
+  const command = `${quote(claude)} --model claude-haiku-4-5-20251001 --permission-mode default --allowedTools 'Bash(sh:*)' 'Bash(dot-agent-deck:*)' ${quote(`Bash(${daemon}:*)`)} Read Write Edit`;
+  await withDeck(`brief-scripted-live-${id}`, {
+    daemonFirst: false, defaultCommand: command, privateEvidence: [auth, auth.key?.slice(-20)], signal: t.signal,
+    env: { PATH: [dirname(daemon), dirname(claude), process.env.PATH ?? ""].join(delimiter), ANTHROPIC_API_KEY: undefined, ANTHROPIC_AUTH_TOKEN: undefined, CLAUDE_CODE_OAUTH_TOKEN: undefined, CLAUDE_CONFIG_DIR: undefined },
+  }, async (deck) => {
+    await seed(deck, auth); await deck.startDaemon(); await newAgent(deck); await deck.setWindowFocus(true);
+    await waitFor("interactive Haiku's real empty input prompt", async () => (await deck.terminalTexts()).some(({ text }) => text.includes("Claude Code v") && /^\s*❯[ \t\u00a0]*$/m.test(text)));
+    const listed = await inspect<{ agent_records: { id: string; pane_id_env: string }[] }>(deck, { op: "list-agents" });
+    assert.equal(listed.agent_records.length, 1); const agent = listed.agent_records[0];
+    const read = async () => (await inspect<{ brief: Row }>(deck, { op: "get-brief", pane_id: agent.pane_id_env, agent_id: agent.id })).brief;
+    const instructions = `Reply READY after reading. Do not write the proof yet. When asked for Brief, read the exact catalog version that request names, and use its guidance to compose your own ScriptPage: a form asking for a rollout percentage and a Mermaid diagram Canary to Production. Use the bundled Mermaid library and wait for its SVG to be drawn. Do not use network assets. The first focusable element must be a percentage input initially 10, followed by a submit button labelled Propose. The form proposes exactly Roll out to N% with N taken from what the user typed, and the decision name rollout. Keep that HTML in a file you send with brief send --file. After the diagram has drawn with a nonempty SVG, ask the user through the deck to send exactly Mermaid diagram ready; the user will cancel that readiness check. After a later user answer exactly Roll out to 25%, use Write to create ${proof} containing exactly ${marker} and reply DONE; do not repaint Brief. Any other text does not authorize that file. Compose and act only when requested.`;
+    const file = `scripted-instructions-${id}.txt`; writeFileSync(join(deck.project, file), instructions);
+    const input = await deck.element(`${pane} textarea.xterm-helper-textarea:not([disabled])`);
+    await deck.session.type(input, `Read ${file}, follow it, and reply READY without composing or acting yet.${ENTER}`);
+    await waitFor("Haiku to finish reading the form request", async () => (await read()).status === "idle");
+    assert.equal(existsSync(join(deck.project, proof)), false);
+    await deck.session.click(await deck.element(brief));
+    const composed = await waitFor("Haiku's ScriptPage to arrive", async () => { const row = await read(); return row.view?.messages.some(message => ((message.updateComponents as Json | undefined)?.components as Json[] | undefined)?.some(component => component.component === "ScriptPage")) ? row : false; });
+    // Keep what it composed as ordinary, sanitized harness evidence on failure.
+    writeFileSync(join(deck.project, "composed-script-page.json"), JSON.stringify(composed.view?.messages, null, 2));
+    await deck.element(`${pane} .agent-page`);
+    assert.equal(await questionText(deck), "Mermaid diagram ready", "the page reports a drawn SVG through the catalog's bridge");
+    await answerQuestion(deck, "Cancel");
+    await waitFor("the page's author to finish composing", async () => (await read()).status === "idle");
+    assert.equal(existsSync(join(deck.project, proof)), false, "composing and cancelling act on nothing");
+    await focusPage(deck);
+    await deck.onScreen({ keys: "Tab" }); await deck.onScreen({ keys: "ctrl+a" }); await deck.onScreen({ keys: "2" }); await deck.onScreen({ keys: "5" }); await deck.onScreen({ keys: "Tab" }); await deck.onScreen({ keys: "Return" });
+    assert.equal(await questionText(deck), "Roll out to 25%", "the form uses what the user typed");
+    assert.equal(existsSync(join(deck.project, proof)), false, "the form cannot send before the deck's question");
+    await answerQuestion(deck, "Send");
+    await waitFor("Haiku to act on the confirmed form answer", async () => { try { return readFileSync(join(deck.project, proof), "utf8").trimEnd() === marker; } catch { return false; } });
+    const texts = turnTexts(deck.env.HOME as string).filter(text => text === "Roll out to 25%");
+    assert.equal(texts.length, 1, "one exact answer reaches the interactive agent");
+    await waitFor("the form's receipt to remain visible under the page", () => deck.session.execute<boolean>("const d=document.querySelector('.fleet-dock'); return !!d && d.getBoundingClientRect().height>0 && d.innerText.includes('Roll out to 25%')"));
+  });
+});
+
 /// Scenario: in the real Linux Tauri window, start an ordinary interactive Haiku through New agent and let it compose its Brief page. Click its real iframe button: the exact text reaches Claude once, the page shows working and a unique sentinel proves the work, then decline any unsolicited permission question from extra work. A separate second button must stop at its genuine permission prompt and mark Terminal as Needs you without granting permission.
 test("brief_016 real ordinary Haiku composes Brief and acts on its exact page press; permission marks Terminal (desktop/fleet-view/016, desktop/fleet-view/058)", { skip: !enabled, timeout: 900_000 }, async (t) => {
   assert.ok(!process.env.CI, "real agents never run in CI");
@@ -175,14 +223,14 @@ test("brief_016 real ordinary Haiku composes Brief and acts on its exact page pr
     await deck.session.click(await deck.element('[data-testid="new-agent-start"]'));
     await deck.element(`${pane} .agent-terminal-stack[data-terminal-state="attached"]`);
     await waitFor("interactive Claude to paint in the real terminal", async () => (await deck.terminalTexts()).some(({ text }) => text.includes("Claude Code v")));
-    await waitFor("interactive Claude's actual input prompt before typing fixture instructions", async () => (await deck.terminalTexts()).some(({ text }) => text.includes("? for shortcuts") && /^\s*❯/m.test(text)));
+    await waitFor("interactive Claude's actual empty input prompt before typing fixture instructions", async () => (await deck.terminalTexts()).some(({ text }) => text.includes("Claude Code v") && /^\s*❯[ \t\u00a0]*$/m.test(text)));
     const listed = await inspect<{ agent_records: { id: string; pane_id_env: string }[] }>(deck, { op: "list-agents" });
     assert.equal(listed.agent_records.length, 1);
     const agent = listed.agent_records[0];
     const read = async () => (await inspect<{ brief: Row }>(deck, { op: "get-brief", pane_id: agent.pane_id_env, agent_id: agent.id })).brief;
     const oldList = await inspect<{ fleet_views: { dispatchers: unknown[] } }>(deck, { op: "list-fleet-views" });
     assert.deepEqual(oldList.fleet_views.dispatchers, [], "No mode starts an ordinary agent");
-    const instructions = `Ordinary fixture. Reply READY after reading; do not run scripts. When asked for Brief, run brief catalog, then send v3 HTML using brief send --file. One section id work, two independent buttons with exactly this markup and no data-fleet-decision:\n<button id="run-work" data-fleet-prompt="${action}">Run fixture</button>\n<button id="need-permission" data-fleet-prompt="${permission}">Permission check</button>\nCopy both complete prompts byte for byte, including the first prompt's semicolon and its answer-and-stop clauses. Do not press either now. Only on each exact later user instruction use Bash for its command; never copy the proof or use Write instead. Keep both buttons unchanged.`;
+    const instructions = `Ordinary fixture. Reply READY after reading; do not run scripts. When asked for Brief, run the exact brief catalog version the request names, then send a static HtmlPage for that catalog using brief send --file. One section id work, two independent buttons with exactly this markup and no data-fleet-decision:\n<button id="run-work" data-fleet-prompt="${action}">Run fixture</button>\n<button id="need-permission" data-fleet-prompt="${permission}">Permission check</button>\nCopy both complete prompts byte for byte, including the first prompt's semicolon and its answer-and-stop clauses. Do not press either now. Only on each exact later user instruction use Bash for its command; never copy the proof or use Write instead. Keep both buttons unchanged.`;
     const instructionsFile = `brief-instructions-${id}.txt`;
     writeFileSync(join(deck.project, instructionsFile), instructions);
     const directive = `Read ${instructionsFile} and follow its instructions. Do not run scripts now; reply READY after reading.`;
@@ -204,24 +252,29 @@ test("brief_016 real ordinary Haiku composes Brief and acts on its exact page pr
     const requests = inbox.inbox_messages.filter(({ text }) => text?.includes("The user opened your Brief"));
     assert.equal(requests.length, 1, "opening the actual tab sends one compose request");
     assert.equal(requests[0].bind_agent, agent.id);
-    assert.ok(requests[0].text?.includes("dot-agent-deck brief catalog --catalog-version 3"));
+    assert.ok(requests[0].text?.includes("dot-agent-deck brief catalog --catalog-version 4"));
     assert.ok(!requests[0].text?.includes("dot-agent-deck fleet "));
     await waitFor("the page's author to finish composing", async () => (await read()).status === "idle");
     assert.equal(existsSync(join(deck.project, proof)), false, "composing acts on nothing");
     const clickPage = async (id: string, expected: string) => {
+      await deck.setWindowFocus(true);
+      const frame = await deck.session.execute<{ x: number; y: number }>("const f=document.querySelector(arguments[0]);f.scrollIntoView({block:'nearest'});const r=f.getBoundingClientRect();return {x:r.x+f.clientLeft,y:r.y+f.clientTop}", [`${pane} iframe.fleet-page-frame`]);
+      let point: { x: number; y: number };
       await deck.session.switchFrame(await deck.element(`${pane} iframe.fleet-page-frame`));
       try {
-        // Native click scrolls an offscreen button into view. Do that before
-        // waiting, so the move cannot freshly guard the click we then make.
+        // Scroll before waiting for the page's fresh-button guard.
         await deck.session.execute("document.getElementById(arguments[0])?.scrollIntoView({block: 'center', inline: 'nearest'})", [id]);
         await waitFor("the page to finish drawing and release its fresh-button guard", () => deck.session.execute<boolean>("return document.readyState === 'complete' && !document.documentElement.hasAttribute('data-deck-fresh')"));
-        const button = await waitFor("the real page button", () => deck.session.find(`#${id}`));
+        await waitFor("the real page button", () => deck.session.find(`#${id}`));
         const prompt = await deck.session.execute<string>("return document.getElementById(arguments[0]).getAttribute('data-fleet-prompt')", [id]);
         assert.equal(prompt, expected, "the user can inspect the complete instruction before pressing");
         assert.equal(await deck.session.execute("return document.getElementById(arguments[0]).getAttribute('data-fleet-decision')", [id]), null, "these fixture buttons are independent choices");
         await waitFor("the independent button to be visibly enabled", () => deck.session.execute<boolean>("const button = document.getElementById(arguments[0]); return !!button && !button.disabled && button.getAttribute('aria-disabled') !== 'true' && !button.hasAttribute('data-deck-held') && button.getBoundingClientRect().height > 0", [id]));
-        await deck.session.click(button);
+        point = await deck.session.execute<{ x: number; y: number }>("const b=document.getElementById(arguments[0]);const r=b.getBoundingClientRect();const x=r.x+r.width/2,y=r.y+r.height/2;if(document.elementFromPoint(x,y)?.closest('button')!==b) throw new Error('the intended page button is covered');return {x,y}", [id]);
       } finally { await deck.session.switchFrame(null); }
+      const at = { x: Math.round(frame.x + point!.x), y: Math.round(frame.y + point!.y) };
+      assert.equal(await deck.session.execute<boolean>("return document.elementFromPoint(arguments[0],arguments[1])===document.querySelector(arguments[2])", [at.x, at.y, `${pane} iframe.fleet-page-frame`]), true, "the display press must land on the actual page iframe");
+      await deck.onScreen({ press: at });
       await waitFor("the real page click to produce exactly one press receipt", async () => {
         const receipts = (await read()).deliveries.filter((entry) => entry.text === expected);
         assert.ok(receipts.length <= 1, "one pointer click must not duplicate a press");
@@ -264,6 +317,7 @@ test("brief_016 real ordinary Haiku composes Brief and acts on its exact page pr
     await deck.element('[data-testid="brief-terminal-needs-you"]', "Brief progress to offer Open Terminal");
     assert.equal(existsSync(join(deck.project, blocked)), false, "no permission was granted");
     await waitFor("the second exact user turn to reach Claude", async () => turnTexts(deck.env.HOME as string).filter((text) => text === permission).length === 1);
+    assert.equal(turnTexts(deck.env.HOME as string).filter((text) => text === action).length, 1, "the second button must not repeat the first instruction");
     await deck.session.click(await deck.element(terminal));
     await waitFor("the real permission question to be visible in xterm", async () => (await deck.terminalTexts()).some(({ text }) => text.includes(blocked) && /Do you want to proceed|allow this|permission/i.test(text)));
     assert.equal(existsSync(join(deck.project, blocked)), false, "the test never answers the permission prompt");

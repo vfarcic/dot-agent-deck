@@ -1683,7 +1683,8 @@ const BRIEF_UNSUPPORTED: &str = "this deck does not support Brief; update the de
 /// on deck `deck_id`, as the user's press of control `source_component_id`
 /// in the view `view_id` (revision `revision`), with what the user chose or
 /// typed at each of its placeholders' paths (`values`: a text, or a list of
-/// a multiple picker's options). Answers the inbox message's id; a repeat of
+/// a multiple picker's options), and the decision it answers, if any
+/// (PRD #3038). Answers the inbox message's id; a repeat of
 /// `request_id` sends nothing again. A refusal is the daemon's reason.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -1698,6 +1699,7 @@ async fn fleet_view_control(
     text: String,
     values: std::collections::BTreeMap<String, dot_agent_deck::fleet_view_store::ControlValue>,
     request_id: String,
+    decision: Option<String>,
 ) -> Result<String, String> {
     ensure_main_webview(&webview)?;
     let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
@@ -1725,12 +1727,11 @@ async fn fleet_view_control(
         text,
         values,
         request_id,
+        decision,
     };
     let client = &daemon.client;
-    fleet_control_answer(typed_or_inbox(client.typed_press(&typed), || {
-        client.fleet_control(&request)
-    }))
-    .await
+    let typed = client.typed_press_deciding(&typed, request.decision.as_deref());
+    fleet_control_answer(typed_or_inbox(typed, || client.fleet_control(&request))).await
 }
 
 /// Issue #2620: a Fleet press or message sent with the typed verb, as the

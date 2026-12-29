@@ -29,6 +29,40 @@ function boundsOf(slot: HTMLElement): AgentPageBounds {
   return { x, y, width, height };
 }
 
+/** The app's notices drawn over the pane a page is in (`overlayLayers.test.ts` lists what is). A dialog hides the page instead. */
+const COVERS = [".toast-stack", ".trust-waiting-marker"];
+
+/** The least height, in CSS pixels, a page is still of use in. */
+const LEAST_HEIGHT = 96;
+
+/** What the app's notices leave of the page's place: the heights they take from its top and its bottom, and whether enough is left to show the page in. */
+interface Room { top: number; bottom: number; fits: boolean }
+
+const ALL_ROOM: Room = { top: 0, bottom: 0, fits: true };
+
+/** A native view is drawn over a notice, whatever its `z-index`, so the page gives up the whole width at the height of one: above it or below it, whichever leaves more. */
+function roomIn(place: HTMLElement): Room {
+  const box = place.getBoundingClientRect();
+  let { top, bottom } = box;
+  for (const cover of document.querySelectorAll(COVERS.join())) {
+    const over = cover.getBoundingClientRect();
+    if (over.width <= 0 || over.height <= 0 || over.right <= box.left || over.left >= box.right || over.bottom <= top || over.top >= bottom) continue;
+    if (over.top - top >= bottom - over.bottom) bottom = Math.max(top, Math.floor(over.top));
+    else top = Math.min(bottom, Math.ceil(over.bottom));
+  }
+  if (top === box.top && bottom === box.bottom) return ALL_ROOM;
+  return { top: top - box.top, bottom: box.bottom - bottom, fits: bottom - top >= LEAST_HEIGHT };
+}
+
+/** `slot`'s place as the native view is given it: without what a notice covers, also before the layout has made way for that. */
+function clearOf(place: HTMLElement, room: Room, slot: HTMLElement): AgentPageBounds {
+  const bounds = boundsOf(slot);
+  if (room === ALL_ROOM) return bounds;
+  const box = place.getBoundingClientRect();
+  const y = Math.max(bounds.y, box.top + room.top);
+  return { ...bounds, y, height: Math.max(0, Math.min(bounds.y + bounds.height, box.bottom - room.bottom) - y) };
+}
+
 function sameBounds(a: AgentPageBounds | undefined, b: AgentPageBounds): boolean {
   return a !== undefined && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 }
@@ -63,6 +97,7 @@ export function AgentPageHost({ page, visible, obscured, native, onSend, onOpen,
   onOpen?: (place: AgentPagePlace) => string | undefined | Promise<string | undefined>;
   marks?: AgentPageMarks;
 }) {
+  const place = useRef<HTMLDivElement>(null);
   const slot = useRef<HTMLDivElement>(null);
   const enter = useRef<HTMLButtonElement>(null);
   const view = useRef<View>(undefined);
@@ -77,7 +112,15 @@ export function AgentPageHost({ page, visible, obscured, native, onSend, onOpen,
   /* The user answered a question the page asked, so the keyboard goes back to the page. */
   const goBack = useRef(false);
   asked.current = question;
-  const seen = visible && !obscured;
+  /* What the app's notices over the place leave of it. */
+  const [room, setRoom] = useState(ALL_ROOM);
+  const measure = useCallback((): Room => {
+    const next = place.current ? roomIn(place.current) : ALL_ROOM;
+    setRoom((was) => (was.top === next.top && was.bottom === next.bottom && was.fits === next.fits ? was : next));
+    return next;
+  }, []);
+  const uncovered = visible && !obscured;
+  const seen = uncovered && room.fits;
   const now = useRef({ page, seen, marks, onSend, onOpen });
   now.current = { page, seen, marks, onSend, onOpen };
   /* A page is opened the first time it is to be seen, and stays open while it is hidden. */
@@ -157,7 +200,7 @@ export function AgentPageHost({ page, visible, obscured, native, onSend, onOpen,
 
   useEffect(() => {
     if (!opens || !slot.current) return;
-    const place = slot.current;
+    const at = slot.current;
     const mine: View = { html: now.current.page.html, over: false };
     view.current = mine;
     setNotice(undefined);
@@ -172,7 +215,7 @@ export function AgentPageHost({ page, visible, obscured, native, onSend, onOpen,
     const start = async () => {
       unsubscribe = await native.subscribe(listen);
       if (mine.over) return unsubscribe();
-      const id = await native.open({ html: mine.html, bounds: boundsOf(place) });
+      const id = await native.open({ html: mine.html, bounds: boundsOf(at) });
       if (mine.over) return quietly(native.close(id));
       mine.id = id;
       setOpen(mine);
@@ -205,29 +248,34 @@ export function AgentPageHost({ page, visible, obscured, native, onSend, onOpen,
     if (marksText !== undefined && open?.id !== undefined && !open.over) quietly(native.tell?.(open.id, { type: "marks", ...JSON.parse(marksText) as AgentPageMarks }));
   }, [native, open, marksText]);
 
-  const shown = seen && question === undefined && notice === undefined;
+  const asks = question !== undefined || notice !== undefined;
+  const shown = seen && !asks;
   const shows = useRef<{ view?: View; shown?: boolean }>({});
   useLayoutEffect(() => {
     if (open?.id === undefined || open.over) return;
     /* A view opens hidden, and is shown once it is in the place it has by then. */
     const was = shows.current.view === open ? shows.current.shown : undefined;
-    shows.current = { view: open, shown };
-    if (was !== shown) {
-      if (shown && slot.current) quietly(native.setBounds(open.id, boundsOf(slot.current)));
-      quietly(native.setVisible(open.id, shown));
+    /* Measured anew: a notice may have come while the page was not shown. */
+    const left = shown ? measure() : ALL_ROOM;
+    const showing = shown && left.fits;
+    shows.current = { view: open, shown: showing };
+    if (was !== showing) {
+      if (showing && place.current && slot.current) quietly(native.setBounds(open.id, clearOf(place.current, left, slot.current)));
+      quietly(native.setVisible(open.id, showing));
     }
-    if (shown && goBack.current) quietly(native.focus?.(open.id));
-    if (shown) goBack.current = false;
-  }, [native, open, shown]);
+    if (showing && goBack.current) quietly(native.focus?.(open.id));
+    if (showing) goBack.current = false;
+  }, [native, open, shown, measure]);
 
-  /* Looked at in every frame: a layout can move the page's place without any event that says so. */
+  /* Looked at in every frame: a layout can move the page's place, and a notice come over it, without any event that says so. Also while a notice leaves the page no room, to show it again. */
   useEffect(() => {
-    if (open === undefined || !shown) return;
+    if (open === undefined || !uncovered) return;
     let last: AgentPageBounds | undefined;
     let frame = 0;
     const look = () => {
-      if (slot.current && open.id !== undefined && !open.over) {
-        const bounds = boundsOf(slot.current);
+      const left = measure();
+      if (shows.current.shown === true && left.fits && place.current && slot.current && open.id !== undefined && !open.over) {
+        const bounds = clearOf(place.current, left, slot.current);
         if (!sameBounds(last, bounds)) {
           last = bounds;
           quietly(native.setBounds(open.id, bounds));
@@ -237,7 +285,7 @@ export function AgentPageHost({ page, visible, obscured, native, onSend, onOpen,
     };
     look();
     return () => cancelAnimationFrame(frame);
-  }, [native, open, shown]);
+  }, [native, open, uncovered, measure]);
 
   /** The user pressed Send. */
   const send = async (of: Extract<Question, { kind: "send" }>) => {
@@ -262,7 +310,7 @@ export function AgentPageHost({ page, visible, obscured, native, onSend, onOpen,
   };
 
   return (
-    <div className="agent-page">
+    <div ref={place} className="agent-page" style={room.fits && room !== ALL_ROOM ? { paddingTop: room.top, paddingBottom: room.bottom } : undefined}>
       {native.focus && shown && open && (
         <button ref={enter} type="button" className="agent-page-enter button secondary compact" onClick={() => { if (open.id !== undefined) quietly(native.focus?.(open.id)); }}>
           Move the keyboard into the page (F6 brings it back)
@@ -279,6 +327,7 @@ export function AgentPageHost({ page, visible, obscured, native, onSend, onOpen,
               onOpen={() => go(question, question.place as AgentPagePlace)}
               onCancel={done}
             />)}
+        {uncovered && !room.fits && !asks && <p role="note" className="agent-page-notice">A notice of the app takes this page&apos;s place. The page comes back once the notice is gone.</p>}
         {notice && (
           <div role="alert" className="agent-page-notice">
             <p>{notice.text}</p>

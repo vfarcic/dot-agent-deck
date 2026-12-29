@@ -1,0 +1,15 @@
+<section id="ask"><form id="retention"><label>Keep <input id="days" type="number" min="1" max="90" value="14" required> days of logs</label> <button>Send</button></form><p id="said" role="status"></p></section>
+<section id="path"><pre id="flow" class="mermaid">flowchart LR; Write --> Archive --> Delete</pre></section>
+<script>
+const by = (id) => document.getElementById(id);
+by("retention").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const { status, reason } = await deck.send(`Keep ${by("days").value} days of logs`, { decision: "log-retention" });
+  by("said").textContent = status === "sent" ? "Sent." : reason ?? "Not sent.";
+});
+</script>
+<script src="lib/mermaid.js"></script>
+<script>
+mermaid.initialize({ startOnLoad: false });
+mermaid.run().catch((error) => { by("flow").textContent = `No diagram: ${error.message ?? error}`; });
+</script>

@@ -366,6 +366,13 @@ pub struct FleetDelivery {
     /// ([`MESSAGE_SOURCE_ID`]), the revision shown when it was sent (0
     /// before the first view).
     pub revision: u64,
+    /// PRD #3038: the decision the press answers, as the app that made it
+    /// named it ([`FleetControlRequest::decision`]). A form's own text is in
+    /// no page the deck holds, so without this an app that did not make the
+    /// press could not hold the decision's other answers. A daemon or an app
+    /// that predates it sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
     /// Issue #2620: the route the press took and, on the typed or native
     /// route, its typed state (`state` keeps the inbox's word for it,
     /// [`crate::typed_delivery::legacy_state`]). All absent for a press made
@@ -450,6 +457,18 @@ pub struct FleetControlRequest {
     /// ([`crate::fleet_view::ValidatedView::check_control`]).
     pub values: BTreeMap<String, ControlValue>,
     pub request_id: String,
+    /// PRD #3038: the decision this text answers, when it answers one: 1 to
+    /// [`crate::fleet_view::MAX_BUTTON_NAME_CHARS`] characters. Kept with the
+    /// press and listed again; it never reaches the agent.
+    pub decision: Option<String>,
+}
+
+/// Why `decision` cannot name what a press answers, or `None` when it can.
+pub(crate) fn decision_refusal(decision: Option<&str>) -> Option<String> {
+    let max = crate::fleet_view::MAX_BUTTON_NAME_CHARS;
+    decision
+        .filter(|name| name.is_empty() || name.chars().count() > max)
+        .map(|_| format!("a press's decision must be 1 to {max} characters; nothing was sent"))
 }
 
 // ---------------------------------------------------------------------------
@@ -552,6 +571,7 @@ struct Delivery {
     sent_at: DateTime<Utc>,
     message_id: String,
     revision: u64,
+    decision: Option<String>,
     /// The last state read from the inbox, kept for a message the inbox no
     /// longer lists.
     last: (String, Option<String>),
@@ -674,6 +694,7 @@ struct ControlKey {
     source_component_id: String,
     text: String,
     values: BTreeMap<String, ControlValue>,
+    decision: Option<String>,
 }
 
 struct Remembered {
@@ -1523,6 +1544,7 @@ fn rows_of(
                     detail: d.last.1.clone(),
                     message_id: d.message_id.clone(),
                     revision: d.revision,
+                    decision: d.decision.clone(),
                     typed: d.typed.clone(),
                 })
                 .collect();
@@ -1889,7 +1911,7 @@ async fn ask(
         .map(|a| a.message_id.clone());
     let still_arriving =
         asked_message.is_some_and(|id| request_can_still_arrive(registry, pane_id, &agent_id, &id));
-    let (version, catch_up, seen) = {
+    let (version, aged, seen) = {
         let mut inner = store.lock();
         let slot = inner.slot(pane_id, &agent_id);
         // A pending request is lowered whether or not this call sends
@@ -1922,26 +1944,22 @@ async fn ask(
         } else {
             requested
         };
-        // PRD #2737: an aged page on an ordinary open is caught up section
-        // by section; Refresh, a view with no page, a page with no element a
-        // section update could replace, or an app that cannot draw a page
-        // gets the whole compose request.
-        let catch_up = slot
+        let aged = slot
             .view
             .as_ref()
-            .filter(|v| {
-                !force
-                    && version >= crate::fleet_view::CATALOG_VERSION_HTML
-                    && !v.view.html_pages.is_empty()
-            })
-            .and_then(|v| v.view.page_section.clone());
+            .filter(|_| !force)
+            .map(|v| Arc::clone(&v.view));
         let seen = slot.view.as_ref().map(|v| Seen {
             revision: v.revision,
             at: v.accepted_at,
             age: now.saturating_duration_since(v.accepted),
         });
-        (version, catch_up, seen)
+        (version, aged, seen)
     };
+    // PRD #2737: an aged page on an ordinary open is caught up section by
+    // section; Refresh, and a view no section update could bring up to date
+    // at this version, gets the whole compose request.
+    let catch_up = aged.and_then(|view| catch_up_section(&view, version));
     let text = match catch_up {
         Some(section) => catch_up_text(&section, seen),
         None => request_text(version, seen),
@@ -1975,6 +1993,23 @@ async fn ask(
         asked: true,
         asked_at: Some(asked_at),
     })
+}
+
+/// The section an update of `view` at catalog version `version` could name as
+/// its example. `None` when the deck could not take one: the view has no page,
+/// or none with an element to replace, or (PRD #3038) the page itself is not
+/// valid at that version, which every update is checked against whole. So an
+/// app that cannot draw a `ScriptPage`, and one for which an `HtmlPage` may no
+/// longer hold scripts, get a new page rather than sections the deck refuses.
+fn catch_up_section(view: &ValidatedView, version: u32) -> Option<String> {
+    if version < crate::fleet_view::CATALOG_VERSION_HTML || view.html_pages.is_empty() {
+        return None;
+    }
+    let section = view.page_section.clone()?;
+    let holds = view.catalog_version == version
+        || serde_json::to_vec(&view.messages)
+            .is_ok_and(|bytes| crate::fleet_view::validate_view_at(&bytes, version).is_ok());
+    holds.then_some(section)
 }
 
 /// The refusal of a verb that reaches dispatchers only.
@@ -2048,6 +2083,7 @@ pub async fn control(
         source_component_id: request.source_component_id.clone(),
         text: request.text.clone(),
         values: request.values.clone(),
+        decision: request.decision.clone(),
     };
     {
         let mut inner = store.lock();
@@ -2087,6 +2123,7 @@ pub async fn control(
             sent_at: Utc::now(),
             message_id: message_id.clone(),
             revision: request.revision,
+            decision: request.decision.clone(),
             last: ("queued".to_string(), None),
             typed: crate::typed_delivery::TypedLedger::default(),
         });
@@ -2125,6 +2162,9 @@ pub(crate) async fn validate_control(
         CODE_TEXT_INVALID,
     };
     let store = registry.fleet_views();
+    if let Some(why) = decision_refusal(request.decision.as_deref()) {
+        return Err((CODE_REQUEST_INVALID, why));
+    }
     if !sendable(&request.text) {
         let why = crate::fleet_view::first_forbidden_char(&request.text)
             .map(|c| format!(" (it has U+{:04X})", c as u32))
@@ -2250,6 +2290,7 @@ pub(crate) fn record_typed(
     source_component_id: &str,
     text: &str,
     revision: Option<u64>,
+    decision: Option<&str>,
     message_id: &str,
     typed: crate::typed_delivery::TypedLedger,
 ) {
@@ -2277,6 +2318,7 @@ pub(crate) fn record_typed(
                 sent_at: Utc::now(),
                 message_id: message_id.to_string(),
                 revision,
+                decision: decision.map(str::to_string),
                 last: (last_state.to_string(), None),
                 typed,
             });
@@ -2512,6 +2554,7 @@ pub async fn message(
         source_component_id: MESSAGE_SOURCE_ID.to_string(),
         text: request.text.clone(),
         values: BTreeMap::new(),
+        decision: None,
     };
     {
         let mut inner = store.lock();
@@ -2552,6 +2595,7 @@ pub async fn message(
             sent_at: Utc::now(),
             message_id: message_id.clone(),
             revision,
+            decision: None,
             last: ("queued".to_string(), None),
             typed: crate::typed_delivery::TypedLedger::default(),
         });
@@ -3237,6 +3281,44 @@ mod tests {
         assert!(inner.controls.contains_key("new"));
     }
 
+    /// PRD #3038: a decision is 1 to 256 characters, counted as characters.
+    #[test]
+    fn a_press_names_a_decision_the_deck_can_keep() {
+        let most = "é".repeat(crate::fleet_view::MAX_BUTTON_NAME_CHARS);
+        assert!(decision_refusal(None).is_none());
+        assert!(decision_refusal(Some("share")).is_none());
+        assert!(decision_refusal(Some(&most)).is_none());
+        for refused in [String::new(), format!("{most}é")] {
+            let why = decision_refusal(Some(&refused)).expect("refused");
+            assert!(why.contains("nothing was sent"), "{why}");
+        }
+    }
+
+    /// PRD #3038: `decision` on a listed press is additive. One without it is
+    /// byte for byte what was listed before, a listing without it reads as
+    /// none, and a reader that does not know it ignores it, as this one does
+    /// a field it does not know.
+    #[test]
+    fn a_listed_decision_is_optional_in_both_directions() {
+        let old = serde_json::json!({
+            "request_id": "r1", "source_component_id": "page", "text": "Keep 14 days",
+            "sent_at": "2026-12-28T10:00:00Z", "state": "queued", "message_id": "m1", "revision": 3
+        });
+        let read: FleetDelivery = serde_json::from_value(old.clone()).expect("an older listing");
+        assert_eq!(read.decision, None);
+        assert!(
+            serde_json::to_value(&read)
+                .unwrap()
+                .get("decision")
+                .is_none()
+        );
+        let mut newer = old;
+        newer["decision"] = "log-retention".into();
+        newer["field_from_the_future"] = true.into();
+        let read: FleetDelivery = serde_json::from_value(newer).expect("a newer listing");
+        assert_eq!(read.decision.as_deref(), Some("log-retention"));
+    }
+
     fn control_key(text: &str) -> ControlKey {
         ControlKey {
             pane_id: "p".into(),
@@ -3246,6 +3328,7 @@ mod tests {
             source_component_id: "b".into(),
             text: text.into(),
             values: BTreeMap::new(),
+            decision: None,
         }
     }
 
@@ -3334,6 +3417,7 @@ mod tests {
             text: text.into(),
             values: BTreeMap::new(),
             request_id: "r-0".into(),
+            decision: None,
         };
         let again = control(&registry, &state, request("t0"))
             .await
@@ -3706,6 +3790,7 @@ mod tests {
             text: "Merge #41.".into(),
             values: BTreeMap::new(),
             request_id: "fleet-queued-press".into(),
+            decision: None,
         };
         let refused =
             tokio::time::timeout(Duration::from_secs(15), control(&registry, &state, request))
@@ -3746,6 +3831,7 @@ mod tests {
             sent_at: Utc::now(),
             message_id: delivery_id.into(),
             revision: 1,
+            decision: None,
             last: ("queued".into(), None),
             typed: crate::typed_delivery::TypedLedger {
                 route: Some(crate::typed_delivery::Route::Typed),

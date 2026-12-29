@@ -188,8 +188,23 @@ export interface AgentPagePress { key: string; text: string; decision?: string }
 export function agentPagePress(html: string, request: AgentPageRequest): AgentPagePress {
   const buttons = fleetPageButtons(html).filter((button) => button.text === request.text);
   const button = buttons.find((one) => one.decision === request.decision) ?? buttons[0];
-  const { key, decision } = button ?? { key: `~s${request.text}`, decision: request.decision };
+  const { key, decision } = button ?? { key: `${OWN_KEY}${request.text}`, decision: request.decision };
   return { key, text: request.text, ...(decision !== undefined ? { decision } : {}) };
+}
+
+/** What the key of a text no button declares starts with. No button's key does (`fleetPageButtons`). */
+const OWN_KEY = "~s";
+
+/**
+ * The press that sends again a text a script of the page asked to send, once
+ * the user confirms it. `undefined` where the page declares the text, which is
+ * then that button's to send, and where the press was of a button (`key`, when
+ * the app knows it): one the page no longer has was withdrawn by the agent.
+ */
+export function agentPageOwnPress(html: string, choice: AgentPageRequest, key?: string): AgentPagePress | undefined {
+  if (key !== undefined && !key.startsWith(OWN_KEY)) return undefined;
+  const press = agentPagePress(html, choice);
+  return press.key.startsWith(OWN_KEY) ? press : undefined;
 }
 
 /**

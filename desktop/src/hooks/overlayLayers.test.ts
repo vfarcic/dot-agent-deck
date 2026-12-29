@@ -55,5 +55,9 @@ describe("the overlay layers", () => {
       ".toast-stack": 120,
       ".trust-waiting-marker": 110,
     });
+    for (const component of ["AgentPermissionDialog", "SelfUpgradeDialog", "NewAgentDialog", "InterruptedWork", "UpgradeAllDialog", "UpgradeDialog", "ProjectTrustDialog", "AddDeck", "StarPromptDialog", "StartupNoticeDialog", "ConfirmDialog", "AntigravityNoticeDialog", "WhatsNewDialog"]) {
+      const source = readFileSync(resolve(`src/components/${component}.tsx`), "utf8");
+      expect(source, `${component} must register above the pane so native pages hide`).toMatch(/useInertBackground<[^>]+>\(true, OVERLAY_LAYER\.dialog\)/);
+    }
   });
 });

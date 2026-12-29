@@ -83,6 +83,8 @@ export interface FleetLostPress {
   sourceComponentId: string;
   /** The page's button it was made on, by its key, when the app knows it: Press again prefers that button. */
   button?: string;
+  /** The decision it answers, when it answers one: Press again on a page script's own text holds it again (PRD #3038). */
+  decision?: string;
   text: string;
 }
 
@@ -285,11 +287,11 @@ export function fleetLostTo(lost: Pick<FleetLostPress, "agentId" | "incarnation"
   return lost.agentId === agent.id && !otherProcess(lost.incarnation, agent.incarnation);
 }
 
-/** The decision of a press the deck lists as made in the view `dispatcher` shows now, when it was made on a page: the one every button there that sends exactly its text names ({@link fleetPageDecisionOf}). */
+/** The decision of a press the deck lists as made in the view `dispatcher` shows now, when it was made on a page: the one the deck lists with it (PRD #3038), else the one every button there that sends exactly its text names ({@link fleetPageDecisionOf}). */
 function listedDecision(dispatcher: FleetDispatcher, delivery: FleetDelivery): string | undefined {
   if (!dispatcher.view || dispatcher.view.revision !== delivery.revision) return undefined;
   const node = parsedFleetView(dispatcher.view.messages).byId.get(delivery.sourceComponentId);
-  return isFleetPage(node) && typeof node?.html === "string" ? fleetPageDecisionOf(node.html, delivery.text) : undefined;
+  return isFleetPage(node) && typeof node?.html === "string" ? delivery.decision ?? fleetPageDecisionOf(node.html, delivery.text) : undefined;
 }
 
 /** The key of one control. */
@@ -603,7 +605,7 @@ export function createFleetPressStore(): FleetPressStore {
         const agentName = names.get(owner.deckId)?.get(nameKey(owner.pane, owner.agentId, owner.incarnation));
         if (warn(open.map((press) => {
           const button = fleetPressButton(press);
-          return { deckId: owner.deckId, dispatcherPaneId: owner.pane, agentId: owner.agentId, incarnation: owner.incarnation, ...(agentName ? { agentName } : {}), requestId: press.requestId, sourceComponentId: owner.componentId, ...(button !== undefined ? { button } : {}), text: press.text };
+          return { deckId: owner.deckId, dispatcherPaneId: owner.pane, agentId: owner.agentId, incarnation: owner.incarnation, ...(agentName ? { agentName } : {}), requestId: press.requestId, sourceComponentId: owner.componentId, ...(button !== undefined ? { button } : {}), ...(press.decision !== undefined ? { decision: press.decision } : {}), text: press.text };
         }))) dirty = true;
         pageButtons.delete(page);
         pageViews.delete(page);

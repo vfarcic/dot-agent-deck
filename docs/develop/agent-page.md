@@ -24,6 +24,7 @@ Run its scripts and styles, draw, read `data:` pictures and fonts, load one of [
 | `desktop/src/lib/agentPage.ts` | What a page may ask for, checked, and the way from there to the app's press path |
 | `desktop/src/lib/agentPageDocument.ts` | What the deck puts into the page: `deck.send` and the bridge |
 | `src/page_libraries.rs` | The list of libraries |
+| `src/catalog_examples/` | The examples the catalog shows agents. `desktop/e2e/catalog-examples.spec.ts` runs them with the bundled libraries |
 
 Every command refuses any webview but the app's own, as its first statement; `webview_boundary_tests.rs` checks that. A page's view is not a Tauri webview and has no route to a command in the first place.
 
@@ -98,8 +99,11 @@ They add 4.2 MB to the app, of which Mermaid is 3.7 MB; compressed, as in a down
 `FleetPage` in `FleetView.tsx` draws every page and keeps its presses, marks and dock. An `HtmlPage` is drawn in the iframe, whatever it holds. A `ScriptPage` (catalog version 4) with scripts is drawn in the native view, one without scripts in the iframe, and one over the size limit not at all (`agentPageNeedsNative`). A browser has no native view, so there a page with scripts is a notice.
 
 - **Presses.** `onSend` ends in the tab's own `pagePress`, which refuses a text while an earlier press of the same text may still reach the agent. A text that no button declares has the text itself as its key.
+- **Press again.** Nothing on the page the app can see sends such a text again, so each warning about one offers Press again itself, wherever it is drawn, and it goes through the deck's confirm step in the dock (`agentPageOwnPress`). A text the app knows was pressed on a button the page no longer has is not offered: the agent withdrew that choice.
+- **The decision of a text.** The deck cannot read it from the page's HTML as it can a button's, so the app sends it with the press, and the deck keeps it and lists it (`decision` on `FleetControl`, `TypedPress` and `FleetDelivery`). An app that restarted, and another app on the same deck, hold the decision from that list. The agent never gets it.
 - **The page's key** is the deck, the agent, its daemon process and the component, not the view or its revision, so a new version is merged into the open page.
 - **Covered.** `visible` is off while the user is on another tab, and `obscured` is on while a layer registered above the agent's pane is open (`useNoOverlayAbove`). **A new dialog, menu or popover over the pane has to register its layer**, or the page covers it.
+- **Notices.** The toasts and the approval marker are drawn over the pane and hide nothing, so the page gives up the height they cover (`roomIn` in `AgentPageHost.tsx`), and is hidden only when less than `LEAST_HEIGHT` is left. **A new surface of that kind goes into `COVERS`**; `overlayLayers.test.ts` fails until it is accounted for.
 - **The place.** A view with a page in a native view does not scroll: the page fills the room left, its dock is under it, and the view's other components scroll in an area of their own (`.fleet-beside`).
 - **One adapter.** `appAgentPageNative` gives the app's only one, as an adapter keeps what it knows of each open view.
 

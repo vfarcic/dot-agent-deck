@@ -1,8 +1,8 @@
 // PRD #3038 — a page with scripts in the real window: the app's commands, the
 // native view over the app's own, and what a page and the deck tell each other.
 //
-// Nothing in the app opens such a page yet, so the scenario puts the app's own
-// component on the screen itself, with the app's own native side behind it.
+// Brief opens ScriptPage through this same host. These isolated host scenarios
+// mount it directly to exercise its native boundary independently of composition.
 // `desktop/agent-page/tests/engine` covers what holds the page in.
 
 import assert from "node:assert/strict";
@@ -10,7 +10,12 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { readFileSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { type Deck, waitFor, withDeck } from "./harness.ts";
+import { answerQuestion, BRIEF, focusPage, newAgent, PANE, questionText, shellQuote, TERMINAL } from "./brief-page.ts";
+import { ENTER } from "./webdriver.ts";
 
 const PLACE = { left: 200, top: 200, width: 400, height: 300 };
 
@@ -127,6 +132,102 @@ async function answer(deck: Deck, button: "Send" | "Cancel" | "Open", text: stri
 
 const sent = (deck: Deck) => deck.session.execute<string[]>("return window.__sent.map(({ text }) => text)");
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/// Scenario: the actual Brief has a native page when the app receives its page-still-running notice. A tall toast stack overlaps that slot: the page must give up that height while leaving both the notice and a usable page visible.
+test("agent_page_peers a native Brief leaves room for its real toast (desktop/agent-page/010, desktop/agent-page/031)", async () => {
+  await withScriptBrief("agent-page-peers", async (deck) => {
+    await deck.session.execute("return window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event:'desktop://agent-page', payload:{pageId:'closed-other-page',kind:'still-running'} })");
+    await deck.textOf(".toast-stack", text => text.includes("may still be running"), "the app's actual page-left notice");
+    // A tall stack is a layout fixture; the assertion reads the engine's
+    // rectangles without prescribing the CSS rules that reserve the height.
+    await deck.session.execute("const s=document.querySelector('.toast-stack'); s.style.height='240px'; s.style.maxHeight='none'");
+    if (process.env.DAD_DRIVER_DISPLAY_CAPTURE) await promisify(execFile)(process.env.DAD_DRIVER_DISPLAY_CAPTURE_BIN ?? "import", ["-window", "root", process.env.DAD_DRIVER_DISPLAY_CAPTURE.replace(/\.png$/, "-peers.png")], { env: deck.env });
+    const geometry = () => deck.session.execute<{ pageBottom: number; noticeTop: number; pageHeight: number }>(
+      "const p=document.querySelector('.agent-page-slot').getBoundingClientRect();const n=document.querySelector('.toast-stack').getBoundingClientRect();return {pageBottom:p.bottom,noticeTop:n.top,pageHeight:p.height}");
+    const last = await geometry();
+    await waitFor("the native page to reserve the actual notice overlap", async () => {
+      Object.assign(last, await geometry());
+      return last.pageBottom <= last.noticeTop;
+    }, 3_000).catch(() => { assert.fail(`the native page covers its own notice: ${JSON.stringify(last)}`); });
+    assert.ok(last.pageHeight > 100, "the smaller page remains usable beside the notice");
+    await deck.element(`${PANE} .agent-page-enter`, "the page stays shown while enough room remains");
+  });
+});
+
+/** A native Brief published by an ordinary shell agent, ready to use. */
+async function withScriptBrief(name: string, run: (deck: Deck, view: (version: number) => unknown[], receipt: string) => Promise<void>): Promise<void> {
+  const binary = join(dirname(fileURLToPath(import.meta.url)), "../../target/debug/dot-agent-deck");
+  await withDeck(name, { daemonFirst: true, defaultCommand: "bash --noprofile --norc" }, async (deck) => {
+    const receipt = join(deck.project, "received.txt");
+    const html = `<!doctype html><html><head><style>body{margin:0;background:#f8fafc;color:#172554;font:16px sans-serif}input{position:absolute;left:20px;top:20px;width:160px;height:30px}button{position:absolute;left:20px;top:70px;width:160px;height:35px}.mermaid{position:absolute;top:150px;left:20px}</style></head><body><section id="headline"><h1 style="position:absolute;top:105px">Rollout</h1></section><section id="form"><form><input id="share" value="10" aria-label="Share"><button>Propose</button></form></section><section id="diagram"><pre class="mermaid">flowchart LR; Canary --> Production</pre></section><script src="lib/mermaid.js"></script><script>mermaid.initialize({startOnLoad:false});mermaid.run().then(()=>{document.addEventListener('submit',async e=>{e.preventDefault(); const svg=document.querySelector('#diagram svg'); const text=svg && svg.getBoundingClientRect().width>0 ? 'Roll out to '+document.querySelector('#share').value+'%' : 'DIAGRAM MISSING'; await deck.send(text,{decision:'rollout'}); document.querySelector('#share').focus();}); document.querySelector('#share').focus(); deck.send('Mermaid diagram ready'); let updated=false; document.addEventListener('deck-update',()=>{if(!updated && document.querySelector('h1').textContent==='Rollout 2'){updated=true;document.querySelector('#share').focus();deck.send('Version 2 ready; value='+document.querySelector('#share').value);}});});</script></body></html>`;
+    const view = (version: number) => [
+      { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+      { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+        { id: "root", component: "Column", children: ["note", "page"] },
+        { id: "note", component: "Text", text: Array.from({ length: 60 }, (_, i) => `Separate line ${i}`).join("\n") },
+        { id: "page", component: "ScriptPage", html: html.replace(">Rollout</h1>", `>Rollout ${version}</h1>`) },
+      ] } },
+      { version: "1.0", updateDataModel: { surfaceId: "fleet", path: "/composedAt", value: new Date().toISOString() } },
+    ];
+    writeFileSync(join(deck.project, "page.json"), JSON.stringify(view(1)));
+    // The stand-in polls its own inbox and also accepts typed input. Its log is
+    // the delivered text, rather than a callback substituted for pagePress.
+    writeFileSync(join(deck.project, "receive.py"), readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../tests/fixtures/fleet_view/brief_agent.py")));
+    await newAgent(deck);
+    // Let Brief negotiate catalog four before the agent publishes ScriptPage.
+    await deck.session.click(await deck.element(BRIEF));
+    await deck.session.click(await deck.element(TERMINAL));
+    await deck.setWindowFocus(true);
+    const input = await deck.element(`${PANE} textarea.xterm-helper-textarea:not([disabled])`);
+    await deck.session.type(input, `${shellQuote(binary)} brief send --file page.json && stty -echo && exec python3 receive.py ${shellQuote(binary)}${ENTER}`);
+    await waitFor("the agent stand-in to start", async () => { try { return readFileSync(join(deck.project, "ready"), "utf8") === "ready"; } catch { return false; } });
+    await deck.session.click(await deck.element(BRIEF));
+    await deck.element(`${PANE} .agent-page-enter`);
+    assert.equal(await questionText(deck), "Mermaid diagram ready");
+    await answerQuestion(deck, "Cancel");
+    await run(deck, view, receipt);
+  });
+}
+
+/// Scenario: a shell agent started through New agent publishes ScriptPage with a form and Mermaid in its actual Brief. Display keys enter a value that survives a new version and Terminal; a real pointer confirms its exact text, the agent receives it once and the receipt under the native view is visible. Cancel sends nothing, and components beside the page scroll independently of the slot and dock.
+test("agent_page_brief a scripted form and diagram in the real Brief send through the deck (desktop/agent-page/028)", async () => {
+  await withScriptBrief("agent-page-brief", async (deck, view, receipt) => {
+    await focusPage(deck);
+    await deck.onScreen({ keys: "ctrl+a" }); await deck.onScreen({ keys: "2" }); await deck.onScreen({ keys: "5" });
+    // A compatible version arrives while the form is filled in.
+    writeFileSync(join(deck.project, "page.json"), JSON.stringify(view(2)));
+    await waitFor("the agent to publish its compatible next version", async () => { try { return readFileSync(join(deck.project, "published"), "utf8") === "updated"; } catch { return false; } });
+    assert.equal(await questionText(deck), "Version 2 ready; value=25", "deck-update observes the merged version and retained form value");
+    await answerQuestion(deck, "Cancel");
+    await deck.session.click(await deck.element(TERMINAL));
+    assert.equal(await deck.session.find(`${PANE} .agent-page-enter`), null, "the native view is hidden behind Terminal");
+    await deck.session.click(await deck.element(BRIEF));
+    await deck.element(`${PANE} .agent-page-enter`);
+    if (process.env.DAD_DRIVER_DISPLAY_CAPTURE) await promisify(execFile)(process.env.DAD_DRIVER_DISPLAY_CAPTURE_BIN ?? "import", ["-window", "root", process.env.DAD_DRIVER_DISPLAY_CAPTURE], { env: deck.env });
+    await focusPage(deck); await deck.onScreen({ keys: "Tab" }); await deck.onScreen({ keys: "Return" });
+    assert.equal(await questionText(deck), "Roll out to 25%", "the form value and a rendered Mermaid SVG reach the deck's own question");
+    const received = () => { try { return readFileSync(receipt, "utf8"); } catch { return ""; } };
+    assert.ok(!received().includes("Roll out to 25%"), "nothing is delivered before Send");
+    await answerQuestion(deck, "Send");
+    await waitFor("the shell agent to receive the exact form answer", async () => received().includes("Roll out to 25%"));
+    assert.equal(received().match(/Roll out to 25%/g)?.length, 1, "one pointer confirmation delivers one exact answer");
+    const shown = await waitFor("the receipt to be visible under the native view", () => deck.session.execute<boolean>(
+      "const dock=document.querySelector('.fleet-dock'); const r=dock?.getBoundingClientRect(); return !!r && r.height>0 && getComputedStyle(dock).visibility==='visible' && /Roll out to 25%/.test(dock.innerText)"));
+    assert.equal(shown, true);
+    await focusPage(deck); await deck.onScreen({ keys: "ctrl+a" }); await deck.onScreen({ keys: "5" }); await deck.onScreen({ keys: "0" }); await deck.onScreen({ keys: "Tab" }); await deck.onScreen({ keys: "Return" });
+    assert.equal(await questionText(deck), "Roll out to 50%"); await answerQuestion(deck, "Cancel");
+    assert.ok(!received().includes("Roll out to 50%"), "Cancel sends nothing");
+    const layout = await deck.session.execute<{ outer: string; beside: string; page: number; dock: number }>(
+      "const slot=document.querySelector('.agent-page-slot').getBoundingClientRect(); const dock=document.querySelector('.fleet-dock').getBoundingClientRect(); return { outer:getComputedStyle(document.querySelector('.agent-brief')).overflowY, beside:getComputedStyle(document.querySelector('.fleet-beside')).overflowY, page:slot.bottom, dock:dock.top }");
+    assert.equal(layout.outer, "hidden"); assert.equal(layout.beside, "auto"); assert.ok(layout.page <= layout.dock, "dock is outside the native slot");
+    const scroll = await deck.session.execute<{ moved: boolean; scrolls: boolean; page: number; dock: number }>(
+      "const beside=document.querySelector('.fleet-beside'); const before=beside.scrollTop; beside.scrollTop=beside.scrollHeight; return { moved:beside.scrollTop>before, scrolls:beside.scrollHeight>beside.clientHeight, page:document.querySelector('.agent-page-slot').getBoundingClientRect().bottom, dock:document.querySelector('.fleet-dock').getBoundingClientRect().top }");
+    assert.ok(scroll.scrolls && scroll.moved, "the structured components have an actual scroll area");
+    assert.equal(scroll.page, layout.page, "scrolling the other components leaves the native slot still");
+    assert.equal(scroll.dock, layout.dock, "the dock stays outside that scroll area");
+    if (process.env.DAD_DRIVER_DISPLAY_CAPTURE) await promisify(execFile)(process.env.DAD_DRIVER_DISPLAY_CAPTURE_BIN ?? "import", ["-window", "root", process.env.DAD_DRIVER_DISPLAY_CAPTURE], { env: deck.env });
+  });
+});
 
 /// Scenario: open the real window and put a page with scripts in it. The page loads D3 from the app and calls deck.send: the deck asks, the user presses Send, and the page hears that it was sent and says so. The deck's buttons take presses of the display's own pointer, though the page paints all of that place. A real press on the screen reaches the page's button, also where the page only is once the app is zoomed; F6 brings the keyboard back to the app and Ctrl+N in the page opens the app's New agent. Reloading the app ends the page's process.
 test("agent_page_001 a page with scripts talks to the user through the deck, and ends with the app's document", async () => {

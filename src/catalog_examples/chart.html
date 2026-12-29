@@ -1,0 +1,5 @@
+<div style="height:240px"><canvas id="runs"></canvas></div>
+<script src="lib/chart.js"></script>
+<script>
+new Chart(document.getElementById("runs"), { type: "bar", data: { labels: ["Mon", "Tue"], datasets: [{ label: "Failed runs", data: [4, 1] }] }, options: { maintainAspectRatio: false } });
+</script>

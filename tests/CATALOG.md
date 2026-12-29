@@ -20473,11 +20473,12 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 
 ##### desktop/agent-page/028 — A page with scripts talks to the user through the deck, and ends with the app's document.
 
-- **Test:** `desktop/driver/agent-page.test.ts`, `agent_page_001`.
-- **Layer:** native Tauri/WebKitGTK driver with a real daemon. Nothing in the app opens such a page yet, so the scenario bundles the app's own host component and mounts it in the window, on the app's own commands and native view.
-- **Agent:** none; an HTML string.
+- **Test:** `desktop/driver/agent-page.test.ts`, `agent_page_001` and `agent_page_brief`; `desktop/driver/brief.live.test.ts`, `brief_scripted_live`.
+- **Layer:** native Tauri/WebKitGTK driver with a real daemon. The isolated host scenario mounts the app's component directly; the Brief scenarios start an agent through New agent and exercise its actual tab.
+- **Agent:** none in the isolated host scenario; an ordinary shell stand-in in `agent_page_brief`; interactive Haiku in `brief_scripted_live` (local lane 2).
 - **Asserts:** the page has a process of its own, loads D3 from the app and sends a text the deck asks about; Send passes it on and the page hears that it was sent; Send and Cancel take presses of the display's own pointer, though the page paints all of their place; a real press on the display reaches the page's button, at 100% and where the page only is at 150% zoom; F6 pressed in the page brings the keyboard back to the app, and Ctrl+N there opens New agent; reloading the app ends the page's process and leaves nothing of it.
-- **Does not assert:** the Brief tab choosing the view, the app's own web process dying, or what holds the page in (`desktop/agent-page/tests/engine`).
+- **Brief extension:** `agent_page_brief` publishes a form and Mermaid through the shell agent's CLI, enters a percentage with the display's keys, keeps it over a compatible version and Terminal, confirms the exact text with one display pointer press, checks receipt visibility under the page, cancels another proposal, and measures the slot, dock and independently scrolling components. `brief_scripted_live` asks interactive Haiku to compose its own form and Mermaid from the catalog without supplied HTML, cancels a diagram-readiness proposal, and confirms a typed answer that the agent acts on with a unique sentinel. Lane 2 requires local credentials and `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1` to fail on missing prerequisites.
+- **Does not assert:** the app's own web process dying, or what holds the page in (`desktop/agent-page/tests/engine`).
 - **Platform coverage:** Linux WebKitGTK only.
 
 ##### desktop/agent-page/032 — A page neither covers the deck's question nor answers it.
@@ -20809,7 +20810,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Platform coverage:** mac+linux.
 
 ##### fleet-view/send/006 — HTML pages round-trip unchanged under catalog three with component-specific limits.
-- **Script catalog extension:** `fleet_view_send_006_script_page_names_its_catalog_version` checks acceptance of ScriptPage at four and component/version-specific refusals below four. `fleet_view_send_006_html_script_refusals_agree_with_the_app` uses `fixtures/fleet_view/page_script_cases.json`, also read by `desktop/src/lib/agent-page.test.ts`, to require catalog-four HtmlPage refusals naming ScriptPage for executable content and preserve inert HtmlPage and catalog-three acceptance. These added validator cases do not spawn a daemon; the existing round-trip scenario covers the stored composition and limits.
+- **Script catalog extension:** `fleet_view_send_006_script_page_names_its_catalog_version` checks acceptance of ScriptPage at four, component/version-specific refusals below four, required nonempty HTML and the 128 KiB byte boundary including multibyte text. `fleet_view_send_006_html_script_refusals_agree_with_the_app` uses `fixtures/fleet_view/page_script_cases.json`, also read by `desktop/src/lib/agent-page.test.ts`, to require catalog-four HtmlPage refusals naming ScriptPage for executable content and preserve inert HtmlPage and catalog-three acceptance. These added validator cases do not spawn a daemon; `fleet-view/send/008` covers ScriptPage storage, section updates and CLI reads.
 - **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_send_006_html_page_round_trips_with_version_and_size_limits`).
 - **Agent:** recording stand-in dispatcher; failing stand-in gh prevents network access.
 - **Asserts:** catalog three stores an HtmlPage beside structured Item controls unchanged with catalog_version three; blank HTML and HTML past 128 KiB are refused with the component id and HTML reason, preserving the last good page; the size cap counts UTF-8 bytes and admits exactly the cap; negotiated versions one and two refuse HtmlPage with both versions named.
@@ -20924,6 +20925,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Platform coverage:** mac+linux.
 
 ##### fleet-view/request/004 — Requests name a catalog version and pending negotiation takes the lower version.
+- **Mixed script catalogs:** the existing scenario also opens pending requests in orders 4→3 and 3→4, expects one request, a ScriptPage refusal naming both versions, and a usable HtmlPage stored at three. This exercises the new daemon with older and newer viewers. `fleet-view-hardening.test.tsx` checks the older-app placeholder's fixed upgrade sentence beside a supported component and the absence of a dead form or page controls; it starts from the DTO's placeholder output. Neither test runs a historical app or daemon binary.
 - **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`).
 - **Agent:** two recording stand-in dispatchers.
 - **Asserts:** a legacy version-two request names fleet catalog --catalog-version 2; an omitted version names version one; both requests stay below 1024 bytes and omit the repository-guidance sentinel; lowering a pending request sends no second message and makes brief send refuse Item against version one without storing it.
@@ -20939,6 +20941,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Platform coverage:** mac+linux.
 
 ##### fleet-view/request/006 — An aged page gets a catch-up request; Refresh still asks for a rebuild.
+- **Mixed script catalogs (RED):** `fleet_view_request_006_an_aged_page_without_a_section_is_asked_for_whole` also requires a whole-page request when a version-three app opens an aged ScriptPage, or a version-four app opens an aged version-three scripted HtmlPage. Compatible static legacy and current scripted pages must still get accepted section updates. Assertions inspect the actual instruction delivered to the agent, not the store's catch-up flag.
 - **Exact request dialect (review F3):** `fleet_view_request_006_an_aged_page_gets_a_catch_up_and_refresh_a_rebuild` checks the complete legacy request text for first open, Refresh and catch-up, with fleet catalog/send/get; `fleet_view_request_006_brief_commands_are_exact_on_every_path` checks the same three paths with brief commands. Only the volatile numeric age is normalized; revision, acceptance minute, command arguments, prose, exact recipient and message count are retained.
 - **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_request_006_an_aged_page_gets_a_catch_up_and_refresh_a_rebuild`).
 - **Agent:** recording stand-in dispatcher.
@@ -21198,6 +21201,14 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Platform coverage:** mac+linux.
 
 #### fleet-view/message
+
+##### fleet-view/control/004 — A form's decision is kept with its press and never sent.
+
+- **Layer:** L2 daemon, lane 1 (`tests/e2e_fleet_view.rs`), both press verbs over the attach socket.
+- **Agent:** none; a stand-in dispatcher.
+- **Asserts:** a `decision` on `typed-press` and on `fleet-control` is listed with the press; the agent receives the text alone; an empty decision and one over 256 characters are refused with nothing sent or listed; the same request id with another decision is refused. The old and new shapes on the wire are unit tests (`a_press_decision_is_omitted_when_none_and_defaults_to_none` in `src/daemon_protocol.rs`, `a_listed_decision_is_optional_in_both_directions` in `src/fleet_view_store.rs`).
+- **Does not assert:** that the app holds the decision (`desktop/src/components/agent-page-brief.test.tsx`).
+- **Platform coverage:** mac+linux.
 
 ##### fleet-view/message/001 — An older desktop message reaches only its dispatcher once and tracks acknowledgement.
 - **Layer:** L2 headless daemon, CLI, attach and inbox receipt, lane 1 (`tests/e2e_fleet_view.rs`).
@@ -21622,7 +21633,7 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 ## Desktop agent pages (webview)
 
 ##### desktop/agent-page/001 — Executable page content selects the separate native view.
-- **Brief connection extension:** `desktop/src/components/brief-agent.test.tsx` supplies ScriptPage through the real shell's per-agent Brief response, with the native boundary injected. A scripted ScriptPage must expose the native host's keyboard control; a static ScriptPage and HtmlPage (including scripted legacy HtmlPage) keep the iframe and its one-click press. A browser gets a specific script/desktop notice. Oversized HTML gets the existing size notice before DOMParser reads it. These cases do not yet exercise a script sending through pagePress, native layout, a native form's retained text, or restart/retry behavior.
+- **Brief connection extension:** `desktop/src/components/brief-agent.test.tsx` supplies ScriptPage through the real shell's per-agent Brief response, with the native boundary injected. A scripted ScriptPage, as root or as a layout's child, must expose the native host's keyboard control; a static ScriptPage and HtmlPage (including scripted legacy HtmlPage) keep the iframe and its one-click press. A browser gets a specific script/desktop notice. Oversized HTML gets the existing size notice before DOMParser reads it. `agent-page-brief.test.tsx` extends the connection through the real pagePress path and checks native lifetime, confirmations, holds, receipts, links and obstructions; native execution and form retention belong to the driver.
 - **Shared classification examples:** `desktop/src/lib/agent-page.test.ts` also reads the Rust validator's `page_script_cases.json`, including handlers, decoded and whitespace-bearing JavaScript addresses, templates, SVG and inert script mentions.
 
 - **Layer:** desktop jsdom (`desktop/src/lib/agent-page.test.ts`).
@@ -21696,6 +21707,7 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 - **Platform coverage:** browser-independent React behavior.
 
 ##### desktop/agent-page/010 — App overlays and inactive tabs hide the native page.
+- **Connected Brief:** `agent-page-brief.test.tsx` switches Terminal/Brief, registers a shared-stack overlay and separately mounts each of the thirteen actual dialogs named by the connection plan. Each hides the connected native page and restores that same page on unmount. `overlayLayers.test.ts` also inventories those dialogs and guards their dialog-layer registration. The two RED overlap cases mount the app's actual page-still-running toast and actual pending-approval marker, require visible room reserved for each, and require hiding when a toast leaves too little room; rectangles are measured fixtures. The native companion `agent_page_peers` in `desktop/driver/agent-page.test.ts` uses the real Brief, the app's page-left notice and the engine's layout rectangles, with a tall toast stack as the overlap fixture.
 - **Overlay inventory control:** `desktop/src/hooks/overlayLayers.test.ts` enumerates selectors whose app stylesheet z-index is above the pane: the shared dialog backdrop (hide), notices and the approval marker (reserve overlapping height). A new layer above the pane or a non-numeric z-index requires the inventory to be reconsidered. It does not measure overlap or prove Brief passes the obscured signal.
 
 - **Layer:** desktop jsdom (`desktop/src/components/agent-page-host.test.tsx`), injected native boundary.
@@ -21825,6 +21837,7 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 - **Platform coverage:** browser-independent React behavior.
 
 ##### desktop/agent-page/026 — A text the user sends reaches the press path checked and exact.
+- **Connected Brief:** `agent-page-brief.test.tsx` confirms exact form text through the real shell and pagePress, renders typed/inbox receipts from a daemon listing, blocks another answer to a held decision, displays an uncertain or refused send in the question, and cancels without sending. Duplicate text remains held in the same and next version, when moved to a declared button, and after app restart. Form retries in the same view, next version, replacement agent and fresh app, and a form decision after app restart, are deliberately RED regressions. Checked agent targets and confirmed web addresses reach the app's actual opening controls, and an opener refusal remains visible to the user. Native boundary events and backend responses are injected; this does not assert daemon delivery or native text retention.
 
 - **Layer:** desktop jsdom (`desktop/src/components/agent-page-asks.test.tsx`).
 - **Agent:** none.
@@ -21863,6 +21876,14 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 - **Asserts:** the notice comes with no page on the screen, counts the pages, stays closed for a page the user closed it for, comes back for another, and goes once all are gone.
 - **Does not assert:** the notice in the app's shell (032).
 - **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/033 — The catalog's own examples run with the bundled libraries.
+
+- **Layer:** desktop browser (`desktop/e2e/catalog-examples.spec.ts`), the example files `brief catalog --catalog-version 4` prints, in the page's document under the view's policy.
+- **Agent:** none; the native side's `window.ipc` is a stand-in.
+- **Asserts:** the form beside a diagram draws its Mermaid steps and asks the deck to send exactly the typed answer and its decision; with a diagram that cannot be read, or a library that is not there, the form still sends; the Mermaid, Chart.js and D3 examples each draw with the version in `desktop/package.json`; the printed example view sends several answers as one text and nothing when none is chosen; no example logs an error. `the_script_catalog_prints_its_examples_whole` in `src/fleet_view.rs` checks that the catalog prints these files and has one for each bundled library.
+- **Does not assert:** the native view, or that a model copies the examples (`desktop/agent-page/028`).
+- **Platform coverage:** Chromium and WebKit.
 
 ## Test Case Catalog — Failed tool calls (issue #1835)
 

@@ -146,17 +146,19 @@ describe("desktop/fleet-view — what the renderer draws in full (review of 2026
 });
 
 describe("desktop/fleet-view — a view composed for a newer app (issue #2616)", () => {
-  /// Scenario: the desktop admitted a view with a component this app's catalog does not know, so it carries the deck's placeholder in its place. Fleet draws the placeholder's fixed sentence there and the rest of the view as usual.
+  /// Scenario: an older app receives the placeholder for a component its catalog cannot draw, as it would for ScriptPage, beside a supported text. Brief shows its fixed upgrade sentence and the supported sibling, with no dead form or page controls in the placeholder's place.
   it("the deck's placeholder for an unknown component draws as \"needs a newer version\"", () => {
     draw(fleetRuntime(fleetViews(messagesWith([
       { id: "head", component: "Text", text: "Two things wait on you." },
-      { id: "future", component: FLEET_PLACEHOLDER_COMPONENT },
+      { id: "page", component: FLEET_PLACEHOLDER_COMPONENT },
     ]))));
     openFleet();
-    const placeholder = within(dispatcher()).getByTestId("fleet-view-needs-newer-app-future");
+    const placeholder = within(dispatcher()).getByTestId("fleet-view-needs-newer-app-page");
     expect(placeholder.textContent).toBe(FLEET_PLACEHOLDER_TEXT);
     expect(FLEET_PLACEHOLDER_TEXT).toBe("This part needs a newer version of the app.");
     expect(within(dispatcher()).getByText("Two things wait on you.")).toBeTruthy();
+    expect(placeholder.querySelector("form, input, button, iframe, .agent-page")).toBeNull();
+    expect(dispatcher().querySelector(".fleet-page, .agent-page")).toBeNull();
   });
 
   /// Scenario: a placeholder arrives carrying the view's own text and children. Fleet draws only the fixed sentence, never the view's text, and nothing beneath it.

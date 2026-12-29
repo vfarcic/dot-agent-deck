@@ -41,3 +41,16 @@ describe("desktop/agent-page — choosing the view for a page", () => {
     expect((await pageHasScripts())(html)).toBe(false);
   });
 });
+
+describe("desktop/agent-page — pressing a page's own text again", () => {
+  /// Scenario: a text was not confirmed, and the page is asked what presses it again. A text only its script makes up goes again under its decision; one a button declares is that button's; one that was pressed on a button the page has since lost is not offered.
+  it("desktop/agent-page/028: offers only the text a script made up", async () => {
+    const { agentPageOwnPress } = await import("./agentPage");
+    const page = '<button id="keep" data-fleet-prompt="Keep all" data-fleet-decision="retention">Keep</button><script>1</script>';
+    const own = { text: "Keep 14 days", decision: "retention" };
+    expect(agentPageOwnPress(page, own)).toMatchObject(own);
+    expect(agentPageOwnPress(page, own, agentPageOwnPress(page, own)!.key)).toMatchObject(own);
+    expect(agentPageOwnPress(page, own, "#withdrawn")).toBeUndefined();
+    expect(agentPageOwnPress(page, { text: "Keep all" })).toBeUndefined();
+  });
+});

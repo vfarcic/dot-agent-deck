@@ -794,32 +794,18 @@ Your own CSS in `<style>`, inline SVG and `data:` images. Scripts of your own do
 );
 
 /// PRD #3038: what version 4 says in its place: a page may run scripts.
-/// [`script_page_guidance`] fills in `{libraries}`.
+/// [`script_page_guidance`] fills in `{libraries}` and the examples.
 const SCRIPT_PAGE_GUIDANCE: &str = concat!(
     "This is catalog version 4: version 3 plus `ScriptPage`, a page that runs its own scripts. Design the page freely in HTML by default: one page under `root`, laid out for what is happening now and what the user needs from it. The deck decides no layout. Lead with what matters most, set apart the decisions that wait on the user, and put each action next to the thing it acts on. Do not fall back to a table of everything.\n\n\
 Use `HtmlPage` for a page without scripts, and `ScriptPage` when a script helps the user: a form when you need a typed answer or several at once, a chart when they compare numbers, a diagram when they follow how things connect, a filter or a sort for a long list. An `HtmlPage` with a script, an `onclick` or a `javascript:` address is refused. Send a `ScriptPage` alone: components beside it take room from it. What is said of `HtmlPage` and its buttons below holds for both, except where `ScriptPage` is named.\n\n\
 ## Scripts, in a `ScriptPage`\n\n\
 The page is offline and sandboxed: HTML, CSS, SVG and JavaScript of your own run, inline in the page. There is no network, no storage, no popup and no way into the app, so put the data it shows in the page.\n\n\
-**Sending an answer.** `await deck.send(text, { decision })` asks the user to send you `text`, as a button's `data-fleet-prompt` would be sent. The deck shows the whole text outside the page and sends it only when the user presses Send there, so `data-fleet-review` adds nothing. It never throws, and resolves to `{ status, reason }`: `sent`, `cancelled` (the user said no) or `refused` (not sent; `reason` says why, so show it). One question at a time. The text follows the rules of a `data-fleet-prompt`: up to 4000 characters, not starting with `/`, `!` or `#`. `decision` is optional and means what `data-fleet-decision` does. Call it when the user submits, never on load. Example, a form:\n\n\
-```html\n\
-<section id=\"ask\"><form id=\"rollout\"><label>Roll out to <input id=\"share\" type=\"number\" min=\"1\" max=\"100\" value=\"10\" required> %</label> <button>Send</button></form><p id=\"said\"></p></section>\n\
-<script>\n\
-const by = (id) => document.getElementById(id);\n\
-by(\"rollout\").addEventListener(\"submit\", async (event) => {\n\
-  event.preventDefault();\n\
-  const { status, reason } = await deck.send(`Roll out to ${by(\"share\").value}% of users`, { decision: \"rollout-share\" });\n\
-  by(\"said\").textContent = status === \"sent\" ? \"Sent.\" : reason ?? \"Not sent.\";\n\
-});\n\
-</script>\n\
-```\n\n\
-**Libraries.** This release ships these, and a page loads one only by asking for it: {libraries}. The user's app may be of another release. Examples:\n\n\
-```html\n\
-<pre class=\"mermaid\">flowchart LR; Build --> Test --> Release</pre>\n\
-<script src=\"lib/mermaid.js\"></script>\n\
-<div style=\"height:240px\"><canvas id=\"runs\"></canvas></div>\n\
-<script src=\"lib/chart.js\"></script>\n\
-<script>new Chart(document.getElementById(\"runs\"), { type: \"bar\", data: { labels: [\"Mon\", \"Tue\"], datasets: [{ label: \"Failed runs\", data: [4, 1] }] }, options: { maintainAspectRatio: false } });</script>\n\
-```\n\n\
+**Sending an answer.** `await deck.send(text, { decision })` asks the user to send you `text`, as a button's `data-fleet-prompt` would be sent. The deck shows the whole text outside the page and sends it only when the user presses Send there, so `data-fleet-review` adds nothing. It never throws, and resolves to `{ status, reason }`: `sent`, `cancelled` (the user said no) or `refused` (not sent; `reason` says why, so show it). One question at a time. The text follows the rules of a `data-fleet-prompt`: up to 4000 characters, not starting with `/`, `!` or `#`. `decision` is optional and means what `data-fleet-decision` does. Call it when the user submits, never on load. Example, a form beside a diagram:\n\n\
+```html\n{form-and-diagram}```\n\n\
+Keep that order: your handlers in the first script, and each drawing in a script of its own after them. A drawing that fails then leaves the form working.\n\n\
+**Libraries.** This release ships these, and a page loads one only by asking for it: {libraries}. The user's app may be of another release. An example of each:\n\n\
+```html\n{mermaid}```\n\n```html\n{chart}```\n\n```html\n{d3}```\n\n\
+Mermaid cannot read the CSS variables below: give a colour in a diagram, as in `style Build fill:#cde`, in hex.\n\n\
 **Updates.** Your next version is merged into the open page as below, and its scripts do not run again. After each merge, and each change of theme, `document` gets the event `deck-update`: listen for it to draw again from what the page now holds. Have a script write only into elements with an `id`. A version whose scripts differ opens the page anew and loses what the user typed, so keep the scripts as they are and change the sections.\n\n",
     page_updates_and_buttons!(),
     "An ordinary link with an `http` or `https` `href` also opens in the browser, and a `#section` link scrolls the page. From a `ScriptPage` the deck shows the address and asks the user first.\n\n\
@@ -828,6 +814,19 @@ Your own CSS in `<style>`, inline SVG and `data:` images, and in a `ScriptPage` 
     page_theme!(),
     "That is about `HtmlPage`. A `ScriptPage` has a fixed height, the place left in the tab, and scrolls inside it, so there `100vh` is that place.\n\n"
 );
+
+/// PRD #3038: the examples in [`SCRIPT_PAGE_GUIDANCE`], by the name it has
+/// each under. Files of their own, so `desktop/e2e/catalog-examples.spec.ts`
+/// runs exactly what an agent is shown against the libraries the app bundles.
+const SCRIPT_PAGE_EXAMPLES: &[(&str, &str)] = &[
+    (
+        "form-and-diagram",
+        include_str!("catalog_examples/form-and-diagram.html"),
+    ),
+    ("mermaid", include_str!("catalog_examples/mermaid.html")),
+    ("chart", include_str!("catalog_examples/chart.html")),
+    ("d3", include_str!("catalog_examples/d3.html")),
+];
 
 /// PRD #3038: version 4's page guidance, with the libraries this release
 /// ships and their versions.
@@ -844,7 +843,10 @@ pub fn script_page_guidance() -> String {
             )
         })
         .collect();
-    SCRIPT_PAGE_GUIDANCE.replace("{libraries}", &libraries.join(", "))
+    SCRIPT_PAGE_EXAMPLES.iter().fold(
+        SCRIPT_PAGE_GUIDANCE.replace("{libraries}", &libraries.join(", ")),
+        |text, (name, html)| text.replace(&format!("{{{name}}}"), html),
+    )
 }
 
 /// PRD #2737: a small version-3 view, printed as that version's example.
@@ -858,15 +860,8 @@ pub const EXAMPLE_PAGE_VIEW: &str = r#"[
 ]"#;
 
 /// PRD #3038: a small version-4 view, printed as that version's example: a
-/// form whose answer reaches the agent, beside a diagram.
-pub const EXAMPLE_SCRIPT_VIEW: &str = r#"[
-  {"version": "1.0", "createSurface": {"surfaceId": "fleet", "catalogId": "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json"}},
-  {"version": "1.0", "updateComponents": {"surfaceId": "fleet", "components": [
-    {"id": "root", "component": "Column", "children": ["page"]},
-    {"id": "page", "component": "ScriptPage", "html": "<!doctype html><html><head><style>body{font-family:var(--deck-font);color:var(--deck-text);background:var(--deck-bg);margin:0;padding:16px}</style></head><body><section id=\"headline\"><h1>2.4 is ready to roll out</h1><pre class=\"mermaid\">flowchart LR; Canary --> Region --> Everyone</pre></section><section id=\"ask\"><form id=\"rollout\"><label>Start with <input id=\"share\" type=\"number\" min=\"1\" max=\"100\" value=\"10\" required> % of users</label> <button>Send</button></form><p id=\"said\"></p></section><script src=\"lib/mermaid.js\"></script><script>const by = (id) => document.getElementById(id); by('rollout').addEventListener('submit', async (event) => { event.preventDefault(); const { status, reason } = await deck.send(`Roll out 2.4 to ${by('share').value}% of users`, { decision: 'rollout-2.4' }); by('said').textContent = status === 'sent' ? 'Sent.' : reason ?? 'Not sent.'; });</script></body></html>"}
-  ]}},
-  {"version": "1.0", "updateDataModel": {"surfaceId": "fleet", "path": "/composedAt", "value": "2026-11-28T10:00:00Z"}}
-]"#;
+/// form that sends several answers at once. The same spec runs its page.
+pub const EXAMPLE_SCRIPT_VIEW: &str = include_str!("catalog_examples/view.json");
 
 /// What version `version` says of pages; `None` before the first with one.
 fn page_guidance(version: u32) -> Option<std::borrow::Cow<'static, str>> {
@@ -964,7 +959,7 @@ pub fn catalog_text_at(version: u32) -> String {
         }
     ));
     out.push_str("## Example\n\n```json\n");
-    out.push_str(example(version));
+    out.push_str(example(version).trim_end());
     out.push_str("\n```\n");
     out
 }
@@ -2987,6 +2982,36 @@ mod tests {
         );
         let example = validate_view(EXAMPLE_SCRIPT_VIEW.as_bytes()).expect("the example passes");
         assert_eq!(example.html_pages, ["page"]);
+    }
+
+    /// PRD #3038: version 4's text prints every example file whole, and each
+    /// passes the deck's own checks as a page. That they run is checked in a
+    /// browser, by `desktop/e2e/catalog-examples.spec.ts`.
+    #[test]
+    fn the_script_catalog_prints_its_examples_whole() {
+        let text = catalog_text_at(CATALOG_VERSION_SCRIPTS);
+        for (name, html) in SCRIPT_PAGE_EXAMPLES {
+            assert!(text.contains(html), "{name}");
+            assert!(!text.contains(&format!("{{{name}}}")), "{name}");
+            let view = view_of(&format!(
+                r#"{{"id": "root", "component": "Column", "children": ["page"]}},
+                   {{"id": "page", "component": "ScriptPage", "html": {}}}"#,
+                serde_json::to_string(html).unwrap()
+            ));
+            assert!(validate_view(view.as_bytes()).is_ok(), "{name}");
+        }
+        assert!(text.contains(EXAMPLE_SCRIPT_VIEW.trim_end()));
+        // One file for each library, so none ships without an example that runs.
+        for library in crate::page_libraries::PAGE_LIBRARIES {
+            let loads = format!("src=\"lib/{}\"", library.file);
+            assert!(
+                SCRIPT_PAGE_EXAMPLES
+                    .iter()
+                    .any(|(_, html)| html.contains(&loads)),
+                "{}",
+                library.package
+            );
+        }
     }
 
     /// Issue #2616: the catalog tells a dispatcher how to compose a view the
