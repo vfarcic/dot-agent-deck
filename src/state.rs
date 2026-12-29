@@ -2808,8 +2808,8 @@ pub struct AppState {
     /// of refusing intermittently. A newer daemon accepts a write the older one
     /// refused only when an ordinary frame under another session id arrived
     /// with no `SessionStart` for it — a second producer, or a producer that
-    /// rolls its session id without announcing the new one. Claude Code, Codex,
-    /// Devin and OpenCode each map a native session-start hook to
+    /// rolls its session id without announcing the new one. Claude Code, Codex
+    /// and OpenCode each map a native session-start hook to
     /// `SessionStart`, and Pi reports under one pane-derived id for its whole
     /// life. The reconnect half, [`SessionSnapshot::hook_generation`], is an
     /// additive optional: an older TUI ignores it, and a newer TUI against an
@@ -17625,7 +17625,7 @@ impl AppState {
                         //
                         // What it gives up: a producer whose session id rolls
                         // over WITHOUT a `SessionStart` keeps the pane on its
-                        // first generation. Claude Code, Codex, Devin and
+                        // first generation. Claude Code, Codex and
                         // OpenCode each map a native session-start hook to
                         // `SessionStart`, Pi reports under one pane-derived id
                         // for its whole life, and such a producer was already
@@ -29400,6 +29400,61 @@ mod tests {
         let now = state.doorbell_admission("agent-x", "pane-x").unwrap();
         assert!(!decided.still_holds(&now), "the epoch moved");
         assert!(holds_past_output(&state, &decided));
+    }
+
+    /// Issue #2997: a typed press's admission in a Codex whose status is read
+    /// off its output. Output lapses it until the press's own paste has
+    /// started, whatever a ring wrote before; from then on output alone only
+    /// moves it, and the epoch its turn is counted from is the one after that
+    /// output. A hook event lapses it, and leaves that epoch.
+    #[test]
+    fn a_typed_press_stands_through_the_output_its_own_paste_made() {
+        use crate::agent_pty::TypedAdmission;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let (mut state, decided) = output_read_codex();
+        let registry = Arc::new(crate::agent_pty::AgentPtyRegistry::new());
+        let codex = crate::doorbell_generation::GenerationDoorbell::new(
+            true,
+            #[cfg(unix)]
+            None,
+        );
+        let epoch = AtomicU64::new(0);
+        let read = |state: &Arc<tokio::sync::RwLock<AppState>>| {
+            crate::typed_delivery_daemon::admission_snapshot(
+                &registry,
+                state,
+                "pane-x",
+                "agent-x",
+                &decided,
+                None,
+                Some(&codex),
+                &epoch,
+            )
+        };
+        let before = state.pane_event_epoch("pane-x");
+        let later = Utc::now().timestamp() + 60;
+        let shared = Arc::new(tokio::sync::RwLock::new(std::mem::take(&mut state)));
+        assert_eq!(read(&shared), TypedAdmission::Holds);
+        assert_eq!(epoch.load(Ordering::SeqCst), before);
+
+        let thinking = codex_wrapper_frame(EventType::Thinking, true, later);
+        shared.try_write().unwrap().apply_event(thinking);
+        let moved = shared.try_read().unwrap().pane_event_epoch("pane-x");
+        assert_ne!(moved, before, "set-up: the echo moved the epoch");
+        let claim = Arc::new(crate::doorbell_txn::JobClaim::default());
+        codex.press_pastes(Some(&claim));
+        assert_eq!(read(&shared), TypedAdmission::Lapsed, "nothing written yet");
+        assert_eq!(epoch.load(Ordering::SeqCst), before);
+        assert!(claim.start());
+        assert_eq!(read(&shared), TypedAdmission::MovedByOutput);
+        assert_eq!(epoch.load(Ordering::SeqCst), moved);
+
+        let prompt = codex_status_frame(EventType::Thinking, false, later + 1);
+        shared.try_write().unwrap().apply_event(prompt);
+        assert_eq!(read(&shared), TypedAdmission::Lapsed, "a hook");
+        assert_eq!(epoch.load(Ordering::SeqCst), moved);
+        codex.press_pastes(None);
+        assert_eq!(codex.press_first_byte_at(), None, "the next press");
     }
 
     /// Issue #2995: output stamped at the very moment the ring's first byte is

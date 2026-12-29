@@ -61,7 +61,7 @@ Two orchestrations with the same name show disabled chips asking you to rename o
 
 **Name** is pre-filled with the directory's name. For an orchestration, a name a live orchestration uses on that daemon is refused, and you are warned when the directory already runs an orchestration on that daemon.
 
-**Command** is what the agent runs, typically `claude`, `opencode`, `pi`, `codex`, `devin` or `agy` (Antigravity). It is pre-filled from the daemon's [`default_command`](../configuration.md#set-the-command-new-agents-start-with) when one is set, otherwise from the last command started on that daemon from either client. Left empty:
+**Command** is what the agent runs, typically `claude`, `opencode`, `pi`, `codex` or `agy` (Antigravity). It is pre-filled from the daemon's [`default_command`](../configuration.md#set-the-command-new-agents-start-with) when one is set, otherwise from the last command started on that daemon from either client. Left empty:
 
 - with **No mode**, it starts the daemon's default shell;
 - with **schedule**, **dispatcher** or **add a deck**, it starts the daemon's `default_command`, or `claude` when none is set. The field's placeholder names the command.

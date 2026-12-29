@@ -843,7 +843,7 @@ pub fn cluster_setup_blanket_approval(
 }
 
 pub(crate) fn blanket_refusal(command: &str) -> Option<String> {
-    dot_agent_deck::blanket_approval::in_start(command, &[])
+    dot_agent_deck::blanket_approval::in_start(command)
         .map(dot_agent_deck::blanket_approval::refusal)
 }
 

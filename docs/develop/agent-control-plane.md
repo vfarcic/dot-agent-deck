@@ -290,7 +290,7 @@ What its callers read, checked against the allowlist: `roles` and `roles --json`
 
 ## 6. Inventory: every deck command released workflows have agents use
 
-Swept on 2026-12-07: the role templates in `.dot-agent-deck.toml` and `assets/roles.toml`, `assets/config_gen_prompt.md`, the orchestrator context (`src/orchestrator_context.rs`), the dispatcher and authoring seeds (`src/authoring_seeds.rs`), the text the daemon appends to tasks and refusals (`src/state.rs` `work_done_footer`, `src/dispatch.rs` `dispatch_prompt`, `src/card_catalog.rs:1748` `dispatch_text`, `src/fleet_view_store.rs:132-138`, `src/work_done_text.rs`, `src/project_trust.rs`, `src/doorbell.rs`), every `SKILL.md` and script under `.claude/skills/`, `CLAUDE.md`, and the agent integrations (Claude Code, Devin and Antigravity hooks, Codex hooks and `wrap`, the OpenCode plugin, the Pi extension). "Who" names the agent that runs it in a pane. Socket "hook" is `DOT_AGENT_DECK_SOCKET`; "attach" is what `DOT_AGENT_DECK_ATTACH_SOCKET` names, the agent endpoint after this PR.
+Swept on 2026-12-07: the role templates in `.dot-agent-deck.toml` and `assets/roles.toml`, `assets/config_gen_prompt.md`, the orchestrator context (`src/orchestrator_context.rs`), the dispatcher and authoring seeds (`src/authoring_seeds.rs`), the text the daemon appends to tasks and refusals (`src/state.rs` `work_done_footer`, `src/dispatch.rs` `dispatch_prompt`, `src/card_catalog.rs:1748` `dispatch_text`, `src/fleet_view_store.rs:132-138`, `src/work_done_text.rs`, `src/project_trust.rs`, `src/doorbell.rs`), every `SKILL.md` and script under `.claude/skills/`, `CLAUDE.md`, and the agent integrations (Claude Code and Antigravity hooks, Codex hooks and `wrap`, the OpenCode plugin, the Pi extension). "Who" names the agent that runs it in a pane. Socket "hook" is `DOT_AGENT_DECK_SOCKET`; "attach" is what `DOT_AGENT_DECK_ATTACH_SOCKET` names, the agent endpoint after this PR.
 
 | # | command as used | request(s), socket | who, and where they are told | classification |
 | --- | --- | --- | --- | --- |
@@ -303,7 +303,7 @@ Swept on 2026-12-07: the role templates in `.dot-agent-deck.toml` and `assets/ro
 | 7 | `inbox fetch` (`--json`, `--doorbell …`) | `InboxReceipts` + `InboxReceiptFetch`, or `InboxFetch`, hook | every agent, prompted by the doorbell line the deck types (`src/doorbell.rs:125-147`); OpenCode plugin and Pi extension | unchanged |
 | 8 | `inbox wait …`, `inbox announce …` | `InboxWait` / `InboxReceiptWait`, `InboxAnnounce`, hook | Claude Code's `asyncRewake` hook (`src/hooks_manage.rs:219`); OpenCode and Pi watchers | unchanged |
 | 9 | `inbox list --all` | `InboxList`, hook | orchestrators (`src/state.rs:3321-3322`); the cross-version harness's orchestrator pane | unchanged |
-| 10 | `hook --agent <agent>` | agent events, `Question`, `InboxAnnounce`, hook | Claude Code, Codex, Devin, Antigravity and OpenCode integrations (`src/hooks_manage.rs:902`, `src/codex_hooks_manage.rs:95`, `src/devin_hooks_manage.rs:72`, `src/antigravity_hooks_manage.rs:48`, `src/opencode_manage.rs:470`) | unchanged |
+| 10 | `hook --agent <agent>` | agent events, `Question`, `InboxAnnounce`, hook | Claude Code, Codex, Antigravity and OpenCode integrations (`src/hooks_manage.rs:902`, `src/codex_hooks_manage.rs:95`, `src/antigravity_hooks_manage.rs:48`, `src/opencode_manage.rs:470`) | unchanged |
 | 11 | `await-answer --agent opencode\|pi` | `Question`, hook | OpenCode plugin, Pi extension | unchanged |
 | 12 | `agent-event --type …` | agent event, hook | Pi extension (`pi-extension/src/orchestrator.ts:194`, `:231`) | unchanged |
 | 13 | `wrap --agent codex -- codex …` | agent events, hook | the Codex pane's root process (`src/wrap.rs`) | unchanged |
@@ -326,7 +326,7 @@ Swept on 2026-12-07: the role templates in `.dot-agent-deck.toml` and `assets/ro
 | 30 | a previous-release daemon and the branch TUI; `daemon stop --force` under a sandbox's environment | another daemon's sockets | the agent following CLAUDE.md rule 12 / `verify-pr`; the desktop driver's harness (`docs/develop/desktop-gui-driver-tier.md`) | unchanged, same reason |
 | 31 | `daemon stop`, `daemon restart`, against the deck the agent runs in | `Hello`, `ListAgents`, `StopDaemon`, attach | an agent following CLAUDE.md rule 15 (`./target/debug/dot-agent-deck daemon stop` while `tauri dev` runs, when that dev daemon also runs the agent) or the remedy in `deck_unavailable` (`src/work_done_text.rs:131-140`) | **needs the one-time confirmation** ([section 7](#7-the-one-time-confirmation)) |
 | 32 | (the deck typing `… run: dot-agent-deck inbox fetch` into a pane) | the daemon's own write, not an agent's request | the doorbell (`src/doorbell.rs:125-147`) | unchanged |
-| 33 | the agent integrations themselves: screens, other panes, the client endpoint | none: no integration uses the attach protocol or reads screens | Pi extension, OpenCode plugin, Claude Code / Codex / Devin / Antigravity hooks | unchanged |
+| 33 | the agent integrations themselves: screens, other panes, the client endpoint | none: no integration uses the attach protocol or reads screens | Pi extension, OpenCode plugin, Claude Code / Codex / Antigravity hooks | unchanged |
 
 Counts: 33 rows; 30 unchanged; 2 scoped with no visible effect (rows 18 and 19); 1 needs the one-time confirmation (row 31). No skill, template, seed or integration was found running `schedule run-now`, `card act`, `card list`, `daemon status`, `daemon restart-installed`, `fleet` control or any typing or screen read against the deck it runs in.
 
@@ -435,12 +435,11 @@ All additive and capability-gated, CLAUDE.md rule 18's first two rungs: the capa
 
 ## 9. Agent parity (CLAUDE.md rule 20)
 
-The boundary is the pane's process tree and session, so it holds for an agent exactly as far as the agent and its helpers stay under the pane's root process ([2.5](#25-what-this-boundary-is-and-is-not)). `src/agent_registry.rs:2810-3377` lists Claude Code, OpenCode, Pi, Codex, Devin, Antigravity and the no-agent spec.
+The boundary is the pane's process tree and session, so it holds for an agent exactly as far as the agent and its helpers stay under the pane's root process ([2.5](#25-what-this-boundary-is-and-is-not)). `src/agent_registry.rs:2810-3377` lists Claude Code, OpenCode, Pi, Codex, Antigravity and the no-agent spec.
 
 | agent | how it runs in the pane | its helpers | under the pane? |
 | --- | --- | --- | --- |
 | Claude Code | exec, or `$SHELL -c` (`src/agent_pty.rs:2241-2265`) | hooks run `dot-agent-deck hook` as its children | yes |
-| Devin | same | Claude-compatible hooks, its children | yes |
 | Antigravity | same | hooks from `~/.gemini/config/hooks.json`, its children; status also by OSC 7501 on the PTY | yes |
 | Pi | same | the extension runs in process and spawns the deck CLI (`pi-extension/src/orchestrator.ts:149-982`) | yes |
 | OpenCode 1.x | same | the plugin runs in process and shells out to `hook`, `await-answer`, `inbox announce` | yes |

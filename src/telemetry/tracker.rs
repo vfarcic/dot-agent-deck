@@ -2334,7 +2334,7 @@ impl FinishingRun {
 }
 
 /// Whether `event` is the agent's main thread ending its turn: `Idle` from
-/// its own hook (Claude Code's or Devin's `Stop`, Codex's `Stop` or
+/// its own hook (Claude Code's `Stop`, Codex's `Stop` or
 /// `Interrupt`, OpenCode's idle session, Pi's idle), or Claude Code's
 /// `StopFailure`, which fires instead of `Stop` when an API error ends the
 /// turn and arrives as an `Error` or a `QuotaBlocked` naming no tool (a failed
@@ -4347,11 +4347,11 @@ pub(crate) mod tests {
             shell(
                 "p1",
                 EventType::ToolStart,
-                "exec",
+                "bash",
                 Some("echo hunter2"),
                 None,
             ),
-            shell("p1", EventType::Error, "exec", Some("echo hunter2"), None),
+            shell("p1", EventType::Error, "bash", Some("echo hunter2"), None),
             shell(
                 "p1",
                 EventType::ToolStart,

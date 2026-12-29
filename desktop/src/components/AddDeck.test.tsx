@@ -365,7 +365,7 @@ describe("Add a deck's first step", () => {
     for (const command of ["claude", "/usr/local/bin/codex --model x", "devbox run claude", "env pi", "sudo nohup agy"]) {
       expect(await blanketApproval(command), command).toBeUndefined();
     }
-    for (const command of ["", "cat", "my-agent", "my-agent --yolo", "devbox run agent", "my-launcher \"claude\"", "awk 'BEGIN{system(\"claude\")}'", "devbox run --env-file .env devin"]) {
+    for (const command of ["", "cat", "my-agent", "my-agent --yolo", "devbox run agent", "my-launcher \"claude\"", "awk 'BEGIN{system(\"claude\")}'", "devbox run --env-file .env claude"]) {
       expect(await blanketApproval(command), command).toMatch(/not an agent DOT Deck knows/);
     }
     expect(await blanketApproval("codex --yolo")).toMatch(/without --yolo$/);

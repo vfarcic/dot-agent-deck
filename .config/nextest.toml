@@ -538,18 +538,17 @@ slow-timeout = { period = "60s", terminate-after = 15 }
 filter = 'test(interrupted_028_a_real_agents_unit_is_listed_and_reclaimed_after_a_restart)'
 slow-timeout = { period = "60s", terminate-after = 8 }
 
-# PRD #2557: `fleet-view/live/002`-`005` drive real Codex, OpenCode, Pi and
-# Devin dispatchers through the compose-and-press steps of `fleet-view/live/001`.
+# PRD #2557: `fleet-view/live/002`-`004` drive real Codex, OpenCode and Pi
+# dispatchers through the compose-and-press steps of `fleet-view/live/001`.
 # The default 3 x 60s window would kill a slow run before its assertion prints
 # the dispatcher's screen; 900s matches the file's pinned pane/daemon lifetime,
 # which is not raised past the orphan-reaper floor, so the test's waits are cut
 # to fit under it: the dashboard 45s, the agent's own setup at most 120s
-# (Codex's hook-trust probe, or Devin's four nudges), ready 45s, the seed and
+# (Codex's hook-trust probe), ready 45s, the seed and
 # the decision 60s each, three settles 25s each, the compose request 30s, the
 # composed view 240s, the pressed control's delivery 60s and its effect on disk
 # 105s: 840s, leaving 60s for spawns and setup (the constants in
-# tests/e2e_fleet_view_agents_live.rs). The slowest valid run, Devin's, took
-# 363s. Keyed by the BINARY name, so keep it in lockstep with a rename of the
+# tests/e2e_fleet_view_agents_live.rs). Keyed by the BINARY name, so keep it in lockstep with a rename of the
 # file.
 [[profile.default.overrides]]
 filter = 'binary(e2e_fleet_view_agents_live)'

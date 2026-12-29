@@ -42,7 +42,7 @@ describe("typed delivery words (issue #2620)", () => {
     expect(typedStatus({ route: "typed", typedState: "unconfirmed" }, "the agent")?.text).toBe("Typed, not confirmed — check its terminal");
     expect(typedStatus({ route: "native", typedState: "unconfirmed" }, "the agent")?.text).toBe("Not confirmed: it may have reached the agent. Check its terminal before you send it again.");
     expect(typedStatus({ route: "typed", typedState: "cancelled" }, "the agent")?.text).toBe("Cancelled: nothing was sent");
-    expect(typedFailWords("left_in_input", "the agent")).toBe("Not sent: the text was left in its input box. Check its terminal.");
+    expect(typedFailWords("left_in_input", "the agent")).toBe("Not sent: the text was left in its input box. Check its terminal: if the box holds only that text, press Enter there to send it.");
     expect(typedFailWords("agent_gone", "the agent")).toMatch(/the agent exited or was replaced/);
     expect(typedFailWords("view_replaced", "the agent")).toBe("Not sent: the agent sent a newer view first. Press again in the new view if you still want it.");
     expect(typedFailWords("not_taken", "the agent")).toMatch(/did not take it/);

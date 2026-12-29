@@ -24,16 +24,16 @@ A status a client does not know (one from a newer daemon) shows as **Idle**.
 
 ### Which agents report which status
 
-| Status | Claude Code | Codex | OpenCode | Pi | Devin | Antigravity |
-|---|---|---|---|---|---|---|
-| **Error** for a failed provider turn | Yes, 2.1.78 or newer | Yes, a few seconds after the failure | Yes | No | No | Yes, with `agy`'s message |
-| **Blocked** | Yes, 2.1.78 or newer | Yes | Yes, once OpenCode stops retrying (**Thinking** while it retries) | No | No | No |
-| A subagent's permission prompt told apart from the main agent's | Yes | Yes | Yes | No | No | No |
-| **Needs Input** for a permission prompt | Yes | Yes | Yes | Pi asks none of its own | Yes | Yes, with what it asks |
-| **Needs Input** for trusting a folder, asked before the agent starts in it | Yes, 2.1.326 or newer | Yes, checked with 0.178.0 | Asks none that we have seen | Asks none that we have seen | No: Devin does not report it | Yes |
-| **Needs Input** for a multiple-choice question or form | Yes | Yes, in Plan mode | Yes | Yes, for dialogs other Pi extensions show | Unverified | Unverified |
-| **Idle** right after you interrupt a turn with `Esc` or `Ctrl+C` | Yes, within a few seconds | Yes, within a few seconds | Yes | Yes | Unverified: Devin documents no signal for an interrupted turn, so the card may keep its last status until your next prompt | Yes |
-| The `QUESTION` badge and its notification while a question waits | Yes, 2.1.136 or newer | Yes | Yes; on OpenCode 2, forms only in its full interface | Yes, for dialogs other Pi extensions show | Permission prompts only, untested | Permission prompts |
+| Status | Claude Code | Codex | OpenCode | Pi | Antigravity |
+|---|---|---|---|---|---|
+| **Error** for a failed provider turn | Yes, 2.1.78 or newer | Yes, a few seconds after the failure | Yes | No | Yes, with `agy`'s message |
+| **Blocked** | Yes, 2.1.78 or newer | Yes | Yes, once OpenCode stops retrying (**Thinking** while it retries) | No | No |
+| A subagent's permission prompt told apart from the main agent's | Yes | Yes | Yes | No | No |
+| **Needs Input** for a permission prompt | Yes | Yes | Yes | Pi asks none of its own | Yes, with what it asks |
+| **Needs Input** for trusting a folder, asked before the agent starts in it | Yes, 2.1.326 or newer | Yes, checked with 0.178.0 | Asks none that we have seen | Asks none that we have seen | Yes |
+| **Needs Input** for a multiple-choice question or form | Yes | Yes, in Plan mode | Yes | Yes, for dialogs other Pi extensions show | Unverified |
+| **Idle** right after you interrupt a turn with `Esc` or `Ctrl+C` | Yes, within a few seconds | Yes, within a few seconds | Yes | Yes | Yes |
+| The `QUESTION` badge and its notification while a question waits | Yes, 2.1.136 or newer | Yes | Yes; on OpenCode 2, forms only in its full interface | Yes, for dialogs other Pi extensions show | Permission prompts |
 
 - **Claude Code**: Error and Blocked need the `StopFailure` hook (2.1.78 or newer), and the question and its options need the `PermissionRequest` hook (2.1.136 or newer; older versions show **Needs Input** without the question). After upgrading Claude Code, run `dot-agent-deck hooks install` (or restart the daemon) to add them.
 - **Codex** follows its hooks like Claude Code, once the deck's Codex hooks are trusted ([Troubleshooting → Codex events not showing](troubleshooting-agents.md#codex-events-not-showing)); untrusted, the card shows only **Thinking** while the screen changes and **Idle** otherwise, so a waiting permission prompt reads **Idle**. Run Codex through a launcher only if it starts Codex without its shared background server ([Two Codex panes report as one](troubleshooting-agents.md#two-codex-panes-report-as-one)).
@@ -61,7 +61,6 @@ Each client notifies on its own, so with both open you get two. Restarting a cli
 Limits:
 
 - **Claude Code:** the badge shows for about 24 days of waiting. After upgrading the deck, restart the daemon or run `dot-agent-deck hooks install` so the hook gets the longer wait.
-- **Devin:** after you deny a prompt, the badge may stay until you send Devin another prompt. Devin documents no signal for a denied prompt, and this has not been tested.
 - **More than 64 questions waiting at once:** the rest show **Needs Input** without the badge or notification.
 
 ### Work left running after a turn
@@ -80,13 +79,13 @@ The time is the oldest one's; it shows counts only when the time is unknown. The
 
 While a card reads **Waiting**, the agent takes prompts and messages as an **Idle** one does. The TUI does not blink its dot or ring the idle bell ([Configuration](configuration.md#turn-the-tuis-terminal-bell-on-or-off)) until it turns **Idle**, and counts it as `waiting`. `dot-agent-deck close` refuses it as busy unless you add `--force`. In the desktop app its mark is hollow in the colour of **Working**, and the status filter offers **Waiting**. To stop a long-running command or subagent, ask the agent or stop it in the pane.
 
-| | Claude Code | Codex | OpenCode | Pi | Devin | Antigravity |
-|---|---|---|---|---|---|---|
-| Background commands, and **Waiting** for them | Yes | Yes | Yes | Yes | Yes | Yes |
-| Background subagents, and **Waiting** for them | Yes | Yes | Yes | No | No | No |
+| | Claude Code | Codex | OpenCode | Pi | Antigravity |
+|---|---|---|---|---|---|
+| Background commands, and **Waiting** for them | Yes | Yes | Yes | Yes | Yes |
+| Background subagents, and **Waiting** for them | Yes | Yes | Yes | No | No |
 
 - On Windows, background commands are not counted, so only a subagent started in the turn that just ended can make a card read **Waiting**.
-- Pi, Devin and Antigravity do not report subagents, so their subagents neither show on the line nor keep a card **Waiting**.
+- Pi and Antigravity do not report subagents, so their subagents neither show on the line nor keep a card **Waiting**.
 - **Waiting** does not mean the agent will pick up the command's or subagent's result by itself.
 - With the client and the daemon on different releases, such a card can read **Working** with no line, or **Idle** with it, and with an older daemon a card waiting only on subagents reads **Idle**; put both on the same release.
 

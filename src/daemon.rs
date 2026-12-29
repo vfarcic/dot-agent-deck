@@ -7919,7 +7919,6 @@ fn receipt_fetch_component(
         InboxFetchConsumer::Cli => Some(match agent {
             Some(AgentType::ClaudeCode) => InboxComponent::ClaudeHooks,
             Some(AgentType::Codex) => InboxComponent::CodexHooks,
-            Some(AgentType::Devin) => InboxComponent::DevinHooks,
             Some(AgentType::Antigravity) => InboxComponent::AntigravityHooks,
             _ => InboxComponent::Other,
         }),
@@ -7988,7 +7987,6 @@ fn legacy_hook_component(
     {
         Some(AgentType::ClaudeCode) => InboxComponent::ClaudeHooks,
         Some(AgentType::Codex) => InboxComponent::CodexHooks,
-        Some(AgentType::Devin) => InboxComponent::DevinHooks,
         Some(AgentType::Antigravity) => InboxComponent::AntigravityHooks,
         _ => match registry.inbox().announced_component(&req.pane_id, agent_id) {
             Some(InboxComponent::ClaudeHooks | InboxComponent::ClaudeWaiter) => {

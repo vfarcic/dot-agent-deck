@@ -29,7 +29,7 @@ const dialog = '[data-testid="add-deck-dialog"]';
 const pane = '[data-testid="agent-pane-overlay"]';
 
 /** The binaries `installed_agents` looks for on PATH, or whose presence a directory under HOME decides. */
-const AGENT_BINARIES = ["claude", "opencode", "codex", "pi", "devin", "agy"];
+const AGENT_BINARIES = ["claude", "opencode", "codex", "pi", "agy"];
 
 /**
  * A directory of stand-in executables, and a PATH that finds them and no real

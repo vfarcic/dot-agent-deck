@@ -213,7 +213,6 @@ pub fn agent_display_name(agent: &AgentType) -> &'static str {
         AgentType::ClaudeCode => "Claude Code",
         AgentType::OpenCode => "OpenCode",
         AgentType::Codex => "Codex",
-        AgentType::Devin => "Devin",
         AgentType::Antigravity => "Antigravity",
         AgentType::Pi => "Pi",
         _ => "an agent",
@@ -226,7 +225,6 @@ fn agent_cli_name(agent: &AgentType) -> Option<&'static str> {
         AgentType::ClaudeCode => Some("claude-code"),
         AgentType::OpenCode => Some("opencode"),
         AgentType::Codex => Some("codex"),
-        AgentType::Devin => Some("devin"),
         AgentType::Antigravity => Some("antigravity"),
         _ => None,
     }
@@ -2528,7 +2526,7 @@ mod tests {
             AgentType::ClaudeCode,
             AgentType::OpenCode,
             AgentType::Codex,
-            AgentType::Devin,
+            AgentType::Antigravity,
             AgentType::None,
         ]
         .into_iter()
@@ -2696,7 +2694,7 @@ mod tests {
                 pin(AgentType::ClaudeCode, &old),
                 pin(AgentType::Codex, &old),
                 pin(AgentType::OpenCode, &silent),
-                pin(AgentType::Devin, &same),
+                pin(AgentType::Antigravity, &same),
             ],
             None,
         );
@@ -2751,15 +2749,15 @@ mod tests {
             deck_build: Some("0.45.1-gabc1234-dirty".into()),
             deck_exe: Some("/somewhere/dot-agent-deck".into()),
         };
-        assert!(state.observe(&AgentType::Devin, &older));
-        let devin = state
+        assert!(state.observe(&AgentType::Antigravity, &older));
+        let antigravity = state
             .notices()
             .into_iter()
-            .find(|n| n.agents == vec!["Devin"])
-            .expect("Devin notice");
-        assert_eq!(devin.binary, "/somewhere/dot-agent-deck");
-        assert_eq!(devin.version.as_deref(), Some("0.45.1"));
-        assert_eq!(devin.reason, HookBinaryReason::Older);
+            .find(|n| n.agents == vec!["Antigravity"])
+            .expect("Antigravity notice");
+        assert_eq!(antigravity.binary, "/somewhere/dot-agent-deck");
+        assert_eq!(antigravity.version.as_deref(), Some("0.45.1"));
+        assert_eq!(antigravity.reason, HookBinaryReason::Older);
 
         // A stamp-less line for an agent with no pin, or one pinned to the
         // daemon, changes nothing.

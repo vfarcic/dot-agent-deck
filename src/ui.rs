@@ -7701,7 +7701,7 @@ fn ctrl_c0_byte(c: char) -> Option<u8> {
 /// Without this the encoder below dropped the modifier on every one of them:
 /// Ctrl+Backspace and Cmd+Backspace went out as a one-character DEL, Ctrl+Delete
 /// as a one-character `ESC[3~`, Cmd+Left/Right as a one-character arrow, and
-/// Option+Delete as `ESC ESC[3~`, which Codex and Devin type as `[3~`.
+/// Option+Delete as `ESC ESC[3~`, which Codex types as `[3~`.
 ///
 /// Only the bare chord is translated (Ctrl+Shift+Backspace is not), as on the
 /// desktop. The table does not depend on the platform, in either client: the
@@ -7771,8 +7771,8 @@ fn keyevent_to_pane_bytes(key: &KeyEvent, application_cursor: bool) -> Option<Ve
     //
     // Issue #1422: Alt+arrow is `ESC[1;3<dir>`, what xterm, the desktop app
     // and most terminals send, rather than `ESC` + the bare arrow. Claude Code
-    // and Pi read that ESC-prefixed form as a one-character move and Codex and
-    // Devin type its `[D` into the draft, so Option+Left (Alt+Left) did not
+    // and Pi read that ESC-prefixed form as a one-character move and Codex
+    // types its `[D` into the draft, so Option+Left (Alt+Left) did not
     // move by a word.
     //
     // Issue #1477: Home, End and Delete carry their modifiers the same way —
@@ -42544,10 +42544,12 @@ mod tests {
         );
     }
 
-    /// Scenario: A warned Pi is followed by Devin in the same launcher pane, then sixty shell activity reports arrive with no agent type. The warning stays hidden if Devin last reported; if a TUI hydrated while Devin reported and Pi then returned, the warning stays shown through the same shell activity.
+    /// Scenario: A warned Pi is followed by an agent the deck cannot resume in the same launcher pane, then sixty shell activity reports arrive with no agent type. The warning stays hidden if that agent last reported; if a TUI hydrated while it reported and Pi then returned, the warning stays shown through the same shell activity.
     #[spec("journal/restore/174")]
     #[test]
     fn journal_restore_174_shell_activity_keeps_the_latest_reporters_warning_visibility() {
+        let _cannot_resume =
+            crate::agent_registry::without_resume_for_test::stand_in(AgentType::OpenCode);
         use crate::launch_mark::{OUTSIDE_LAUNCHER_REASON, RestoreWarningNotice};
         use crate::state::AppState;
         let report = |agent: &str, kind: &str, secs: i64| -> crate::event::AgentEvent {
@@ -42577,10 +42579,10 @@ mod tests {
                 frame(&view).contains("Won't come back"),
                 "control: Pi is warned"
             );
-            view.apply_event(report("devin", "idle", 2));
+            view.apply_event(report("open_code", "idle", 2));
             assert!(
                 !frame(&view).contains("Won't come back"),
-                "control: Devin hides it"
+                "control: the other agent hides it"
             );
             if pinned {
                 let live = view.live_session_for("7", Some("1")).unwrap();
@@ -42593,7 +42595,7 @@ mod tests {
                 seed_hydrated_card(&mut view, &h);
                 assert!(
                     !frame(&view).contains("Won't come back"),
-                    "control: hydrated Devin hides it"
+                    "control: the hydrated reporter hides it"
                 );
                 view.apply_event(report("pi", "idle", 3));
             }
@@ -42631,10 +42633,12 @@ mod tests {
         );
     }
 
-    /// Scenario: Startup captures an untyped launcher pane while Devin reports, then reconnect cards the same agent before a newer Pi report makes its launch warning visible. Applying the delayed startup snapshot must keep Pi's warning on the dashboard; leaving that snapshot unapplied is the control.
+    /// Scenario: Startup captures an untyped launcher pane while an agent the deck cannot resume reports, then reconnect cards the same agent before a newer Pi report makes its launch warning visible. Applying the delayed startup snapshot must keep Pi's warning on the dashboard; leaving that snapshot unapplied is the control.
     #[spec("journal/restore/182")]
     #[test]
     fn journal_restore_182_delayed_hydration_preserves_the_newer_reporters_warning() {
+        let _cannot_resume =
+            crate::agent_registry::without_resume_for_test::stand_in(AgentType::OpenCode);
         use crate::daemon_client::Incarnation;
         use crate::launch_mark::OUTSIDE_LAUNCHER_REASON;
         use crate::state::AppState;
@@ -42646,7 +42650,7 @@ mod tests {
                 "restore_warning": OUTSIDE_LAUNCHER_REASON,
                 "live": {
                     "status": "Idle", "tool_count": 0,
-                    "reporting_agent_type": "devin",
+                    "reporting_agent_type": "open_code",
                     "last_activity_ms": captured_at.timestamp_millis(),
                 },
             }]))
@@ -42671,7 +42675,7 @@ mod tests {
             );
             assert!(
                 !before.contains("Won't come back"),
-                "control: the captured Devin reporter hides the stored warning:\n{before}"
+                "control: the captured reporter hides the stored warning:\n{before}"
             );
             view.apply_event(
                 serde_json::from_value(serde_json::json!({
@@ -43011,10 +43015,12 @@ mod tests {
         );
     }
 
-    /// Scenario: An untyped launcher pane runs Pi, which the daemon decided was started outside the deck's launcher, so its card shows the warning. Devin then reports in the same pane: the card shows no warning while Devin is the latest reporter, a TUI hydrating from the daemon's listing then shows none either, and the warning is back as soon as Pi reports again.
+    /// Scenario: An untyped launcher pane runs Pi, which the daemon decided was started outside the deck's launcher, so its card shows the warning. An agent the deck cannot resume then reports in the same pane: the card shows no warning while it is the latest reporter, a TUI hydrating from the daemon's listing then shows none either, and the warning is back as soon as Pi reports again.
     #[spec("journal/restore/166")]
     #[test]
     fn journal_restore_166_a_non_resumable_reporter_hides_the_launch_warning_on_the_card() {
+        let _cannot_resume =
+            crate::agent_registry::without_resume_for_test::stand_in(AgentType::OpenCode);
         use crate::daemon_client::Incarnation;
         use crate::launch_mark::{OUTSIDE_LAUNCHER_REASON, RestoreWarningNotice};
         use crate::state::AppState;
@@ -43046,7 +43052,7 @@ mod tests {
             "control: the warned Pi's card shows it"
         );
 
-        daemon_view.apply_event(report("devin", 2));
+        daemon_view.apply_event(report("open_code", 2));
         let card = daemon_view.sessions.values().next().unwrap();
         assert_eq!(
             card.restore_warning().as_deref(),
@@ -43055,14 +43061,14 @@ mod tests {
         );
         assert!(
             !shows(&daemon_view),
-            "Devin cannot be resumed, so its card shows no launcher warning"
+            "the reporter cannot be resumed, so its card shows no launcher warning"
         );
 
         // A TUI that hydrates now, from the record the daemon lists.
         let live = daemon_view.live_session_for("7", Some("1")).unwrap();
         let live: crate::state::SessionSnapshot =
             serde_json::from_value(serde_json::to_value(&live).unwrap()).unwrap();
-        assert_eq!(live.reporting_agent_type, Some(AgentType::Devin));
+        assert_eq!(live.reporting_agent_type, Some(AgentType::OpenCode));
         let mut hydrated_view = AppState::default();
         hydrated_view.register_pane("1".into());
         let mut h = hydrated("1", "7", Some("/fixture/launcher"), None);
@@ -43072,7 +43078,7 @@ mod tests {
         seed_hydrated_card(&mut hydrated_view, &h);
         assert!(
             !shows(&hydrated_view),
-            "a hydrated card of a pane where Devin reports shows no warning"
+            "a hydrated card of a pane where it reports shows no warning"
         );
 
         for view in [&mut daemon_view, &mut hydrated_view] {
@@ -46557,12 +46563,6 @@ mod tests {
                 "4",
             ),
             (
-                "devin-session",
-                AgentType::Devin,
-                "/work/devin-project",
-                "5",
-            ),
-            (
                 "antigravity-session",
                 AgentType::Antigravity,
                 "/work/antigravity-project",
@@ -46600,7 +46600,6 @@ mod tests {
             ("opencode-session", "frontend"),
             ("pi-session", "test-runner"),
             ("codex-session", "wrapped-worker"),
-            ("devin-session", "devin-worker"),
             ("antigravity-session", "agy-worker"),
         ] {
             ui.display_names
@@ -46891,7 +46890,6 @@ mod tests {
             "frontend",
             "test-runner",
             "wrapped-worker",
-            "devin-worker",
             "agy-worker",
         ];
         let unfiltered = render(&ui);
@@ -46911,7 +46909,6 @@ mod tests {
             ("type:opencode", "frontend"),
             ("type:pi", "test-runner"),
             ("type:codex", "wrapped-worker"),
-            ("type:devin", "devin-worker"),
             ("type:antigravity", "agy-worker"),
             ("TYPE:ANTIGRAVITY", "agy-worker"),
             ("type:antigravity agy-worker", "agy-worker"),

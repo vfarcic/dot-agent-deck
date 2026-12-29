@@ -96,7 +96,7 @@ dot-agent-deck dispatch --list-targets [--dir <PATH>]
 | `--task <TEXT>` | The unit's task. |
 | `--task-file <PATH>` | Read the task from a file (at most 1 MiB), or stdin with `-`. Use it for quotes, backticks, `$` or newlines. |
 | `--single` | One agent with the dispatcher's command and agent. A dispatcher started with no command, with only a shell (`bash`, `devbox shell`, `nix develop`), or with a relative script from a subdirectory gets `default_command`, or `claude`. |
-| `--agent <AGENT>` | One agent of this kind: `claude`, `opencode`, `pi`, `codex`, `devin` or `agy` (Antigravity). Alone it runs that agent's own command; with `--command` it says which agent the command starts. Implies `--single`. |
+| `--agent <AGENT>` | One agent of this kind: `claude`, `opencode`, `pi`, `codex` or `agy` (Antigravity). Alone it runs that agent's own command; with `--command` it says which agent the command starts. Implies `--single`. |
 | `--command <CMD>` | One agent with this command, run from the root of the unit's copy. Add `--agent` when the command does not start with the agent's program name (`devbox run oc-big` needs it, `opencode --model big` does not). A shell-only command is refused. Implies `--single`. |
 | `--orchestration <NAME>` | That orchestration. `--orchestration=` (empty) starts the project's default one. |
 | `--list-targets` | Print what can be dispatched here and exit. Combines only with `--dir`. |

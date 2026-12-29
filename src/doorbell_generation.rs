@@ -263,6 +263,9 @@ pub struct GenerationDoorbell {
     /// Issue #2995: the claim of the job that writes the first byte of the
     /// ring now holding the writer, once that job is queued.
     first_job: Mutex<Option<Arc<crate::doorbell_txn::JobClaim>>>,
+    /// Issue #2997: the paste of the typed press that has the writer, kept
+    /// apart from a ring's [`Self::first_job`].
+    press_paste: Mutex<Option<Arc<crate::doorbell_txn::JobClaim>>>,
 }
 
 impl LeftInBox {
@@ -309,6 +312,7 @@ impl GenerationDoorbell {
             left_in_box: Mutex::new(None),
             ring_keys: None,
             first_job: Mutex::new(None),
+            press_paste: Mutex::new(None),
         }
     }
 
@@ -334,6 +338,19 @@ impl GenerationDoorbell {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()?
             .started_at()
+    }
+
+    /// Issue #2997: a typed press took the writer and has written nothing
+    /// (`None`), or is about to queue its paste.
+    pub fn press_pastes(&self, claim: Option<&Arc<crate::doorbell_txn::JobClaim>>) {
+        *self.press_paste.lock().unwrap_or_else(|e| e.into_inner()) = claim.cloned();
+    }
+
+    /// Issue #2997: when the typed press holding the writer wrote its first
+    /// byte, or the moment before; `None` while it has written nothing, and
+    /// when the lock is held at this instant: the writer thread asks.
+    pub fn press_first_byte_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.press_paste.try_lock().ok()?.as_ref()?.started_at()
     }
 
     /// This generation with the key-binding check of its launch.
@@ -902,7 +919,7 @@ mod tests {
     fn an_agent_type_with_no_facts_is_not_supported_whatever_its_latch() {
         let facts = &crate::doorbell_activation::AGENT_FACTS;
         let on = DoorbellSwitch::default();
-        for agent in [AgentType::OpenCode, AgentType::Pi, AgentType::Devin] {
+        for agent in [AgentType::OpenCode, AgentType::Pi] {
             for latch in [
                 LatchedRelease::Unseen,
                 LatchedRelease::Known(Version::new(1, 0, 0)),
@@ -975,7 +992,7 @@ mod tests {
                     assert_eq!(refused_clause(&unseen), Some("unknown_release"));
                 }
             }
-            for agent in [AgentType::OpenCode, AgentType::Pi, AgentType::Devin] {
+            for agent in [AgentType::OpenCode, AgentType::Pi] {
                 assert_eq!(
                     refused_clause(&generation_activation(
                         facts,

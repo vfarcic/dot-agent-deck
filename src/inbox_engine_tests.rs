@@ -3608,7 +3608,7 @@ async fn boundary_046_deliveries_counts_every_receipt_hand_out() {
     }
 }
 
-/// Scenario: Each component that takes its mail one batch at a time (Claude's waiter and hooks, Codex and Devin hooks, an unknown component) opens a stream for an agent with a task queued. Every stream is refused `unsupported`, arms nothing and leaves the task queued.
+/// Scenario: Each component that takes its mail one batch at a time (Claude's waiter and hooks, Codex's hooks, an unknown component) opens a stream for an agent with a task queued. Every stream is refused `unsupported`, arms nothing and leaves the task queued.
 #[spec("inbox/boundary/036")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn boundary_036_a_stream_from_a_component_that_cannot_stream_is_refused() {
@@ -3624,7 +3624,6 @@ async fn boundary_036_a_stream_from_a_component_that_cannot_stream_is_refused() 
         InboxComponent::ClaudeWaiter,
         InboxComponent::ClaudeHooks,
         InboxComponent::CodexHooks,
-        InboxComponent::DevinHooks,
         InboxComponent::Other,
     ] {
         let (client, server) = tokio::io::duplex(1 << 16);
@@ -4511,7 +4510,7 @@ async fn boundary_057_a_hook_receiver_takes_only_what_its_fetch_asked_for() {
     assert_eq!(state_of(&hub, "p", later.as_str()), StateName::Queued);
 }
 
-/// Scenario: Codex's prompt hook and `Stop`, and a model-run `inbox fetch` in a Devin or an unknown agent's pane, each fetch as a hook receiver declaring no one-shot integration, or a lower one. Each is refused `hooks_too_old` with no batch, nothing is issued and the task stays queued; an agent's own hook puts the out-of-date notice on the card, and the fetch, which proves nothing about the agent's hooks, leaves the card as it was.
+/// Scenario: Codex's prompt hook and `Stop`, and a model-run `inbox fetch` in an unknown agent's pane, each fetch as a hook receiver declaring no one-shot integration, or a lower one. Each is refused `hooks_too_old` with no batch, nothing is issued and the task stays queued; an agent's own hook puts the out-of-date notice on the card, and the fetch, which proves nothing about the agent's hooks, leaves the card as it was.
 #[spec("inbox/boundary/049")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn boundary_049_every_hook_receiver_below_the_floor_is_refused_before_issue() {
@@ -4520,7 +4519,6 @@ async fn boundary_049_every_hook_receiver_below_the_floor_is_refused_before_issu
         (InboxComponent::ClaudeHooks, DoorbellHook),
         (InboxComponent::CodexHooks, DoorbellHook),
         (InboxComponent::CodexHooks, TurnEndHook),
-        (InboxComponent::DevinHooks, Cli),
         (InboxComponent::Other, Cli),
     ] {
         for declared in [None, Some(HOOK_INTEGRATION - 1)] {
@@ -5888,15 +5886,11 @@ async fn boundary_071_an_ack_of_a_message_never_handed_out_changes_nothing() {
     peer.close().await;
 }
 
-/// Scenario: Codex's, Devin's and an unknown component's once wait — which only a dot-agent-deck from before their hooks moved onto receipts sends — arms for an agent with a task waiting. Each is refused `unsupported` before anything arms: no waiter is counted, the task stays queued with no hand-over counted, and no attempt is issued for it.
+/// Scenario: Codex's and an unknown component's once wait — which only a dot-agent-deck from before their hooks moved onto receipts sends — arms for an agent with a task waiting. Each is refused `unsupported` before anything arms: no waiter is counted, the task stays queued with no hand-over counted, and no attempt is issued for it.
 #[spec("inbox/boundary/072")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn boundary_072_a_once_wait_from_a_hook_component_is_refused() {
-    for component in [
-        InboxComponent::CodexHooks,
-        InboxComponent::DevinHooks,
-        InboxComponent::Other,
-    ] {
+    for component in [InboxComponent::CodexHooks, InboxComponent::Other] {
         let hub = hub_with(Duration::from_secs(30), Duration::from_secs(30));
         let id = hub
             .post_direct(Recipient::bound("p", "a"), content("waiting"))

@@ -456,13 +456,7 @@ pub(crate) fn ring_admission_check(
     let config = config.clone();
     // Taken here, before the ring has the writer: the check itself waits on no
     // registry lock.
-    let doorbell = registry
-        .doorbell_generation(&pane, &agent)
-        .filter(|generation| {
-            generation.agent == Some(crate::event::AgentType::Codex)
-                && generation.doorbell.wrapped()
-        })
-        .map(|generation| generation.doorbell);
+    let doorbell = registry.wrapped_codex_doorbell(&pane, &agent);
     move || {
         let doorbell = doorbell.clone();
         let state = Arc::clone(&state);

@@ -56,7 +56,6 @@ Exit status: 0 done, 1 refused or failed, 2 the running daemon cannot restore, 3
 | Codex | Yes | — |
 | OpenCode | Yes, OpenCode 2 in its full interface | Not `opencode mini`, `opencode run`, or OpenCode on its shared background service: start it with `--standalone`, or run `opencode service set disabled true` |
 | Pi | Yes | — |
-| Devin | Not yet | Start over is offered |
 | Antigravity | Yes | — |
 | A plain shell, including an agent you ran in it | No | Start over is offered |
 

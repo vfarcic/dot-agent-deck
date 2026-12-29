@@ -21,7 +21,6 @@ The word right after a package runner (the third line) must be one of two things
 | Codex | `@openai/codex` |
 | OpenCode | `opencode-ai` (1.x), `@opencode/cli` (2.x) |
 | Pi | `@earendil-works/pi-coding-agent` |
-| Devin | `devin` |
 
 Each was looked up in the npm registry on 2026-12-23. Antigravity has no package there. Pi's former one, `@mariozechner/pi-coding-agent`, is deprecated and left out. What follows the package's `@` must be a version, a range or a tag: npm also takes another package there (`npm:other`), an address, a directory or an archive, and runs that instead.
 
@@ -67,7 +66,7 @@ The package runners are `npx`, `pnpx`, `pnpm`, `yarn` and `bunx`. They take most
 
 ## The agent's own options
 
-`options` reads the words after the program and refuses the ones `rule` and `dangerously` name. An option's value is skipped, by the registry's own option lists (`option_value` in `src/agent_registry.rs`). A value that starts with a dash is skipped only for Claude Code, Pi and Antigravity, whose parsers take it; for the others it is read as an option, so `opencode --model --auto` is refused. Short options given together are read as one word: in `claude -cn X`, `X` is the value of `-n`, whatever it looks like, and in `claude -nc X` the value is `c`. The same is done for OpenCode, by the rule of yargs, 1.x's parser; whether 2.x takes them together was not tried. Codex and Devin take no value that starts with a dash, so there the word after such options is read as an option in any case. Antigravity takes each option with one dash or two, and both are read. On Windows a program is known by its name in any case (`CLAUDE.EXE`).
+`options` reads the words after the program and refuses the ones `rule` and `dangerously` name. An option's value is skipped, by the registry's own option lists (`option_value` in `src/agent_registry.rs`). A value that starts with a dash is skipped only for Claude Code, Pi and Antigravity, whose parsers take it; for the others it is read as an option, so `opencode --model --auto` is refused. Short options given together are read as one word: in `claude -cn X`, `X` is the value of `-n`, whatever it looks like, and in `claude -nc X` the value is `c`. The same is done for OpenCode, by the rule of yargs, 1.x's parser; whether 2.x takes them together was not tried. Codex takes no value that starts with a dash, so there the word after such options is read as an option in any case. Antigravity takes each option with one dash or two, and both are read. On Windows a program is known by its name in any case (`CLAUDE.EXE`).
 
 ### Options that set or load settings
 
@@ -88,7 +87,6 @@ An option that gives the agent settings, or says which are loaded and from where
 | | `--enable`, `--disable` | a feature setting |
 | OpenCode 2.2.7 | `--agent` (of `mini` and `run`; 1.x takes it alone too) | an agent's definition can hold its own permissions |
 | Pi 1.10 | `--agent-dir` | the directory of its settings |
-| Devin 3000.11 | `--config` | its settings file |
 | | `--respect-workspace-trust false` | skips the check before it uses an untrusted directory |
 | Antigravity 1.5.23 | `--settings` | settings, as JSON or a file |
 | | `--agent` | an agent definition; what one can set was not checked |
@@ -102,7 +100,6 @@ An option that has the agent work through a server or in a cloud is refused by t
 | Codex 0.178 | `--remote <addr>`, `--cloud`, `--env <id>` | `--help` |
 | Claude Code 2.1.357 | `--cloud`, `--environment <id>` | `--help` |
 | | `--remote` | its program, which names it beside `--cloud` (`--cloud/--remote <description>`); not tried |
-| Devin 3000.11 | `--cloud` | `--help` |
 | Antigravity 1.5.23 | `--remote-agent` | `--help` |
 
 `--remote-control` of Claude Code and Antigravity is allowed: the session stays on this computer, with its own settings. Claude Code's `--args-from-env` (not in its help) is refused too: it takes the agent's arguments from `CLAUDE_CODE_ARGS_FROM_ENV`.
@@ -111,12 +108,12 @@ Options that pick a model, a prompt, a name or an output format are allowed. So 
 
 ### Variables that give the agent settings
 
-A variable the command sets that gives the agent settings, or says where it finds them, is refused before that agent (`gives_the_agent_settings`), unless it is removed again first, as in "Variables that lead to a file" above. The name alone decides. `DEVIN_PERMISSION_MODE` is the exception: its value is read. "Traced" means that the installed CLI looked for its settings under the directory the variable named, on 2026-12-23, on Linux.
+A variable the command sets that gives the agent settings, or says where it finds them, is refused before that agent (`gives_the_agent_settings`), unless it is removed again first, as in "Variables that lead to a file" above. The name alone decides. "Traced" means that the installed CLI looked for its settings under the directory the variable named, on 2026-12-23, on Linux.
 
 | Agent, version | Variable | Source |
 |---|---|---|
 | any | `HOME` | traced with all six |
-| any, on Windows | `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` | Devin's configuration page for `APPDATA`; the others not checked |
+| any, on Windows | `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` | not checked |
 | any | `LD_*`, `DYLD_*` | as for a launcher |
 | Claude Code 2.1.357 | `CLAUDE_CONFIG_DIR` | its environment variables page; traced |
 | | `CLAUDE_CODE_PLUGIN_DIRS`, `CLAUDE_CODE_PLUGIN_CACHE_DIR`, `CLAUDE_CODE_PLUGIN_SEED_DIR` | the same page: where plugins are loaded from |
@@ -134,9 +131,8 @@ A variable the command sets that gives the agent settings, or says where it find
 | Pi 1.10 | `PI_CODING_AGENT_DIR` | `--help`; traced |
 | | `PI_PACKAGE_DIR` | `--help`: Pi's own package, whose `package.json` can name another settings directory |
 | Pi 1.10, Codex 0.178 from npm | `NODE_OPTIONS` | tried: `--require ./file` runs in each |
-| Devin 3000.11 | `XDG_CONFIG_HOME`, `XDG_DATA_HOME` | traced: its settings, and its plugins |
 
-Antigravity 1.5.23 has names such as `ANTIGRAVITY_GEMINI_DIR` and `ANTIGRAVITY_APP_DATA_DIR` in its program, but setting them did not move where it looked for its settings, so they are allowed. No other agent was found to take its permission mode from a variable, as Devin does. A variable that picks a model, a provider or a credential is allowed.
+Antigravity 1.5.23 has names such as `ANTIGRAVITY_GEMINI_DIR` and `ANTIGRAVITY_APP_DATA_DIR` in its program, but setting them did not move where it looked for its settings, so they are allowed. A variable that picks a model, a provider or a credential is allowed.
 
 ### Other spellings
 
@@ -145,12 +141,11 @@ Each parser was asked, with input it rejects, which forms it takes. None of the 
 - Claude Code: `--inherit-permission-mode` takes the values of `--permission-mode`, and `--enable-auto-mode` is accepted; neither is in its help.
 - Codex: `-s`/`--sandbox danger-full-access` runs commands without approval prompts, by its approvals page. A short option's value may be joined (`-anever`, `-a=never`). `--full-auto` is gone from 0.178 and stays refused for older versions.
 - OpenCode: `--yolo` and `--dangerously-skip-permissions` do what `--auto` does and are not in its help.
-- Devin: `yolo` and `bypass` are `dangerous`, `normal` is `auto`, `autonomous` exists beside `smart`, and each is taken in any case, in the option and in `DEVIN_PERMISSION_MODE`.
 - Antigravity: each option with one dash or two.
 - Pi: no refused option to spell another way, and it reads long options without `=`.
 
 ## What it does not see
 
-- The environment the daemon runs in or a start is given, but for `DEVIN_PERMISSION_MODE`, and a launcher's own configuration, such as the `devbox.json` of the current directory.
+- The environment the daemon runs in or a start is given, and a launcher's own configuration, such as the `devbox.json` of the current directory.
 - A shell alias or function, and a file named after an agent that is something else, including one that `PATH=…` in the command leads to.
 - An agent's own settings and profile files, in the places it reads by itself.

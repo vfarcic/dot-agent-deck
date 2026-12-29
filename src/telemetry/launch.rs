@@ -13,21 +13,6 @@
 //!   already pass an `otel` override with `-c`/`--config`; or when an
 //!   endpoint carries credentials (a `user:password@` or a query string),
 //!   which the command line would show.
-//! - **Devin** needs an endpoint in its user configuration and does not read
-//!   `OTEL_RESOURCE_ATTRIBUTES`. The shim writes a copy of the user's Devin
-//!   configuration with an `otel` block added — the endpoint of each signal
-//!   the user's `OTEL_LOGS_EXPORTER` / `OTEL_METRICS_EXPORTER` leave on, the
-//!   run's resource attributes, and prompt and tool logging off — to a file
-//!   only its owner can read, in a directory only its owner can enter, under
-//!   the daemon's state directory, named for the deck's run
-//!   ([`devin_args`]); passes it with `--config`; and the daemon removes it
-//!   when the run ends. The deck does not copy the user's OTLP header
-//!   variables into it, but it is a copy of the user's configuration and holds
-//!   whatever that holds. A user's own `otel` block is kept as it is, gaining
-//!   only the resource attributes it lacks; one that switches export off,
-//!   or arguments that already pass `--config`, get nothing, and no new
-//!   `otel` block is created for an endpoint that carries credentials (as
-//!   for Codex).
 //! - **Pi** exports through the deck's own Pi extension, which stays inert
 //!   unless the deck sets [`PI_TELEMETRY_ENV`] — which it does not when the
 //!   user set that variable themselves, so `0` keeps Pi's export off, nor when
@@ -35,16 +20,16 @@
 //!   `OTEL_LOGS_EXPORTER` with no `otlp` in it. The extension declines on
 //!   those two as well.
 //!
-//! Codex's and Devin's decisions read the environment the agent really starts
-//! with — the shim's own, after whatever script or launcher ran it — so the
-//! user's configuration homes, opt-outs and exporter selectors are the ones
-//! the agent will see. Any doubt adds nothing.
+//! Codex's decision reads the environment the agent really starts with — the
+//! shim's own, after whatever script or launcher ran it — so the user's
+//! configuration home, opt-outs and exporter selectors are the ones the agent
+//! will see. Any doubt adds nothing.
 //!
 //! With telemetry off none of this runs: [`super::Telemetry::prepare_run_on`]
 //! returns before calling [`extra_env`], and no shim is on any agent's `PATH`.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::agent_registry::codex_home_in as codex_home;
 use crate::event::AgentType;
@@ -60,19 +45,14 @@ pub const PI_TELEMETRY_ENV: &str = "DOT_AGENT_DECK_PI_TELEMETRY";
 /// on Pi's export, and the `PATH` the shim directory goes in front of.
 pub const LAUNCH_ENV_KEYS: [&str; 2] = [PI_TELEMETRY_ENV, "PATH"];
 
-/// The variables naming where Codex's and Devin's configurations live, read
-/// as paths: exactly as set (`path_value`).
-pub const CONFIG_HOME_ENV_KEYS: [&str; 3] = ["CODEX_HOME", "HOME", "XDG_CONFIG_HOME"];
+/// The variables naming where Codex's configuration lives, read as paths:
+/// exactly as set.
+pub const CONFIG_HOME_ENV_KEYS: [&str; 2] = ["CODEX_HOME", "HOME"];
 
-/// The value of `key`, one of [`CONFIG_HOME_ENV_KEYS`], in `env`, exactly as
-/// set — a directory's name may begin or end with a space — or `None` when it
-/// is absent or empty.
-fn path_value<'a>(env: &'a EnvMap, key: &str) -> Option<&'a str> {
-    env.get(key).map(String::as_str).filter(|v| !v.is_empty())
-}
-
-/// The prefix of the per-run Devin configuration files.
-pub const DEVIN_CONFIG_PREFIX: &str = "devin-";
+/// The prefix of the per-run Devin configuration files an earlier deck wrote.
+/// Devin support is gone (issue #2641); the name stays only so that
+/// [`remove_leftover_config_files`] finds what is left of them.
+const RETIRED_DEVIN_CONFIG_PREFIX: &str = "devin-";
 
 /// The variables to add to the environment of an agent of kind `agent` whose
 /// environment as the deck sees it is `env`: the daemon's `OTEL_*` variables
@@ -156,11 +136,6 @@ enum HttpProtocol {
     Json,
 }
 
-/// Whether one of `args` starts with or contains `needle`, read lossily.
-fn any_arg(args: &[OsString], matches: impl Fn(&str) -> bool) -> bool {
-    args.iter().any(|a| matches(&a.to_string_lossy()))
-}
-
 // ---- Codex ----
 
 /// The arguments to put in front of Codex's own `args` that switch on its
@@ -227,8 +202,8 @@ pub(crate) fn codex_overrides_otel(args: &[OsString]) -> bool {
     false
 }
 
-/// Whether an endpoint URL may carry a credential that a command line or a
-/// file the deck writes would show: a `user:password@` before its host, or a
+/// Whether an endpoint URL may carry a credential that a command line would
+/// show: a `user:password@` before its host, or a
 /// query string.
 fn may_carry_credentials(endpoint: &str) -> bool {
     let after_scheme = endpoint
@@ -279,236 +254,9 @@ fn toml_string(value: &str) -> String {
     out
 }
 
-// ---- Devin ----
-
-/// What a Devin launch needs: its run, and where its file goes.
-pub struct DevinRun<'a> {
-    /// The deck's run the launch belongs to, as the deck put it in the
-    /// environment; only a run id as [`super::span::new_run_id`] makes them
-    /// is used in a file name.
-    pub run_id: &'a str,
-    /// The deck's directory for per-run configuration files.
-    pub config_dir: &'a Path,
-    /// Tells this launch's file apart from another Devin's in the same run:
-    /// the process id the launched Devin will have.
-    pub pid: u32,
-}
-
-/// The arguments to put in front of Devin's own `args` — `--config` and the
-/// per-run configuration it writes for `run` from `env`, the environment
-/// Devin starts with — or `None` when the launch gets nothing; see the module
-/// docs.
-pub fn devin_args(args: &[OsString], env: &EnvMap, run: &DevinRun<'_>) -> Option<Vec<String>> {
-    if !is_run_id(run.run_id) || sdk_disabled(env) || any_arg(args, |a| a.starts_with("--config")) {
-        return None;
-    }
-    // Devin exports logs and metrics over OTLP/HTTP protobuf only, whatever
-    // the protocol variable says; a gRPC endpoint would not answer it.
-    if non_empty(env, OTEL_EXPORTER_OTLP_PROTOCOL)
-        .is_some_and(|p| !p.to_ascii_lowercase().starts_with("http/"))
-    {
-        return None;
-    }
-    let user_path = devin_user_config(env)?;
-    let user = match std::fs::read_to_string(&user_path) {
-        Ok(text) => serde_json::from_str(&strip_jsonc(&text)).ok()?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
-        Err(_) => return None,
-    };
-    let resource = non_empty(env, super::config::OTEL_RESOURCE_ATTRIBUTES)
-        .map(super::resource::parse_resource_attributes)
-        .unwrap_or_default();
-    let config = devin_config(user, env, &resource)?;
-    let path = run.config_dir.join(config_file_name(run.run_id, run.pid));
-    let arg = path.to_str()?.to_string();
-    if let Err(e) = write_private(&path, &serde_json::to_vec_pretty(&config).ok()?) {
-        tracing::warn!("telemetry: Devin's per-run configuration could not be written ({e})");
-        return None;
-    }
-    Some(vec!["--config".to_string(), arg])
-}
-
-/// Devin's user configuration file, resolved as Devin resolves it.
-fn devin_user_config(env: &EnvMap) -> Option<PathBuf> {
-    if let Some(xdg) = path_value(env, "XDG_CONFIG_HOME").map(Path::new)
-        && xdg.is_absolute()
-    {
-        return Some(xdg.join("devin").join("config.json"));
-    }
-    let home = Path::new(path_value(env, "HOME")?);
-    if !home.is_absolute() {
-        return None;
-    }
-    Some(home.join(".config").join("devin").join("config.json"))
-}
-
-/// The user's Devin configuration `user` with the deck's `otel` block merged
-/// in. `None` when the run gets no configuration.
-fn devin_config(
-    mut user: serde_json::Value,
-    env: &EnvMap,
-    resource: &[(String, String)],
-) -> Option<serde_json::Value> {
-    use serde_json::{Map, Value};
-    let root = user.as_object_mut()?;
-    let attributes: Map<String, Value> = resource
-        .iter()
-        .map(|(k, v)| (k.clone(), Value::String(v.clone())))
-        .collect();
-    match root.get_mut("otel") {
-        Some(Value::Object(otel)) => {
-            if otel.get("enabled") == Some(&Value::Bool(false)) {
-                return None;
-            }
-            let own = otel
-                .entry("resource_attributes")
-                .or_insert_with(|| Value::Object(Map::new()))
-                .as_object_mut()?;
-            for (key, value) in attributes {
-                own.entry(key).or_insert(value);
-            }
-        }
-        Some(_) => return None,
-        None => {
-            // Devin reads no `OTEL_*_EXPORTER` selector itself, so a signal the
-            // user switched off there gets no endpoint here.
-            let mut otel = Map::new();
-            let general = non_empty(env, OTEL_EXPORTER_OTLP_ENDPOINT);
-            let shared = [&LOGS, &METRICS]
-                .iter()
-                .all(|signal| !signal.declined(env) && non_empty(env, signal.endpoint).is_none());
-            match general {
-                Some(general) if shared => {
-                    otel.insert("endpoint".into(), Value::String(general.to_string()));
-                }
-                _ => {
-                    for (key, signal) in [("logs_endpoint", &LOGS), ("metrics_endpoint", &METRICS)]
-                    {
-                        if let Some(endpoint) = signal.endpoint(env) {
-                            otel.insert(key.into(), Value::String(endpoint));
-                        }
-                    }
-                }
-            }
-            if otel.is_empty()
-                || otel
-                    .values()
-                    .any(|endpoint| endpoint.as_str().is_some_and(may_carry_credentials))
-            {
-                return None;
-            }
-            otel.insert("resource_attributes".into(), Value::Object(attributes));
-            otel.insert("disable_user_prompt_logging".into(), Value::Bool(true));
-            otel.insert("disable_tool_logging".into(), Value::Bool(true));
-            root.insert("otel".into(), Value::Object(otel));
-        }
-    }
-    Some(user)
-}
-
-/// `text`, JSON with `//` and `/* */` comments and trailing commas, as plain
-/// JSON. Strings are copied as they are.
-fn strip_jsonc(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => {
-                out.push(c);
-                while let Some(s) = chars.next() {
-                    out.push(s);
-                    match s {
-                        '\\' => {
-                            if let Some(escaped) = chars.next() {
-                                out.push(escaped);
-                            }
-                        }
-                        '"' => break,
-                        _ => {}
-                    }
-                }
-            }
-            '/' if chars.peek() == Some(&'/') => {
-                for s in chars.by_ref() {
-                    if s == '\n' {
-                        out.push('\n');
-                        break;
-                    }
-                }
-            }
-            '/' if chars.peek() == Some(&'*') => {
-                chars.next();
-                let mut last = ' ';
-                for s in chars.by_ref() {
-                    if last == '*' && s == '/' {
-                        break;
-                    }
-                    last = s;
-                }
-                out.push(' ');
-            }
-            ',' => {
-                // A trailing comma: the next significant character closes.
-                let rest: String = chars.clone().collect();
-                let next = strip_jsonc_lookahead(&rest);
-                if !matches!(next, Some('}' | ']')) {
-                    out.push(c);
-                }
-            }
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// The first character of `rest` that is not whitespace or inside a comment.
-fn strip_jsonc_lookahead(rest: &str) -> Option<char> {
-    let mut chars = rest.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            c if c.is_whitespace() => {}
-            '/' if chars.peek() == Some(&'/') => {
-                for s in chars.by_ref() {
-                    if s == '\n' {
-                        break;
-                    }
-                }
-            }
-            '/' if chars.peek() == Some(&'*') => {
-                chars.next();
-                let mut last = ' ';
-                for s in chars.by_ref() {
-                    if last == '*' && s == '/' {
-                        break;
-                    }
-                    last = s;
-                }
-            }
-            c => return Some(c),
-        }
-    }
-    None
-}
-
-/// Write `bytes` to a new file at `path` readable by its owner only, in a
-/// directory only its owner can enter: created so, or an existing one made
-/// so — refused when it is a symlink or another user owns it.
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    if let Some(dir) = path.parent() {
-        crate::platform::fsperm::ensure_owner_only_dir(dir)?;
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
-}
-
-/// Remove a per-run configuration file the deck wrote.
-pub fn remove_config_file(path: &Path) {
+/// Remove a per-run configuration file an earlier deck wrote.
+#[cfg(not(unix))]
+fn remove_config_file(path: &Path) {
     if let Err(e) = std::fs::remove_file(path)
         && e.kind() != std::io::ErrorKind::NotFound
     {
@@ -522,46 +270,26 @@ pub(crate) fn is_run_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// The name of run `run_id`'s Devin configuration for the Devin that will
-/// have process id `pid`.
+/// The name an earlier deck gave run `run_id`'s Devin configuration, for the
+/// Devin with process id `pid`.
+#[cfg(all(test, unix))]
 fn config_file_name(run_id: &str, pid: u32) -> String {
-    format!("{DEVIN_CONFIG_PREFIX}{run_id}-{pid}.json")
+    format!("{RETIRED_DEVIN_CONFIG_PREFIX}{run_id}-{pid}.json")
 }
 
-/// The run whose configuration file `name` is, when it is named as the deck
-/// names them ([`config_file_name`]).
-#[cfg(test)]
-#[cfg(unix)]
-fn config_file_run(name: &[u8]) -> Option<&[u8]> {
-    config_file_parts(name).map(|(run, _)| run)
-}
-
-/// The run and the Devin's process id, as digits, of configuration file
-/// `name`, when it is named as the deck names them ([`config_file_name`]).
-fn config_file_parts(name: &[u8]) -> Option<(&[u8], &[u8])> {
+/// The Devin's process id, as digits, of configuration file `name`, when it is
+/// named as an earlier deck named them: the prefix, a run id, `-`, the process
+/// id and `.json`.
+fn config_file_pid(name: &[u8]) -> Option<&[u8]> {
     let rest = name
-        .strip_prefix(DEVIN_CONFIG_PREFIX.as_bytes())?
+        .strip_prefix(RETIRED_DEVIN_CONFIG_PREFIX.as_bytes())?
         .strip_suffix(b".json")?;
     let Some([b'-', pid @ ..]) = rest.get(32..) else {
         return None;
     };
     let id = &rest[..32];
     let pid_ok = (1..=10).contains(&pid.len()) && pid.iter().all(u8::is_ascii_digit);
-    (pid_ok && std::str::from_utf8(id).is_ok_and(is_run_id)).then_some((id, pid))
-}
-
-/// Remove the per-run configuration files in `dir`, the deck's own directory
-/// for them, left by a daemon that ended without removing them: called
-/// before any run of this daemon exists. Another daemon on the same state
-/// directory shares `dir`, so a file is removed only when the Devin
-/// it was written for has exited ([`process_is_live`]). See `remove_config_files_where`.
-pub fn remove_leftover_config_files(dir: &Path) {
-    remove_config_files_where(dir, |_, pid| !process_is_live(pid));
-}
-
-/// Remove run `run_id`'s per-run configuration files in `dir`: its run ended.
-pub fn remove_run_config_files(dir: &Path, run_id: &str) {
-    remove_config_files_where(dir, |run, _| run == run_id.as_bytes());
+    (pid_ok && std::str::from_utf8(id).is_ok_and(is_run_id)).then_some(pid)
 }
 
 /// Whether the process `pid`, written in digits, may be alive: `kill(pid, 0)`
@@ -597,9 +325,14 @@ fn process_is_live(pid: &[u8]) -> bool {
     pid.is_some_and(|pid| !matches!(terminate_pid(pid), Ok(TerminateSignal::AlreadyGone)))
 }
 
-/// Remove the per-run configuration files in `dir` whose run and Devin
-/// process id `which` selects.
-/// Only regular files named as the deck names them ([`config_file_run`]) are
+/// Remove the per-run Devin configurations an earlier deck left in `dir`, the
+/// deck's own directory: copies of the user's Devin configuration, which hold
+/// whatever that holds. Kept after Devin support went (issue #2641) so that an
+/// upgrade leaves none behind. An older daemon on the same state directory
+/// shares `dir`, so a file goes only once the Devin it was written for has
+/// exited ([`process_is_live`]).
+///
+/// Only regular files named as the deck named them ([`config_file_pid`]) are
 /// removed, and only when `dir` is a directory of the current user's, not a
 /// symlink; anything else — the shim directory beside them included — is
 /// left alone, and a missing `dir` has nothing to remove.
@@ -608,7 +341,7 @@ fn process_is_live(pid: &[u8]) -> bool {
 /// read and unlinked from through that descriptor, so a name swapped in after
 /// the check cannot redirect it.
 #[cfg(unix)]
-fn remove_config_files_where(dir: &Path, which: impl Fn(&[u8], &[u8]) -> bool) {
+pub fn remove_leftover_config_files(dir: &Path) {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let handle = match std::fs::OpenOptions::new()
         .read(true)
@@ -634,7 +367,7 @@ fn remove_config_files_where(dir: &Path, which: impl Fn(&[u8], &[u8]) -> bool) {
         }
     }
     for name in dir_entry_names(&handle) {
-        if config_file_parts(name.to_bytes()).is_some_and(|(run, pid)| which(run, pid))
+        if config_file_pid(name.to_bytes()).is_some_and(|pid| !process_is_live(pid))
             && is_regular_file_at(&handle, &name)
         {
             unlink_at(&handle, &name);
@@ -642,12 +375,12 @@ fn remove_config_files_where(dir: &Path, which: impl Fn(&[u8], &[u8]) -> bool) {
     }
 }
 
-/// [`remove_config_files_where`] where there is no descriptor-relative
+/// [`remove_leftover_config_files`] where there is no descriptor-relative
 /// unlink: the root is checked to be a real directory and then read through
 /// its path, which a directory swapped in between the check and the read
 /// would redirect.
 #[cfg(not(unix))]
-fn remove_config_files_where(dir: &Path, which: impl Fn(&[u8], &[u8]) -> bool) {
+pub fn remove_leftover_config_files(dir: &Path) {
     match std::fs::symlink_metadata(dir) {
         Ok(meta) if meta.is_dir() => {}
         _ => return,
@@ -656,8 +389,8 @@ fn remove_config_files_where(dir: &Path, which: impl Fn(&[u8], &[u8]) -> bool) {
         return;
     };
     for entry in entries.flatten() {
-        if config_file_parts(entry.file_name().as_encoded_bytes())
-            .is_some_and(|(run, pid)| which(run, pid))
+        if config_file_pid(entry.file_name().as_encoded_bytes())
+            .is_some_and(|pid| !process_is_live(pid))
             && entry.file_type().is_ok_and(|t| t.is_file())
         {
             remove_config_file(&entry.path());
@@ -760,8 +493,7 @@ pub(super) fn shell_quote(value: &str) -> String {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-
-    const RUN: &str = "0123456789abcdef0123456789abcdef";
+    use std::path::PathBuf;
 
     fn env(pairs: &[(&str, &str)]) -> EnvMap {
         pairs
@@ -975,224 +707,6 @@ mod tests {
         );
     }
 
-    fn mode(path: &Path) -> u32 {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
-    }
-
-    fn run(dir: &Path) -> DevinRun<'_> {
-        DevinRun {
-            run_id: RUN,
-            config_dir: dir,
-            pid: 42,
-        }
-    }
-
-    /// The environment a Devin under the deck starts with: its resource
-    /// attributes carry the run.
-    fn devin_env(home: &Path, pairs: &[(&str, &str)]) -> EnvMap {
-        let mut all = vec![
-            ("HOME", home.to_str().unwrap()),
-            ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://c:4318"),
-            (
-                "OTEL_RESOURCE_ATTRIBUTES",
-                "team=platform,deck.run.id=run-1",
-            ),
-        ];
-        all.extend_from_slice(pairs);
-        env(&all)
-    }
-
-    fn read_config(args: &[String]) -> (PathBuf, serde_json::Value) {
-        assert_eq!(args[0], "--config", "{args:?}");
-        let path = PathBuf::from(&args[1]);
-        let config = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        (path, config)
-    }
-
-    #[test]
-    fn devin_gets_a_private_per_run_config_merged_with_the_users() {
-        let home = tempfile::tempdir().unwrap();
-        let state = home.path().join("state").join("telemetry");
-        let user_dir = home.path().join(".config").join("devin");
-        std::fs::create_dir_all(&user_dir).unwrap();
-        std::fs::write(
-            user_dir.join("config.json"),
-            "{\n  // my model\n  \"agent\": { \"model\": \"swe\", },\n  \"hooks\": {\"Stop\": []}, /* x */\n}\n",
-        )
-        .unwrap();
-        let env = devin_env(
-            home.path(),
-            &[("OTEL_EXPORTER_OTLP_HEADERS", "authorization=SECRET-VALUE")],
-        );
-        let args = devin_args(&os(&["--yolo"]), &env, &run(&state)).expect("a config");
-        assert_eq!(args.len(), 2, "{args:?}");
-        let (path, config) = read_config(&args);
-        assert_eq!(path, state.join(format!("devin-{RUN}-42.json")));
-        assert_eq!(mode(&path), 0o600);
-        assert_eq!(mode(&state), 0o700);
-        assert!(
-            !std::fs::read_to_string(&path)
-                .unwrap()
-                .contains("SECRET-VALUE")
-        );
-        assert_eq!(config["agent"]["model"], "swe");
-        assert!(config["hooks"]["Stop"].is_array(), "the user's hooks stay");
-        assert_eq!(
-            config["otel"],
-            serde_json::json!({
-                "endpoint": "http://c:4318",
-                "resource_attributes": {"team": "platform", "deck.run.id": "run-1"},
-                "disable_user_prompt_logging": true,
-                "disable_tool_logging": true,
-            })
-        );
-        remove_config_file(&path);
-        assert!(!path.exists());
-    }
-
-    fn resource() -> Vec<(String, String)> {
-        vec![
-            ("team".into(), "platform".into()),
-            ("deck.run.id".into(), "run-1".into()),
-        ]
-    }
-
-    #[test]
-    fn a_users_own_devin_otel_block_only_gains_resource_attributes() {
-        let env = env(&[("OTEL_EXPORTER_OTLP_ENDPOINT", "http://c:4318")]);
-        let user = serde_json::json!({"otel": {
-            "logs_endpoint": "https://mine/v1/logs",
-            "disable_tool_logging": false,
-            "resource_attributes": {"team": "mine"},
-        }});
-        let merged = devin_config(user, &env, &resource()).unwrap();
-        assert_eq!(
-            merged["otel"],
-            serde_json::json!({
-                "logs_endpoint": "https://mine/v1/logs",
-                "disable_tool_logging": false,
-                "resource_attributes": {"team": "mine", "deck.run.id": "run-1"},
-            })
-        );
-        assert!(
-            devin_config(
-                serde_json::json!({"otel": {"enabled": false}}),
-                &env,
-                &resource()
-            )
-            .is_none(),
-            "the user switched it off"
-        );
-        let signal_only = devin_config(
-            serde_json::json!({}),
-            &self::env(&[("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "http://m/v1/metrics")]),
-            &resource(),
-        )
-        .unwrap();
-        assert_eq!(
-            signal_only["otel"]["metrics_endpoint"],
-            "http://m/v1/metrics"
-        );
-        assert!(signal_only["otel"].get("endpoint").is_none());
-        assert!(
-            devin_config(
-                serde_json::json!({}),
-                &self::env(&[("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://t")]),
-                &resource()
-            )
-            .is_none(),
-            "Devin exports no traces"
-        );
-    }
-
-    /// Devin reads no exporter selector, so the deck's block configures only
-    /// the signals the user left on.
-    #[test]
-    fn devin_signals_follow_the_users_exporter_selectors() {
-        let config = |pairs: &[(&str, &str)]| {
-            let mut all = vec![("OTEL_EXPORTER_OTLP_ENDPOINT", "http://c:4318")];
-            all.extend_from_slice(pairs);
-            devin_config(serde_json::json!({}), &env(&all), &resource()).map(|c| c["otel"].clone())
-        };
-        let endpoints = |otel: serde_json::Value| {
-            ["endpoint", "logs_endpoint", "metrics_endpoint"]
-                .iter()
-                .filter_map(|k| otel.get(*k).map(|v| format!("{k}={}", v.as_str().unwrap())))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            config(&[
-                ("OTEL_LOGS_EXPORTER", "none"),
-                ("OTEL_METRICS_EXPORTER", "none")
-            ]),
-            None
-        );
-        assert_eq!(
-            endpoints(config(&[("OTEL_LOGS_EXPORTER", "none")]).unwrap()),
-            ["metrics_endpoint=http://c:4318/v1/metrics"]
-        );
-        assert_eq!(
-            endpoints(config(&[("OTEL_METRICS_EXPORTER", "console")]).unwrap()),
-            ["logs_endpoint=http://c:4318/v1/logs"]
-        );
-        assert_eq!(
-            endpoints(config(&[("OTEL_METRICS_EXPORTER", "otlp")]).unwrap()),
-            ["endpoint=http://c:4318"]
-        );
-        assert_eq!(
-            endpoints(config(&[("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "http://l/v1/logs")]).unwrap()),
-            [
-                "logs_endpoint=http://l/v1/logs",
-                "metrics_endpoint=http://c:4318/v1/metrics"
-            ]
-        );
-        let own = devin_config(
-            serde_json::json!({"otel": {"endpoint": "https://mine"}}),
-            &env(&[
-                ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://c:4318"),
-                ("OTEL_LOGS_EXPORTER", "none"),
-                ("OTEL_METRICS_EXPORTER", "none"),
-            ]),
-            &resource(),
-        )
-        .unwrap();
-        assert_eq!(
-            own["otel"]["endpoint"], "https://mine",
-            "the user's own block stands"
-        );
-        assert_eq!(own["otel"]["resource_attributes"]["deck.run.id"], "run-1");
-    }
-
-    /// The per-run file goes only in a directory the deck can vouch for.
-    #[test]
-    fn devin_config_directory_is_owner_only_or_refused() {
-        let home = tempfile::tempdir().unwrap();
-        let env = devin_env(home.path(), &[]);
-        let elsewhere = home.path().join("elsewhere");
-        std::fs::create_dir(&elsewhere).unwrap();
-        let linked = home.path().join("linked");
-        std::os::unix::fs::symlink(&elsewhere, &linked).unwrap();
-        assert_eq!(devin_args(&[], &env, &run(&linked)), None);
-        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
-
-        let open = home.path().join("open");
-        std::fs::create_dir(&open).unwrap();
-        std::fs::set_permissions(&open, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
-        assert!(devin_args(&[], &env, &run(&open)).is_some());
-        assert_eq!(
-            mode(&open),
-            0o700,
-            "an existing directory is made owner-only"
-        );
-        assert_eq!(
-            devin_args(&[], &env, &run(&open)),
-            None,
-            "an existing file is never overwritten"
-        );
-    }
-
     /// The sweep reads only a directory of the user's own, not one a symlink
     /// leads to, and removes only names the deck gives its files.
     #[test]
@@ -1253,9 +767,9 @@ mod tests {
         pid
     }
 
-    /// Another daemon on the same state directory has live Devins whose
-    /// files are in the same directory: the sweep at a daemon's start removes
-    /// a file only when the Devin it was written for has exited.
+    /// Issue #2641: an older daemon on the same state directory may have a
+    /// live Devin whose file is in the same directory: the sweep at a daemon's
+    /// start removes a file only when the Devin it was written for has exited.
     #[test]
     fn the_leftover_sweep_keeps_a_live_devins_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -1272,27 +786,8 @@ mod tests {
         );
     }
 
-    /// A run's end removes its own files, every Devin of it, and no other run's.
-    #[test]
-    fn a_runs_end_removes_only_its_own_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let other = "fedcba9876543210fedcba9876543210";
-        let names = [
-            config_file_name(RUN, 1),
-            config_file_name(RUN, 2),
-            config_file_name(other, 1),
-        ];
-        for name in &names {
-            std::fs::write(dir.path().join(name), "{}").unwrap();
-        }
-        remove_run_config_files(dir.path(), RUN);
-        assert!(!dir.path().join(&names[0]).exists());
-        assert!(!dir.path().join(&names[1]).exists());
-        assert!(dir.path().join(&names[2]).exists(), "another run's stays");
-    }
-
     fn is_config_file_name(name: &[u8]) -> bool {
-        config_file_run(name).is_some()
+        config_file_pid(name).is_some()
     }
 
     #[test]
@@ -1320,121 +815,6 @@ mod tests {
         }
     }
 
-    /// An endpoint that may carry a credential is not written into Devin's
-    /// file either.
-    #[test]
-    fn devin_gets_nothing_for_an_endpoint_with_credentials() {
-        let home = tempfile::tempdir().unwrap();
-        let state = home.path().join("state");
-        for pairs in [
-            &[(
-                "OTEL_EXPORTER_OTLP_ENDPOINT",
-                "https://user:synthetic-password-1741@collector.example",
-            )][..],
-            &[(
-                "OTEL_EXPORTER_OTLP_ENDPOINT",
-                "https://collector.example/?api_key=synthetic-token-1741",
-            )][..],
-            &[(
-                "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
-                "https://synthetic-token-1741@l.example/v1/logs",
-            )][..],
-        ] {
-            let env = devin_env(home.path(), pairs);
-            assert_eq!(devin_args(&[], &env, &run(&state)), None, "{pairs:?}");
-        }
-        assert!(!state.exists(), "nothing was written");
-        let plain = devin_env(home.path(), &[]);
-        assert!(
-            devin_args(&[], &plain, &run(&state)).is_some(),
-            "the control gets its file"
-        );
-    }
-
-    #[test]
-    fn devin_gets_nothing_when_it_should_not() {
-        let home = tempfile::tempdir().unwrap();
-        let state = home.path().join("state");
-        let none = |args: &[&str], pairs: &[(&str, &str)], run_id: &str| {
-            let env = devin_env(home.path(), pairs);
-            let run = DevinRun {
-                run_id,
-                ..run(&state)
-            };
-            devin_args(&os(args), &env, &run).is_none()
-        };
-        assert!(none(&["--config", "/mine.json"], &[], RUN));
-        assert!(none(&["--config=/mine.json"], &[], RUN));
-        assert!(none(&[], &[("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")], RUN));
-        assert!(none(&[], &[("OTEL_SDK_DISABLED", "true")], RUN));
-        assert!(none(&[], &[], "../escape"), "only a run id names a file");
-        assert!(none(&[], &[], ""));
-        std::fs::create_dir_all(home.path().join(".config/devin")).unwrap();
-        std::fs::write(home.path().join(".config/devin/config.json"), "{ broken").unwrap();
-        assert!(none(&[], &[], RUN), "a config it cannot read is left alone");
-        assert!(!state.exists(), "nothing was written");
-    }
-
-    /// Devin's configuration and signals are read from the environment it
-    /// starts with.
-    #[test]
-    fn devin_follows_its_environment() {
-        let home = tempfile::tempdir().unwrap();
-        let state = home.path().join("state");
-        let off = home.path().join("off");
-        std::fs::create_dir_all(off.join("devin")).unwrap();
-        std::fs::write(
-            off.join("devin/config.json"),
-            r#"{"otel":{"enabled":false}}"#,
-        )
-        .unwrap();
-        let mine = home.path().join("mine");
-        std::fs::create_dir_all(mine.join("devin")).unwrap();
-        std::fs::write(mine.join("devin/config.json"), r#"{"theme": "mine"}"#).unwrap();
-        let mut pid = 0;
-        let mut launch = |pairs: &[(&str, &str)]| {
-            pid += 1;
-            let env = devin_env(home.path(), pairs);
-            devin_args(&[], &env, &DevinRun { pid, ..run(&state) })
-        };
-        assert_eq!(launch(&[("XDG_CONFIG_HOME", off.to_str().unwrap())]), None);
-        assert_eq!(
-            launch(&[
-                ("OTEL_LOGS_EXPORTER", "none"),
-                ("OTEL_METRICS_EXPORTER", "none")
-            ]),
-            None
-        );
-        let (_, logs_only) = read_config(&launch(&[("OTEL_METRICS_EXPORTER", "none")]).unwrap());
-        assert_eq!(logs_only["otel"]["logs_endpoint"], "http://c:4318/v1/logs");
-        assert!(logs_only["otel"].get("metrics_endpoint").is_none());
-        let (_, own) =
-            read_config(&launch(&[("XDG_CONFIG_HOME", mine.to_str().unwrap())]).unwrap());
-        assert_eq!(own["theme"], "mine", "the launched Devin's own config");
-        let (_, retagged) = read_config(
-            &launch(&[("OTEL_RESOURCE_ATTRIBUTES", "deck.run.id=from-the-env")]).unwrap(),
-        );
-        assert_eq!(
-            retagged["otel"]["resource_attributes"],
-            serde_json::json!({"deck.run.id": "from-the-env"}),
-            "the resource attributes Devin starts with"
-        );
-    }
-
-    #[test]
-    fn devin_reads_its_config_where_devin_does() {
-        let e = env(&[("HOME", "/h"), ("XDG_CONFIG_HOME", "/x")]);
-        assert_eq!(
-            devin_user_config(&e),
-            Some(PathBuf::from("/x/devin/config.json"))
-        );
-        let e = env(&[("HOME", "/h"), ("XDG_CONFIG_HOME", "rel")]);
-        assert_eq!(
-            devin_user_config(&e),
-            Some(PathBuf::from("/h/.config/devin/config.json"))
-        );
-    }
-
     /// A configuration home is read exactly as set: a directory whose name
     /// ends in a space is that directory, not the one without the space, so
     /// an opt-out there is honoured. Empty is unset.
@@ -1442,30 +822,14 @@ mod tests {
     fn configuration_homes_are_read_exactly_as_set() {
         let root = tempfile::tempdir().unwrap();
         let spaced = format!("{} ", root.path().join("conf").display());
-        std::fs::create_dir_all(Path::new(&spaced).join("devin")).unwrap();
+        std::fs::create_dir_all(&spaced).unwrap();
         std::fs::write(
             Path::new(&spaced).join("config.toml"),
             "[otel]\ntrace_exporter = \"none\"\nmetrics_exporter = \"none\"\n",
         )
         .unwrap();
-        std::fs::write(
-            Path::new(&spaced).join("devin/config.json"),
-            r#"{"otel":{"enabled":false}}"#,
-        )
-        .unwrap();
         let endpoint = ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://c:4318");
         assert_eq!(codex(&[("CODEX_HOME", &spaced), endpoint]), "", "Codex");
-        let home = root.path().join("home");
-        std::fs::create_dir_all(&home).unwrap();
-        let state = root.path().join("state");
-        let devin =
-            |pairs: &[(&str, &str)]| devin_args(&[], &devin_env(&home, pairs), &run(&state));
-        assert_eq!(devin(&[("XDG_CONFIG_HOME", &spaced)]), None, "Devin");
-        let e = env(&[("HOME", "/h "), ("XDG_CONFIG_HOME", "")]);
-        assert_eq!(
-            devin_user_config(&e),
-            Some(PathBuf::from("/h /.config/devin/config.json"))
-        );
         assert_eq!(
             codex_home(&env(&[("HOME", "/h"), ("CODEX_HOME", "")])),
             Some(PathBuf::from("/h/.codex"))
@@ -1474,22 +838,6 @@ mod tests {
             codex_home(&env(&[("CODEX_HOME", " /c")])),
             None,
             "not absolute"
-        );
-    }
-
-    #[test]
-    fn jsonc_becomes_json() {
-        let text = r#"{
-  // a comment with "quotes", and a comma,
-  "a": "x // not a comment, /* nor this */",
-  /* block
-     comment */ "b": [1, 2,],
-  "c": {"d": "\"",},
-}"#;
-        let value: serde_json::Value = serde_json::from_str(&strip_jsonc(text)).unwrap();
-        assert_eq!(
-            value,
-            serde_json::json!({"a": "x // not a comment, /* nor this */", "b": [1, 2], "c": {"d": "\""}})
         );
     }
 
@@ -1555,7 +903,6 @@ mod tests {
             AgentType::ClaudeCode,
             AgentType::OpenCode,
             AgentType::Codex,
-            AgentType::Devin,
             AgentType::None,
         ] {
             assert!(extra_env(&agent, &env).is_empty(), "{agent:?}");

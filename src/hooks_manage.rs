@@ -964,8 +964,7 @@ fn refuse_symlinked_destination(path: &Path) -> io::Result<()> {
 /// temp beside it.
 ///
 /// Mode is taken from the destination, or 0600 when the file is new. This is
-/// the same fix #360 applied to the Devin adapter and #382 then applied to the
-/// Codex one — both now share it via [`crate::agent_hook_config::write_atomic`],
+/// the same fix #382 applied to the Codex adapter, which shares it via [`crate::agent_hook_config::write_atomic`],
 /// which this deliberately does not use (see that module's header: only this
 /// copy publishes through `create_new`). It is load-bearing precisely BECAUSE
 /// this switches to a rename: `File::create` applies
@@ -1029,8 +1028,7 @@ fn create_new(path: &Path) -> io::Result<std::fs::File> {
 }
 
 /// The fixed command signature that identifies a deck-authored rule, mirroring
-/// `codex_hooks_manage::HOOK_COMMAND_SUFFIX` (`:81`) and
-/// `devin_hooks_manage::HOOK_COMMAND_SUFFIX` (`:70`). `--agent` defaults to
+/// `codex_hooks_manage::HOOK_COMMAND_SUFFIX`. `--agent` defaults to
 /// `CliAgent::ClaudeCode` (`src/main.rs:60-64`), so `<path> hook --agent
 /// claude-code` is a valid invocation, behaviourally identical to the bare
 /// `<path> hook` this used to write — writing the explicit form is what lets a
@@ -1211,9 +1209,7 @@ fn waiter_is_deck_install(command: &str, binary_path: &str) -> bool {
 }
 
 /// Single-quote `path` for a POSIX shell only when it contains a character
-/// outside a conservative safe set; otherwise return it unchanged. Mirrors
-/// `devin_hooks_manage::shell_quote_if_needed` (`:232-245`, tested by
-/// `install_quotes_a_binary_path_with_spaces`, `:726-730`) — a binary path
+/// outside a conservative safe set; otherwise return it unchanged: a binary path
 /// containing whitespace (e.g. `/Applications/My Deck/dot-agent-deck`) written
 /// unquoted splits into extra shell tokens and the command no longer parses to
 /// the intended argv.
@@ -1403,8 +1399,8 @@ fn install_commands(
     // Claude Code that no longer accepts it (a downgrade), which would
     // otherwise switch off every hook in the file.
     //
-    // Binary-agnostic on purpose, and unlike the Codex and Devin sweeps, which
-    // take only their own install's rules (issue #730) — decided in issue #537
+    // Binary-agnostic on purpose, and unlike the Codex sweep, which
+    // takes only its own install's rules (issue #730) — decided in issue #537
     // (item 4.5). Codex ignores an event key it does not know; Claude Code
     // drops every hook in the file over one. A build cannot tell whether a key
     // it does not install is one the installed Claude Code accepts, so it does
@@ -1500,8 +1496,8 @@ fn install_commands(
         // only its command is rebuilt, around the same executable (PRD #1497).
         let keeps_other = matches!(kept_here, Some(KeptDeckEntry::Other { .. }));
 
-        // ONE deck rule per hook type (PRD #1487), shared with the Codex and
-        // Devin writers: the first deck command — this binary's, a legacy
+        // ONE deck rule per hook type (PRD #1487), shared with the Codex
+        // writer: the first deck command — this binary's, a legacy
         // rule, or any other install of the deck under its basename, live or
         // dead — is refreshed where it sits and every other copy is
         // consolidated away, leaving the user's handlers where they were.
@@ -1698,8 +1694,8 @@ fn uninstall_commands(settings: &mut Value) -> UninstallOutcome {
 // a coexisting fork/upstream install silently delete each other's rules.
 //
 // The replacement identifies a rule by its command's exact SUFFIX,
-// [`HOOK_COMMAND_SUFFIX`] — the same question the Codex and Devin adapters ask,
-// which since issue #730 they ask through the one shared parse,
+// [`HOOK_COMMAND_SUFFIX`] — the same question the Codex adapter asks,
+// which since issue #730 it asks through the one shared parse,
 // [`crate::agent_hook_config::command_executable`], rather than through their own
 // copies of it. No
 // basename check is layered on top: the suffix `"hook --agent claude-code"` is

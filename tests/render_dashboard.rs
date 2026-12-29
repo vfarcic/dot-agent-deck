@@ -3234,7 +3234,6 @@ fn pane_008_codex_card_shows_colored_identity_badge() {
         AgentType::OpenCode,
         AgentType::Pi,
         AgentType::Codex,
-        AgentType::Devin,
         AgentType::None,
     ] {
         let mut control = session.clone();

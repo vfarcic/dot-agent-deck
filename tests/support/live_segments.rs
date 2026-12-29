@@ -1718,6 +1718,9 @@ pub fn native_entry() {
                 _ => Command::new(&target),
             };
             command.envs(env.clone());
+            // No test here is about the helper running out of time, and on a
+            // starved box its 2 s exchange and 1 s report did.
+            command.env("DOT_AGENT_DECK_E2E_HELPER_BUDGET_SCALE", "10");
             for (suffix, variable) in [
                 ("helper-report-pad", "DOT_AGENT_DECK_E2E_HELPER_PAD"),
                 ("helper-report-sndbuf", "DOT_AGENT_DECK_E2E_HELPER_SNDBUF"),

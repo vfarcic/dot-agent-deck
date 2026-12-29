@@ -27,13 +27,8 @@
 //! this module knows takes one, up to a `--` after which the agent reads
 //! text; a word naming an agent anywhere else is data.
 //!
-//! Devin also reads its mode from the environment, so what the command does
-//! to that variable ([`Mode`]) is followed through the same launchers and
-//! shells, and the start's own environment counts only where the command
-//! leaves the variable alone.
-//!
 //! Each agent's list was checked on 2026-12-23 against its `--help` and its
-//! parser: Claude Code 2.1.357, Codex 0.178, OpenCode 2.2.7, Devin 3000.11,
+//! parser: Claude Code 2.1.357, Codex 0.178, OpenCode 2.2.7,
 //! Antigravity 1.5.23 and Pi 1.10. Pi asks before nothing, so it has no such
 //! option to leave out; the user docs say so. An option that gives the agent
 //! settings, or says where they are loaded from, is refused
@@ -69,75 +64,24 @@ pub(crate) const UNREADABLE: &str = "a command DOT Deck cannot read as one plain
 /// ([`gives_the_agent_settings`]).
 pub(crate) const UNPLACED: &str = "a program DOT Deck does not know as an agent";
 
-/// The variable Devin reads its permission mode from.
-const DEVIN_MODE: &str = "DEVIN_PERMISSION_MODE";
-
 /// How many launchers in front of the program are followed.
 const LAUNCHERS: usize = 16;
 
 /// Why the setup agent is not started with `command`: the option that would
 /// let it run commands without asking, by its usual spelling, or
-/// [`UNREADABLE`] or [`UNPLACED`]; none when it may start. `env` is the
-/// environment given with the start, over what the agent inherits from the
-/// deck, where Devin reads its mode as well.
-pub fn in_start(command: &str, env: &[(String, String)]) -> Option<&'static str> {
-    in_start_for(command, env, cfg!(windows))
+/// [`UNREADABLE`] or [`UNPLACED`]; none when it may start.
+pub fn in_start(command: &str) -> Option<&'static str> {
+    in_start_for(command, cfg!(windows))
 }
 
 /// [`in_start`], reading `command` as Windows' cmd would when `windows`.
-fn in_start_for(command: &str, env: &[(String, String)], windows: bool) -> Option<&'static str> {
-    let (agent, mode) = match scan(
-        command,
-        DEPTH,
-        windows,
-        Environment {
-            mode: Mode::Inherited,
-            named: Vec::new(),
-        },
-    ) {
-        Ok(started) => started,
-        Err(option) => return Some(option),
-    };
-    if agent != AgentType::Devin {
-        return None;
-    }
-    let mode = match mode {
-        Mode::Set(value) => Some(value),
-        Mode::Removed => None,
-        Mode::Inherited => env
-            .iter()
-            .rev()
-            .find(|(key, _)| is_devin_mode(key, windows))
-            .map(|(_, value)| value.clone())
-            .or_else(|| {
-                std::env::vars_os()
-                    .find(|(key, _)| key.to_str().is_some_and(|key| is_devin_mode(key, windows)))
-                    .and_then(|(_, value)| value.into_string().ok())
-            }),
-    };
-    devin_mode(&mode?)
-}
-
-/// Whether `name` is [`DEVIN_MODE`]: on Windows a variable's name is the same
-/// in any case.
-fn is_devin_mode(name: &str, windows: bool) -> bool {
-    name == DEVIN_MODE || (windows && name.eq_ignore_ascii_case(DEVIN_MODE))
-}
-
-/// What the words read so far did to [`DEVIN_MODE`] in the environment of
-/// what they start. The last of them to touch it decides.
-#[derive(Clone, Debug, PartialEq)]
-enum Mode {
-    /// Nothing: the program sees the start's own.
-    Inherited,
-    Set(String),
-    Removed,
+fn in_start_for(command: &str, windows: bool) -> Option<&'static str> {
+    scan(command, DEPTH, windows, Environment::default()).err()
 }
 
 /// What the words read so far did to the environment of what they start.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct Environment {
-    mode: Mode,
     /// The variables the command itself set and has not removed again.
     named: Vec<String>,
 }
@@ -204,9 +148,8 @@ fn is_the_loaders(name: &str) -> bool {
 
 /// Whether the variable `name` gives `agent` settings, says where it finds
 /// them, or has it load a file: a command that sets one is refused, as one
-/// with such an option is ([`sets_or_loads_settings`]). [`DEVIN_MODE`] is not
-/// here: its value is read. Where each name comes from is in
-/// `docs/develop/cluster-setup-agent.md`.
+/// with such an option is ([`sets_or_loads_settings`]). Where each name
+/// comes from is in `docs/develop/cluster-setup-agent.md`.
 fn gives_the_agent_settings(agent: &AgentType, name: &str, windows: bool) -> bool {
     // Each agent keeps its settings under the user's home directory.
     if is_the_loaders(name)
@@ -252,7 +195,6 @@ fn gives_the_agent_settings(agent: &AgentType, name: &str, windows: bool) -> boo
             "XDG_CONFIG_HOME",
         ],
         AgentType::Pi => &["PI_CODING_AGENT_DIR", "PI_PACKAGE_DIR", "NODE_OPTIONS"],
-        AgentType::Devin => &["XDG_CONFIG_HOME", "XDG_DATA_HOME"],
         _ => &[],
     };
     is_among(names, name, windows)
@@ -260,28 +202,16 @@ fn gives_the_agent_settings(agent: &AgentType, name: &str, windows: bool) -> boo
 
 impl Environment {
     /// Follow one `NAME=value`.
-    fn assign(&mut self, assignment: &str, windows: bool) {
-        if let Some((name, value)) = assignment.split_once('=') {
-            if is_devin_mode(name, windows) {
-                self.mode = Mode::Set(value.to_string());
-            }
+    fn assign(&mut self, assignment: &str) {
+        if let Some((name, _)) = assignment.split_once('=') {
             self.named.push(name.to_string());
         }
     }
 
     /// Follow the removal of `name`.
     fn remove(&mut self, name: &str, windows: bool) {
-        if is_devin_mode(name, windows) {
-            self.mode = Mode::Removed;
-        }
         self.named
             .retain(|n| n != name && !(windows && n.eq_ignore_ascii_case(name)));
-    }
-
-    /// Follow the removal of every variable.
-    fn clear(&mut self) {
-        self.mode = Mode::Removed;
-        self.named.clear();
     }
 
     /// Whether the command set a variable that can have `launcher` read a file.
@@ -310,18 +240,17 @@ impl Environment {
                 matches!(*value, "" | "1" | "t" | "T" | "true" | "True" | "TRUE")
             })
         {
-            self.mode = Mode::Removed;
             self.named.retain(|n| KEPT_BY_PURE.contains(&n.as_str()));
         }
         for (option, value) in given {
             match (launcher, *option) {
                 ("env", "-u" | "--unset") => self.remove(value, windows),
-                ("env", "-i" | "--ignore-environment") | ("exec", "-c") => self.clear(),
+                ("env", "-i" | "--ignore-environment") | ("exec", "-c") => self.named.clear(),
                 // `NAME=value`, or several after commas; a short option's
                 // value may follow a `=`.
                 ("devbox", "-e" | "--env") => {
                     for assignment in value.trim_start_matches('=').split(',') {
-                        self.assign(&bare(assignment), windows);
+                        self.assign(&bare(assignment));
                     }
                 }
                 _ => {}
@@ -330,9 +259,8 @@ impl Environment {
     }
 }
 
-/// The agent a command starts and what it did to that agent's
-/// [`DEVIN_MODE`], or what the command is refused as.
-type Started = Result<(AgentType, Mode), &'static str>;
+/// Nothing for a command that may start, or what it is refused as.
+type Started = Result<(), &'static str>;
 
 /// The words a refused start of the setup agent says.
 pub fn refusal(option: &str) -> String {
@@ -511,7 +439,7 @@ fn read(words: &[String], depth: usize, windows: bool, mut env: Environment) -> 
             .get(at)
             .filter(|word| assignments && is_env_assignment(word))
         {
-            env.assign(word, windows);
+            env.assign(word);
             at += 1;
         }
         let word = words.get(at).ok_or(UNPLACED)?;
@@ -544,7 +472,7 @@ fn read(words: &[String], depth: usize, windows: bool, mut env: Environment) -> 
             return match options(&agent, rest) {
                 Some(option) => Err(option),
                 None if env.gives_settings(&agent, windows) => Err(UNPLACED),
-                None => Ok((agent, env.mode)),
+                None => Ok(()),
             };
         }
         // A scoped package (`@example/env`) is not the program its last part
@@ -580,14 +508,13 @@ fn read(words: &[String], depth: usize, windows: bool, mut env: Environment) -> 
 /// The npm packages the agents are published as, each checked against the npm
 /// registry on 2026-12-23. Antigravity has none there. Pi's former package,
 /// `@mariozechner/pi-coding-agent`, is deprecated and left out.
-const AGENT_PACKAGES: [(&str, AgentType); 6] = [
+const AGENT_PACKAGES: [(&str, AgentType); 5] = [
     ("@anthropic-ai/claude-code", AgentType::ClaudeCode),
     ("@openai/codex", AgentType::Codex),
     // OpenCode 1.x and 2.x.
     ("opencode-ai", AgentType::OpenCode),
     ("@opencode/cli", AgentType::OpenCode),
     ("@earendil-works/pi-coding-agent", AgentType::Pi),
-    ("devin", AgentType::Devin),
 ];
 
 /// The agent a package runner starts, given `word` and the `packages` its
@@ -836,39 +763,13 @@ fn dangerously(option: &str) -> Option<&'static str> {
     }
 }
 
-/// The refusal of a mode in [`DEVIN_MODE`].
-fn devin_mode(mode: &str) -> Option<&'static str> {
-    match devin_runs_unasked(mode)? {
-        "smart" => Some("DEVIN_PERMISSION_MODE=smart"),
-        "autonomous" => Some("DEVIN_PERMISSION_MODE=autonomous"),
-        _ => Some("DEVIN_PERMISSION_MODE=dangerous"),
-    }
-}
-
-/// The mode Devin reads `mode` as, when it is one that runs commands without
-/// asking. Devin takes `yolo` and `bypass` for `dangerous`, and each name in
-/// any case.
-fn devin_runs_unasked(mode: &str) -> Option<&'static str> {
-    match bare(mode).to_ascii_lowercase().as_str() {
-        "dangerous" | "yolo" | "bypass" => Some("dangerous"),
-        "smart" => Some("smart"),
-        "autonomous" => Some("autonomous"),
-        _ => None,
-    }
-}
-
 /// Whether `option` of `agent` carries settings, or says which are loaded and
 /// from where: a settings file or directory, a profile, an agent definition, a
 /// plugin or a server list; or whether it has the agent work through a server or
 /// in a cloud, which has settings of its own. The deck does not read those, and
 /// they can change what the agent asks about. `docs/develop/cluster-setup-agent.md` has the
 /// reason for each. `token` is the option as typed.
-fn sets_or_loads_settings(
-    agent: &AgentType,
-    token: &str,
-    option: &str,
-    value: Option<&str>,
-) -> bool {
+fn sets_or_loads_settings(agent: &AgentType, token: &str, option: &str) -> bool {
     match agent {
         AgentType::ClaudeCode => matches!(
             option,
@@ -906,10 +807,6 @@ fn sets_or_loads_settings(
         }
         AgentType::OpenCode => matches!(option, "--agent" | "--server"),
         AgentType::Pi => option == "--agent-dir",
-        AgentType::Devin => {
-            matches!(option, "--config" | "--cloud")
-                || (option == "--respect-workspace-trust" && value == Some("false"))
-        }
         AgentType::Antigravity => matches!(option, "--settings" | "--agent" | "--remote-agent"),
         _ => false,
     }
@@ -1073,21 +970,12 @@ fn rule(
                 _ => None,
             }
         }
-        AgentType::Devin if option == "--permission-mode" => value()
-            .and_then(|mode| devin_runs_unasked(&mode))
-            .map(|mode| match mode {
-                "smart" => "--permission-mode smart",
-                "autonomous" => "--permission-mode autonomous",
-                _ => "--permission-mode dangerous",
-            }),
         AgentType::Antigravity => (option == "--mode"
             && value().is_some_and(|mode| mode.eq_ignore_ascii_case("auto")))
         .then_some("--mode auto"),
         _ => None,
     };
-    unasked.or_else(|| {
-        sets_or_loads_settings(agent, token, option, value().as_deref()).then_some(UNPLACED)
-    })
+    unasked.or_else(|| sets_or_loads_settings(agent, token, option).then_some(UNPLACED))
 }
 
 /// A Claude Code tool rule that allows every Bash command: `Bash`, or a
@@ -1108,12 +996,7 @@ mod tests {
     // them on every platform the tests run on; cmd's reading, which a
     // Windows build uses, has tests of its own that ask for it.
     fn blanket_approval(command: &str) -> Option<&'static str> {
-        // A mode of its own, so the one of whoever runs the tests is not read.
-        in_start(command, &[(DEVIN_MODE.to_string(), "auto".to_string())])
-    }
-
-    fn in_start(command: &str, env: &[(String, String)]) -> Option<&'static str> {
-        in_start_for(command, env, false)
+        in_start_for(command, false)
     }
 
     /// The setup agent's picker offers each agent with a command: its own
@@ -1121,7 +1004,7 @@ mod tests {
     #[test]
     fn the_command_the_picker_offers_for_each_agent_carries_no_blanket_approval() {
         let offered: Vec<&str> = ALL.iter().filter_map(|spec| spec.default_command).collect();
-        assert!(offered.len() >= 6, "{offered:?}");
+        assert!(offered.len() >= 5, "{offered:?}");
         for command in offered {
             assert_eq!(blanket_approval(command), None, "{command}");
         }
@@ -1161,11 +1044,6 @@ mod tests {
             ),
             ("opencode --auto", "--auto"),
             (
-                "devin --permission-mode dangerous",
-                "--permission-mode dangerous",
-            ),
-            ("devin --permission-mode smart", "--permission-mode smart"),
-            (
                 "agy --dangerously-skip-permissions",
                 "--dangerously-skip-permissions",
             ),
@@ -1175,10 +1053,6 @@ mod tests {
                 "--dangerously-skip-permissions",
             ),
             ("env FOO=1 codex -a never", "--ask-for-approval never"),
-            (
-                "env DEVIN_PERMISSION_MODE=dangerous devin",
-                "DEVIN_PERMISSION_MODE=dangerous",
-            ),
         ] {
             let found = blanket_approval(command);
             assert!(found.is_some(), "{command}: not found");
@@ -1192,7 +1066,7 @@ mod tests {
 
     /// The value of an option that takes one is text, whatever it looks like
     /// where the agent's parser takes it so; an option after it is still read.
-    /// OpenCode, Codex and Devin take no such value, so there it is an option.
+    /// OpenCode and Codex take no such value, so there it is an option.
     #[test]
     fn a_value_that_looks_like_an_option_is_text_where_the_agent_takes_it() {
         const TEXT: &str = "'--dangerously-placeholder'";
@@ -1227,19 +1101,11 @@ mod tests {
             ("claude -cp --dangerously-skip-permissions", SKIP),
             ("claude -cn x --dangerously-skip-permissions", SKIP),
             ("opencode -cm --auto", "--auto"),
-            (
-                "devin -cp --permission-mode smart",
-                "--permission-mode smart",
-            ),
             ("claude --verbose --dangerously-skip-permissions", SKIP),
             ("pi --print --dangerously-skip-permissions", SKIP),
             ("opencode --model --auto", "--auto"),
             ("codex --model --yolo", "--yolo"),
             ("codex -i a.png --yolo", "--yolo"),
-            (
-                "devin --model --permission-mode smart",
-                "--permission-mode smart",
-            ),
         ] {
             assert_eq!(blanket_approval(command), Some(found), "{command}");
         }
@@ -1282,10 +1148,6 @@ mod tests {
             "opencode --agent build",
             "opencode mini --agent=build",
             "pi --agent-dir ./other",
-            "devin --config ./c.json",
-            "devin --config=./c.json",
-            "devin --respect-workspace-trust false",
-            "devin --respect-workspace-trust=false",
             "agy --settings '{}'",
             "agy -settings ./s.json",
             "agy -settings=./s.json",
@@ -1308,7 +1170,6 @@ mod tests {
             "opencode attach http://127.0.0.1:4096",
             "opencode --log-level debug attach http://127.0.0.1:4096",
             "opencode -cm x attach http://127.0.0.1:4096",
-            "devin --cloud",
             "agy --remote-agent",
             "agy -remote-agent",
             "sh -c 'nohup codex -p work'",
@@ -1332,8 +1193,6 @@ mod tests {
             "codex -m x -C ./dir -s read-only --search",
             "opencode --model x --prompt hi --log-level debug",
             "pi --provider x --model y --thinking high --approve",
-            "devin --model x --respect-workspace-trust true",
-            "devin --respect-workspace-trust",
             "agy -model x -effort high --log-file ./l",
         ] {
             assert_eq!(blanket_approval(command), None, "{command}");
@@ -1389,7 +1248,6 @@ mod tests {
                 "pi",
                 &["PI_CODING_AGENT_DIR", "PI_PACKAGE_DIR", "NODE_OPTIONS"][..],
             ),
-            ("devin", &["XDG_CONFIG_HOME", "XDG_DATA_HOME"][..]),
             ("agy", &[][..]),
         ] {
             for name in names.iter().chain(&["HOME"]) {
@@ -1412,11 +1270,7 @@ mod tests {
                 }
                 // Windows reads a variable's name in any case.
                 let command = format!("env {}=x {agent}", name.to_lowercase());
-                assert_eq!(
-                    in_start_for(&command, &[], true),
-                    Some(UNPLACED),
-                    "{command}"
-                );
+                assert_eq!(in_start_for(&command, true), Some(UNPLACED), "{command}");
                 assert_eq!(blanket_approval(&command), None, "{command}");
             }
         }
@@ -1438,7 +1292,6 @@ mod tests {
             "XDG_CONFIG_HOME=./x claude",
             "ANTHROPIC_MODEL=haiku claude",
             "CLAUDE_CODE_USE_BEDROCK=1 claude",
-            "DEVIN_MODEL=x devin",
             "OPENCODE_DISABLE_AUTOUPDATE=1 opencode",
             "PI_OFFLINE=1 pi",
             "KUBECONFIG=./k agy",
@@ -1447,15 +1300,9 @@ mod tests {
         }
         for name in ["USERPROFILE", "AppData", "LOCALAPPDATA"] {
             let command = format!("env {name}=x claude");
-            assert_eq!(
-                in_start_for(&command, &[], true),
-                Some(UNPLACED),
-                "{command}"
-            );
+            assert_eq!(in_start_for(&command, true), Some(UNPLACED), "{command}");
             assert_eq!(blanket_approval(&command), None, "{command}");
         }
-        // Devin's mode is still read, not refused by its name.
-        assert_eq!(blanket_approval("DEVIN_PERMISSION_MODE=auto devin"), None);
     }
 
     /// The other names the agents' parsers take for an option or a mode that
@@ -1479,31 +1326,6 @@ mod tests {
                 "--inherit-permission-mode auto",
             ),
             ("claude --enable-auto-mode", "--enable-auto-mode"),
-            (
-                "devin --permission-mode yolo",
-                "--permission-mode dangerous",
-            ),
-            (
-                "devin --permission-mode=Bypass",
-                "--permission-mode dangerous",
-            ),
-            (
-                "devin --permission-mode DANGEROUS",
-                "--permission-mode dangerous",
-            ),
-            ("devin --permission-mode Smart", "--permission-mode smart"),
-            (
-                "devin --sandbox --permission-mode autonomous",
-                "--permission-mode autonomous",
-            ),
-            (
-                "DEVIN_PERMISSION_MODE=yolo devin",
-                "DEVIN_PERMISSION_MODE=dangerous",
-            ),
-            (
-                "DEVIN_PERMISSION_MODE=Autonomous devin",
-                "DEVIN_PERMISSION_MODE=autonomous",
-            ),
             ("agy --mode AUTO", "--mode auto"),
             (
                 "codex -s danger-full-access",
@@ -1522,8 +1344,6 @@ mod tests {
             "codex -s workspace-write",
             "opencode --no-auto",
             "claude --inherit-permission-mode plan",
-            "devin --permission-mode normal",
-            "devin --permission-mode accept-edits",
         ] {
             assert_eq!(blanket_approval(command), None, "{command}");
         }
@@ -1558,7 +1378,7 @@ mod tests {
             (r"C:\tools\CODEX.EXE --yolo", Some("--yolo")),
             ("MY-AGENT.EXE", Some(UNPLACED)),
         ] {
-            assert_eq!(in_start_for(command, &[], true), on_windows, "{command}");
+            assert_eq!(in_start_for(command, true), on_windows, "{command}");
         }
         for command in ["CLAUDE --model haiku", "/usr/bin/OpenCode", "NPX claude"] {
             assert_eq!(blanket_approval(command), Some(UNPLACED), "{command}");
@@ -1574,71 +1394,12 @@ mod tests {
             "codex -a on-request",
             "codex --model gpt-5-mini",
             "opencode --model x",
-            "devin --permission-mode auto",
             "agy --mode plan",
             "pi --approve",
             "devbox run claude",
         ] {
             assert_eq!(blanket_approval(command), None, "{command}");
         }
-    }
-
-    #[test]
-    fn devin_s_mode_given_with_the_start_is_found() {
-        let env = |value: &str| vec![(DEVIN_MODE.to_string(), value.to_string())];
-        assert_eq!(
-            in_start("devin", &env("dangerous")),
-            Some("DEVIN_PERMISSION_MODE=dangerous")
-        );
-        assert_eq!(in_start("devin", &env("auto")), None);
-        assert_eq!(in_start("claude", &env("dangerous")), None);
-        assert_eq!(in_start("opencode --auto", &[]), Some("--auto"));
-        assert_eq!(
-            in_start("env DEVIN_PERMISSION_MODE=smart claude", &[]),
-            None
-        );
-        assert_eq!(
-            in_start("DEVIN_PERMISSION_MODE=smart devin", &[]),
-            Some("DEVIN_PERMISSION_MODE=smart")
-        );
-    }
-
-    /// The environment is read for the program the command was read to run,
-    /// behind any launcher the deck knows: Devin started through one reads
-    /// its mode from the start's environment as Devin started alone does.
-    #[test]
-    fn devin_behind_a_launcher_reads_its_mode_from_the_start_s_environment() {
-        let env = |value: &str| vec![(DEVIN_MODE.to_string(), value.to_string())];
-        for command in [
-            "devin",
-            "nice devin",
-            "nice -n 5 devin",
-            "nohup devin",
-            "devbox run devin",
-            "sudo -u dev devin",
-            "env A=1 devin",
-            "time -p devin",
-            "command devin",
-            "exec devin",
-            "sh -c 'nohup devin'",
-            "/usr/local/bin/devin",
-        ] {
-            assert_eq!(
-                in_start(command, &env("dangerous")),
-                Some("DEVIN_PERMISSION_MODE=dangerous"),
-                "{command}"
-            );
-            assert_eq!(in_start(command, &env("auto")), None, "{command}");
-        }
-        // Another agent behind the same launchers does not read Devin's mode.
-        for command in ["nice claude", "devbox run codex", "nohup opencode"] {
-            assert_eq!(in_start(command, &env("dangerous")), None, "{command}");
-        }
-        // A word naming Devin that is not the program is not read as Devin.
-        assert_eq!(
-            in_start("claude --system-prompt devin", &env("dangerous")),
-            None
-        );
     }
 
     /// A shell's options are read like a launcher's: one sh and bash take is
@@ -1672,7 +1433,7 @@ mod tests {
     /// without its `.exe` or `.cmd`.
     #[test]
     fn a_windows_path_names_its_agent_by_its_last_component() {
-        let windows = |command: &str| in_start_for(command, &[], true);
+        let windows = |command: &str| in_start_for(command, true);
         for (command, found) in [
             (r"C:\tools\claude --model haiku", None),
             (
@@ -1756,7 +1517,6 @@ mod tests {
                 "claude --permission-mode=bypassPermissions",
                 "--permission-mode bypassPermissions",
             ),
-            ("devin --permission-mode=smart", "--permission-mode smart"),
             ("agy --mode=auto", "--mode auto"),
         ] {
             assert_eq!(blanket_approval(command), Some(named), "{command}");
@@ -1842,9 +1602,6 @@ mod tests {
             "opencode --model auto",
             "agy --mode autopilot",
             "agy --model auto",
-            "devin --permission-mode=auto",
-            "env DEVIN_PERMISSION_MODE=smart claude",
-            "DEVIN_PERMISSION_MODE=dangerous codex",
         ] {
             assert_eq!(blanket_approval(command), None, "{command}");
         }
@@ -1926,7 +1683,6 @@ mod tests {
             "awk 'BEGIN{system(\"claude --permission-mode auto\")}'",
             "awk 'BEGIN{system(\"codex --yolo\")}'",
             "awk 'BEGIN{system(\"opencode --auto\")}'",
-            "awk 'BEGIN{system(\"devin --permission-mode smart\")}'",
             "awk 'BEGIN{system(\"agy --mode auto\")}'",
             "my-launcher \"claude --permission-mode auto\"",
             "my-launcher claude",
@@ -1954,7 +1710,6 @@ mod tests {
             // the program.
             "devbox shell claude",
             "env -S 'codex --yolo'",
-            "env -S 'DEVIN_PERMISSION_MODE=dangerous devin'",
             "env -S'claude --model haiku'",
             "env -vS 'claude --model haiku'",
             "env --split-string='claude --model haiku'",
@@ -1995,7 +1750,7 @@ mod tests {
                 for runner in RUNNERS {
                     let command = format!("{runner} {name}");
                     assert_eq!(blanket_approval(&command), None, "{command}");
-                    assert_eq!(in_start_for(&command, &[], true), None, "{command}");
+                    assert_eq!(in_start_for(&command, true), None, "{command}");
                     let command = format!("{runner} {name} --dangerously-skip-permissions");
                     assert_eq!(
                         blanket_approval(&command),
@@ -2004,10 +1759,6 @@ mod tests {
                     );
                 }
                 assert_eq!(agent_of_package(&name).as_ref(), Some(agent), "{name}");
-                // Devin's package has its program's name.
-                if name == "devin" {
-                    continue;
-                }
                 for command in [
                     name.clone(),
                     format!("env A=1 {name}"),
@@ -2020,11 +1771,7 @@ mod tests {
                     format!("npx -p @anthropic-ai/claude-code {name}"),
                 ] {
                     assert_eq!(blanket_approval(&command), Some(UNPLACED), "{command}");
-                    assert_eq!(
-                        in_start_for(&command, &[], true),
-                        Some(UNPLACED),
-                        "{command}"
-                    );
+                    assert_eq!(in_start_for(&command, true), Some(UNPLACED), "{command}");
                 }
             }
         }
@@ -2072,15 +1819,11 @@ mod tests {
         );
         for (system, windows) in [("posix", false), ("windows", true)] {
             for command in list(&cases[system]["starts"]) {
-                assert_eq!(
-                    in_start_for(&command, &[], windows),
-                    None,
-                    "{system}: {command}"
-                );
+                assert_eq!(in_start_for(&command, windows), None, "{system}: {command}");
             }
             for command in list(&cases[system]["refused"]) {
                 assert!(
-                    in_start_for(&command, &[], windows).is_some(),
+                    in_start_for(&command, windows).is_some(),
                     "{system}: {command}"
                 );
             }
@@ -2163,11 +1906,7 @@ mod tests {
     #[test]
     fn an_option_that_reads_settings_from_a_file_is_refused() {
         for command in [
-            "devbox run --env-file .env devin",
-            "devbox run --env-file=.env devin",
-            "devbox run --env-file .env -e DEVIN_PERMISSION_MODE=auto devin",
             "devbox run --env-file .env claude",
-            "nohup sh -c 'devbox run --env-file .env devin'",
             "devbox run --config ./other claude",
             "devbox run --config=./other claude",
             "devbox run -c ./other claude",
@@ -2185,17 +1924,12 @@ mod tests {
     /// the step itself, since `HOME` is refused before devbox already.
     #[test]
     fn devbox_pure_keeps_the_home_the_command_set() {
-        let mut env = Environment {
-            mode: Mode::Inherited,
-            named: Vec::new(),
-        };
+        let mut env = Environment::default();
         for assignment in ["HOME=./other", "BASH_ENV=./rc", "NODE_OPTIONS=-r ./x.js"] {
-            env.assign(assignment, false);
+            env.assign(assignment);
         }
-        env.assign("DEVIN_PERMISSION_MODE=dangerous", false);
         env.launched("devbox", &[("--pure", ""), ("-e", "A=1")], false);
         assert_eq!(env.named, ["HOME", "A"]);
-        assert_eq!(env.mode, Mode::Removed);
         assert!(env.can_have_a_file_read("npx", false));
     }
 
@@ -2242,6 +1976,11 @@ mod tests {
             "BUN_OPTIONS='--preload ./x.ts' bunx claude",
             "LD_PRELOAD=./x.so nohup claude",
             "DYLD_INSERT_LIBRARIES=./x.dylib env claude",
+            "BASH_ENV=./rc devbox run --pure=false bash -c claude",
+            "BASH_ENV=./rc devbox run --pure --pure=false bash -c claude",
+            "devbox run -e BASH_ENV=./rc --pure bash -c claude",
+            "env -u BASH_ENV BASH_ENV=./rc bash -c claude",
+            "env -i BASH_ENV=./rc bash -c claude",
         ] {
             assert_eq!(blanket_approval(command), Some(UNPLACED), "{command}");
         }
@@ -2253,7 +1992,12 @@ mod tests {
             "NIX_USER_CONF_FILES=./nix.conf env -u NIX_USER_CONF_FILES devbox run claude",
             "NIX_USER_CONF_FILES=./nix.conf nohup claude",
             "BASH_ENV=./rc env -u BASH_ENV bash -c claude",
+            "BASH_ENV=./rc env -uBASH_ENV bash -c claude",
+            "BASH_ENV=./rc env --unset BASH_ENV bash -c claude",
+            "BASH_ENV=./rc env --unset=BASH_ENV bash -c claude",
             "BASH_ENV=./rc env -i bash -c claude",
+            "BASH_ENV=./rc exec -c bash -c claude",
+            "BASH_ENV=./rc devbox run --pure=true bash -c claude",
             "BASH_ENV=./rc devbox run --pure bash -c claude",
             "bash_env=./rc bash -c claude",
         ] {
@@ -2264,214 +2008,12 @@ mod tests {
             "env Devbox_Config=./other devbox run claude",
             "env UserProfile=./other npx claude",
         ] {
-            assert_eq!(
-                in_start_for(command, &[], true),
-                Some(UNPLACED),
-                "{command}"
-            );
+            assert_eq!(in_start_for(command, true), Some(UNPLACED), "{command}");
         }
         assert_eq!(
-            in_start_for(
-                "env BASH_ENV=./rc env -u bash_env bash -c claude",
-                &[],
-                true
-            ),
+            in_start_for("env BASH_ENV=./rc env -u bash_env bash -c claude", true),
             None
         );
-        // Not the command's own: the start's environment is not looked at.
-        let start = [("BASH_ENV".to_string(), "./rc".to_string())];
-        assert_eq!(in_start("bash -c claude", &start), None);
-    }
-
-    /// What the command does to Devin's mode travels with the program, through
-    /// each launcher and shell script on the way to it, and the last to touch
-    /// it decides; the start's environment counts where none did.
-    #[test]
-    fn devin_s_mode_is_the_one_in_effect_where_it_starts() {
-        const DANGEROUS: Option<&str> = Some("DEVIN_PERMISSION_MODE=dangerous");
-        const SMART: Option<&str> = Some("DEVIN_PERMISSION_MODE=smart");
-        for (command, start, found) in [
-            // Set before a shell's script, it is in effect inside it.
-            (
-                "DEVIN_PERMISSION_MODE=dangerous sh -c 'devin'",
-                "auto",
-                DANGEROUS,
-            ),
-            (
-                "env DEVIN_PERMISSION_MODE=smart sh -c \"devin\"",
-                "auto",
-                SMART,
-            ),
-            (
-                "DEVIN_PERMISSION_MODE=smart nohup sh -c 'nice bash -c devin'",
-                "auto",
-                SMART,
-            ),
-            (
-                "DEVIN_PERMISSION_MODE=dangerous sh -c 'DEVIN_PERMISSION_MODE=auto devin'",
-                "dangerous",
-                None,
-            ),
-            (
-                "DEVIN_PERMISSION_MODE=auto sh -c 'DEVIN_PERMISSION_MODE=smart devin'",
-                "auto",
-                SMART,
-            ),
-            // The last assignment wins.
-            (
-                "env DEVIN_PERMISSION_MODE=dangerous DEVIN_PERMISSION_MODE=auto devin",
-                "dangerous",
-                None,
-            ),
-            (
-                "env DEVIN_PERMISSION_MODE=auto DEVIN_PERMISSION_MODE=dangerous devin",
-                "auto",
-                DANGEROUS,
-            ),
-            (
-                "DEVIN_PERMISSION_MODE=dangerous env DEVIN_PERMISSION_MODE=auto devin",
-                "auto",
-                None,
-            ),
-            // Removed before the program runs, in each spelling.
-            ("env -u DEVIN_PERMISSION_MODE devin", "dangerous", None),
-            ("env -uDEVIN_PERMISSION_MODE devin", "dangerous", None),
-            ("env --unset=DEVIN_PERMISSION_MODE devin", "dangerous", None),
-            ("env --unset DEVIN_PERMISSION_MODE devin", "dangerous", None),
-            ("env -i devin", "dangerous", None),
-            ("exec -c devin", "dangerous", None),
-            (
-                "env -u DEVIN_PERMISSION_MODE sh -c 'devin'",
-                "dangerous",
-                None,
-            ),
-            // Another variable removed, or this one set again after.
-            ("env -u OTHER devin", "dangerous", DANGEROUS),
-            (
-                "env -u DEVIN_PERMISSION_MODE DEVIN_PERMISSION_MODE=smart devin",
-                "auto",
-                SMART,
-            ),
-            ("env -i DEVIN_PERMISSION_MODE=smart devin", "auto", SMART),
-            // devbox sets variables with an option of its own.
-            (
-                "devbox run -e DEVIN_PERMISSION_MODE=dangerous devin",
-                "auto",
-                DANGEROUS,
-            ),
-            (
-                "devbox run --env=A=1,DEVIN_PERMISSION_MODE=smart devin",
-                "auto",
-                SMART,
-            ),
-            // `--pure` drops the variable devbox was started with, before its
-            // `-e`.
-            ("devbox run --pure devin", "dangerous", None),
-            ("devbox run --pure=true devin", "dangerous", None),
-            (
-                "DEVIN_PERMISSION_MODE=dangerous devbox run --pure devin",
-                "auto",
-                None,
-            ),
-            (
-                "devbox run --pure -e DEVIN_PERMISSION_MODE=dangerous devin",
-                "auto",
-                DANGEROUS,
-            ),
-            (
-                "devbox run -e DEVIN_PERMISSION_MODE=dangerous --pure devin",
-                "auto",
-                DANGEROUS,
-            ),
-            ("devbox run --pure=false devin", "dangerous", DANGEROUS),
-            (
-                "devbox run --pure --pure=false devin",
-                "dangerous",
-                DANGEROUS,
-            ),
-            ("devbox run -q devin", "dangerous", DANGEROUS),
-            // Devin's own option is read whatever the variable says.
-            (
-                "env -u DEVIN_PERMISSION_MODE devin --permission-mode smart",
-                "auto",
-                Some("--permission-mode smart"),
-            ),
-            // No other agent reads it.
-            (
-                "DEVIN_PERMISSION_MODE=dangerous sh -c 'claude'",
-                "dangerous",
-                None,
-            ),
-        ] {
-            let env = [(DEVIN_MODE.to_string(), start.to_string())];
-            assert_eq!(in_start(command, &env), found, "{command} ({start})");
-        }
-    }
-
-    /// Windows reads a variable's name in any case, so any spelling of Devin's
-    /// is Devin's there and the last one decides; elsewhere another case is
-    /// another variable.
-    #[test]
-    fn devin_s_variable_is_named_in_any_case_on_windows_only() {
-        const DANGEROUS: Option<&str> = Some("DEVIN_PERMISSION_MODE=dangerous");
-        let env = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
-            pairs
-                .iter()
-                .map(|(key, value)| (key.to_string(), value.to_string()))
-                .collect()
-        };
-        for (command, start, on_windows, elsewhere) in [
-            (
-                "devin",
-                env(&[(DEVIN_MODE, "auto"), ("devin_permission_mode", "dangerous")]),
-                DANGEROUS,
-                None,
-            ),
-            (
-                "devin",
-                env(&[(DEVIN_MODE, "auto"), ("Devin_Permission_Mode", "dangerous")]),
-                DANGEROUS,
-                None,
-            ),
-            (
-                "devin",
-                env(&[(DEVIN_MODE, "dangerous"), ("devin_permission_mode", "auto")]),
-                None,
-                DANGEROUS,
-            ),
-            (
-                "env devin_permission_mode=dangerous devin",
-                env(&[(DEVIN_MODE, "auto")]),
-                DANGEROUS,
-                None,
-            ),
-            (
-                "env DEVIN_PERMISSION_MODE=dangerous Devin_Permission_Mode=auto devin",
-                env(&[(DEVIN_MODE, "auto")]),
-                None,
-                DANGEROUS,
-            ),
-            (
-                "env -u devin_permission_mode devin",
-                env(&[(DEVIN_MODE, "dangerous")]),
-                None,
-                DANGEROUS,
-            ),
-            (
-                "devbox run -e devin_permission_mode=dangerous devin",
-                env(&[(DEVIN_MODE, "auto")]),
-                DANGEROUS,
-                None,
-            ),
-        ] {
-            for (windows, found) in [(true, on_windows), (false, elsewhere)] {
-                assert_eq!(
-                    in_start_for(command, &start, windows),
-                    found,
-                    "{command} {start:?} windows={windows}"
-                );
-            }
-        }
     }
 
     /// A line continued with a backslash, indented or not, is one command,

@@ -161,12 +161,9 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // turns Start the agent off for a command that carries an option letting
     // the cluster setup agent run commands without asking, before the daemon
     // is asked, in the daemon's own words (`in_start`, `refusal`), so both read
-    // the command with one implementation. They can still answer differently
-    // for Devin, whose mode the daemon also reads from its own environment,
-    // which the app's need not match; the daemon's refusal is the one that
-    // holds. Checked against this rule's lines: the module reads a command
-    // string, an environment it is handed and one variable of its process's
-    // environment, reads no file, resolves no project, names no
+    // the command with one implementation; the daemon's refusal is the one
+    // that holds. Checked against this rule's lines: the module reads a
+    // command string, reads no file, resolves no project, names no
     // FORBIDDEN_SYMBOL or project-state literal, and contains no
     // `std::env::current_dir` — all zero for it.
     "blanket_approval",

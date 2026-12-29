@@ -22,7 +22,7 @@ An agent in Substrate does not get your environment variables. To give it one th
 
 The agent image the deck builds holds Claude Code only, so add Codex to your image to run it.
 
-Pi, Devin and Antigravity get the git token (`git` and `gh`) and any `custom` key, and no other model key yet.
+Pi and Antigravity get the git token (`git` and `gh`) and any `custom` key, and no other model key yet.
 
 Both clients show the list, read-only and marked **set at install**: one line per credential, such as `credentials.anthropic`, with its Secret's name, in **Settings → Substrate** in the desktop app and under `,` in the TUI. `dot-agent-deck substrate show` prints the same. The list holds names, never a key.
 

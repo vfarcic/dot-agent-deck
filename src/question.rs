@@ -874,51 +874,6 @@ pub fn codex_request_user_input(
 }
 
 // ---------------------------------------------------------------------------
-// Producers: Devin (from its documentation; untested)
-// ---------------------------------------------------------------------------
-
-/// PRD #1631: a Devin `PermissionRequest` → a [`QuestionKind::Permission`]
-/// whose options come from a table built from Devin's documentation, which no
-/// logged-in Devin has verified. Not held: whether a running hook hides
-/// Devin's prompt is unknown.
-pub fn devin_permission_request(
-    id: String,
-    tool_name: &str,
-    tool_detail: Option<String>,
-    raised_at_ms: i64,
-    version: Option<(u64, u64, u64)>,
-) -> PendingQuestion {
-    let tables = agent_tables(&AgentType::Devin);
-    let options = table_options(
-        tables,
-        MenuKind::Permission,
-        version,
-        1,
-        &|_| true,
-        &|s: &str| s.to_string(),
-    );
-    PendingQuestion {
-        id,
-        kind: QuestionKind::Permission,
-        questions: vec![Question {
-            prompt: format!("Allow {tool_name}?"),
-            header: None,
-            options,
-            multi_select: false,
-        }],
-        raised_at_ms,
-        tool: Some(QuestionTool {
-            name: tool_name.to_string(),
-            detail: tool_detail,
-            use_id: None,
-        }),
-        channel: channel_for(tables, version, AnswerChannel::Keys),
-        subagent_id: None,
-        revision: None,
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Producers: Antigravity (its OSC 7501 permission signal, bound to its hook)
 // ---------------------------------------------------------------------------
 
@@ -1794,7 +1749,6 @@ mod tests {
             AgentType::OpenCode,
             AgentType::Pi,
             AgentType::Codex,
-            AgentType::Devin,
             AgentType::None,
         ] {
             let Some(menu) = agent_tables(&agent).map(|t| t.menu(MenuKind::ChoiceAppended)) else {

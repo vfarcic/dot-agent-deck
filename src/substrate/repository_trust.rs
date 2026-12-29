@@ -105,25 +105,6 @@ fn reads(agent: &AgentType) -> Option<Reads> {
             except: &[".pi/prompts", ".pi/SYSTEM.md", ".pi/APPEND_SYSTEM.md"],
             plugins: false,
         },
-        AgentType::Devin => Reads {
-            names: &[
-                ".devin",
-                ".agents",
-                ".claude/settings.json",
-                ".claude/settings.local.json",
-                ".claude/skills",
-                ".mcp.json",
-                ".cursor/mcp.json",
-                "opencode.json",
-                ".zed/settings.json",
-                ".windsurf/skills",
-                ".kiro/skills",
-                ".github/skills",
-                ".codex/skills",
-            ],
-            except: &[".devin/rules", ".agents/rules"],
-            plugins: false,
-        },
         AgentType::Antigravity => Reads {
             names: &[
                 ".agents",
@@ -1001,24 +982,6 @@ mod tests {
                 &[".pi/prompts/a.md", ".pi/SYSTEM.md", ".pi/APPEND_SYSTEM.md"],
             ),
             (
-                "devin",
-                &[
-                    ".devin/config.json",
-                    ".devin/hooks.v1.json",
-                    ".agents/agents/a.md",
-                    ".claude/settings.json",
-                    ".mcp.json",
-                    ".cursor/mcp.json",
-                    "opencode.json",
-                    ".github/skills/a/SKILL.md",
-                ],
-                &[
-                    ".devin/rules/a.md",
-                    ".agents/rules/a.md",
-                    ".github/workflows/ci.yml",
-                ],
-            ),
-            (
                 "agy",
                 &[
                     ".agents/hooks.json",
@@ -1054,7 +1017,6 @@ mod tests {
             (".codex/config.toml", "x"),
             ("opencode.json", "x"),
             (".pi/settings.json", "x"),
-            (".devin/config.json", "x"),
             (".gemini/config.json", "x"),
             ("run.sh", "x"),
         ]);

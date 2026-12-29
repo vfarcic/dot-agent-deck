@@ -35,29 +35,31 @@ enum CliAgent {
     /// native command hooks shell `dot-agent-deck hook --agent codex`. Ingested
     /// by the [`dot_agent_deck::hook`] `"codex"` arm.
     Codex,
-    /// Devin CLI, likewise Claude-Code-hook-compatible: its native command hooks
-    /// shell `dot-agent-deck hook --agent devin` and are ingested by the
-    /// [`dot_agent_deck::hook`] `"devin"` arm.
-    Devin,
     /// PRD #211: Google's Antigravity CLI (`agy`). Its hooks shell
     /// `dot-agent-deck hook --agent antigravity` with camelCase payloads of
     /// its own, ingested by the [`dot_agent_deck::hook`] `"antigravity"` arm.
     Antigravity,
+    /// Support for Devin is gone (issue #2641). The value stays, hidden, for
+    /// the hooks an earlier deck left in Devin's config: `hook --agent devin`
+    /// does nothing and `hooks uninstall --agent devin` takes them out
+    /// ([`dot_agent_deck::retired_devin`]).
+    #[value(hide = true)]
+    Devin,
 }
 
 impl CliAgent {
     /// Map the CLI-surface agent selector to the registry's typed identity, so
     /// hook install/uninstall dispatch reads the integration STRATEGY from the
     /// agent registry (PRD #20 M2) instead of hardcoding which per-agent module
-    /// to call for each variant.
-    fn agent_type(self) -> dot_agent_deck::event::AgentType {
-        match self {
+    /// to call for each variant. `None` for an agent the deck no longer supports.
+    fn agent_type(self) -> Option<dot_agent_deck::event::AgentType> {
+        Some(match self {
             CliAgent::ClaudeCode => dot_agent_deck::event::AgentType::ClaudeCode,
             CliAgent::Opencode => dot_agent_deck::event::AgentType::OpenCode,
             CliAgent::Codex => dot_agent_deck::event::AgentType::Codex,
-            CliAgent::Devin => dot_agent_deck::event::AgentType::Devin,
             CliAgent::Antigravity => dot_agent_deck::event::AgentType::Antigravity,
-        }
+            CliAgent::Devin => return None,
+        })
     }
 }
 
@@ -263,7 +265,7 @@ enum Commands {
         /// Mutually exclusive with --orchestration.
         #[arg(long, value_name = "CMD", conflicts_with = "orchestration")]
         command: Option<String>,
-        /// The agent the unit runs: claude, opencode, pi, codex or devin. With
+        /// The agent the unit runs: claude, opencode, pi or codex. With
         /// --command, the agent that command starts; alone, that agent's own
         /// command (`--agent opencode` runs `opencode`). Starts ONE agent, as
         /// --single does. Mutually exclusive with --orchestration.
@@ -1746,7 +1748,7 @@ enum InboxAction {
     /// Run by those components, not by hand.
     Wait {
         /// The agent the component belongs to (`claude-code`, `opencode`,
-        /// `pi`, `codex`, `devin`).
+        /// `pi`, `codex`).
         #[arg(long)]
         agent: String,
         /// Stay connected and print each message as a JSON line, reading the
@@ -3238,8 +3240,12 @@ fn main() -> ExitCode {
                 CliAgent::ClaudeCode => "claude-code",
                 CliAgent::Opencode => "opencode",
                 CliAgent::Codex => "codex",
-                CliAgent::Devin => "devin",
                 CliAgent::Antigravity => "antigravity",
+                CliAgent::Devin => {
+                    // Read what Devin writes, so it never writes to a closed pipe.
+                    let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+                    return ExitCode::SUCCESS;
+                }
             };
             handle_hook(agent_str)
         }
@@ -3272,7 +3278,15 @@ fn main() -> ExitCode {
             use dot_agent_deck::agent_registry;
             match action {
                 HooksAction::Install { agent } => {
-                    let spec = agent_registry::spec(&agent.agent_type());
+                    let Some(agent_type) = agent.agent_type() else {
+                        eprintln!(
+                            "DOT Deck no longer supports Devin, so there are no hooks to install. \
+                             `dot-agent-deck hooks uninstall --agent devin` removes the ones an \
+                             earlier version added."
+                        );
+                        return ExitCode::FAILURE;
+                    };
+                    let spec = agent_registry::spec(&agent_type);
                     match spec.hook_install {
                         Some(install) => {
                             if let Err(e) = install() {
@@ -3306,7 +3320,14 @@ fn main() -> ExitCode {
                     }
                 }
                 HooksAction::Uninstall { agent } => {
-                    let spec = agent_registry::spec(&agent.agent_type());
+                    let Some(agent_type) = agent.agent_type() else {
+                        if let Err(e) = dot_agent_deck::retired_devin::uninstall() {
+                            eprintln!("Failed to uninstall Devin hooks: {e}");
+                            return ExitCode::FAILURE;
+                        }
+                        return ExitCode::SUCCESS;
+                    };
+                    let spec = agent_registry::spec(&agent_type);
                     match spec.hook_uninstall {
                         Some(uninstall) => {
                             if let Err(e) = uninstall() {
@@ -4382,12 +4403,12 @@ fn main() -> ExitCode {
                 // Every shipped agent's startup auto-install, from the same
                 // registry loop `run_tui_session` runs — Claude Code's native
                 // hooks, the OpenCode plugin, Codex's `hooks.json` plus its
-                // SCOPED, hash-pinned trust (PRD #20 §4.2.1), and Devin's hooks.
+                // SCOPED, hash-pinned trust (PRD #20 §4.2.1).
                 // Each self-guards on its agent being present and is a no-op
                 // otherwise, and each runs AFTER the login-shell PATH is applied
                 // so presence is detected against the daemon's real PATH.
                 //
-                // Codex and Devin ran here explicitly because the spawn seam can
+                // Codex ran here explicitly because the spawn seam can
                 // only detect an agent by basename, so a launcher (`devbox run
                 // codex-big`) got no hooks unless the daemon installed them
                 // command-agnostically. Issue #1157 found the same gap one level
@@ -4398,14 +4419,14 @@ fn main() -> ExitCode {
                 // therefore no hook-driven agent status. Running the whole
                 // registry here closes that, and keeps the daemon in step with
                 // the TUI when an agent is added. The TUI still runs the same
-                // loop; every installer is idempotent, and Codex and Devin have
-                // run in both processes since they were added here.
+                // loop; every installer is idempotent.
                 //
                 // Issue #1637: each installer reports what it left the agent's
                 // hooks pinned to, so the daemon can tell the user when that is
                 // an older copy of the deck before any hook fires.
                 let hook_binaries = {
                     use dot_agent_deck::agent_registry::ALL;
+                    dot_agent_deck::retired_devin::remove_hooks_at_startup();
                     let mut pins = Vec::new();
                     for spec in ALL {
                         if let Some(install) = spec.startup_auto_install {

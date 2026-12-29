@@ -32,7 +32,6 @@ fn fake_operator(home: &Path) -> Vec<(PathBuf, Fingerprint)> {
         ".codex/hooks.json",
         ".codex/config.toml",
         ".claude/settings.json",
-        ".config/devin/config.json",
         ".config/opencode/plugin/dot-agent-deck.js",
         ".opencode/plugin/dot-agent-deck.js",
         ".pi/agent/extensions/user.ts",

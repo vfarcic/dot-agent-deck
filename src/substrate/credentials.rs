@@ -538,7 +538,6 @@ mod tests {
         // An agent the deck has not checked, and a shell, get no model key.
         for agent in [
             Some(&AgentType::Pi),
-            Some(&AgentType::Devin),
             Some(&AgentType::Antigravity),
             None::<&AgentType>,
         ] {

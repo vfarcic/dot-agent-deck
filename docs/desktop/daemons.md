@@ -23,7 +23,7 @@ Press **Add a deck** at the bottom of the Dashboard. Its first step asks **Where
 Under it, choose the agent and press **Start the agent**: it starts in a pane on **this** machine's daemon, which has your ssh keys, ssh config and network, briefed to install and add the deck with you. Nothing starts until you press it. The agents offered, the first one chosen:
 
 - the daemon's `default_command`, when one is set ([Configuration](../configuration.md));
-- the agents the app finds installed here (Claude Code, OpenCode, Codex, Devin, Antigravity or Pi), one button each; without a `default_command`, the one you started last is chosen, or the only one installed;
+- the agents the app finds installed here (Claude Code, OpenCode, Codex, Antigravity or Pi), one button each; without a `default_command`, the one you started last is chosen, or the only one installed;
 - **Other…** to type a command such as `devbox run agent`;
 - with none installed, a message pointing to installing an agent and to `dot-agent-deck remote add`.
 

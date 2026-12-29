@@ -1012,7 +1012,7 @@ fn on_demand_009_flag_off_rearm_keeps_ordinary_instructions() {
     }
 }
 
-/// A deck whose on-demand roles are synthetic Devin stand-ins, which the
+/// A deck whose on-demand roles are synthetic stand-ins for an agent the deck cannot resume, which the
 /// automatic restore brings back after a daemon restart, with what
 /// [`restart`] needs to start it again.
 struct RestartableDeck {
@@ -1033,7 +1033,7 @@ fn launch_restartable(edit: impl FnOnce(String) -> String) -> RestartableDeck {
     std::fs::create_dir(&bin).unwrap();
     for (name, script) in [
         (
-            "devin",
+            "pi",
             "#!/bin/sh\nexec sh \"./${ON_DEMAND_STAND_IN_ROLE}.sh\"\n",
         ),
         // Preserve the fixture PATH when the daemon probes its login shell;
@@ -1053,17 +1053,21 @@ fn launch_restartable(edit: impl FnOnce(String) -> String) -> RestartableDeck {
         TuiDeck::builder()
             .with_env("DOT_AGENT_DECK_SESSION", session.to_string_lossy())
             .with_env("PATH", &path)
+            .with_env(
+                dot_agent_deck::agent_registry::without_resume_for_test::ENV,
+                "pi",
+            )
             .with_env("SHELL", shell.to_string_lossy()),
     );
-    // Bare synthetic Devin commands exercise the supported fresh-start path
+    // Bare synthetic Pi commands exercise the supported fresh-start path
     // for non-resumable agents. Ordinary `sh` agents deliberately do not
-    // auto-restore; no genuine Devin binary or credential is used here.
+    // auto-restore; no genuine Pi binary or credential is used here.
     let config_path = deck.workdir().join(".dot-agent-deck.toml");
     let mut config = std::fs::read_to_string(&config_path).unwrap();
     for role in ["orchestrator", "worker"] {
         config = config.replace(
             &format!("command = \"sh ./{role}.sh\""),
-            &format!("command = \"ON_DEMAND_STAND_IN_ROLE={role} exec devin\"\nagent = \"devin\""),
+            &format!("command = \"ON_DEMAND_STAND_IN_ROLE={role} exec pi\"\nagent = \"pi\""),
         );
     }
     std::fs::write(config_path, edit(config)).unwrap();
@@ -1122,6 +1126,10 @@ fn restart_with(run: &mut RestartableDeck, env: &[(&str, &str)]) -> TuiDeck {
     }
     builder
         .with_pty_size(160, 45)
+        .with_env(
+            dot_agent_deck::agent_registry::without_resume_for_test::ENV,
+            "pi",
+        )
         .with_env("DOT_AGENT_DECK_SESSION", run.session.to_string_lossy())
         .with_env(
             "DOT_AGENT_DECK_STATE_DIR",

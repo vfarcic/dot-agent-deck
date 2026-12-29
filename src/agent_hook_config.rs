@@ -1,14 +1,13 @@
 //! Helpers shared by the per-agent hook-config adapters — how the deck's hook
 //! command is spelled, and how an agent's config file is published.
 //!
-//! [`crate::codex_hooks_manage`] and [`crate::devin_hooks_manage`] each install
-//! the deck's hooks by rewriting a config file a *third-party* tool owns:
-//! Codex's `~/.codex/hooks.json` and `~/.codex/config.toml`, Devin's
-//! `~/.config/devin/config.json`. The Devin adapter was copied verbatim from the
-//! Codex one, so both carried byte-identical copies of these two helpers — which
-//! is how the permissions defect below was fixed in one (#360) and left standing
-//! in the other (#382). They live here once so the next adapter inherits the fix
-//! instead of the bug.
+//! [`crate::codex_hooks_manage`] and [`crate::antigravity_hooks_manage`] each
+//! install the deck's hooks by rewriting a config file a *third-party* tool owns,
+//! such as Codex's `~/.codex/hooks.json` and `~/.codex/config.toml`. Two adapters
+//! once carried byte-identical copies of these helpers, which is how the
+//! permissions defect below was fixed in one (#360) and left standing in the
+//! other (#382). They live here once so the next adapter inherits the fix instead
+//! of the bug.
 //!
 //! **[`crate::hooks_manage`] deliberately keeps its own `write_atomic`.** The
 //! Claude adapter's is not a third copy of this one: it takes `dest` alone
@@ -61,19 +60,7 @@ pub(crate) enum HookShell {
     Native,
     /// A POSIX shell, whatever the host is.
     ///
-    /// **Devin.** `devin_hooks_manage::devin_config_dir` returns `None` off
-    /// Unix, so the only machine that can ever read the config this writer
-    /// produces is a Unix one, and its interpreter is POSIX by construction.
-    ///
-    /// The gate that makes that true lives one level up, and
-    /// `devin_hooks_manage::install_to` is reachable *without* passing through
-    /// it — so a host-derived dialect did not stay theoretical either: it gave
-    /// a Windows CI runner double-quoted Devin output and went red, which is
-    /// the correct outcome, since that output contradicts the very claim
-    /// ("byte-identical on every platform Devin can run on") that justified
-    /// leaving the Devin path alone in the first place. Asking for POSIX here
-    /// makes the claim true at the call site instead of borrowing it from a
-    /// caller.
+    /// **Claude Code's shell form** ([`crate::hooks_manage`]).
     Posix,
 }
 
@@ -170,7 +157,7 @@ pub(crate) const BIN_OVERRIDE_PREFIX: &str = crate::platform::paths::HOOK_BIN_OV
 /// refused; a path with spaces or `'` is still written, and every such shell
 /// runs it.
 ///
-/// It guards the Claude Code, Codex and Devin shell hooks only. The OpenCode
+/// It guards the Claude Code and Codex shell hooks only. The OpenCode
 /// plugin and the Pi extension pass the path as an argument rather than through
 /// a shell, so they are not refused.
 ///
@@ -180,8 +167,8 @@ pub(crate) const BIN_OVERRIDE_PREFIX: &str = crate::platform::paths::HOOK_BIN_OV
 ///
 /// Not applied on Windows, where every path holds a `\`: Claude Code starts the
 /// program itself there ([`crate::hooks_manage::EXEC_FORM_MIN_CLAUDE_VERSION`]),
-/// Codex hands the command to `cmd.exe`, which reads `\` as the path separator,
-/// and the Devin config (always POSIX) is never read on Windows.
+/// and Codex hands the command to `cmd.exe`, which reads `\` as the path
+/// separator.
 pub(crate) fn ensure_hook_path_is_shell_safe(binary_path: &str) -> io::Result<()> {
     ensure_hook_path_is_shell_safe_for(binary_path, cfg!(windows))
 }
@@ -276,7 +263,7 @@ pub(crate) fn overridable_command_word(quoted_exe: &str, windows_dialect: bool) 
 /// halves were wrong together: the name is fully derivable from the destination
 /// and a pid anyone on the box can read, and `File::create` **follows a
 /// symlink**. A writer able to add an entry to the agent's config directory —
-/// `~/.codex`, `~/.config/devin` — could pre-plant that name pointing anywhere
+/// `~/.codex`, say — could pre-plant that name pointing anywhere
 /// it could write, and the publish would truncate that target, chmod it and
 /// fill it with the deck's bytes. The `rename` then moved the *symlink* onto
 /// `dest` (rename does not follow one either), so the destination did not even
@@ -296,8 +283,7 @@ pub(crate) fn overridable_command_word(quoted_exe: &str, windows_dialect: bool) 
 /// when the file is new. `File::create` would otherwise apply `0666 & !umask` —
 /// 0644 under a typical 022 umask, **0664 (group-writable) under 002** — and the
 /// rename would then silently widen a config the user had kept private. That is
-/// not theoretical: a real `devin` install ships its config at 0600 and it holds
-/// `devin.org_id`, and Codex's `config.toml` holds the user's model choice,
+/// not theoretical: Codex's `config.toml` holds the user's model choice,
 /// hook-trust records and any hand-written settings (#360, #382).
 ///
 /// Creation itself is owner-only on Unix rather than umask-derived, so the file
@@ -797,7 +783,7 @@ impl Drop for TempFileGuard {
 /// All three adapters once spelled this as `std::fs::write` at this same, fully
 /// predictable path, which opens with `O_TRUNC` and **follows a symlink**: a
 /// writer able to add an entry to the agent's config directory — `~/.claude`,
-/// `~/.codex`, `~/.config/devin` — could plant `<name>.bak` pointing at any file
+/// `~/.codex`, say — could plant `<name>.bak` pointing at any file
 /// it could write and have the deck fill it with the malformed config's bytes.
 /// Nothing at the backup name is ever opened for writing now: the bytes go to
 /// an unpredictable temp created with `O_CREAT|O_EXCL` ([`create_temp`]), and
@@ -1056,7 +1042,7 @@ pub(crate) fn temp_path(dir: &Path, name: &str) -> PathBuf {
 // ---------------------------------------------------------------------------
 //
 // [`crate::hooks_manage`] (Claude) worked this out first, over issues #535,
-// #536, #733 and PRD #381, and then kept it to itself: the Codex and Devin
+// #536, #733 and PRD #381, and then kept it to itself: the other
 // adapters each carried a one-line `ends_with(SUFFIX)` predicate and a
 // **whole-rule** `retain` on top of it. Issue #730 is the two defects that
 // follow from the difference — a user's sibling handler sharing a rule object
@@ -1066,7 +1052,7 @@ pub(crate) fn temp_path(dir: &Path, name: &str) -> PathBuf {
 // These are the parts all three adapters need, parameterized by the caller's
 // own `HOOK_COMMAND_SUFFIX` so the three predicates cannot drift apart again.
 // What stays per-adapter is what genuinely differs: Claude's LEGACY
-// (`<path> hook`, no `--agent`) rule shape, which Codex and Devin never wrote
+// (`<path> hook`, no `--agent`) rule shape, which the others never wrote
 // and must not start recognising, and which hook events each installs.
 
 /// Parse `command` as `<executable> <suffix>` — the shape
@@ -1267,7 +1253,7 @@ pub(crate) fn pin_is_dead_sibling(exe: &str, binary_path: &str) -> bool {
 /// `--version`, with this copy eligible to take over (issue #1637,
 /// [`crate::hook_binary::Takeover`]).
 ///
-/// The Codex and Devin retired-event sweeps prune it beside
+/// Codex's retired-event sweep prunes it beside
 /// [`pin_is_dead_sibling`]. A takeover repoints every installed event at this
 /// copy, so the superseded copy's rule under an event no longer installed is
 /// left behind by that copy, and no later start removes it: the superseded copy
@@ -1365,7 +1351,7 @@ fn rule_retains_a_handler(rule: &Value) -> bool {
 
 /// Remove every command matching `is_target` from `rules`, dropping a rule
 /// object only once it carries no handler at all — the fix for issue #535
-/// (Claude) and, for the Codex and Devin adapters, for issue #730.
+/// (Claude) and, for the Codex adapter, for issue #730.
 ///
 /// A rule's `hooks` array is a LIST of commands sharing one matcher, so a user
 /// who put their own hook and the deck's in the same rule object is doing a
@@ -1536,18 +1522,6 @@ pub(crate) fn strip_deck_commands(
     removed
 }
 
-/// What [`remediate_retired_deck_handlers`] does with a rule its removal
-/// leaves with no handler.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum EmptiedRule {
-    /// Keep an emptied rule unless it is the last one, so every rule after it
-    /// keeps its index. Codex keys a trust grant by a rule's index (issue #1034)
-    /// and accepts an empty rule, which holds no index of its own.
-    KeepInterior,
-    /// Drop it. Devin keys nothing by position.
-    Drop,
-}
-
 /// Under an event key the deck no longer installs, deal with the deck hooks a
 /// sibling left there that this build must not leave runnable (PRD #1497 audit
 /// F4), and return how many handlers it changed.
@@ -1586,8 +1560,8 @@ pub(crate) enum EmptiedRule {
 ///
 /// **Positions.** A rebuild moves nothing. A removal shifts only what follows
 /// the removed handler inside its own rule; a rule the removal empties is kept
-/// or dropped as `emptied` says, so under [`EmptiedRule::KeepInterior`] no
-/// later rule moves. A legacy flat `{"command": …}` rule is handled the same
+/// unless it is the last one, so no later rule moves: Codex keys a trust grant
+/// by a rule's index (issue #1034) and accepts an empty rule. A legacy flat `{"command": …}` rule is handled the same
 /// way, through its `command` key.
 ///
 /// [`LEGACY_HOOK_BIN_OVERRIDE_PREFIX`]: crate::platform::paths::LEGACY_HOOK_BIN_OVERRIDE_PREFIX
@@ -1598,7 +1572,6 @@ pub(crate) fn remediate_retired_deck_handlers(
     binary_path: &str,
     suffix: &str,
     shell: HookShell,
-    emptied: EmptiedRule,
 ) -> usize {
     enum Fix {
         Keep,
@@ -1664,24 +1637,12 @@ pub(crate) fn remediate_retired_deck_handlers(
         emptied_at[rule_idx] = had_a_handler && !rule_retains_a_handler(rule);
     }
 
-    match emptied {
-        EmptiedRule::Drop => {
-            let mut idx = 0;
-            rules.retain(|_| {
-                let keep = !emptied_at[idx];
-                idx += 1;
-                keep
-            });
-        }
-        EmptiedRule::KeepInterior => {
-            while rules
-                .len()
-                .checked_sub(1)
-                .is_some_and(|last| emptied_at[last])
-            {
-                rules.pop();
-            }
-        }
+    while rules
+        .len()
+        .checked_sub(1)
+        .is_some_and(|last| emptied_at[last])
+    {
+        rules.pop();
     }
     changed
 }
@@ -1715,11 +1676,11 @@ pub(crate) fn is_replaceable_deck_install(exe: &str, binary_path: &str) -> bool 
 /// and the caller then falls back to strip-then-append, which moves nothing that
 /// was not removed.
 ///
-/// Shared by the Codex, Claude and Devin writers so the three apply one policy
+/// Shared by the Codex and Claude writers so the two apply one policy
 /// (CLAUDE.md rule 20). Position matters most to Codex, which keys a trust
 /// grant by `<event>:<group_idx>:<handler_idx>` (issue #1034 — the measurement
 /// is on `codex_hooks_manage::refresh_deck_rule_in_place`), so the rules below
-/// are written for it and cost the other two nothing:
+/// are written for it and cost the other nothing:
 ///
 /// - The FIRST own handler in walk order (rules in order, handlers in order) is
 ///   claimed and its `command` overwritten in place; every other key on it, and
@@ -2319,7 +2280,6 @@ mod tests {
         match agent {
             "codex" => crate::codex_hooks_manage::install_to(home, binary),
             "claude-code" => crate::hooks_manage::install_to(&home.join("settings.json"), binary),
-            "devin" => crate::devin_hooks_manage::install_to(home, binary),
             _ => panic!("unknown fixture agent"),
         }
     }
@@ -2329,7 +2289,6 @@ mod tests {
         match agent {
             "codex" => crate::codex_hooks_manage::uninstall_from(home),
             "claude-code" => crate::hooks_manage::uninstall_from(&home.join("settings.json")),
-            "devin" => crate::devin_hooks_manage::uninstall_from(home).map(|_| ()),
             _ => panic!("unknown fixture agent"),
         }
     }
@@ -2339,7 +2298,6 @@ mod tests {
         match agent {
             "codex" => "hooks.json",
             "claude-code" => "settings.json",
-            "devin" => "config.json",
             _ => panic!("unknown fixture agent"),
         }
     }
@@ -2416,20 +2374,6 @@ mod tests {
         no_op_preserves_config("claude-code", true);
     }
 
-    /// Scenario: Repeat a Devin install with identical definitions and user formatting. Its config file must keep its bytes, inode and mtime.
-    #[cfg(unix)]
-    #[test]
-    fn config_no_op_devin_install_preserves_file() {
-        no_op_preserves_config("devin", false);
-    }
-
-    /// Scenario: Uninstall Devin hooks from a config containing no deck hooks. The file remains untouched.
-    #[cfg(unix)]
-    #[test]
-    fn config_no_op_devin_uninstall_preserves_file() {
-        no_op_preserves_config("devin", true);
-    }
-
     #[cfg(unix)]
     fn consolidate_config(agent: &str) {
         let fixture = crate::test_temp::tempdir().unwrap();
@@ -2500,13 +2444,6 @@ mod tests {
         consolidate_config("claude-code");
     }
 
-    /// Scenario: Install Devin from a different valid path over duplicate deck entries mixed with user handlers. Only one deck entry remains, while user handlers keep their positions.
-    #[cfg(unix)]
-    #[test]
-    fn config_consolidation_devin_preserves_user_indices() {
-        consolidate_config("devin");
-    }
-
     // PRD #1487 ruling: an AUTOMATIC install keeps another live, durable
     // install's deck entry; only a dead or build-output one is replaced, and an
     // explicit `hooks install` still replaces whatever is there.
@@ -2539,11 +2476,6 @@ mod tests {
                 });
                 None
             }
-            "devin" => Some(
-                crate::devin_hooks_manage::auto_install_to(home, binary)
-                    .unwrap()
-                    .1,
-            ),
             _ => panic!("unknown fixture agent"),
         }
     }
@@ -2784,13 +2716,6 @@ mod tests {
         takeover_matrix("claude-code");
     }
 
-    /// Scenario: the same takeover matrix for Devin's config file.
-    #[cfg(unix)]
-    #[test]
-    fn config_auto_install_devin_takeover_matrix() {
-        takeover_matrix("devin");
-    }
-
     /// A deck rule pinning A under an event no writer installs, beside a user's
     /// handler in the same rule list, followed by an automatic install by B
     /// under `takeover`. Returns A and the retired event's rules afterwards.
@@ -2878,25 +2803,6 @@ mod tests {
         );
     }
 
-    /// Scenario: the same retired-rule takeover for Devin's config file.
-    #[cfg(unix)]
-    #[test]
-    fn config_auto_install_devin_takeover_prunes_a_retired_rule() {
-        takeover_prunes_a_retired_rule("devin");
-        let fixture = crate::test_temp::tempdir().unwrap();
-        let (a, retired) = takeover_over_a_retired_rule(
-            "devin",
-            fixture.path(),
-            crate::hook_binary::Takeover::ineligible(),
-        );
-        assert_eq!(
-            deck_commands_in("devin", &retired),
-            vec![build_command(&a, "hook --agent devin", HookShell::Posix)],
-            "without a takeover a live sibling's retired rule is not this install's to remove \
-             (issue #730)"
-        );
-    }
-
     /// Scenario: the same retired-rule takeover for Claude Code's settings file, whose retired-event sweep removes every deck rule whichever install wrote it: an ineligible copy keeps the live sibling's command on every hook type it installs, and still removes that sibling's rule under the retired one, leaving the user's handler there (issue #537 item 4.5).
     #[cfg(unix)]
     #[test]
@@ -2952,13 +2858,6 @@ mod tests {
         auto_keeps_a_live_install("claude-code");
     }
 
-    /// Scenario: Install Devin hooks from live install A, then auto-install from install B. The config file keeps its bytes, inode and mtime and still names A.
-    #[cfg(unix)]
-    #[test]
-    fn config_auto_install_devin_keeps_a_live_install() {
-        auto_keeps_a_live_install("devin");
-    }
-
     #[cfg(unix)]
     fn auto_replaces_an_unusable_install(agent: &str, unusable: &str) {
         let fixture = crate::test_temp::tempdir().unwrap();
@@ -3010,13 +2909,6 @@ mod tests {
         auto_replaces_an_unusable_install("claude-code", "dead");
     }
 
-    /// Scenario: Install Devin hooks from A, delete A, then auto-install from B. B's command replaces A's at the same position, after the user's rule.
-    #[cfg(unix)]
-    #[test]
-    fn config_auto_install_devin_replaces_a_dead_install_in_place() {
-        auto_replaces_an_unusable_install("devin", "dead");
-    }
-
     /// Scenario: Install Codex hooks from a cargo build in a custom target dir, then auto-install from B. The build-output entry is replaced by B in place.
     #[cfg(unix)]
     #[test]
@@ -3029,13 +2921,6 @@ mod tests {
     #[test]
     fn config_auto_install_claude_replaces_cargo_output() {
         auto_replaces_an_unusable_install("claude-code", "cargo-output");
-    }
-
-    /// Scenario: Install Devin hooks from a cargo build in a custom target dir, then auto-install from B. The build-output entry is replaced by B in place.
-    #[cfg(unix)]
-    #[test]
-    fn config_auto_install_devin_replaces_cargo_output() {
-        auto_replaces_an_unusable_install("devin", "cargo-output");
     }
 
     #[cfg(unix)]
@@ -3073,13 +2958,6 @@ mod tests {
         explicit_replaces_a_live_install("claude-code");
     }
 
-    /// Scenario: Install Devin hooks from live A, then run the explicit install from B. B's command replaces A's in place.
-    #[cfg(unix)]
-    #[test]
-    fn config_explicit_install_devin_replaces_a_live_install() {
-        explicit_replaces_a_live_install("devin");
-    }
-
     #[cfg(unix)]
     fn auto_consolidates_duplicates_to_the_kept_install(agent: &str) {
         let fixture = crate::test_temp::tempdir().unwrap();
@@ -3114,13 +2992,6 @@ mod tests {
     #[test]
     fn config_auto_install_claude_consolidates_duplicates_to_the_kept_install() {
         auto_consolidates_duplicates_to_the_kept_install("claude-code");
-    }
-
-    /// Scenario: A Devin config names live A and, after it, a duplicate entry for B. Auto-install from B leaves only A's entry, where it was.
-    #[cfg(unix)]
-    #[test]
-    fn config_auto_install_devin_consolidates_duplicates_to_the_kept_install() {
-        auto_consolidates_duplicates_to_the_kept_install("devin");
     }
 
     #[cfg(unix)]
@@ -3170,13 +3041,6 @@ mod tests {
     #[test]
     fn config_alternating_auto_installs_claude_write_once() {
         alternating_auto_installs_write_once("claude-code");
-    }
-
-    /// Scenario: Alternate automatic Devin installs from A, B, A, B. Only the first writes; the file then keeps its bytes, inode and mtime and names A.
-    #[cfg(unix)]
-    #[test]
-    fn config_alternating_auto_installs_devin_write_once() {
-        alternating_auto_installs_write_once("devin");
     }
 
     // Re-exec rather than mutating process-global HOME while test threads run.
@@ -3298,7 +3162,7 @@ mod tests {
     #[test]
     fn config_containment_all_agent_writers_refuse_unowned_destinations() {
         let mut problems = Vec::new();
-        for agent in ["codex", "claude-code", "devin", "opencode", "pi"] {
+        for agent in ["codex", "claude-code", "opencode", "pi"] {
             for case in [
                 "inside",
                 "missing-root",
@@ -3367,11 +3231,11 @@ mod tests {
         assert_eq!(
             build_command_for(
                 "/with space/dot-agent-deck",
-                "hook --agent devin",
+                "hook --agent claude-code",
                 HookShell::Posix,
                 false
             ),
-            format!("{BIN_OVERRIDE_PREFIX}'/with space/dot-agent-deck' hook --agent devin")
+            format!("{BIN_OVERRIDE_PREFIX}'/with space/dot-agent-deck' hook --agent claude-code")
         );
     }
 
@@ -3532,7 +3396,7 @@ mod tests {
     /// Scenario: an older deck left a hook for another, still-live install of
     /// dot-agent-deck at a path whose name holds a backslash, in one event
     /// only; the deck then starts from a safe path and installs its hooks
-    /// automatically. For Claude Code, Codex and Devin, that entry is
+    /// automatically. For Claude Code and Codex, that entry is
     /// overwritten with the starting deck's own command where it sits, and no
     /// event the install fills, the missing ones included, gets the unsafe
     /// command (PRD #1497 audit F1, the H1 residual).
@@ -3543,7 +3407,7 @@ mod tests {
         let unsafe_sibling =
             live_deck_binary(&fixture.path().join("back\\'; touch PWNED; #").join("bin"));
         let installing = live_deck_binary(&fixture.path().join("safe/bin"));
-        for agent in ["claude-code", "codex", "devin"] {
+        for agent in ["claude-code", "codex"] {
             let home = fixture.path().join(agent);
             std::fs::create_dir_all(&home).unwrap();
             let sibling_command = current_deck_command(agent, &unsafe_sibling);
@@ -3592,7 +3456,7 @@ mod tests {
     /// which ran a relative DOT_AGENT_DECK_BIN from the PATH or the working
     /// directory, in one event only, after a user rule and under a custom
     /// matcher; the deck then starts and installs its hooks automatically. For
-    /// Claude Code, Codex and Devin, that entry is rebuilt into the current
+    /// Claude Code and Codex, that entry is rebuilt into the current
     /// wrapper around the same sibling executable, at the same position and
     /// with the same matcher, and every missing event gets that current-form
     /// command rather than the legacy one (PRD #1497 audit F1, the H2
@@ -3604,7 +3468,7 @@ mod tests {
         let fixture = crate::test_temp::tempdir().expect("owned config fixture");
         let sibling = live_deck_binary(&fixture.path().join("sibling/bin"));
         let installing = live_deck_binary(&fixture.path().join("installing/bin"));
-        for agent in ["claude-code", "codex", "devin"] {
+        for agent in ["claude-code", "codex"] {
             let home = fixture.path().join(agent);
             std::fs::create_dir_all(&home).unwrap();
             let legacy_command = format!("{legacy}{sibling} hook --agent {agent}");
@@ -3672,7 +3536,7 @@ mod tests {
     /// historical spelling a shell splits differently: unquoted around a `;`,
     /// or double-quoted around a `$( )`. The command is in one event only,
     /// after a user rule and under a custom matcher, and running it as written
-    /// creates a marker file. For Claude Code, Codex and Devin, an automatic
+    /// creates a marker file. For Claude Code and Codex, an automatic
     /// install rebuilds the entry where it sits into the current, quoted
     /// command for that same executable, copies that rebuilt command into
     /// every missing event, and leaves the original spelling nowhere; running
@@ -3699,7 +3563,7 @@ mod tests {
         .enumerate()
         {
             ensure_hook_path_is_shell_safe(sibling).expect("no backslash in the fixture path");
-            for agent in ["claude-code", "codex", "devin"] {
+            for agent in ["claude-code", "codex"] {
                 let home = fixture.path().join(format!("{agent}-{case_idx}"));
                 std::fs::create_dir_all(&home).unwrap();
                 let original = format!("{} hook --agent {agent}", spell(sibling));
@@ -3780,7 +3644,6 @@ mod tests {
     fn retired_event(agent: &str) -> &'static str {
         match agent {
             "codex" => "SessionEnd",
-            "devin" => "Notification",
             _ => panic!("no retired-key sweep for {agent}"),
         }
     }
@@ -3790,12 +3653,12 @@ mod tests {
     /// beside a user hook, one alone in an interior rule), a deck hook in the
     /// legacy override wrapper around a safe live install (under a custom
     /// matcher and with a timeout), and a current-form deck hook for another
-    /// safe live install beside a user hook. For Codex and Devin, under both
+    /// safe live install beside a user hook. For Codex, under both
     /// the explicit and the automatic install, the unsafe hooks are removed,
     /// the legacy one is rebuilt into the current form in place with its
     /// matcher and timeout, and the safe deck hook and both user hooks are
-    /// untouched. Codex keeps the emptied interior rule so no later rule
-    /// moves; Devin drops it (PRD #1497 audit F4).
+    /// untouched. The emptied interior rule stays, so no later rule
+    /// moves (PRD #1497 audit F4).
     #[cfg(unix)]
     #[test]
     fn a_retired_key_sweep_removes_unsafe_and_rebuilds_legacy_deck_hooks() {
@@ -3805,7 +3668,7 @@ mod tests {
         let legacy_sibling = live_deck_binary(&fixture.path().join("legacy/bin"));
         let safe_sibling = live_deck_binary(&fixture.path().join("safe/bin"));
         let installing = live_deck_binary(&fixture.path().join("installing/bin"));
-        for agent in ["codex", "devin"] {
+        for agent in ["codex"] {
             for automatic in [false, true] {
                 let home = fixture.path().join(format!("{agent}-{automatic}"));
                 std::fs::create_dir_all(&home).unwrap();
@@ -3844,12 +3707,12 @@ mod tests {
                         "timeout": 7
                     } ]
                 });
-                let mut expected = vec![json!({ "hooks": [ user("echo user-a") ] })];
-                if agent == "codex" {
-                    expected.push(json!({ "hooks": [] }));
-                }
-                expected.push(rebuilt);
-                expected.push(json!({ "hooks": [ user(&safe_command), user("echo user-b") ] }));
+                let expected = vec![
+                    json!({ "hooks": [ user("echo user-a") ] }),
+                    json!({ "hooks": [] }),
+                    rebuilt,
+                    json!({ "hooks": [ user(&safe_command), user("echo user-b") ] }),
+                ];
                 assert_eq!(
                     root["hooks"][retired],
                     Value::Array(expected),
@@ -3888,7 +3751,6 @@ mod tests {
             "/usr/local/bin/dot-agent-deck",
             suffix,
             HookShell::Native,
-            EmptiedRule::KeepInterior,
         );
         if cfg!(windows) {
             // A backslash is the Windows separator, not refused there.
@@ -3910,7 +3772,7 @@ mod tests {
     /// backslash, one unquoted around a `;`, and one in the legacy override
     /// wrapper, each as a nested handler and as a legacy flat `{"command": …}`
     /// rule, beside a genuine sibling deck hook at a backslash path and one in
-    /// the legacy wrapper. For Codex and Devin, under both the explicit and
+    /// the legacy wrapper. For Codex, under both the explicit and
     /// the automatic install, every `audit-hook` entry is left byte for byte,
     /// while the sibling deck hooks are still removed and rebuilt (PRD #1497
     /// audit A1).
@@ -3933,7 +3795,7 @@ mod tests {
         let unsafe_sibling = live_deck_binary(&fixture.path().join("back\\slash").join("bin"));
         let legacy_sibling = live_deck_binary(&fixture.path().join("legacy/bin"));
         let installing = live_deck_binary(&fixture.path().join("installing/bin"));
-        for agent in ["codex", "devin"] {
+        for agent in ["codex"] {
             for automatic in [false, true] {
                 let home = fixture.path().join(format!("{agent}-{automatic}"));
                 std::fs::create_dir_all(&home).unwrap();
@@ -3996,7 +3858,7 @@ mod tests {
     /// unquoted around a `;`, and double-quoted around a `$( )` — each of
     /// which creates a marker file when run as written, plus a deck hook in a
     /// non-current spelling (no override wrapper) around a path that needs no
-    /// quoting. For Codex and Devin, under both the explicit and the
+    /// quoting. For Codex, under both the explicit and the
     /// automatic install, the two injectable hooks are rebuilt in place into
     /// the current, quoted command for the same executable, the plain one is
     /// left byte for byte, and running every command left under the retired
@@ -4016,7 +3878,7 @@ mod tests {
             plain,
             "the plain fixture path must need no quoting"
         );
-        for agent in ["codex", "devin"] {
+        for agent in ["codex"] {
             for automatic in [false, true] {
                 let home = fixture.path().join(format!("{agent}-{automatic}"));
                 std::fs::create_dir_all(&home).unwrap();
@@ -4087,9 +3949,7 @@ mod tests {
                     "{agent}, automatic={automatic}: a retired-key command injected"
                 );
 
-                if agent == "codex"
-                    && let Some(named) = named
-                {
+                if let Some(named) = named {
                     let granted = crate::codex_hooks_manage::expected_hook_command(&named);
                     for sibling in [&semicolon, &substitution] {
                         assert_ne!(
@@ -4110,7 +3970,7 @@ mod tests {
     #[test]
     fn every_installer_refuses_a_backslash_path_and_leaves_the_config_alone() {
         let fixture = crate::test_temp::tempdir().expect("owned config fixture");
-        for agent in ["claude-code", "codex", "devin"] {
+        for agent in ["claude-code", "codex"] {
             let home = fixture.path().join(agent);
             std::fs::create_dir_all(&home).unwrap();
             install_config(agent, &home, "/opt/deck/dot-agent-deck").expect("control install");
@@ -4173,7 +4033,7 @@ mod tests {
         let out = dir.path().join("out");
         let command = build_command_for(
             installed.to_str().expect("utf-8"),
-            DEVIN,
+            CODEX,
             HookShell::Posix,
             false,
         );
@@ -4183,7 +4043,7 @@ mod tests {
         let mut path_with_built = std::ffi::OsString::from(&spaced);
         path_with_built.push(":");
         path_with_built.push(std::env::var_os("PATH").unwrap_or_default());
-        let installed_record = "installed|hook --agent devin|{\"payload\":1}";
+        let installed_record = "installed|hook --agent codex|{\"payload\":1}";
 
         let mut ran_any = false;
         for shell in ["sh", "bash", "zsh", "fish"] {
@@ -4233,7 +4093,7 @@ mod tests {
             }
             assert_eq!(
                 run(Some(built.to_str().expect("utf-8"))).expect("ran"),
-                "built|hook --agent devin|{\"payload\":1}",
+                "built|hook --agent codex|{\"payload\":1}",
                 "{shell}, set to an absolute path with a space and a ' in it"
             );
         }
@@ -4318,7 +4178,7 @@ mod tests {
                     r"C:\Program Files\deck\dot-agent-deck.exe",
                     "/with space/dot-agent-deck",
                 ] {
-                    for suffix in ["hook --agent codex", "hook --agent devin"] {
+                    for suffix in ["hook --agent codex", "hook --agent antigravity"] {
                         let command = build_command_for(path, suffix, shell, windows_host);
                         assert!(
                             command.ends_with(suffix),
@@ -4332,12 +4192,9 @@ mod tests {
 
     /// The regression `build-windows` caught on PR #782, pinned from Linux.
     ///
-    /// Devin's writer must not take its dialect from the host: `install_to` is
-    /// reachable without the `devin_config_dir()` gate that confines Devin to
-    /// Unix, so a host-derived choice quoted Devin's command for `cmd.exe` on a
-    /// Windows runner — contradicting #734's own "byte-identical on every
-    /// platform Devin can run on", which is what justified leaving that writer
-    /// alone. Asserted as an equality across BOTH hosts rather than against one
+    /// A writer that asks for POSIX must not take its dialect from the host: a
+    /// host-derived choice quoted such a command for `cmd.exe` on a Windows
+    /// runner. Asserted as an equality across BOTH hosts rather than against one
     /// spelling, so it states the invariant (the host is not an input) instead
     /// of a snapshot of today's POSIX quoter.
     #[test]
@@ -4348,8 +4205,8 @@ mod tests {
             r"C:\Program Files\deck\dot-agent-deck.exe",
         ] {
             assert_eq!(
-                build_command_for(path, "hook --agent devin", HookShell::Posix, true),
-                build_command_for(path, "hook --agent devin", HookShell::Posix, false),
+                build_command_for(path, "hook --agent claude-code", HookShell::Posix, true),
+                build_command_for(path, "hook --agent claude-code", HookShell::Posix, false),
                 "a POSIX writer's output must not depend on the host; {path} differed"
             );
         }
@@ -4357,12 +4214,12 @@ mod tests {
         assert_eq!(
             build_command_for(
                 "/Applications/My Deck/dot-agent-deck",
-                "hook --agent devin",
+                "hook --agent claude-code",
                 HookShell::Posix,
                 true
             ),
             format!(
-                "{BIN_OVERRIDE_PREFIX}'/Applications/My Deck/dot-agent-deck' hook --agent devin"
+                "{BIN_OVERRIDE_PREFIX}'/Applications/My Deck/dot-agent-deck' hook --agent claude-code"
             ),
             "on a Windows host a POSIX writer still single-quotes"
         );
@@ -5203,8 +5060,7 @@ mod tests {
 
     /// A backup is a byte-for-byte copy of the config, so it must not be readable
     /// by accounts the config was not. `std::fs::write` created it at
-    /// `0666 & !umask` — 0644 typically — beside a Devin config that ships 0600
-    /// and holds `devin.org_id` (#360, #382).
+    /// `0666 & !umask` — 0644 typically — beside a config the user kept private (#360, #382).
     #[cfg(unix)]
     #[test]
     fn backup_malformed_creates_an_owner_only_file() {
@@ -5238,7 +5094,6 @@ mod tests {
     // ---------------------------------------------------------------------
 
     const CODEX: &str = "hook --agent codex";
-    const DEVIN: &str = "hook --agent devin";
     const CLAUDE: &str = "hook --agent claude";
 
     /// The suffix is a PARAMETER, and it is the whole of ownership at this
@@ -5261,20 +5116,11 @@ mod tests {
             None,
             "a Codex suffix must not claim a Claude command"
         );
-        assert_eq!(
-            command_executable("/abs/dot-agent-deck hook --agent devin", DEVIN),
-            Some("/abs/dot-agent-deck")
-        );
-        assert_eq!(
-            command_executable("/abs/dot-agent-deck hook --agent devin", CODEX),
-            None,
-            "`--agent devin` and `--agent codex` are different agents"
-        );
     }
 
     /// A command that is NOTHING BUT the suffix names some program called
     /// `hook` on the agent's own `$PATH`. Neither of this project's two command
-    /// builders can produce one: [`build_command`] (the Codex, Devin and
+    /// builders can produce one: [`build_command`] (the Codex and
     /// OpenCode installers) and `hooks_manage::make_rule` (Claude's) both
     /// prefix the executable token, and the quoters behind them both quote the
     /// empty string rather than emitting nothing. So claiming it would be

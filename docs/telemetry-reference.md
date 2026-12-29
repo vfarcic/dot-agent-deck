@@ -37,7 +37,7 @@ A run lasts from the agent's start in a pane until it exits, its pane closes, or
 | `deck.run.id` | A unique id for this run. The agent's own telemetry carries it too ([Agents' own telemetry](telemetry.md#agents-own-telemetry)). |
 | `deck.pane.id` | The pane the agent ran in. |
 | `deck.run.parent_id` | For an agent started inside another agent's terminal, the `deck.run.id` of that agent's run. Absent for the agent a pane started. |
-| `deck.agent` | `claude`, `opencode`, `codex`, `pi`, `devin`, `agy` (Antigravity), or `none`. A run started by a launcher script or shell takes the agent its hooks report. |
+| `deck.agent` | `claude`, `opencode`, `codex`, `pi`, `agy` (Antigravity), or `none`. A run started by a launcher script or shell takes the agent its hooks report. |
 | `deck.agent.source` | `spawn` when the deck knew the agent at start, `hook` when its hooks told it. Absent when the run stayed `none`. |
 | `deck.role` | The orchestration role. |
 | `deck.orchestration.name` | The orchestration's name. |
@@ -66,7 +66,7 @@ The run also carries [what it used and how it ended](#what-a-run-used-and-how-it
 
 When an agent in a pane starts another agent in its own terminal, for example Claude Code running `codex exec` or `claude -p` through its shell tool, the deck gives that agent a run of its own: its own `agent.run` span, with its own `deck.run.id`, its own `deck.agent`, `deck.run.parent_id` naming the run it was started in, and that run's span as its parent, in the same trace. **What it used is counted in its own run and not in the pane's**, its tokens and cost and, with the [resource collector](telemetry-resources.md) on, its processes' CPU and memory, so adding up runs does not count it twice. The exception is a run's cgroup figures (`deck.run.cgroup.*`), which still include every agent started inside it. Group by `deck.run.parent_id` to see what an agent spent on the agents it started.
 
-The nested run carries the pane's `deck.pane.id`, `deck.work.id` and `deck.agent.id`, and for an orchestration role the pane's `deck.role`, `deck.orchestration.name` and `deck.orchestration.id`, so it is still counted with the pane's work. It ends when the agent ends its own session, which Claude Code reports, and otherwise when the pane's run ends; its `deck.run.end_reason` is then `unknown` unless the pane was closed or the daemon shut down. A run nests inside a nested run the same way. The deck recognises an agent started by its name (`claude`, `codex`, `opencode`, `pi`, `devin`, `agy`) on the terminal's `PATH`, inside an agent it can tell is that agent itself: a native install, Codex installed with npm, or a Nix package. An agent started by its full path, inside a sandbox that drops the deck's environment, or inside an agent you start through a wrapper script of your own, is counted in the pane's run. At most 16 nested runs are open in one pane at a time. A further Claude Code or Codex is counted in the pane's run; a further Pi or OpenCode is counted nowhere, and when the pane's agent is the same agent, the pane's run reports its tokens as `unavailable` with `incomplete`.
+The nested run carries the pane's `deck.pane.id`, `deck.work.id` and `deck.agent.id`, and for an orchestration role the pane's `deck.role`, `deck.orchestration.name` and `deck.orchestration.id`, so it is still counted with the pane's work. It ends when the agent ends its own session, which Claude Code reports, and otherwise when the pane's run ends; its `deck.run.end_reason` is then `unknown` unless the pane was closed or the daemon shut down. A run nests inside a nested run the same way. The deck recognises an agent started by its name (`claude`, `codex`, `opencode`, `pi`, `agy`) on the terminal's `PATH`, inside an agent it can tell is that agent itself: a native install, Codex installed with npm, or a Nix package. An agent started by its full path, inside a sandbox that drops the deck's environment, or inside an agent you start through a wrapper script of your own, is counted in the pane's run. At most 16 nested runs are open in one pane at a time. A further Claude Code or Codex is counted in the pane's run; a further Pi or OpenCode is counted nowhere, and when the pane's agent is the same agent, the pane's run reports its tokens as `unavailable` with `incomplete`.
 
 ### Events on `agent.run`
 
@@ -94,7 +94,7 @@ Only the kind is sent. Input the deck sends itself (a task, a message, a schedul
 
 ### Skill names
 
-`deck.skill.name` (such as `pr-create`) is sent only when a skill directory defines `<name>/SKILL.md`: a project's `.claude/skills`, `.agents/skills`, `.opencode/skills` or `.opencode/skill`, or your own `~/.claude/skills`, `~/.agents/skills` or `~/.config/opencode/skills`, and only for names of lowercase letters, digits, `-`, `_` and `.`, up to 64 characters. Built-in and plugin skills have no name. Codex, Pi and Devin runs have no `deck.skill` events.
+`deck.skill.name` (such as `pr-create`) is sent only when a skill directory defines `<name>/SKILL.md`: a project's `.claude/skills`, `.agents/skills`, `.opencode/skills` or `.opencode/skill`, or your own `~/.claude/skills`, `~/.agents/skills` or `~/.config/opencode/skills`, and only for names of lowercase letters, digits, `-`, `_` and `.`, up to 64 characters. Built-in and plugin skills have no name. Codex and Pi runs have no `deck.skill` events.
 
 ## What a run used and how it ended
 
@@ -159,11 +159,10 @@ A run with no known usage has one event without a model. When models differ in p
 | Codex | Its running total. | `no_channel` | Its plan and main window. **The share is the plan's, not the run's**: overlapping runs on one plan share a window. | Its last turn, with its error kind. |
 | OpenCode | Each reply's tokens, through the deck's plugin. | OpenCode's figure; subscription providers give `subscription_zero`. | `no_channel` | Its last reply. |
 | Pi | Each reply's tokens, through the deck's extension. | Pi's estimate. | `no_channel` | Its last reply. |
-| Devin | `no_channel` | `no_channel` | `no_channel` | `unknown`, `measured` |
 | Antigravity | `no_channel` | `no_channel` | `no_channel` | `unknown`, `measured` |
 | A command the deck does not recognise as an agent | `no_channel` | `no_channel` | `no_channel` | Its exit status, `measured`: `completed` for 0, `failed` with `error.type` `nonzero_exit` otherwise, `interrupted` when you closed its pane or the daemon stopped, `unknown` for a signal. |
 
-**Devin usage is unavailable: its reported token counts have not been verified against a signed-in session; missing values are not zero.** The deck reads none of Antigravity's usage.
+The deck reads none of Antigravity's usage.
 
 An agent's own last turn decides `completed`, `failed` or `interrupted`; a record that stops mid-turn gives `interrupted` for a run you closed or the daemon stopped, and `unknown` otherwise, so a crash mid-turn is `unknown`. OpenCode and Pi figures arrive only while telemetry is on. An agent started inside another agent's terminal has [a run of its own](#agents-started-inside-another-agent).
 
@@ -173,7 +172,7 @@ One span per stretch of time in one status. Attributes: `deck.status`, plus `dec
 
 ## `agent.operation`
 
-One span per shell command the agent ran, as the agent reports its shell tool calls (Claude Code's `Bash`, OpenCode's and Pi's `bash`, Devin's `exec`, Codex's shell tool; Antigravity reports none). Other tools produce no span.
+One span per shell command the agent ran, as the agent reports its shell tool calls (Claude Code's `Bash`, OpenCode's and Pi's `bash`, Codex's shell tool; Antigravity reports none). Other tools produce no span.
 
 | Attribute | Value |
 | --- | --- |

@@ -65,7 +65,6 @@ fn component_for(agent: &str) -> InboxComponent {
         "opencode-mini" => InboxComponent::OpenCodeMini,
         "pi" => InboxComponent::PiExtension,
         "codex" => InboxComponent::CodexHooks,
-        "devin" => InboxComponent::DevinHooks,
         "antigravity" => InboxComponent::AntigravityHooks,
         _ => InboxComponent::Other,
     }

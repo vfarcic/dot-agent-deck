@@ -408,9 +408,9 @@ fn boundary_025_a_start_refreshes_the_adapter_first_or_says_it_could_not() {
     );
 }
 
-/// `dot-agent-deck inbox fetch` as a Devin stand-in pane's model runs it: the
+/// `dot-agent-deck inbox fetch` as the model in a pane runs it: the
 /// pane's identity, capability and receipt spool.
-fn devin_fetch(daemon: &common::DaemonProc, pane: &Pane) -> std::process::Command {
+fn model_fetch(daemon: &common::DaemonProc, pane: &Pane) -> std::process::Command {
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"));
     command
         .args(["inbox", "fetch"])
@@ -427,17 +427,16 @@ fn devin_fetch(daemon: &common::DaemonProc, pane: &Pane) -> std::process::Comman
     command
 }
 
-/// Scenario: Queue a task for an idle stand-in spawned as Devin, which has no inbox hooks: the deck types its doorbell, and the model's `dot-agent-deck inbox fetch` is a one-shot receiver. Run with its stdout already closed, it writes nothing, says so, and the task is back in the queue at once; run again, it prints the block naming its attempt and the task is settled by its receipt.
+/// Scenario: Queue a task for an idle stand-in for an agent the deck does not know, which has no inbox hooks: the deck types its doorbell, and the model's `dot-agent-deck inbox fetch` is a one-shot receiver. Run with its stdout already closed, it writes nothing, says so, and the task is back in the queue at once; run again, it prints the block naming its attempt and the task is settled by its receipt.
 #[spec("inbox/boundary/054")]
 #[test]
-fn boundary_054_a_devin_panes_model_run_fetch_is_a_one_shot_receiver() {
+fn boundary_054_an_unknown_agents_model_run_fetch_is_a_one_shot_receiver() {
     let daemon = daemon_unbound(&[]);
-    let pane = pane_with(&daemon, "devin-standin", json!({"agent_type":"devin"}));
-    // Devin's own status hook says it is idle; it has no inbox hooks.
-    status(&daemon, &pane, "idle", "devin");
+    let pane = pane_with(&daemon, "unknown-standin", json!({}));
+    status(&daemon, &pane, "idle", "none");
     let id = enqueue(&daemon, &pane, BODY);
     ring(&daemon, &pane, &id);
-    let mut closed = devin_fetch(&daemon, &pane)
+    let mut closed = model_fetch(&daemon, &pane)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -451,7 +450,7 @@ fn boundary_054_a_devin_panes_model_run_fetch_is_a_one_shot_receiver() {
         "{closed:?}"
     );
     state(&daemon, &pane, &id, "queued");
-    let fetched = devin_fetch(&daemon, &pane).output().unwrap();
+    let fetched = model_fetch(&daemon, &pane).output().unwrap();
     assert!(fetched.status.success(), "{fetched:?}");
     let stdout = String::from_utf8_lossy(&fetched.stdout);
     assert!(
@@ -470,7 +469,7 @@ fn boundary_054_a_devin_panes_model_run_fetch_is_a_one_shot_receiver() {
     assert_eq!(summary["ack_how"], "plugin_confirmed", "{summary}");
 }
 
-/// Scenario: A deck daemon serves Codex, Devin and bare-command panes, each with a task waiting, and an older dot-agent-deck asks for their mail the old ways: a plain `inbox fetch` (with and without its acknowledge-on-fetch), a doorbell and a turn-end hook fetch declaring no one-shot integration, a once wait from a hook component, and `get-seed`. Each is answered at once with a refusal, takes nothing and acknowledges nothing: the task stays queued with no hand-over counted. An old hook's refusal puts the out-of-date hooks notice on the card, naming Codex's own `hooks install` for the Codex pane and no command where the deck does not know the agent. A current receipt fetch from the same pane is then handed the task.
+/// Scenario: A deck daemon serves Codex and bare-command panes, each with a task waiting, and an older dot-agent-deck asks for their mail the old ways: a plain `inbox fetch` (with and without its acknowledge-on-fetch), a doorbell and a turn-end hook fetch declaring no one-shot integration, a once wait from a hook component, and `get-seed`. Each is answered at once with a refusal, takes nothing and acknowledges nothing: the task stays queued with no hand-over counted. An old hook's refusal puts the out-of-date hooks notice on the card, naming Codex's own `hooks install` for the Codex pane and no command where the deck does not know the agent. A current receipt fetch from the same pane is then handed the task.
 #[spec("inbox/boundary/073")]
 #[test]
 fn boundary_073_every_old_way_to_take_mail_is_refused_and_takes_nothing() {
@@ -481,7 +480,6 @@ fn boundary_073_every_old_way_to_take_mail_is_refused_and_takes_nothing() {
             json!({"agent_type":"codex"}),
             Some("--agent codex"),
         ),
-        ("old-devin", json!({"agent_type":"devin"}), None),
         ("old-bare", json!({}), None),
     ] {
         let pane = pane_with(&daemon, name, extra);

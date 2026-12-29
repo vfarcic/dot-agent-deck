@@ -88,17 +88,8 @@ pub enum AgentType {
     /// Serializes to `"codex"` (snake_case); resolved from the `codex` binary
     /// basename through the registry ([`crate::agent_registry`]).
     Codex,
-    /// Devin CLI — Cognition's local terminal agent. Like Codex, it ships a
-    /// Claude-Code-compatible hooks engine, so its native command hooks post the
-    /// SAME stdin JSON shape Claude does and are ingested by the existing
-    /// [`crate::hook`] `"devin"` arm. Unlike Codex it needs no wrapper and no
-    /// hook-trust ceremony, so it is a pure `NativeHooks` agent
-    /// ([`crate::devin_hooks_manage`]). Serializes to `"devin"` (snake_case);
-    /// resolved from the `devin` binary basename through the registry
-    /// ([`crate::agent_registry`]).
-    Devin,
-    /// Google's Antigravity CLI (`agy`, PRD #211) — a `NativeHooks` agent
-    /// like Devin. Serializes to `"antigravity"` (snake_case); resolved from
+    /// Google's Antigravity CLI (`agy`, PRD #211) — a `NativeHooks` agent.
+    /// Serializes to `"antigravity"` (snake_case); resolved from
     /// the `agy` binary basename through the registry
     /// ([`crate::agent_registry`]). A reader older than this variant decodes
     /// `"antigravity"` to [`AgentType::None`] through the `#[serde(other)]`
@@ -2109,7 +2100,7 @@ pub enum DaemonMessage {
     #[serde(rename = "inbox_wait")]
     InboxWait(InboxWaitRequest),
     /// PRD #1666: a one-shot "this agent has an inbox component" from a hook
-    /// that does not hold a connection (Claude's `SessionStart`, Codex, Devin).
+    /// that does not hold a connection (Claude's `SessionStart`, Codex).
     /// Answered with a [`SignalAck`].
     #[serde(rename = "inbox_announce")]
     InboxAnnounce(InboxAnnounceRequest),
@@ -4200,7 +4191,6 @@ pub enum InboxComponent {
     OpenCodeMini,
     PiExtension,
     CodexHooks,
-    DevinHooks,
     /// PRD #211: the deck's Antigravity CLI (`agy`) hook. Its `SessionStart`
     /// announces it with turn-end wake; its `PreInvocation` answers a doorbell
     /// line and its `Stop` hands over at a turn's end, both as one-shot
@@ -4231,7 +4221,6 @@ impl InboxComponent {
             InboxComponent::OpenCodePlugin
             | InboxComponent::OpenCodeMini
             | InboxComponent::PiExtension
-            | InboxComponent::DevinHooks
             | InboxComponent::Other => InboxBudget::Chars(64 * 1024),
         }
     }
@@ -6057,6 +6046,21 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<AgentType>("\"claude_code\"").unwrap(),
             AgentType::ClaudeCode
+        );
+    }
+
+    /// An older deck wrote `devin` as an agent type and `devin_hooks` as an
+    /// inbox component (support removed in issue #2641). Saved records and
+    /// older peers that still name them keep decoding, as no agent.
+    #[test]
+    fn the_retired_devin_names_still_decode() {
+        assert_eq!(
+            serde_json::from_str::<AgentType>("\"devin\"").unwrap(),
+            AgentType::None
+        );
+        assert_eq!(
+            serde_json::from_str::<InboxComponent>("\"devin_hooks\"").unwrap(),
+            InboxComponent::Other
         );
     }
 

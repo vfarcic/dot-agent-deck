@@ -18,7 +18,6 @@ Since PRD [#2828](https://github.com/vfarcic/dot-agent-deck/issues/2828) a Windo
 | Not there on Windows | Where | What the user sees |
 |---|---|---|
 | The desktop app | Reaching a Windows deck from it is [#2829](https://github.com/vfarcic/dot-agent-deck/issues/2829) | `remote test` says so |
-| Devin's hooks | `src/devin_hooks_manage.rs`: Devin's docs name no shell for hooks on Windows | A card without status, and a message from `hooks install` |
 | Background commands | `platform::proc::process_table` answers `None` | No **Waiting** for background work |
 | The check of an input box that something was typed into | `src/composer_probe/`, Linux only | As on macOS, the deck holds its notice until the next prompt |
 | The load average | Windows has none | `unknown` |
@@ -76,7 +75,7 @@ The task's `<Hidden>` setting hides the task in Task Scheduler's list, not its w
 | The daemon, Ctrl-C in a pane, processes that end with the daemon | `tests/windows_daemon.rs` |
 | Which program a command starts, npm's `.cmd` files, `TERM` | `tests/windows_agent_command.rs`, `windows_agent_start.rs`, `windows_pane_term.rs` |
 | Codex under `wrap` | `tests/windows_wrap.rs`, `src/wrap/windows.rs` |
-| Hooks of Claude Code, Antigravity and Devin | `tests/windows_hook_command.rs`, `windows_antigravity_devin_hooks.rs` |
+| Hooks of Claude Code and Antigravity | `tests/windows_hook_command.rs`, `windows_antigravity_hooks.rs` |
 | Messages: receivers, the typed notice, a message to a dispatcher | `tests/windows_receivers.rs`, `windows_doorbell.rs` |
 | Teams | `tests/windows_teams.rs`, `windows_team_runs.rs`, and `windows_doorbell_011` for delegating and reporting back |
 | Agents and teams after a restart | `tests/windows_restore.rs`, `windows_launch_shim.rs`, `windows_shim_arguments.rs` |
@@ -89,7 +88,7 @@ A Windows machine as the remote is played by a stand-in for `ssh` and `cmd.exe` 
 
 ### On a Windows machine
 
-An agent went through both [checklists](#what-is-open) on a Windows Server 2025 desktop on 2026-12-19 and 2026-12-20, the second time with the build of `999eaa2a9`. Left out were the items that need a published release, Antigravity or Devin. Windows 11 was not used, and no agent was signed in.
+An agent went through both [checklists](#what-is-open) on a Windows Server 2025 desktop on 2026-12-19 and 2026-12-20, the second time with the build of `999eaa2a9`. Left out were the items that need a published release or Antigravity. Windows 11 was not used, and no agent was signed in.
 
 - **Passed:** start, resize, copying, closing the terminal, closing agents with what they had started, upgrade's refusal, files only their owner can read, a second user shut out, `daemon install` with its refusals and a start at logon, and Ctrl-C under the logon task.
 - **Remote machines passed in both directions**, against Windows' own OpenSSH 9.5 and a Linux machine: `remote add`, `remote test`, `remote doctor`, `connect` and lost connections, after the defects of the first run were fixed.
@@ -137,7 +136,7 @@ Before publishing is turned on:
 **With a signed-in agent:**
 
 - **A real sign-in with each agent**, once. The stand-in shows neither the sign-in pages nor real models, nor Claude Code's auto mode, which asks the real service.
-- **Antigravity and Devin**: Antigravity's hooks in the real `agy`, whether it gets its messages after a size change (its redraw in a Windows pane was not measured), and the shell Devin runs its hooks with.
+- **Antigravity**: its hooks in the real `agy`, and whether it gets its messages after a size change (its redraw in a Windows pane was not measured).
 
 **By a person on Windows 11:**
 
@@ -230,14 +229,12 @@ gh attestation verify "$env:LOCALAPPDATA\Programs\dot-agent-deck\dot-agent-deck.
 | OpenCode | Yes, see below for an empty screen | Yes |
 | Pi | Yes | [Yes](#pi-on-native-windows) |
 | Codex | Yes | Yes |
-| Devin | Not tried yet | **No** |
 | Antigravity | Not tried yet | Should, not tried yet |
 
 An agent without status still has its card and its pane, and you can work with it there. The card does not tell you when the agent is working, waiting for you or finished.
 
 - **Claude Code**: `claude --version` shows which one you have. If it is older than 2.1.139, update it and run `dot-agent-deck hooks install --agent claude-code` once.
 - **Codex** gets the deck's notices only when it is 0.175.0 or later on a Windows whose console supports pasting into it, runs as `codex.exe`, and binds none of the notice's letters; otherwise its card says why, and it takes its messages at your next prompt ([troubleshooting](../troubleshooting-messages.md#a-codex-card-on-windows-says-the-deck-cant-type-its-notice)). After its pane changes size, a message for Codex, such as a worker's report, can wait, for example when you dismissed the notice `⚠ 1 warning · f2 to view` in its last row. Send Codex a prompt and it takes its messages then, or restart it. When you run `dot-agent-deck wrap -- codex` yourself with a part of its output redirected to a file, that part still goes to the console.
-- **Devin**: the deck does not install Devin's hooks on Windows yet, so Devin's card shows no status. `dot-agent-deck hooks install --agent devin` says so and writes nothing.
 - **Antigravity**: the deck installs its hooks into `%USERPROFILE%\.gemini\config\hooks.json`. On macOS and Linux the card also shows the final reply of a finished turn; on Windows it does not.
 - **OpenCode** can stay on an empty screen when it starts, because an install of its own stopped half way. Close the agent, delete `node_modules` in OpenCode's config folder (`%USERPROFILE%\.config\opencode`) if it is there, run `npm install @opencode-ai/plugin@<version>` in that folder with the version `opencode --version` prints, and start the agent again.
 

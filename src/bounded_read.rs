@@ -81,7 +81,7 @@ pub fn read_capped(reader: impl Read, max_bytes: u64, source: &str) -> Result<St
 /// text has a codified cap already: [`MAX_TASK_BYTES`] (1 MiB), applied by
 /// [`read_task_input`] on the CLI side. Everything else on the wire is small by
 /// construction, and one sentence covers every agent because every bundled hook
-/// adapter — Claude Code's `settings.json` entry, the Codex and Devin hook
+/// adapter — Claude Code's `settings.json` entry, the Codex and Antigravity hook
 /// configs, the OpenCode plugin — funnels its payload through
 /// `dot-agent-deck hook`, which truncates `user_prompt` at
 /// [`crate::submitted_prompt::USER_PROMPT_MAX_LEN`] (200 chars) and sharpens

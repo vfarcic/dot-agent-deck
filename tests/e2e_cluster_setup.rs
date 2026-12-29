@@ -162,14 +162,12 @@ fn setup_071_set_it_up_by_hand_checks_and_installs_through_the_tui() {
 #[allow(dead_code)]
 mod repository;
 
-/// Scenario: Ask a deck to start the agent that adds a deck in a cluster, once for each agent the picker offers, with that agent's option for running commands without asking (and Devin's mode also from the start's environment, Claude Code's whole-Bash allowance, and Codex's joined spelling). Each start is refused, naming the option by its usual spelling, and starts nothing; a program that is no agent the deck knows, given an option or not, and a start with no command are refused with a sentence of their own; the same start with a stand-in named claude, which carries no such option, is started. Pi has no such option, so there is nothing of its to refuse.
+/// Scenario: Ask a deck to start the agent that adds a deck in a cluster, once for each agent the picker offers, with that agent's option for running commands without asking (and Claude Code's whole-Bash allowance and Codex's joined spelling). Each start is refused, naming the option by its usual spelling, and starts nothing; a program that is no agent the deck knows, given an option or not, and a start with no command are refused with a sentence of their own; the same start with a stand-in named claude, which carries no such option, is started. Pi has no such option, so there is nothing of its to refuse.
 #[spec("cluster/setup/081")]
 #[test]
 fn setup_081_the_setup_agent_never_starts_with_a_blanket_approval_option() {
     let local = common::spawn_daemon_serve(None, "0");
-    let start = |command: Option<&str>, env: &[(&str, &str)]| {
-        let mut env: Vec<[&str; 2]> = env.iter().map(|(k, v)| [*k, *v]).collect();
-        env.push(["DOT_AGENT_DECK_PANE_ID", "setup-081"]);
+    let start = |command: Option<&str>| {
         repository::request(
             &local.attach_socket,
             serde_json::json!({
@@ -179,7 +177,7 @@ fn setup_081_the_setup_agent_never_starts_with_a_blanket_approval_option() {
                 "rows": 24,
                 "cols": 80,
                 "display_name": "add a deck",
-                "env": env,
+                "env": [["DOT_AGENT_DECK_PANE_ID", "setup-081"]],
                 "authoring_kind": "add-cluster-deck",
             }),
         )
@@ -188,55 +186,30 @@ fn setup_081_the_setup_agent_never_starts_with_a_blanket_approval_option() {
         .iter()
         .filter_map(|spec| spec.default_command)
         .collect();
-    for (agent, command, env, option) in [
+    for (agent, command, option) in [
         (
             "claude",
             "claude --dangerously-skip-permissions",
-            &[][..],
             "--dangerously-skip-permissions",
         ),
         (
             "claude",
             "claude --permission-mode bypassPermissions",
-            &[][..],
             "--permission-mode bypassPermissions",
         ),
         (
             "claude",
             "claude --allowedTools Bash",
-            &[][..],
             "--allowedTools Bash",
         ),
-        ("codex", "codex --yolo", &[][..], "--yolo"),
-        (
-            "codex",
-            "codex -anever",
-            &[][..],
-            "--ask-for-approval never",
-        ),
-        (
-            "codex",
-            "codex -a never",
-            &[][..],
-            "--ask-for-approval never",
-        ),
-        ("opencode", "opencode --auto", &[][..], "--auto"),
-        (
-            "devin",
-            "devin --permission-mode dangerous",
-            &[][..],
-            "--permission-mode dangerous",
-        ),
-        (
-            "devin",
-            "devin",
-            &[("DEVIN_PERMISSION_MODE", "smart")][..],
-            "DEVIN_PERMISSION_MODE=smart",
-        ),
-        ("agy", "agy --mode auto", &[][..], "--mode auto"),
+        ("codex", "codex --yolo", "--yolo"),
+        ("codex", "codex -anever", "--ask-for-approval never"),
+        ("codex", "codex -a never", "--ask-for-approval never"),
+        ("opencode", "opencode --auto", "--auto"),
+        ("agy", "agy --mode auto", "--mode auto"),
     ] {
         assert!(offered.contains(&agent), "{agent} is offered");
-        let reply = start(Some(command), env);
+        let reply = start(Some(command));
         assert_eq!(reply["ok"], false, "{command}: {reply}");
         let said = reply.to_string();
         assert!(
@@ -248,7 +221,7 @@ fn setup_081_the_setup_agent_never_starts_with_a_blanket_approval_option() {
     // option that skips its questions.
     for agent in offered {
         assert!(
-            ["claude", "codex", "opencode", "devin", "agy", "pi"].contains(&agent),
+            ["claude", "codex", "opencode", "agy", "pi"].contains(&agent),
             "a new agent needs its options here: {agent}"
         );
     }
@@ -262,7 +235,7 @@ fn setup_081_the_setup_agent_never_starts_with_a_blanket_approval_option() {
         Some("sh -c my-agent"),
         None,
     ] {
-        let reply = start(command, &[]);
+        let reply = start(command);
         assert_eq!(reply["ok"], false, "{command:?}: {reply}");
         let said = reply.to_string();
         assert!(
@@ -283,7 +256,7 @@ fn setup_081_the_setup_agent_never_starts_with_a_blanket_approval_option() {
     let claude = bin.path().join("claude");
     std::fs::write(&claude, "#!/bin/sh\nexec cat\n").unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let reply = start(claude.to_str(), &[]);
+    let reply = start(claude.to_str());
     assert_eq!(
         reply["ok"], true,
         "a command that keeps asking starts: {reply}"

@@ -7,6 +7,9 @@
 
 dot_agent_deck_test_harness::link!();
 
+#[path = "support/codex_app_server.rs"]
+mod codex_app_server;
+
 use std::path::Path;
 use std::time::Duration;
 
@@ -81,8 +84,8 @@ fn wrapped_codex_deck(command: &str, codex_on_path: bool) -> TuiDeck {
         .display()
         .to_string();
     let path = if codex_on_path {
-        let stand_in = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex-synthetic");
-        format!("{}:{bin_dir}:/usr/bin:/bin", stand_in.display())
+        let stand_in = codex_app_server::dir().display();
+        format!("{stand_in}:{bin_dir}:/usr/bin:/bin")
     } else {
         format!("{bin_dir}:/usr/bin:/bin")
     };
@@ -96,6 +99,9 @@ fn wrapped_codex_deck(command: &str, codex_on_path: bool) -> TuiDeck {
         )
         .launch_with_fixture("codex-synthetic");
     deck.wait_for_string("[Command Mode Ctrl+D]");
+    if codex_on_path {
+        codex_app_server::assert_hooks_trusted(deck.home_dir());
+    }
     deck.send_bytes(b"\x04");
     deck.wait_for_string("Dir:");
     deck

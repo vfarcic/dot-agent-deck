@@ -25,7 +25,7 @@ description = "Choose a DOT Deck client (the desktop app, the terminal UI or bot
 [[page]]
 slug = "agent-hooks"
 title = "Agent Hooks"
-description = "The hooks and plugins DOT Deck installs into AI agents (Claude Code, OpenCode, Codex, Devin, Antigravity) to read their status: hooks install, refresh and uninstall, which copy of the binary they run, the notice when hooks run an older copy, OpenCode 2's --standalone, and setting up the Antigravity CLI (agy)."
+description = "The hooks and plugins DOT Deck installs into AI agents (Claude Code, OpenCode, Codex, Antigravity) to read their status: hooks install, refresh and uninstall, which copy of the binary they run, the notice when hooks run an older copy, OpenCode 2's --standalone, and setting up the Antigravity CLI (agy)."
 
 [[page]]
 slug = "upgrading"

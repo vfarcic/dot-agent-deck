@@ -246,7 +246,7 @@ def post_unread(peer, conn):
 
 
 def post_half_frame(peer, conn):
-    want = int(os.environ["HALF"])
+    want = int(os.environ["PART"])
     got = b""
     while len(got) < want:
         chunk = conn.recv(min(65536, want - len(got)))
@@ -588,7 +588,9 @@ elif CASE == "stale-pause-writer":
     rc, peer = pipe_row(extra, post_read_to_eof, during=stale_then_release)
     assert rc == 37, rc
     rows = trace()
-    assert sum(1 for _, e in rows if e == "pause-eof ready") == 1, rows
+    # Up to the second pause's own byte: each later release's writer can close
+    # after the helper reopened the FIFO too, and the seam waits those out.
+    assert sum(1 for ns, e in rows if e == "pause-eof ready" and ns < BYTE_AT[0]) == 1, rows
     pauses = sum(1 for _, e in rows if e == "pause ready")
     assert pauses >= 3 and pauses == sum(1 for _, e in rows if e == "resume ready"), rows
     second = [ns for ns, e in rows if e == "resume ready"][1]
@@ -628,10 +630,12 @@ elif CASE == "traced-editor":
     assert_exit_by_deadline()
     wait_unknown_check(peer)
 elif CASE in ("unread-peer", "half-frame"):
-    # Far more than the 4 KiB send buffer takes, so the send stops wherever the
-    # peer does, and little enough that the peer reads its half well inside D.
-    pad = 64 << 10
-    os.environ["HALF"] = str(pad // 2)
+    pad = 4 << 20
+    # How much of the frame the peer reads before it stops. Small, because the
+    # helper has to push it through a 4 KiB buffer inside D: at half of `pad` a
+    # busy box got only 1.7 of the 2 MiB through.
+    part = pad // 32
+    os.environ["PART"] = str(part)
     extra = {"DOT_AGENT_DECK_E2E_HELPER_SNDBUF": "4096",
              "DOT_AGENT_DECK_E2E_HELPER_PAD": str(pad)}
     rc, peer = pipe_row(extra, post_unread if CASE == "unread-peer" else post_half_frame)
@@ -641,7 +645,7 @@ elif CASE in ("unread-peer", "half-frame"):
     assert any(e == "report unsent" for _, e in trace()), trace()
     assert_exit_by_deadline()
     if CASE == "half-frame":
-        assert len(peer.report) == pad // 2, len(peer.report)
+        assert len(peer.report) == part, len(peer.report)
 elif CASE in ("absent-ack", "eintr-partial-ack"):
     extra = {}
     during = None

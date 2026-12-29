@@ -4,8 +4,7 @@
     "@openai/codex",
     "opencode-ai",
     "@opencode/cli",
-    "@earendil-works/pi-coding-agent",
-    "devin"
+    "@earendil-works/pi-coding-agent"
   ],
   "posix": {
     "starts": [
@@ -27,7 +26,6 @@
       "bunx opencode-ai",
       "pnpm dlx @opencode/cli@2.0.0-beta.1",
       "yarn dlx @earendil-works/pi-coding-agent@~1.2",
-      "npx devin@3.0",
       "npx @openai/codex@^1.2",
       "npx -p @anthropic-ai/claude-code claude",
       "npx --package @openai/codex@1.2.3 codex",

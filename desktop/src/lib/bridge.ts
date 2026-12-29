@@ -1,4 +1,4 @@
-import { clusterDeckFleet, createFixtureFleet, FIXTURE_CLUSTER_DECK, FIXTURE_SSH_DECK, fixtureClusterScene, briefScene, fixtureBrief, FIXTURE_BRIEF_AGENT, DOCS_TRUST_CHANGE, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureSubstrateBadge, fixtureSubstrateStart, substrateTeamScene, FIXTURE_LEFT_BRANCH, FIXTURE_LEFT_BRANCHES, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, nextFixtureAgentId, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
+import { clusterDeckFleet, createFixtureFleet, FIXTURE_CLUSTER_DECK, FIXTURE_SSH_DECK, fixtureClusterScene, briefScene, fixtureBrief, FIXTURE_BRIEF_AGENT, DOCS_TRUST_CHANGE, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_CANNOT_RESUME, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureSubstrateBadge, fixtureSubstrateStart, substrateTeamScene, FIXTURE_LEFT_BRANCH, FIXTURE_LEFT_BRANCHES, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, nextFixtureAgentId, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
 import { fixtureClusterSetupApi, tauriClusterSetupApi, type ClusterSetupApi } from "./clusterSetup";
 import { fixtureRepositoryStartApi, tauriRepositoryStartApi, type DeckRepositoryStart, type FixtureRepositoryScene, type RepositoryStartApi } from "./repositoryStart";
 import { FIXTURE_CHECK_REPORTS, FIXTURE_NETWORK_WORDS, fixtureSubstrateApi, tauriSubstrateApi, type FixtureCheckReport, type SubstrateApi } from "./substrate";
@@ -351,7 +351,7 @@ export interface DesktopAgentDto {
   agentType: AgentTypeId;
   /**
    * The binary the agent registry says this type runs — `claude`, `opencode`,
-   * `pi`, `codex`, `devin` (PRD #745). `agentType` above is the wire IDENTITY
+   * `pi`, `codex`, `agy` (PRD #745). `agentType` above is the wire IDENTITY
    * and is not a name anybody types: rendering it showed Claude Code as
    * `claude_code`, OpenCode as `open_code`, and `codex` correctly only by
    * coincidence.
@@ -1888,10 +1888,11 @@ const FIXTURE_PASTED_PATH_REFUSAL = "enter an absolute directory path, without c
  */
 const fixtureForecast = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("forecast") === "1";
 
-function fixtureComesBack(agent: Pick<AgentSession, "agentType" | "restoreWarning">): { kind: "conversation" | "start_over" | "none"; reason?: string } {
+function fixtureComesBack(agent: Pick<AgentSession, "agentType" | "displayName" | "restoreWarning">): { kind: "conversation" | "start_over" | "none"; reason?: string } {
   /* PRD #1790 Stage 4: an orchestration's roles come back in their team like any other agent. */
   /* PRD #1790 PR C: an agent its tile warns about, for the same reason. */
   if (agent.restoreWarning) return { kind: "none", reason: "outside-launcher" };
+  if (agent.displayName === FIXTURE_CANNOT_RESUME) return { kind: "start_over", reason: "agent-cannot-resume" };
   const agentType = agent.agentType;
   if (agentType === "claude_code" || agentType === "codex" || agentType === "open_code" || agentType === "pi") return { kind: "conversation" };
   if (agentType === undefined || agentType === "none") return { kind: "none", reason: "default-shell" };

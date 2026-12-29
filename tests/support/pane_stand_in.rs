@@ -159,8 +159,13 @@ pub struct Records {
 }
 
 impl Records {
-    /// `keys` with each such record as the character it stands for.
+    /// `keys`, what one read of the console gave, with each such record as the
+    /// character it stands for. A read can end right after a record's ESC, so
+    /// an ESC at its end is the Escape key only once a read gives nothing more.
     pub fn plain(&mut self, keys: &str) -> String {
+        if keys.is_empty() && self.open == "\x1b" {
+            return std::mem::take(&mut self.open);
+        }
         let mut units: Vec<u16> = Vec::new();
         for key in keys.chars() {
             if key == '\x1b' {
@@ -191,10 +196,6 @@ impl Records {
             } else {
                 units.extend(std::mem::take(&mut self.open).encode_utf16());
             }
-        }
-        // A lone Escape is a key of its own.
-        if self.open == "\x1b" {
-            units.extend(std::mem::take(&mut self.open).encode_utf16());
         }
         String::from_utf16_lossy(&units)
     }
@@ -542,7 +543,7 @@ mod windows {
 
     /// Run the deck with the arguments `run` in its folder lists, as an agent
     /// runs a command, and leave how it went in `ran`.
-    fn run_an_order(dir: &Path) {
+    pub fn run_an_order(dir: &Path) {
         let Ok(order) = std::fs::read(dir.join("run")) else {
             return;
         };

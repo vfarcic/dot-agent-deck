@@ -171,7 +171,7 @@ function savedTaskAgent(automatic: FixtureAutomatic | undefined): string | undef
  * `held` after a crash loop; `started-over`, a unit started over whose
  * saved task waits for Send saved task (`sent` once it was sent); or `docs`,
  * the `docs` state's agents as the docs screenshots show them: the two
- * Claude Code agents and the Codex back with their conversations, the Devin
+ * Claude Code agents and the Codex back with their conversations, the Pi
  * unit started over, its saved task held; or `team`, the three roles of
  * `release-team` back in their seats: the orchestrator with its
  * conversation, and its two workers, which start fresh for each task and

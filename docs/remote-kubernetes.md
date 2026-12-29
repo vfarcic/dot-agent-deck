@@ -22,7 +22,7 @@ The agent asks which cluster and context, the namespace and name, which credenti
 
 **DOT Deck refuses a start command with an option that lets the agent run commands without asking**, such as Claude Code's `--dangerously-skip-permissions` or Codex's `--yolo`, and names the option. It also refuses one it cannot read for sure:
 
-- It has to start an agent DOT Deck knows by its own name: `claude`, `opencode`, `pi`, `codex`, `devin` or `agy`, directly or through `sudo`, `env`, `nohup`, `devbox run`, `sh -c` or a package runner such as `npx`. A script of your own (`./start.sh`) is refused.
+- It has to start an agent DOT Deck knows by its own name: `claude`, `opencode`, `pi`, `codex` or `agy`, directly or through `sudo`, `env`, `nohup`, `devbox run`, `sh -c` or a package runner such as `npx`. A script of your own (`./start.sh`) is refused.
 - After a package runner, give the agent's name or its own npm package: `npx claude` or `npx @anthropic-ai/claude-code@latest`.
 - It has to be one plain command: no `;`, `&&`, `|`, `$FLAGS`, `$(…)`, `*` or redirection outside single quotes. On Windows, `%`, `!`, `^` and `'` are refused too.
 - It takes no option or variable that names a file of settings, gives the agent settings or connects it to a server, such as `--settings`, `--mcp-config`, `--profile`, `CLAUDE_CONFIG_DIR=…` or `devbox run --env-file`. An option that picks a model, a name or a prompt is fine.
