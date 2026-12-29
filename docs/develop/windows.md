@@ -29,7 +29,7 @@ How [messages reach an agent](agent-messaging.md#native-windows-prd-2828) and ho
 
 `connect`, `remote add`, `remote upgrade`, `remote test` and `remote doctor` run the `ssh` of the machine they are typed on (`src/remote.rs`, `src/connect.rs`, `src/remote_test.rs`, `src/remote_tunnel.rs`).
 
-- **`remote test` and the desktop app use no tunnel when either end is Windows** ([the app's side](desktop-gui-remote-decks.md#a-deck-with-windows-at-either-end)), because a Windows end has no Unix socket to forward. It runs `dot-agent-deck daemon proxy-stdio` on the remote machine over ssh, and the attach protocol goes through that process's input and output (`src/daemon_proxy_stdio.rs`). Its ssh process forwards no agent, X11 or Kerberos credentials, opens no configured port forward, shares no connection and runs no `LocalCommand`. A `ProxyCommand` starts programs of its own, which those settings do not reach. Nor do they reach a jump host's ssh, so before each command the test asks ssh how that command would be routed and stops when a jump host is on the way.
+- **`remote test` and the desktop app use no tunnel when either end is Windows** ([the app's side](desktop-gui-remote-decks.md#a-deck-with-windows-at-either-end)), because a Windows end has no Unix socket to forward. It runs `dot-agent-deck daemon proxy-stdio` on the remote machine over ssh, and the attach protocol goes through that process's input and output (`src/daemon_proxy_stdio.rs`). Its ssh process forwards no agent, X11 or Kerberos credentials, opens no configured port forward, shares no connection and runs no `LocalCommand`. A `ProxyCommand` starts programs of its own, which those settings do not reach. What reaches a jump host's ssh depends on the client. On macOS and Linux a generated ssh config carries the settings there too. A Windows client has none, so before each command it asks ssh how that command would be routed, and stops when a jump host is on the way. The desktop app on Windows does so before every ssh command it runs for a remote deck, the ones that check, start, install and restart it included. The terminal's `connect`, `remote add`, `remote upgrade` and `remote doctor` do not: the user types them, and they follow the machine's ssh config.
 - **`remote doctor` skips six checks** about port forwarding and the host's `sshd -T` policy when either end is Windows, and still checks ForwardAgent, because `connect` forwards the agent whenever the ssh config asks.
 - **Finding out that a host is Windows.** `remote add` asks `uname`, and when that fails `echo %OS%:%PROCESSOR_ARCHITECTURE%:$PSEdition`, which tells `cmd.exe` from PowerShell. It records `platform` (`windows-amd64` or `windows-arm64`) and the first path `where dot-agent-deck.exe` prints as `windows_binary`. Commands for a row without a `windows_binary` run `%USERPROFILE%\scoop\shims\dot-agent-deck.exe`.
 - **`remote test` corrects a row.** When it fails at the transport, it probes the machine, records the platform it found and tries once more. It drops the recorded `socket`, and `windows_binary` from a row that is no longer Windows. It records a `windows_binary` it had to look for only once a daemon has answered through it. A change it could not write to the deck list fails the test.
@@ -257,7 +257,7 @@ The desktop app for Windows is one installer for x86_64, `dot-agent-deck-desktop
      --signer-workflow vfarcic/dot-agent-deck/.github/workflows/release.yml
    ```
 
-3. Run it and follow it to the end. The app shows its window with Microsoft's WebView2. When the computer has none, the installer downloads it, so stay online.
+3. Run it and follow it to the end. If you pick another folder, take one on a drive with a letter, without a `%` in its path and with a path of fewer than about 90 characters: the installer refuses the others and changes nothing. The app shows its window with Microsoft's WebView2. When the computer has none, the installer downloads it, so stay online.
 4. Open **DOT Deck** from the Start menu. When no daemon runs, press **Start daemon** on the Dashboard and confirm.
 
 **Check it worked:** the Dashboard's **Local daemon** section lists your agents, or says **No agents are running yet**.
@@ -275,7 +275,7 @@ For the terminal UI in every terminal, also install the CLI [with Scoop](#instal
 Upgrade from the app, as on macOS and Linux: press the upgrade button at the bottom of the rail or **Upgrade…** on the Dashboard's banner, then **Upgrade** ([Upgrade the app](../desktop/index.md#upgrade-the-app)). The app downloads the new installer, checks it and runs it without showing its window, while DOT Deck stays open. Press **Relaunch** to change to the new version.
 
 - **Your agents keep running**, on the daemon they started in. After **Relaunch**, the app offers to restart an older daemon, and asks first when agents are running.
-- **When the upgrade fails**, the dialog says why and whether the old version is still installed. If another program, such as a virus scanner, had one of the files open, try again in a moment.
+- **When the upgrade fails**, the dialog says why, and whether the old version is still installed or something was left changed. If another program, such as a virus scanner, had one of the files open, try again in a moment.
 - **A copy the installer did not put there**, such as a folder you copied from another computer, is not upgraded in place. The dialog gives the address of the installer instead.
 - **You can also run a newer installer yourself.** It asks you to close the app first. It does not stop the daemon.
 
@@ -290,7 +290,7 @@ Upgrade from the app, as on macOS and Linux: press the upgrade button at the bot
 
 3. Open Windows' **Settings**, then **Apps** → **Installed apps**, find **DOT Deck** and choose **Uninstall**.
 
-**With the daemon still running, the uninstaller asks first**: `DOT Deck's daemon is still running, and your agents run in it.` **OK** uninstalls the app and leaves the agents running until you sign out of Windows; the files they use go the next time you sign in. **Cancel** changes nothing.
+**With the daemon still running, the uninstaller asks first**: `DOT Deck's daemon is still running, and your agents run in it.` **OK** uninstalls the app and leaves the agents running until you sign out of Windows; the files they use go the next time you sign in. **Cancel** changes nothing. If you renamed or moved DOT Deck's folder after installing, the uninstaller may instead tell you that some files stay: delete the folder it names yourself after you sign in the next time.
 
 If `daemon install` set the daemon up [from the app's copy](#run-the-daemon-as-a-service), uninstalling removes that task too. A task that runs another copy, such as Scoop's, stays.
 
@@ -364,7 +364,7 @@ From native Windows you can work with a deck on a Linux or macOS machine: `dot-a
 
 The desktop app on Windows shows the agents of Linux, macOS and Windows machines beside your own. Add a machine as on the other systems, in **Settings → Daemons → Add a daemon** ([Daemons](../desktop/daemons.md#watch-a-daemon-on-another-machine)). ssh reads its settings from `%USERPROFILE%\.ssh\config`. What is different from the app on macOS and Linux:
 
-- **A jump host does not work.** With one in **Jump host**, or as `ProxyJump` in your ssh config, the app does not connect and says `… from Windows DOT Deck does not connect through a jump host yet …`. Use that deck from Linux or macOS, or reach its machine without a jump host.
+- **A jump host does not work.** With one in **Jump host**, or as `ProxyJump` in your ssh config, the app does not connect, runs nothing on that machine and says `… from Windows DOT Deck does not connect through a jump host yet …`. Use that deck from Linux or macOS, or reach its machine without a jump host.
 - **Key file** takes a path such as `C:\Users\you\.ssh\id_ed25519`, or one starting with `~/`. The path cannot contain a space.
 - **ssh logs in again for each terminal you open and each action**, instead of once for the machine. So use a key that ssh can use without asking you: a security key you have to touch asks each time.
 - **Port forwards from your ssh config are not opened** by the app, so a [reverse tunnel](../remote-recipes.md#reaching-networks-only-your-laptop-can-see) it would open from macOS or Linux is not there.
