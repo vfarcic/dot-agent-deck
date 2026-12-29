@@ -156,11 +156,10 @@ fn gate() -> MutexGuard<'static, Gate> {
     GATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Take one entry equal to `pending` out of `list`.
-fn take_one(list: &mut Vec<Pending>, pending: &Pending) {
-    if let Some(at) = list.iter().position(|p| p == pending) {
-        list.remove(at);
-    }
+/// Take one entry equal to `pending` out of `list`; whether there was one.
+fn take_one(list: &mut Vec<Pending>, pending: &Pending) -> bool {
+    let at = list.iter().position(|p| p == pending);
+    at.map(|at| list.remove(at)).is_some()
 }
 
 impl Gate {
@@ -310,12 +309,13 @@ pub fn begin_create(pending: Pending) -> Result<CreateGuard, String> {
 /// settles one create: of two with one name, the second can still make the
 /// object again.
 pub(crate) fn settle_answered(settled: &[Pending]) {
-    if settled.is_empty() {
-        return;
-    }
     let mut gate = gate();
+    let mut changed = false;
     for pending in settled {
-        take_one(&mut gate.unanswered, pending);
+        changed |= take_one(&mut gate.unanswered, pending);
+    }
+    if !changed {
+        return;
     }
     if let Err(e) = gate.save() {
         tracing::warn!("the deck could not note on its volume the creates now settled: {e}");
@@ -1128,6 +1128,23 @@ mod tests {
         let removal = quick(&mut s, "ns-a", &unanswered()).await;
         assert!(removal.complete(), "{removal:?}");
         assert!(unanswered().is_empty());
+    }
+
+    /// Settling a create the deck has no note of writes nothing to its volume;
+    /// settling one it has does.
+    #[test]
+    fn a_settled_create_that_was_not_noted_writes_nothing() {
+        fresh_gate();
+        let dir = tempfile::tempdir().unwrap();
+        init(dir.path()).unwrap();
+        drop(begin_create(Pending::actor("a-lost")).unwrap());
+        let note = dir.path().join(UNANSWERED_FILE);
+        std::fs::remove_file(&note).unwrap();
+        settle_answered(&[Pending::actor("a-other")]);
+        assert!(!note.exists(), "nothing changed");
+        settle_answered(&[Pending::actor("a-other"), Pending::actor("a-lost")]);
+        assert_eq!(std::fs::read(&note).unwrap(), b"[]");
+        fresh_gate();
     }
 
     /// Two starts create one template at once. The first one's answer leaves
