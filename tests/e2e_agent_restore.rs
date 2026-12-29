@@ -2437,7 +2437,13 @@ fn manually_open_held_team(tui: &common::TuiDeck, title: &str) {
     tui.send_keys(&[0x7f; 128]); // Clear the suggested title with Backspace.
     tui.send_keys(title.as_bytes());
     tui.send_keys(b"\r");
-    tui.wait_for_in_grid(&format!("{title} [×]"));
+    // The whole frame, down to the status row of the pane the opening focuses:
+    // a grid read between the tab's title and that row still shows the row of
+    // the frame before, and a key sent on it goes to the wrong place.
+    let tab = format!("{title} [×]");
+    tui.wait_until_grid("the opened team's tab, with its pane focused", |grid| {
+        grid.contains(&tab) && grid.contains("[Command Mode Ctrl+D]")
+    });
 }
 
 fn editable_held_team_tui(decks: &Decks, snapshot: &Path, attach: &Path) -> common::TuiDeck {
@@ -2652,6 +2658,9 @@ fn journal_restore_227_partial_close_retry_consumes_the_replaced_hold() {
         .unwrap();
     std::fs::write(&refuse_worker, &worker.id).unwrap();
     let close = |tui: &common::TuiDeck| {
+        // Not the dialog of the close before, which a grid read mid-frame can
+        // still show: the keys would be sent before this one is open.
+        tui.wait_for_absence("Close this tab and all its agents?");
         let (col, row) = tui.wait_for_in_grid("Held team 207 [×]");
         tui.click(col + "Held team 207 [".len() as u16, row);
         tui.wait_for_in_grid("Close this tab and all its agents?");
