@@ -17,6 +17,7 @@ param(
 
 $fixturePort = 8129
 $fixtureLog = Join-Path $env:RUNNER_TEMP 'release-fixture.log'
+$fixtureErrors = Join-Path $env:RUNNER_TEMP 'release-fixture-errors.log'
 $pane = 'ping.exe -t 127.0.0.77'
 $tools = Join-Path $env:USERPROFILE 'deck-tools'
 $settings = Join-Path $env:APPDATA 'dot-agent-deck\desktop.toml'
@@ -25,12 +26,15 @@ $settings = Join-Path $env:APPDATA 'dot-agent-deck\desktop.toml'
 function StartFixture([string[]] $extra = @()) {
     $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$(Join-Path $PSScriptRoot 'windows-release-fixture.ps1')`"",
         '-Installer', "`"$(Resolve-Path -LiteralPath $To)`"", '-Version', $ToVersion, '-Port', $fixturePort) + $extra
-    # The PowerShell every Windows has, which is what a person tries it with.
+    # The PowerShell every Windows has, which is what a person tries it with. It
+    # must not look for its modules where this newer one keeps its own.
     $process = Start-Process -FilePath (Join-Path $system32 'WindowsPowerShell\v1.0\powershell.exe') `
-        -ArgumentList $arguments -PassThru -WindowStyle Hidden -RedirectStandardOutput $fixtureLog
+        -ArgumentList $arguments -PassThru -WindowStyle Hidden -Environment @{ PSModulePath = $null } `
+        -RedirectStandardOutput $fixtureLog -RedirectStandardError $fixtureErrors
     WaitFor 'the release server answers' {
         try { (Invoke-RestMethod "http://localhost:$fixturePort/api/latest").tag_name -ceq "v$ToVersion" } catch { $false }
     }
+    Get-Content $fixtureErrors | Out-Host
     $process
 }
 
@@ -82,7 +86,7 @@ $running, $daemon = StartDaemonFromApp $testInputs "$dir;$tools;$system32"
 Drive 'start-pane' $pane
 WaitFor 'the pane runs its program' { @(PaneProcess).Count -eq 1 }
 $paneId = @(PaneProcess)[0].ProcessId
-Drive 'zoom' '1.2'
+Drive 'zoom' '1.25'
 $settingsBefore = (Get-FileHash -LiteralPath $settings).Hash
 Drive 'offers' $tools
 $before = Hashes
@@ -121,7 +125,7 @@ WaitFor 'the old app has ended' { -not (Alive $running) }
 WaitFor 'the new app is open' { @(Get-Process -Name 'dot-agent-deck-desktop' -ErrorAction SilentlyContinue).Count -eq 1 }
 $running = Get-Process -Name 'dot-agent-deck-desktop'
 Check ($running.Path -eq $app) "it runs from $($running.Path)"
-Drive 'expect-zoom' '1.2'
+Drive 'expect-zoom' '1.25'
 Check ((Get-FileHash -LiteralPath $settings).Hash -ceq $settingsBefore) 'the settings file is the one from before'
 Drive 'keep-daemon'
 CheckUndisturbed
