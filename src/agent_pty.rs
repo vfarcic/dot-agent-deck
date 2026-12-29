@@ -18933,6 +18933,14 @@ impl AgentPtyRegistry {
     /// to [`PANE_CLOSE_RECREATE_TIMEOUT`], with the old constant demoted to the
     /// point at which a slow close is reported as slow. Pinned by
     /// `orchestration/delegate/033`.
+    ///
+    /// # Issue #3071: a removal that holds the role's folder
+    ///
+    /// The close of a tab's last agent holds its dispatched worktree while it
+    /// decides whether to delete it, and that hold refuses a start there with
+    /// `DirBeingRemoved`. The worktree may be kept, so that refusal is waited
+    /// out within the same deadline; a folder that is gone afterwards is
+    /// reported by the spawn itself.
     pub async fn respawn_or_recreate_agent_for_pane(
         self: &Arc<Self>,
         pane_id_env: &str,
@@ -18974,6 +18982,8 @@ impl AgentPtyRegistry {
             // `pane_close_in_flight`, because the hold is the only thing that
             // makes this error a timing accident — see `pane_held_for_cleanup`.
             Err(AgentPtyError::DuplicatePaneId(_)) if self.pane_held_for_cleanup(pane_id_env) => {}
+            // Issue #3071: here too the record is already gone.
+            Err(AgentPtyError::DirBeingRemoved(_)) => {}
             Err(other) => return Err(other),
         }
 
@@ -19035,7 +19045,7 @@ impl AgentPtyRegistry {
                         recreated: false,
                     });
                 }
-                Err(AgentPtyError::NotFound(_)) => {}
+                Err(AgentPtyError::NotFound(_) | AgentPtyError::DirBeingRemoved(_)) => {}
                 Err(other) => return Err(other),
             }
 
@@ -19067,6 +19077,11 @@ impl AgentPtyRegistry {
                 Err(AgentPtyError::DuplicatePaneId(_))
                     if self.pane_held_for_cleanup(pane_id_env)
                         && tokio::time::Instant::now() < deadline => {}
+                Err(AgentPtyError::DirBeingRemoved(_))
+                    if tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(PANE_CLOSE_SETTLE_POLL).await;
+                }
                 Err(other) => return Err(other),
             }
         }
@@ -29550,6 +29565,86 @@ mod spawn_tests {
         assert!(
             dir.join("marker").exists(),
             "control: the re-created child ran in it"
+        );
+        registry.shutdown_all();
+    }
+
+    /// Issue #3071: a role is re-created once a removal that held its folder is
+    /// over, when the folder is still there (a dispatched worktree kept for its
+    /// uncommitted work). Whether the pane has no record left or one whose child
+    /// has exited, which the respawn lifts out before it is refused. Control: a
+    /// folder the removal did delete is reported, not waited for.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_role_is_re_created_once_a_removal_leaves_its_folder() {
+        let root = tempfile::tempdir().expect("create tempdir");
+        let dir = root.path().join("wt");
+        std::fs::create_dir(&dir).expect("create the worktree");
+        let path = dir.to_str().expect("utf-8 tempdir").to_string();
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let recreate = |pane: &'static str| {
+            let (registry, path) = (Arc::clone(&registry), path.clone());
+            tokio::spawn(async move {
+                let identity = PaneRecreateIdentity {
+                    cwd: Some(path),
+                    env: vec![("SHELL".into(), "/bin/sh".into())],
+                    ..PaneRecreateIdentity::default()
+                };
+                registry
+                    .respawn_or_recreate_agent_for_pane(pane, "cat", &identity)
+                    .await
+            })
+        };
+        // Several polls of the wait, so a recovery that gives up has done so.
+        let while_held = PANE_CLOSE_SETTLE_POLL * 6;
+
+        let exited = registry
+            .spawn_agent(SpawnOptions {
+                command: Some("true"),
+                cwd: Some(&path),
+                env: vec![
+                    ("SHELL".into(), "/bin/sh".into()),
+                    (DOT_AGENT_DECK_PANE_ID.into(), "exited-3071".into()),
+                ],
+                ..SpawnOptions::default()
+            })
+            .expect("spawn an agent that exits");
+        let _ = registry.agent_exit_signal(&exited).await;
+
+        for pane in ["no-record-3071", "exited-3071"] {
+            let hold = registry
+                .hold_dir_for_removal(&dir)
+                .expect("nothing runs in the folder");
+            let role = recreate(pane);
+            tokio::time::sleep(while_held).await;
+            assert!(
+                registry.pane_current_agent_id(pane).is_none(),
+                "{pane}: nothing starts in a folder being removed"
+            );
+            drop(hold);
+            let agent = role
+                .await
+                .expect("the re-create task")
+                .unwrap_or_else(|e| panic!("{pane}: the role did not come back: {e}"))
+                .agent_id;
+            assert_eq!(registry.pane_current_agent_id(pane), Some(agent.clone()));
+            registry
+                .close_agent_confirmed(&agent)
+                .expect("close the re-created agent");
+        }
+
+        let hold = registry
+            .hold_dir_for_removal(&dir)
+            .expect("nothing runs in the folder");
+        let role = recreate("removed-3071");
+        tokio::time::sleep(while_held).await;
+        std::fs::remove_dir(&dir).expect("remove the worktree");
+        drop(hold);
+        let gone = role.await.expect("the re-create task");
+        assert!(
+            matches!(gone, Err(AgentPtyError::CwdNotADirectory(_))),
+            "control: {:?}",
+            gone.map(|r| r.agent_id)
         );
         registry.shutdown_all();
     }
