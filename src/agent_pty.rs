@@ -32998,6 +32998,8 @@ mod spawn_tests {
         let refused =
             |clause| RingOutcome::Txn(Outcome::NothingWritten(NotTyped::CannotType(clause)));
         let registry = Arc::new(AgentPtyRegistry::new());
+        // The replay echoes nothing, and this asks only what was typed.
+        registry.set_late_echo_for_test(Duration::ZERO);
         let (id, typed, dir) = codex_empty_composer(&registry, PANE);
         let config = dir.path().join("config.toml");
         assert_eq!(registry.doorbell_ring_refusal(PANE, &id, MESSAGE), None);
@@ -35166,7 +35168,7 @@ mod spawn_tests {
     }
 
     async fn until(what: &str, mut done: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + crate::test_budget::load_scaled(Duration::from_secs(10));
         while !done() {
             assert!(Instant::now() < deadline, "never: {what}");
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -35864,7 +35866,11 @@ mod spawn_tests {
     async fn doorbell_033_a_dialog_mid_attempt_gets_no_enter_and_suspends_the_doorbell() {
         use crate::doorbell_txn::{Latch, Outcome};
         let registry = Arc::new(AgentPtyRegistry::new());
-        let editor = ModelEditor::spawn(&registry, "pane-ring-dialog", OnEnter::Submit);
+        // The dialog takes the user's Enter, not the composer behind it. An
+        // editor that submitted would report the ring's token for that Enter,
+        // and the report can resolve the cell before the write is recorded as
+        // the user's.
+        let editor = ModelEditor::spawn(&registry, "pane-ring-dialog", OnEnter::Drop);
         editor.control.lock().unwrap().dialog_at = Some(10);
         let report = editor.ring().await;
         let RingOutcome::Txn(Outcome::Unresolved(cause)) = report.outcome else {
