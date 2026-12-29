@@ -69,7 +69,7 @@ fn handshake_013_a_keystroke_into_a_pane_lost_to_a_restart_says_nothing_of_its_o
     }
 }
 
-/// Scenario: a focused pane's agent did not start, and a key is typed into it. Where a person may start the agent again, the status line names Start again and its key, as the keys are configured, and that the pane can be closed. Where they may not, or the key is unbound, it says only that closing the pane starts over.
+/// Scenario: a focused pane's agent did not start, and a key is typed into it. Where a person may start the agent again, the status line names Start again and its key, as the keys are configured, and that the pane can be closed. Where they may not, or the key is unbound, it says only that closing the pane starts over. The same where the agent was stopped at its memory limit, which the line then names, with Start again larger.
 #[spec("substrate/start/027")]
 #[test]
 fn start_027_a_key_into_a_pane_that_did_not_start_names_start_again() {
@@ -86,11 +86,11 @@ fn start_027_a_key_into_a_pane_that_did_not_start_names_start_again() {
     );
     let pane = controller.create_pane(Some("cat"), None).expect("a pane");
     controller.focus_pane(&pane).expect("focus the pane");
-    controller.end_pane_io_for_test(&pane, PaneLostReason::StartFailed);
     let pc: Arc<dyn PaneController> = controller.clone();
     let mut tab_manager = TabManager::new(pc.clone());
     let state: SharedState = Arc::new(RwLock::new(AppState::default()));
-    let mut said = |start_again: bool, key: &str| {
+    let mut said = |reason, start_again: bool, key: &str| {
+        controller.end_pane_io_for_test(&pane, reason);
         let mut keys = KeybindingConfig::default();
         let bound = crate::keybindings::parse_binding(key).unwrap();
         keys.set(KbAction::StartAgain, bound);
@@ -98,8 +98,7 @@ fn start_027_a_key_into_a_pane_that_did_not_start_names_start_again() {
         ui.mode = UiMode::PaneInput;
         let mut snapshot = AppState::default();
         let view = PlacementView {
-            link: LinkView::StartFailed,
-            start_error: Some("no room".into()),
+            link: LinkView::Failed,
             start_again,
             ..PlacementView::default()
         };
@@ -117,17 +116,27 @@ fn start_027_a_key_into_a_pane_that_did_not_start_names_start_again() {
         );
         ui.status_message.expect("the status line").0
     };
-    for key in ["t", "Alt+a"] {
-        let line = said(true, key);
-        let offer = format!("Press {key} on the dashboard to Start again, or close it.");
-        assert!(line.ends_with(&offer), "{line}");
-        assert!(line.contains("The agent did not start"), "{line}");
-    }
-    for (start_again, key) in [(false, "t"), (true, "")] {
-        let line = said(start_again, key);
-        assert!(
-            line.ends_with(PaneLostReason::StartFailed.user_message()),
-            "{line}"
-        );
+    for (reason, why, again) in [
+        (
+            PaneLostReason::StartFailed,
+            "The agent did not start",
+            "Start again",
+        ),
+        (
+            PaneLostReason::SandboxLost,
+            "The agent was stopped at its memory limit",
+            "Start again larger",
+        ),
+    ] {
+        for key in ["t", "Alt+a"] {
+            let line = said(reason, true, key);
+            let offer = format!("Press {key} on the dashboard to {again}, or close it.");
+            assert!(line.ends_with(&offer), "{line}");
+            assert!(line.contains(why), "{line}");
+        }
+        for (start_again, key) in [(false, "t"), (true, "")] {
+            let line = said(reason, start_again, key);
+            assert!(line.ends_with(reason.user_message()), "{line}");
+        }
     }
 }

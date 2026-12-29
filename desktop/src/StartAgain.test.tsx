@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createFixtureSnapshot, createFixtureStartedAgent } from "./data/fixture";
 import { DEFAULT_DESKTOP_SETTINGS, LOCAL_ENDPOINT_SELECTION, type DesktopSettingsDto } from "./lib/bridge";
-import { fixtureRepositoryStartApi, REPLACES_AGENT, REPLACES_TEAM, type FailedStart, type RepositoryStartApi, type ReviewedRepository } from "./lib/repositoryStart";
+import { fixtureRepositoryStartApi, REPLACES_AGENT, REPLACES_STOPPED, REPLACES_TEAM, type FailedStart, type RepositoryStartApi, type ReviewedRepository } from "./lib/repositoryStart";
 import { fixtureSubstrateApi } from "./lib/substrate";
 import type { DeckRuntimeState, DeckSnapshot, EndedRole } from "./types";
 
@@ -17,6 +17,7 @@ import { DeckShell } from "./App";
 const CLUSTER = "deck-cluster";
 const URL = "https://github.com/acme/widgets";
 const WHY = "Did not start: the cluster has no room for the agent";
+const STOPPED = "Stopped: it used more than its 8Gi of memory. What it had not pushed is lost.";
 const TEAM: FailedStart = { repository: { url: URL, branch: "next" }, orchestration: "docs", name: "widgets", task: "Fix the build.", branches: { base: "mine/{run}", role: "mine/{run}/{role}" }, size: { cpu: "4" } };
 
 /** The fixture's repository, with a second team, `docs`, and what the failed start was given. */
@@ -38,9 +39,9 @@ function apiOf(was: FailedStart): RepositoryStartApi {
   return api;
 }
 
-function runtimeOf(api: RepositoryStartApi, lists: { startAgain?: boolean; endedRoles?: EndedRole[] }) {
-  const { endedRoles, startAgain = true } = lists;
-  const agent = { ...createFixtureStartedAgent({ id: "7", daemonId: CLUSTER, displayName: "widgets", command: "claude", cwd: "" }), status: "failed" as const, placement: "Substrate · start failed", startFailedLine: WHY, ...(startAgain ? { startAgain } : {}) };
+function runtimeOf(api: RepositoryStartApi, lists: { startAgain?: boolean; endedRoles?: EndedRole[]; stopped?: boolean }) {
+  const { endedRoles, startAgain = true, stopped = false } = lists;
+  const agent = { ...createFixtureStartedAgent({ id: "7", daemonId: CLUSTER, displayName: "widgets", command: "claude", cwd: "" }), status: "failed" as const, ...(stopped ? { placement: "Substrate · out of memory", keptLine: STOPPED, sandboxLost: true, outOfMemory: true } : { placement: "Substrate · start failed", startFailedLine: WHY }), ...(startAgain ? { startAgain } : {}) };
   const deck: DeckSnapshot = {
     ...createFixtureSnapshot("connected"),
     agents: endedRoles ? [] : [agent],
@@ -128,6 +129,27 @@ describe("Start again (PRD #2662 M9h)", () => {
     expect(await screen.findByTestId("start-again-7")).toHaveAccessibleName("Start again");
     fireEvent.keyDown(screen.getByTestId("start-again-7"), { key: "t" });
     await waitFor(() => expect(screen.getByTestId("new-agent-command")).toHaveValue("claude --model haiku"));
+  });
+
+  /** Scenario: One agent was stopped at its memory limit. Its row on the Dashboard says so, counts as needing the user, and offers Start again larger, as its pane does. The form says at what it was stopped and what it suggests, with that typed in, which the person changes; the review says that the stopped agent is closed and that its sandbox holds nothing, and Start sends which one it replaces and the size as changed. */
+  it("desktop/start-again/002: an agent that ran out of memory is started again larger", async () => {
+    const api = apiOf({ repository: { url: URL }, command: "claude", size: { cpu: "4", memory: "16Gi" }, stopped_at: "8Gi" });
+    const { unmount } = render(<DeckShell runtime={runtimeOf(api, { stopped: true })} initialView={{ kind: "agent", deckId: CLUSTER, agentId: "7", from: "overview" }} />);
+    expect(await screen.findByTestId("start-again-7")).toHaveAccessibleName("Start again larger");
+    unmount();
+    render(<DeckShell runtime={runtimeOf(api, { stopped: true })} initialView={{ kind: "overview" }} />);
+    expect(await screen.findByTestId("overview-over-line")).toHaveTextContent(STOPPED);
+    expect(screen.getByTestId("overview-needs-you-count")).toHaveTextContent("1");
+    fireEvent.click(screen.getByRole("button", { name: "Start again larger" }));
+    expect(await screen.findByTestId("new-agent-stopped-note")).toHaveTextContent("It was stopped at 8Gi. Suggested: 16Gi.");
+    await waitFor(() => expect(screen.getByTestId("new-agent-memory")).toHaveValue("16Gi"));
+    expect(screen.getByTestId("new-agent-cpu")).toHaveValue("4");
+    fireEvent.change(screen.getByTestId("new-agent-memory"), { target: { value: "12Gi" } });
+    const dialog = await review();
+    expect(within(dialog).getByTestId("repository-review-closes")).toHaveTextContent(REPLACES_STOPPED);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(api.start).toHaveBeenCalledExactlyOnceWith(CLUSTER, expect.objectContaining({ replaces: "7" }), expect.any(String), expect.anything(), true));
+    expect(api.resolve).toHaveBeenLastCalledWith(CLUSTER, expect.objectContaining({ size: { cpu: "4", memory: "12Gi" } }));
   });
 
   /** Scenario: The deck does not say that a failed start can be made again: an agent another agent asked for, a worker, or a team that was given work. Neither its row nor its pane offers Start again, and `t` does nothing. When the deck refuses to say what a start was given, the app shows why and opens no form. */

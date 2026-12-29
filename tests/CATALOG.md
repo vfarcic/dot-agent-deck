@@ -20379,6 +20379,11 @@ These entries are Vitest + Testing Library tests in the webview (`cd desktop && 
 - **Asserts:** Start again, or `t`, on the Dashboard's row and in the pane opens New agent filled in with what the start was given; the review opens on the same team with its branches named as they were and says what is closed; Start names what it replaces; it is offered only where the deck offers it, and a refusal is shown.
 - **Does not assert:** a real deck (`start/022`).
 
+##### desktop/start-again/002 — An agent that ran out of memory is started again larger in the desktop app.
+- **Test:** vitest `desktop/start-again/002: …` in `desktop/src/StartAgain.test.tsx`; Playwright `an agent that ran out of memory` in `desktop/e2e/new-agent.spec.ts`.
+- **Asserts:** its row says what is lost and counts as needing the user; Start again larger, on the row and in the pane, opens New agent with what it was stopped at above the form and twice that typed in; the review says what is closed, and Start sends the size as the person changed it.
+- **Does not assert:** a real deck (`substrate/memory/011`).
+
 ##### desktop/more-menu/001 — The ⋯ menu opens, moves and closes from the keyboard, with menu roles, and is placed inside the window.
 - **Test:** vitest `desktop/more-menu/001: …` in `desktop/src/components/MoreMenu.test.tsx`.
 - **Layer:** the shared `MoreMenu` component (jsdom), and its placement arithmetic.
@@ -22939,6 +22944,20 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a different WorkerPool size, a real model, or a full client UI's handling of the failed pane.
 - **Platform coverage:** Linux with KinD.
 
+##### substrate/kind/059 — An agent that ran out of memory finishes with twice as much.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips without the cluster, image, dummy Secret and stub.
+- **Agent:** shell stand-ins, dummy git credentials only.
+- **Asserts:** a command that holds more than its 1Gi is listed as out of memory with what is lost and the offer to start it again, by a deck that was killed and started again too; as offered, with 2Gi, the same command finishes; the 4Gi suggested for one of 2Gi are more than a worker has, and that start fails with the no-room reason.
+- **Does not assert:** either client (`substrate/memory/011`, `desktop/start-again/002`).
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/060 — The use the deck shows is what the agent holds.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips as `substrate/kind/059`.
+- **Agent:** shell stand-in, dummy git credentials only.
+- **Asserts:** the limit is the size of the agent's template, to the byte; 600 MiB held raise the use by that, to within a tenth; the processors' share is named.
+- **Does not assert:** the processors' share against the node's count.
+- **Platform coverage:** Linux with KinD.
+
 ##### substrate/kind/038 — A team from a branch keeps its commit, its trust and its tasks.
 - **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips without the cluster, image, dummy Secret and stub. It makes a branch of its own in the stub's pod and deletes it afterwards.
 - **Agent:** shell stand-ins; dummy git credential only.
@@ -23890,6 +23909,106 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a failed start with a live snapshot, or an ordinary hookless agent still reading `running` (`dto::tests::record_whose_start_failed_reads_error`, `record_without_hook_state_is_still_running`); the card's title naming each agent type (`ui::tests::a_card_whose_start_failed_reads_error`).
 - **Platform coverage:** mac+linux+windows for the desktop units; linux for the TUI half.
 
+
+#### substrate/memory
+
+##### substrate/memory/001 — What Substrate says of an actor is read as how its sandbox ended.
+- **Layer:** L0 unit (`src/substrate/control.rs`).
+- **Agent:** none.
+- **Asserts:** a crash with Substrate's memory message is out of memory, one with other words keeps them, framed, an actor that is gone was deleted, and one that runs, sleeps or cannot be read ended in no way.
+- **Does not assert:** that Substrate sends that message (`substrate/kind/059`).
+- **Platform coverage:** Unix.
+
+##### substrate/memory/002 — An agent whose sandbox ended says how, instead of reconnecting for ever.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none (scripted link).
+- **Asserts:** each of the three ends gives its sentence, with the memory it had, and no word of a kept sandbox; the transport is asked when the link cannot be made again and not at a first attach.
+- **Does not assert:** a real cluster.
+- **Platform coverage:** Unix.
+
+##### substrate/memory/003 — A wake that meets a sandbox that ended is not tried again.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none (scripted link).
+- **Asserts:** typing to a sleeping agent whose sandbox ended reads as lost, not as wake failed.
+- **Does not assert:** a real cluster.
+- **Platform coverage:** Unix.
+
+##### substrate/memory/004 — Files kept at hand are not counted as memory in use.
+- **Layer:** L0 unit (`src/agent_host/procs.rs`).
+- **Agent:** none.
+- **Asserts:** the use is the memory less what is free and what the system keeps only at hand, the files in the memory's own file system included; the processors' time leaves out waiting; text it does not know is no reading.
+- **Does not assert:** gVisor's own numbers (`substrate/kind/060`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/memory/005 — The processors' share is that between two readings.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/procs.rs`).
+- **Agent:** none.
+- **Asserts:** the first reading after a connection has no share, the next has, and a cut forgets both.
+- **Does not assert:** how often it is read.
+- **Platform coverage:** Unix.
+
+##### substrate/memory/006 — Twice the memory it had is suggested.
+- **Layer:** L0 unit (`src/substrate/sizes.rs`).
+- **Agent:** none.
+- **Asserts:** it is doubled in its own unit, and what is no size gives no suggestion.
+- **Does not assert:** the form (`substrate/memory/010`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/memory/007 — Of what ran, one agent that a person started is started again.
+- **Layer:** L0 unit (`src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** it is offered for a person's one agent, not for an agent's and not for a team.
+- **Does not assert:** that it ran out of memory (`substrate/memory/011`, `012`).
+- **Platform coverage:** Unix.
+
+##### substrate/memory/008 — A role whose sandbox ended says how.
+- **Layer:** L0 unit (`src/ended_role.rs`).
+- **Agent:** none.
+- **Asserts:** the reason and the headline both clients show are the sentence, unframed.
+- **Does not assert:** the drawing.
+- **Platform coverage:** Unix.
+
+##### substrate/memory/009 — A card shows what its sandbox uses, and how it ended.
+- **Layer:** L1 (`src/ui.rs`, `TestBackend`); Vitest for the desktop's pane header (`desktop/src/components/AgentTilePlacement.test.tsx`).
+- **Agent:** none.
+- **Asserts:** the size comes before the use, and after it once the use is close to the limit, so a card with one free row shows what matters; an agent out of memory reads Error, its badge, its sentence and `t: Start again larger`.
+- **Does not assert:** the reading.
+- **Platform coverage:** Unix.
+
+##### substrate/memory/010 — The form says what the agent was stopped at and what it suggests.
+- **Layer:** L1 (`src/ui_repository_form.rs`, `TestBackend`).
+- **Agent:** none.
+- **Asserts:** the line stands above the filled-in fields, and is absent for a start that failed.
+- **Does not assert:** the start (`substrate/memory/011`).
+- **Platform coverage:** Unix.
+
+##### substrate/memory/011 — A person sees the use, and starts a stopped agent again larger.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_memory.rs`), on direct agent hosts told how they end.
+- **Agent:** none (shell stand-in).
+- **Asserts:** the card shows the use, then that it is close to the limit, then out of memory; `t`, the review and Start run the same command with twice the memory, and the old agent is gone.
+- **Does not assert:** a real memory limit (`substrate/kind/059`).
+- **Platform coverage:** linux.
+
+##### substrate/memory/012 — An orchestrator is told once of a worker that ran out of memory.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_memory.rs`), on direct agent hosts told how they end.
+- **Agent:** none (shell stand-ins).
+- **Asserts:** the role is not offered to be started again; the one message names the worker, what is lost and twice the memory, outlives a killed deck under its id, and is not sent again once confirmed.
+- **Does not assert:** a full inbox (`substrate/start/032`).
+- **Platform coverage:** linux.
+
+##### substrate/memory/013 — A dispatcher is told once of a unit that ran out of memory.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_memory.rs`), on direct agent hosts told how they end.
+- **Agent:** none (shell stand-ins).
+- **Asserts:** the same for a dispatched agent, which a person is not offered to start again.
+- **Does not assert:** a dispatched team.
+- **Platform coverage:** linux.
+
+##### substrate/memory/014 — Another end is told in Substrate's words.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_memory.rs`), on direct agent hosts told how they end.
+- **Agent:** none (shell stand-ins).
+- **Asserts:** unknown words are shown framed and a deleted sandbox as deleted, both without a word of memory or of a kept sandbox, before and after the deck was killed; neither is started again, and both close.
+- **Does not assert:** a real cluster.
+- **Platform coverage:** linux.
 
 #### substrate/restart
 

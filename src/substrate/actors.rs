@@ -1036,6 +1036,25 @@ impl LinkTransport for SubstrateTransport {
         })
     }
 
+    /// Substrate's record of the actor says how it ended. An answer that does
+    /// not come in time, or is a refusal, says nothing.
+    fn ended(&self) -> BoxFuture<'_, Option<crate::agent_link::transport::HostEnd>> {
+        Box::pin(async move {
+            let read = async {
+                let mut control = self.made()?.control().await?;
+                let end = control.actor_end(self.atespace(), &self.actor).await;
+                end.map_err(|e| e.to_string())
+            };
+            let why = match tokio::time::timeout(super::control::CALL_TIMEOUT, read).await {
+                Ok(Ok(end)) => return end,
+                Ok(Err(why)) => why,
+                Err(_) => "no answer in time".to_string(),
+            };
+            tracing::debug!(why, actor = %self.actor, "substrate: how the agent's actor stands could not be read");
+            None
+        })
+    }
+
     /// The router identity and Substrate's CA, read outside the dial's own
     /// limit. Read for every dial and kept for none: the kubelet replaces
     /// both files, and a connection made from older ones could present an

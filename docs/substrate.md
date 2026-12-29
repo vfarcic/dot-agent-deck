@@ -135,6 +135,8 @@ A team that does not start completely closes the roles that had started, which d
 - Its pane takes no input.
 - Its sandbox holds its share of the cluster until you close the agent.
 
+The sandbox is not kept when it ended itself: it [ran out of memory](#when-an-agent-runs-out-of-memory), it failed, or somebody deleted it. The agent stays listed with `Stopped:` or `Ended:`, the reason and that what it had not pushed is lost, until you close it.
+
 Nothing can read a kept sandbox's files, so push often. After an upgrade to a DOT Deck that cannot talk to the agent's image, going back to the version that started the agent can take it back with its work.
 
 When the deletion fails, for example because the cluster cannot be reached, the deck lists it on a `Problem:` line of its Substrate settings and in `dot-agent-deck substrate show`, and tries again each time it starts. If a sandbox must be gone now, [check for it with `kubectl`](#sleeping-agents).
@@ -156,6 +158,7 @@ The agent's card in the TUI, its row in the desktop app and its pane in both car
 | `Substrate · blocked` | The agent tried to reach a site it may not reach; its card or row says which ([When an agent is blocked](substrate-credentials.md#when-an-agent-is-blocked)). |
 | `Substrate · start failed` | The agent never started; its card or row says why ([When an agent does not start](#when-an-agent-does-not-start)). |
 | `Substrate · link lost` | The deck lost the agent after it started, for example because its sandbox restarted. The card or row and the pane's last line say why, and the deck keeps its sandbox until you close the agent ([Keep the agent's work](#keep-the-agents-work)). Start a new one to carry on. |
+| `Substrate · out of memory` | The agent used more memory than its sandbox has, and was stopped ([When an agent runs out of memory](#when-an-agent-runs-out-of-memory)). |
 | `Substrate · ended` | The agent ended by itself and was not closed. The deck keeps its sandbox until you close the agent ([Keep the agent's work](#keep-the-agents-work)). |
 
 ### When an agent does not start
@@ -164,9 +167,17 @@ An agent whose start fails for good stays on the deck, so you can read why: no r
 
 **Start it again** once you fixed what the reason names: press **Start again** on its row or in its pane in the desktop app, or select its card and press `t` in the TUI. **New agent** opens filled in with what you gave it the first time, so you can change something, such as a smaller **Memory** when the cluster has no room. **Review** reads the repository's newest commit and says that the agent that did not start is closed, and **Start** closes it and starts the new one.
 
-For a team, **Start again** is on its orchestrator, and starting again closes the whole team that did not start, with its sandboxes. It is offered only for what never ran: an agent that ran once, and could not start again after its pane was restarted, ended like any other, and has **Close**, because its sandbox may hold work. It is not offered either for a worker alone or for something an agent started: the orchestrator is told when a worker does not start, and so is the agent that dispatched work. Close those yourself: in the desktop app **Close** beside the team's name on the Dashboard closes the whole team, the roles that did not start or ended included, and in the TUI press `Ctrl+w` in the team's tab.
+For a team, **Start again** is on its orchestrator, and starting again closes the whole team that did not start, with its sandboxes. An agent or a team that ran once has **Close** instead, because its sandbox may hold work; the one exception is an agent that [ran out of memory](#when-an-agent-runs-out-of-memory). It is not offered either for a worker alone or for something an agent started: the orchestrator is told when a worker does not start, and so is the agent that dispatched work. Close those yourself: in the desktop app **Close** beside the team's name on the Dashboard closes the whole team, the roles that did not start or ended included, and in the TUI press `Ctrl+w` in the team's tab.
 
 **If the new start does not begin**, press **Start** again. The form keeps everything while the deck reads or refuses it, and nothing is closed before the deck accepted the new start. When the sandboxes of what did not start still hold the cluster's room, the new one can fail for that reason: start it again once they are gone.
+
+### When an agent runs out of memory
+
+A working agent in Substrate shows what it uses of its sandbox, such as `Using 1.3 CPU, 6.1Gi of 8Gi`: in its pane's header in the desktop app, and on its card in the TUI when there is room. From nine tenths of its memory on it reads `Using 7.4Gi of 8Gi: close to its limit`, on its row in the desktop app too. Have it push then, and stop what it does not need. An agent that is asleep, starting or reconnecting shows no use.
+
+An agent that uses more than its memory is stopped by the cluster. Its badge reads `Substrate · out of memory`, and its card or row says `Stopped: it used more than its 8Gi of memory. What it had not pushed is lost.` If it had slept before, the cluster has a snapshot of it, but DOT Deck offers no way back to it.
+
+**Start again larger**, on its row or in its pane in the desktop app, or `t` on its card in the TUI, opens **New agent** filled in with what you gave it and with twice the memory, which you can change. **Start** closes the stopped agent and starts the new one from the repository, so it goes on from what was pushed. It is offered for one agent or dispatcher that you started. For a team's worker or a dispatched agent, the orchestrator or the dispatcher is told and can start another with more memory. When an orchestrator was stopped, have its workers push before you close the team.
 
 The deck refuses to start with a command, a task or a name that looks like it holds a token or a key, from you or from an agent.
 

@@ -3,7 +3,7 @@
 //! command still running?" for a remote pane. Empty where there is no
 //! `/proc`.
 
-use crate::agent_link::frame::ProcInfo;
+use crate::agent_link::frame::{HostUse, ProcInfo};
 
 /// Every process `/proc` lists.
 pub fn list() -> Vec<ProcInfo> {
@@ -20,6 +20,46 @@ pub fn list() -> Vec<ProcInfo> {
         .collect();
     procs.sort_by_key(|p| p.pid);
     procs
+}
+
+/// In an `e2e` build, in the host's state directory: a [`HostUse`] in JSON,
+/// answered instead of the machine's own while the file exists.
+pub const E2E_USE_FILE: &str = "e2e-use.json";
+
+/// PRD #2662 M9i: what the sandbox uses now; `None` where `/proc` does not
+/// say. `state` is the host's state directory.
+pub fn usage(state: &std::path::Path) -> Option<HostUse> {
+    #[cfg(feature = "e2e")]
+    if let Ok(scripted) = std::fs::read(state.join(E2E_USE_FILE)) {
+        return serde_json::from_slice(&scripted).ok();
+    }
+    let _ = state;
+    let read = |file: &str| std::fs::read_to_string(file).ok();
+    parse_usage(&read("/proc/meminfo")?, &read("/proc/stat")?)
+}
+
+/// [`usage`], from the two files' text. The processes' own times are not
+/// summed: those of one that ended are in the total alone.
+fn parse_usage(meminfo: &str, stat: &str) -> Option<HostUse> {
+    let bytes = |name: &str| {
+        let line = meminfo.lines().find_map(|l| l.strip_prefix(name))?;
+        let kib = line.strip_prefix(':')?.trim().strip_suffix("kB")?.trim();
+        kib.parse::<u64>().ok()?.checked_mul(1024)
+    };
+    let memory_limit = bytes("MemTotal")?;
+    // Files in the memory's own file system cannot be given back; the rest of
+    // the cache can.
+    let given_back = bytes("Cached")?.saturating_sub(bytes("Shmem").unwrap_or(0));
+    let free = bytes("MemFree")?.saturating_add(given_back);
+    let times = stat.lines().next()?.strip_prefix("cpu ")?;
+    let times = times.split_whitespace().map(str::parse::<u64>);
+    // user, nice and system.
+    let worked = times.take(3).collect::<Result<Vec<_>, _>>().ok()?;
+    Some(HostUse {
+        memory_limit,
+        memory: memory_limit.saturating_sub(free),
+        cpu_ticks: worked.into_iter().fold(0, u64::saturating_add),
+    })
 }
 
 /// PRD #2662 M4 (review A5-2): when process `pid` started, in the unit of
@@ -146,8 +186,28 @@ pub fn parse_stat(stat: &str) -> Option<ProcInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(target_os = "linux")]
     use spec::spec;
+
+    /// Scenario: A sandbox of 8Gi holds 1Gi of its own memory, 512Mi in its memory's file system and 2Gi of files the system keeps at hand. What it uses is the first two; its processors' time is what they worked, without the time they waited.
+    #[spec("substrate/memory/004")]
+    #[test]
+    fn memory_004_files_kept_at_hand_are_not_what_a_sandbox_uses() {
+        let gib = 1024 * 1024;
+        let meminfo = format!(
+            "MemTotal:       {} kB\nMemFree:        {} kB\nCached:  {} kB\nShmem: {} kB\n",
+            8 * gib,
+            8 * gib - gib - gib / 2 - 2 * gib,
+            2 * gib + gib / 2,
+            gib / 2,
+        );
+        let stat = "cpu  300 20 80 9000 40 0 0 0 0 0\ncpu0 1 1 1 1\n";
+        let used = parse_usage(&meminfo, stat).unwrap();
+        assert_eq!(used.memory_limit, 8 * 1024 * gib);
+        assert_eq!(used.memory, 1536 * gib);
+        assert_eq!(used.cpu_ticks, 400);
+        assert_eq!(parse_usage("MemTotal: x", stat), None);
+        assert_eq!(parse_usage(&meminfo, "intr 1"), None);
+    }
 
     /// A command name holding spaces and parentheses does not shift the
     /// fields after it.

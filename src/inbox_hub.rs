@@ -186,7 +186,7 @@ mod claims;
 mod team_work;
 pub(crate) use team_work::{BLOCKED, FIRST_PROMPT, Told};
 #[cfg(unix)]
-pub(crate) use team_work::{NOT_STARTED, finished_units, unread_messages};
+pub(crate) use team_work::{NOT_STARTED, OUT_OF_MEMORY, finished_units, unread_messages};
 
 #[cfg(all(test, unix))]
 pub(crate) use claims::claim_seams;

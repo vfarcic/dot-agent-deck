@@ -520,6 +520,8 @@ export interface DesktopAgentDto {
   placement?: string | null;
   /** PRD #2662 M9g — its sandbox's size, in the crate's words. */
   sandboxSize?: string | null;
+  sandboxUse?: string | null;
+  closeToLimit?: boolean | null;
   /** PRD #2662 M5a — the hosts the agent's network refused (`DesktopBlockedHost`). */
   blockedHosts?: unknown;
   /** PRD #2662 M5a — the card's line for them, in the crate's words. */
@@ -531,6 +533,8 @@ export interface DesktopAgentDto {
   startAgain?: boolean | null;
   /** PRD #2662 M9b — the card's line for an agent that ended with its sandbox kept, in the crate's words. */
   keptLine?: string | null;
+  sandboxLost?: boolean | null;
+  outOfMemory?: boolean | null;
   /** PRD #2662 M9a — the lines for an agent taken back after the deck restarted, in the crate's words. */
   restartLines?: unknown;
   /**
@@ -2305,7 +2309,11 @@ function agentFromDto(agent: DesktopAgentDto, index: number, daemonId: string): 
     ...(typeof agent.startFailedLine === "string" && agent.startFailedLine.trim() !== ""
       ? { startFailedLine: displayText(agent.startFailedLine, DISPLAY_LIMITS.prompt) }
       : {}),
+    ...(typeof agent.sandboxUse === "string" && agent.sandboxUse.trim() !== "" ? { sandboxUse: displayText(agent.sandboxUse, DISPLAY_LIMITS.name) } : {}),
+    ...(agent.closeToLimit === true ? { closeToLimit: true } : {}),
     ...(agent.startAgain === true ? { startAgain: true } : {}),
+    ...(agent.sandboxLost === true ? { sandboxLost: true } : {}),
+    ...(agent.outOfMemory === true ? { outOfMemory: true } : {}),
     // PRD #2662 M9b — ended with its sandbox kept, the TUI card's line.
     ...(typeof agent.keptLine === "string" && agent.keptLine.trim() !== ""
       ? { keptLine: displayText(agent.keptLine, DISPLAY_LIMITS.prompt) }

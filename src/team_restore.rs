@@ -893,7 +893,10 @@ pub(crate) fn restore_work(
     orchestrators: &[crate::inbox::Recipient],
 ) {
     let live = |pane: &str, agent: &str| registry.agent_is_live_on_pane(agent, pane);
-    let here: std::collections::HashSet<_> = registry.live_pane_agents().into_iter().collect();
+    let mut here: std::collections::HashSet<_> = registry.live_pane_agents().into_iter().collect();
+    // One that is known by now to have been stopped at its memory limit: its
+    // dispatcher is still to be told.
+    here.extend(registry.out_of_memory_agents());
     let finished = crate::inbox_hub::finished_units(dir);
     let owing = registry.dispatched_units().keep_in(
         dir,
@@ -932,7 +935,6 @@ pub(crate) fn restore_work(
     let teams: std::collections::BTreeSet<String> = agents
         .into_iter()
         .flatten()
-        .filter(|saved| saved.failed.is_some())
         .filter_map(|saved| match saved.tab_membership {
             Some(crate::agent_pty::TabMembership::Orchestration {
                 orchestration_id, ..
@@ -941,8 +943,9 @@ pub(crate) fn restore_work(
         })
         .collect();
     for team in &teams {
-        registry.tell_of_workers_that_did_not_start(team, None);
+        registry.tell_of_lost_workers(team, None);
     }
+    registry.tell_of_lost_units(None);
 }
 
 mod relinking {

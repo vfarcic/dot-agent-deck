@@ -48,13 +48,19 @@ pub const APPROVED: &str = "Already approved on this deck: Start starts it.";
 pub const APPROVE_ONLY: &str = "An agent asked to start this. Approve approves it on this deck, \
      for later starts too, and tells the agent, which starts it when it tries again.";
 
-/// What **Start** also does when it starts again what did not start: a team,
-/// or one agent.
-pub fn replaces(team: bool) -> &'static str {
-    if team {
-        "The team that did not start is closed, with its sandboxes."
-    } else {
-        "The agent that did not start is closed."
+/// Above the form that starts an agent again that was stopped at its memory
+/// limit: what it `{had}`, and the `{memory}` the form is filled in with.
+pub const STOPPED_NOTE: &str = "It was stopped at {had}. Suggested: {memory}.";
+
+/// What **Start** also does when it starts again what did not start, a team or
+/// one agent, or (`stopped`) an agent that was stopped at its memory limit.
+pub fn replaces(team: bool, stopped: bool) -> &'static str {
+    match (team, stopped) {
+        (true, _) => "The team that did not start is closed, with its sandboxes.",
+        (false, false) => "The agent that did not start is closed.",
+        (false, true) => {
+            "The agent that was stopped is closed. Its sandbox holds nothing you can still get at."
+        }
     }
 }
 

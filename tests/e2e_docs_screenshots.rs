@@ -7984,8 +7984,8 @@ fn substrate_repository_agent(
     }
     let bin = fixture.path().join("bin");
     transport_shim(&bin, &widgets, URL);
-    let stand_in = fixture.path().join("pi");
-    executable(&stand_in, script);
+    // By its name, so the form shows no path of this machine.
+    executable(&bin.join("pi"), script);
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let deck = launch_with(move |builder| {
         env.iter().fold(
@@ -7997,9 +7997,7 @@ fn substrate_repository_agent(
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Repository:");
     // Repository, Branch, Subdirectory, Start, CPU, Memory, Name, Command.
-    deck.send_keys(format!("{URL}\t\t\t\t\t\t\t").as_bytes());
-    deck.send_keys(stand_in.to_string_lossy().as_bytes());
-    deck.send_keys(b"\r");
+    deck.send_keys(format!("{URL}\t\t\t\t\t\t\tpi\r").as_bytes());
     directory::review::start(&deck);
     (fixture, deck)
 }
@@ -8094,6 +8092,118 @@ fn docs_screenshot_substrate_start_again_review() {
     directory::review::read_to_the_end(&deck);
     capture(&deck, "substrate-start-again-review", |grid| {
         words(grid).contains("The agent that did not start is closed.")
+    });
+}
+
+/// PRD #2662 M9i: a deck in a cluster on its dashboard, with one agent that
+/// works in a sandbox of 4Gi, and the directory of the agent's direct host.
+#[cfg(target_os = "linux")]
+fn agent_in_a_sandbox() -> (tempfile::TempDir, TuiDeck, PathBuf) {
+    let (fixture, deck) = substrate_repository_agent(
+        &[("DOT_AGENT_DECK_E2E_SLEEP_TICK_MS", "500")],
+        "#!/bin/sh\necho 'Running the tests.'\nexec cat\n",
+    );
+    deck.wait_for_string("Running the tests.");
+    deck.send_keys(b"\x04");
+    let hosts = deck.workdir().join("state/sd");
+    let mut hosts = std::fs::read_dir(hosts).unwrap().map(|e| e.unwrap().path());
+    let current = hosts.find(|path| path.extension().is_some_and(|e| e == "current"));
+    let host = std::fs::read_to_string(current.unwrap()).unwrap();
+    (fixture, deck, PathBuf::from(host.trim()))
+}
+
+/// The sandbox of `host` uses `tenths` of a Gi of its 4Gi, and its processors
+/// have worked `ticks` hundredths of a second.
+#[cfg(target_os = "linux")]
+fn sandbox_uses(host: &Path, tenths: u64, ticks: u64) {
+    let used = serde_json::json!({"memory_limit":4u64 << 30,"memory":(tenths << 30) / 10,
+        "cpu_ticks":ticks});
+    let next = host.join("use.next");
+    std::fs::write(&next, used.to_string()).unwrap();
+    std::fs::rename(
+        next,
+        host.join(dot_agent_deck::agent_host::procs::E2E_USE_FILE),
+    )
+    .unwrap();
+}
+
+/// The sandbox of `host` is stopped for using more than its memory.
+#[cfg(target_os = "linux")]
+fn sandbox_runs_out_of_memory(host: &Path) {
+    use dot_agent_deck::agent_link::direct::HOST_ENDED_FILE;
+    std::fs::write(host.join(HOST_ENDED_FILE), "out of memory").unwrap();
+    let cut = dot_agent_deck::agent_host::E2E_DROP_LINK_FILE;
+    std::fs::write(host.join(cut), "gone").unwrap();
+}
+
+/// Scenario: On a deck in a cluster, start an agent from a repository and go
+/// to the dashboard while it works. Capture its card with what it uses.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_use() {
+    html_dir();
+    let (_fixture, deck, host) = agent_in_a_sandbox();
+    // The processors' share is that between two readings, so it is written
+    // on while the deck reads.
+    let began = std::time::Instant::now();
+    let ticks = || began.elapsed().as_millis() as u64 * 13 / 100;
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                sandbox_uses(&host, 23, ticks());
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        });
+        capture(&deck, "substrate-use", |grid| {
+            words(grid).contains("Using 1.3 CPU, 2.3Gi of 4Gi")
+        });
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+}
+
+/// Scenario: The same agent uses almost all of its memory. Capture its card,
+/// whose line says that it is close to its limit.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_close_to_limit() {
+    html_dir();
+    let (_fixture, deck, host) = agent_in_a_sandbox();
+    sandbox_uses(&host, 38, 100);
+    capture(&deck, "substrate-close-to-limit", |grid| {
+        words(grid).contains("Using 3.8Gi of 4Gi: close to its limit")
+    });
+}
+
+/// Scenario: The same agent is stopped for using more than its memory. Capture
+/// its card with what is lost and `t: Start again larger`.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_out_of_memory() {
+    html_dir();
+    let (_fixture, deck, host) = agent_in_a_sandbox();
+    sandbox_runs_out_of_memory(&host);
+    capture(&deck, "substrate-out-of-memory", |grid| {
+        words(grid).contains("t: Start again larger")
+    });
+}
+
+/// Scenario: Press `t` on that card. Capture New agent, which says what the
+/// agent was stopped at and is filled in with twice that.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_start_larger_form() {
+    html_dir();
+    let (_fixture, deck, host) = agent_in_a_sandbox();
+    sandbox_runs_out_of_memory(&host);
+    deck.wait_for_string("t: Start again larger");
+    deck.send_keys(b"t");
+    capture(&deck, "substrate-start-larger-form", |grid| {
+        grid.contains("It was stopped at 4Gi. Suggested: 8Gi.")
     });
 }
 

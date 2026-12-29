@@ -139,6 +139,48 @@ fn start_approved(deck: &repository::DeckProcess, body: serde_json::Value) -> St
     reply["id"].as_str().unwrap().into()
 }
 
+/// Start agent `id` again as **Start again** does, with the size the deck gives
+/// back: read what it was given, prepare that, close it, and start it in `pane`.
+fn started_again(deck: &repository::DeckProcess, id: &str, pane: &str) -> String {
+    let rt = repository::runtime();
+    let client = DaemonClient::new(deck.socket.clone());
+    let was = repository::request(
+        &deck.socket,
+        serde_json::json!({"op":"read-start","agent_id":id}),
+    );
+    let was = &was["start_again"];
+    assert_eq!(was["repository"]["url"], STUB_REPOSITORY, "{was}");
+    let mut asked = serde_json::json!({"repository":was["repository"],
+        "command":was["command"], "agent_type":"pi"});
+    asked["op"] = "resolve-repository".into();
+    let found = repository::reading(&deck.socket, asked.clone());
+    let found = &found["resolved_repository"];
+    asked["op"] = "prepare-repository-orchestration".into();
+    asked["size"] = was["size"].clone();
+    asked["commit"] = found["commit"].clone();
+    asked["digest"] = found["starts"][0]["digest"].clone();
+    asked["approve"] = found["starts"][0]["revision"].clone();
+    let prepared = repository::reading(&deck.socket, asked);
+    assert!(
+        prepared["prepared_repository"].is_object(),
+        "the start is prepared again: {prepared}"
+    );
+    rt.block_on(client.stop_agent(id)).unwrap();
+    assert!(
+        rt.block_on(client.list_agents())
+            .unwrap()
+            .iter()
+            .all(|record| record.id != id),
+        "the agent it replaces is closed"
+    );
+    let mut body = repository::start_request("", pane, STUB_REPOSITORY);
+    body["command"] = was["command"].clone();
+    body["repository"] = was["repository"].clone();
+    body["repository"]["prepared"] = prepared["prepared_repository"]["prepared"].clone();
+    body.as_object_mut().unwrap().remove("size");
+    start_approved(deck, body)
+}
+
 /// The request that starts `script` as an agent, once a person approved it.
 fn approved_repository_actor(
     deck: &repository::DeckProcess,
@@ -593,41 +635,7 @@ fn kind_037_no_room_is_visible_and_the_failed_agent_is_removed() {
     drop(filler);
     rt.block_on(client.stop_agent(&filler_ids[0])).unwrap();
     wait_deleted(&cluster, &actor, DELETED);
-    let was = repository::request(
-        &deck.socket,
-        serde_json::json!({"op":"read-start","agent_id":rejected}),
-    );
-    let was = &was["start_again"];
-    assert_eq!(was["repository"]["url"], STUB_REPOSITORY, "{was}");
-    let mut asked = serde_json::json!({"repository":was["repository"],
-        "command":was["command"], "agent_type":"pi"});
-    asked["op"] = "resolve-repository".into();
-    let found = repository::reading(&deck.socket, asked.clone());
-    let found = &found["resolved_repository"];
-    asked["op"] = "prepare-repository-orchestration".into();
-    asked["size"] = was["size"].clone();
-    asked["commit"] = found["commit"].clone();
-    asked["digest"] = found["starts"][0]["digest"].clone();
-    asked["approve"] = found["starts"][0]["revision"].clone();
-    let prepared = repository::reading(&deck.socket, asked);
-    assert!(
-        prepared["prepared_repository"].is_object(),
-        "the failed start is prepared again: {prepared}"
-    );
-    rt.block_on(client.stop_agent(&rejected)).unwrap();
-    assert!(
-        rt.block_on(client.list_agents())
-            .unwrap()
-            .iter()
-            .all(|record| record.id != rejected),
-        "the agent that failed is closed"
-    );
-    let mut body = repository::start_request("", "kind-037-again", STUB_REPOSITORY);
-    body["command"] = was["command"].clone();
-    body["repository"] = was["repository"].clone();
-    body["repository"]["prepared"] = prepared["prepared_repository"]["prepared"].clone();
-    body.as_object_mut().unwrap().remove("size");
-    let again = start_approved(&deck, body);
+    let again = started_again(&deck, &rejected, "kind-037-again");
     let mut attached = rt.block_on(client.attach(&again)).unwrap();
     rt.block_on(repository_output(
         &mut attached,
@@ -641,6 +649,130 @@ fn kind_037_no_room_is_visible_and_the_failed_agent_is_removed() {
     rt.block_on(client.stop_agent(&again)).unwrap();
     wait_deleted(&cluster, &actor, DELETED);
     eprintln!("KIND037 refusal={seen:?}; record_removed=true; stream_ended=true; runs_again=true");
+}
+
+/// What the deck lists of agent `id`'s sandbox.
+fn placement_of(deck: &repository::DeckProcess, id: &str) -> serde_json::Value {
+    let listed = repository::request(&deck.socket, serde_json::json!({"op":"list-agents"}));
+    let agents = listed["agent_records"].as_array().unwrap().iter();
+    let mut agents = agents.filter(|agent| agent["id"] == id);
+    agents.next().unwrap()["placement"].clone()
+}
+
+/// Scenario: On the developer KinD cluster, an agent with 1Gi runs a command that holds 1300 MiB. Within a minute the deck lists it as out of memory, with what is lost and the offer to start it again; the deck is killed and started again, and still does. Started again as it is offered, with 2Gi, the same command finishes. Another of 2Gi is stopped the same way, and the 4Gi suggested for it are more than a worker of the cluster has: that start fails with the no-room reason, and can be started again.
+#[spec("substrate/kind/059")]
+#[test]
+fn kind_059_an_agent_that_ran_out_of_memory_finishes_with_twice_as_much() {
+    let Some((cluster, mut deck, _cleanup)) = repository_deck() else {
+        return;
+    };
+    let rt = repository::runtime();
+    let client = DaemonClient::new(deck.socket.clone());
+    let holds = |mib: u32| {
+        format!(
+            "stty -echo; head -c {mib}M /dev/zero | tail -c {mib}M | wc -c; \
+             printf 'KIND059-FINISHED\\n'; exec cat"
+        )
+    };
+    let stopped = |deck: &repository::DeckProcess, id: &str, had: &str, within: u64| {
+        let began = std::time::Instant::now();
+        let over = || placement_of(deck, id)["out_of_memory"] == true;
+        let within = Duration::from_secs(within);
+        assert!(
+            common::wait_until(within, over),
+            "{}",
+            placement_of(deck, id)
+        );
+        let placement = placement_of(deck, id);
+        let said = format!("Stopped: it used more than its {had} of memory.");
+        let lost = placement["lost"].as_str().unwrap();
+        assert!(lost.starts_with(&said), "{placement}");
+        assert_eq!(placement["start_again"], true, "{placement}");
+        eprintln!("KIND059 {had}: listed after {:?}", began.elapsed());
+    };
+    let start = |deck: &repository::DeckProcess, pane: &str, mib: u32, memory: &str| {
+        let command = format!("env sh -c {}", shlex::try_quote(&holds(mib)).unwrap());
+        let mut body = repository::start_request(&command, pane, STUB_REPOSITORY);
+        body["repository"] = serde_json::json!({"url":STUB_REPOSITORY,"branch":"main"});
+        body["size"] = serde_json::json!({"cpu":"1","memory":memory});
+        start_approved(deck, repository::approved(&deck.socket, body).unwrap())
+    };
+
+    let first = start(&deck, "kind-059", 1300, "1Gi");
+    // Its first start is in it, too.
+    stopped(&deck, &first, "1Gi", 180);
+    deck.replace(libc::SIGKILL, true);
+    stopped(&deck, &first, "1Gi", 60);
+    let actor = actor_of(&cluster, &deck.socket, "kind-059");
+    let again = started_again(&deck, &first, "kind-059-again");
+    if let Some(actor) = actor {
+        wait_deleted(&cluster, &actor, DELETED);
+    }
+    let mut attached = rt.block_on(client.attach(&again)).unwrap();
+    let mut seen = String::new();
+    rt.block_on(repository_output(
+        &mut attached,
+        &mut seen,
+        "KIND059-FINISHED",
+    ));
+    assert!(seen.contains(&(1300 * 1024 * 1024).to_string()), "{seen}");
+    let actor = actor_of(&cluster, &deck.socket, "kind-059-again").unwrap();
+    let limits = rt.block_on(repository_actor_limits(&cluster, &actor));
+    assert_eq!(limits.memory_bytes, 2 * 1024 * 1024 * 1024);
+    drop(attached);
+    rt.block_on(client.stop_agent(&again)).unwrap();
+    wait_deleted(&cluster, &actor, DELETED);
+
+    let large = start(&deck, "kind-059-large", 2300, "2Gi");
+    stopped(&deck, &large, "2Gi", 180);
+    let too_large = started_again(&deck, &large, "kind-059-too-large");
+    let failed = || placement_of(&deck, &too_large)["start_error"].is_string();
+    assert!(common::wait_until(Duration::from_secs(60), failed));
+    let placement = placement_of(&deck, &too_large);
+    assert!(placement.to_string().contains("no room"), "{placement}");
+    assert_eq!(placement["start_again"], true, "{placement}");
+    rt.block_on(client.stop_agent(&too_large)).unwrap();
+}
+
+/// Scenario: On the developer KinD cluster, an agent with 2Gi works on. The deck lists what it uses: its limit is the size it was given, to the byte, and once the agent holds 600 MiB more, the use rises by that, to within a tenth, and its processors' share is named.
+#[spec("substrate/kind/060")]
+#[test]
+fn kind_060_the_use_the_deck_shows_is_what_the_agent_holds() {
+    let Some((cluster, deck, _cleanup)) = repository_deck() else {
+        return;
+    };
+    // `tail` holds what it is given until its input ends.
+    let script = "stty -echo; printf 'KIND060-READY\\n'; read go; \
+                  (head -c 600M /dev/zero; read stop) | tail -c 600M | wc -c; exec cat";
+    let id = start_repository_actor(&deck, "kind-060", script);
+    let rt = repository::runtime();
+    let client = DaemonClient::new(deck.socket.clone());
+    let mut attached = rt.block_on(client.attach(&id)).unwrap();
+    rt.block_on(repository_output(
+        &mut attached,
+        &mut String::new(),
+        "KIND060-READY",
+    ));
+    let read = || placement_of(&deck, &id)["usage"].clone();
+    assert!(
+        repository::wait(|| read()["cpu_millis"].is_u64()),
+        "{}",
+        read()
+    );
+    let before = read();
+    let actor = actor_of(&cluster, &deck.socket, "kind-060").unwrap();
+    let limits = rt.block_on(repository_actor_limits(&cluster, &actor));
+    assert_eq!(before["memory_limit"], limits.memory_bytes, "{before}");
+    let memory = |used: &serde_json::Value| used["memory"].as_u64().unwrap();
+    rt.block_on(attached.write_input(b"go\n")).unwrap();
+    let held = 600 * 1024 * 1024;
+    let rise = || memory(&read()).saturating_sub(memory(&before));
+    let near = |rise: u64| rise.abs_diff(held) <= held / 10;
+    assert!(repository::wait(|| near(rise())), "{} of {held}", rise());
+    eprintln!("KIND060 before={before} rise={} of {held}", rise());
+    drop(attached);
+    rt.block_on(client.stop_agent(&id)).unwrap();
+    wait_deleted(&cluster, &actor, DELETED);
 }
 
 fn kind_replacement(signal: i32) {

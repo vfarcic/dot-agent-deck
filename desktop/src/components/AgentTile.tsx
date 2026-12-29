@@ -29,7 +29,7 @@ import { agentTitle } from "../lib/agentNames";
 import { configActionVerb, OVERVIEW_CLOCK_TICK_MS } from "./AgentOverview";
 import { PullRequestBadge } from "./PullRequestBadge";
 import { OpenPullRequest } from "../lib/githubLinks";
-import { START_AGAIN, StartAgainContext, isStartAgainKey } from "../lib/startAgain";
+import { StartAgainContext, isStartAgainKey, startAgainLabel } from "../lib/startAgain";
 import { questionBadgeText } from "../lib/questionAge";
 import { TerminalViewport } from "./TerminalViewport";
 import { reportRefusal, type AppControls } from "../lib/appControls";
@@ -523,6 +523,8 @@ export function AgentTile({
                       ))}
                     </span>
                   )}
+              {/* PRD #2662 M9i — what the sandbox uses of its size, the TUI card's line. Not on a held record: that use is a past reading. */}
+              {agent.sandboxUse && !held && <span className={agent.closeToLimit ? "sandbox-use is-close" : "sandbox-use"} data-testid={`sandbox-use-${agent.id}`}>{agent.sandboxUse}</span>}
               {agent.isStartRole && <span className="coordinator-badge" title="Orchestration start role">ORCHESTRATOR</span>}
               {/* PRD #2662 M2 — where the agent runs, in the TUI's words: the card and the pane's top border there. */}
               {agent.placement && <span className="placement-badge" data-testid={`placement-badge-${agent.id}`} title={`Runs in ${agent.placement}`}>{agent.placement}</span>}
@@ -618,10 +620,10 @@ export function AgentTile({
             )}
             {/* PRD #2662 M9h: New agent, filled in with what that start was given. */}
             {again && (
-              <button type="button" className="button secondary compact start-again" data-testid={`start-again-${agent.id}`} aria-keyshortcuts="t" onClick={again}><kbd aria-hidden="true">t</kbd> {START_AGAIN}</button>
+              <button type="button" className="button secondary compact start-again" data-testid={`start-again-${agent.id}`} aria-keyshortcuts="t" onClick={again}><kbd aria-hidden="true">t</kbd> {startAgainLabel(agent)}</button>
             )}
-            {/* PRD #2662 M9b: the agent ended and its sandbox was kept, in the
-                TUI card's words. Display only; closing the agent deletes it. */}
+            {/* PRD #2662 M9b, M9i: the agent ended, its sandbox kept or not, in
+                the TUI card's words. Display only; closing the agent deletes it. */}
             {agent.keptLine && (
               <p className="agent-delivery-notice" role="status" data-testid={`kept-line-${agent.id}`}>{agent.keptLine}</p>
             )}

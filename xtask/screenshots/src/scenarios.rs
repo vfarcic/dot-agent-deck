@@ -145,6 +145,10 @@ pub const LINUX_ONLY_TUI: &[&str] = &[
     "substrate-start-again-row",
     "substrate-start-again-form",
     "substrate-start-again-review",
+    "substrate-use",
+    "substrate-close-to-limit",
+    "substrate-out-of-memory",
+    "substrate-start-larger-form",
     "substrate-ended",
     "substrate-restart-unconfirmed",
     "substrate-kept-sandbox",
@@ -707,6 +711,26 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "substrate-start-again-review",
         description: "The end of that start's review: what did not start is closed.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-use",
+        description: "A working agent in Substrate with what it uses of its sandbox: its CPU and its memory.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-close-to-limit",
+        description: "The same agent with nine tenths of its memory used: the line says that it is close to its limit.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-out-of-memory",
+        description: "An agent in Substrate that used more than its memory: `Substrate · out of memory`, what is lost, and Start again larger.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
+        name: "substrate-start-larger-form",
+        description: "New agent as Start again larger opens it: what the agent was stopped at, and twice that filled in.",
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {

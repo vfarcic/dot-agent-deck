@@ -1,6 +1,6 @@
 import type { Invoke } from "./substrate";
 import type { AgentRepository, DeckFleet, TrustRequest } from "../types";
-import { deckName } from "./displayText";
+import { DISPLAY_LIMITS, deckName, displayText } from "./displayText";
 
 /**
  * PRD #2662 M9f — starting from a git repository on a deck in a cluster: the
@@ -27,6 +27,10 @@ export const APPROVE_ONLY = "An agent asked to start this. Approve approves it o
 export const REPLACES_TEAM = "The team that did not start is closed, with its sandboxes.";
 /** The same for one agent. */
 export const REPLACES_AGENT = "The agent that did not start is closed.";
+/** The same for one that was stopped at its memory limit. */
+export const REPLACES_STOPPED = "The agent that was stopped is closed. Its sandbox holds nothing you can still get at.";
+/** Above the form that starts it again: the memory it had, and what the form is filled in with. */
+export const STOPPED_NOTE = "It was stopped at {had}. Suggested: {memory}.";
 export const REVOKE = "Revoke trust: agents that run now carry on, and nothing new starts from this repository until a person starts it again.";
 /** The state of a start with no approval. */
 export const NEW_STATE = "New: no person has approved it on this deck.";
@@ -109,6 +113,20 @@ export interface FailedStart {
   /** How the team's branches were named, when a person named them for that start. */
   branches?: { base: string; role: string };
   size?: { cpu?: string; memory?: string };
+  /** PRD #2662 M9i: the memory of an agent that used more than it; `size.memory` is then what is suggested. */
+  stopped_at?: string;
+}
+
+/** What Start also does when it starts `was` again. */
+export function replacesWords(was: FailedStart): string {
+  if (was.orchestration !== undefined) return REPLACES_TEAM;
+  return was.stopped_at !== undefined ? REPLACES_STOPPED : REPLACES_AGENT;
+}
+
+/** [`STOPPED_NOTE`] for `was`; absent for a start that failed. */
+export function stoppedNote(was: FailedStart): string | undefined {
+  if (was.stopped_at === undefined || was.size?.memory === undefined) return undefined;
+  return STOPPED_NOTE.replace("{had}", displayText(was.stopped_at, DISPLAY_LIMITS.name)).replace("{memory}", displayText(was.size.memory, DISPLAY_LIMITS.name));
 }
 
 /** What the deck prepared, for the start that names it. */
@@ -263,7 +281,11 @@ export function fixtureRepositoryStartApi(scene: FixtureRepositoryScene = "new",
     },
     async failedStart(_deckId, agentId) {
       /* The preview's team is led by agent 1. */
-      if (agentId !== "1") return { repository: { url: FIXTURE_REPOSITORY }, command: "claude", size: { memory: "16Gi" } };
+      if (agentId !== "1") {
+        /* PRD #2662 M9i: the one that `?substrate=out-of-memory` stopped at its 8Gi. */
+        const stopped = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("substrate") === "out-of-memory";
+        return { repository: { url: FIXTURE_REPOSITORY }, command: "claude", size: { memory: "16Gi" }, ...(stopped ? { stopped_at: "8Gi" } : {}) };
+      }
       return { repository: { url: FIXTURE_REPOSITORY }, orchestration: "build", name: "widgets", task: "Fix the build.", size: { cpu: "4" } };
     },
     async revoke() {

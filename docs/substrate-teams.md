@@ -63,7 +63,7 @@ When more than one names a number, the first of these counts, for CPU and memory
 4. the role's `size` in the project file;
 5. the deck's default.
 
-Write CPUs as `2` or `500m`, and memory as `8Gi` or `512Mi`. DOT Deck sets no maximum; a sandbox too big for the cluster [does not start](substrate.md#when-an-agent-does-not-start), and its pane says why. A running agent keeps its size, so close it and start a new one to change it. A changed `size` is listed in the review and does not ask you again.
+Write CPUs as `2` or `500m`, and memory as `8Gi` or `512Mi`. DOT Deck sets no maximum; a sandbox too big for the cluster [does not start](substrate.md#when-an-agent-does-not-start), and its pane says why. A running agent keeps its size, so close it and start a new one to change it; [what it uses of it](substrate.md#when-an-agent-runs-out-of-memory) is shown beside it. A changed `size` is listed in the review and does not ask you again.
 
 ## Let an agent dispatch work
 

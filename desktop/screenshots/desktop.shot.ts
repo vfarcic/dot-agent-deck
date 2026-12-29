@@ -2105,6 +2105,32 @@ desktopScenario("substrate-start-again-review", async (page) => {
   await review.getByTestId("repository-review-closes").scrollIntoViewIfNeeded();
 });
 
+// PRD #2662 M9i — what an agent uses of its sandbox, in its pane's header.
+desktopScenario("substrate-use", async (page) => {
+  await startInSubstrate(page, "using");
+  await expect(page.locator("[data-testid^='sandbox-use-']").first()).toHaveText("Using 1.3 CPU, 6.1Gi of 8Gi");
+});
+
+desktopScenario("substrate-close-to-limit", async (page) => {
+  await startInSubstrate(page, "close-to-limit");
+  await expect(page.locator("[data-testid^='sandbox-use-']").first()).toHaveText("Using 7.4Gi of 8Gi: close to its limit");
+});
+
+// An agent that used more than its memory, and New agent as Start again larger
+// opens it.
+desktopScenario("substrate-out-of-memory", async (page) => {
+  await startInSubstrate(page, "out-of-memory");
+  await expect(page.locator(".placement-badge").first()).toHaveText("Substrate · out of memory");
+  await expect(page.getByTestId("agent-pane-overlay").getByRole("button", { name: "Start again larger" })).toBeVisible();
+});
+
+desktopScenario("substrate-start-larger-form", async (page) => {
+  await startInSubstrate(page, "out-of-memory");
+  await page.getByTestId("agent-pane-overlay").getByRole("button", { name: "Start again larger" }).click();
+  await expect(page.getByTestId("new-agent-stopped-note")).toHaveText("It was stopped at 8Gi. Suggested: 16Gi.");
+  await expect(page.getByTestId("new-agent-memory")).toHaveValue("16Gi");
+});
+
 // PRD #2662 M9b — an agent that exited by itself, whose sandbox the deck
 // kept: the tile wears `Substrate · ended`, says `Ended:`, why and that a
 // close deletes the sandbox, and its terminal takes no input.

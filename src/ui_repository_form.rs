@@ -275,12 +275,14 @@ impl Starts {
     }
 }
 
-/// PRD #2662 M9h: a start that failed, and what of it the form has no field
+/// PRD #2662 M9h: a start that is made again, and what of it the form has no field
 /// for.
 struct Again {
     agent: String,
     team: Option<String>,
     branches: Option<BranchPatterns>,
+    /// PRD #2662 M9i: for an agent that was stopped at its memory limit.
+    stopped: Option<String>,
 }
 
 impl Again {
@@ -344,13 +346,14 @@ impl RepositoryForm {
         self.starts == Starts::Team
     }
 
-    /// Fill it in with what the failed start of `agent` was given.
+    /// Fill it in with what `agent`, which is started again, was given.
     fn fill(&mut self, agent: String, was: StartAgain) {
         self.starts = match (&was.orchestration, was.dispatcher) {
             (Some(_), _) => Starts::Team,
             (None, true) => Starts::Dispatcher,
             (None, false) => Starts::Agent,
         };
+        let stopped = was.stopped_note();
         let size = was.size.unwrap_or_default();
         for (field, value) in [
             (Field::Repository, Some(was.repository.url)),
@@ -368,6 +371,7 @@ impl RepositoryForm {
             agent,
             team: was.orchestration,
             branches: was.branches,
+            stopped,
         });
         // The keyboard on the last field, where Enter reviews.
         self.focused = *self.fields().last().unwrap_or(&Field::Repository);
@@ -704,8 +708,8 @@ pub(super) fn open(ui: &mut UiState) {
     ui.mode = UiMode::RepositoryForm;
 }
 
-/// Open the form filled in with what the failed start of `agent` was given,
-/// to start it again (PRD #2662 M9h).
+/// Open the form filled in with what `agent` was given, to start it again
+/// (PRD #2662 M9h).
 pub(super) fn open_again(ui: &mut UiState, agent: String) {
     let Some(link) = ui.substrate.link.clone() else {
         return;
@@ -1295,7 +1299,7 @@ fn review_rows(form: &RepositoryForm, review: &Reviewing, width: usize) -> Vec<L
     }
     out.push(Line::default());
     if let Some(again) = &form.again {
-        let closes = words::replaces(again.team.is_some());
+        let closes = words::replaces(again.team.is_some(), again.stopped.is_some());
         out.extend(rows(" ", closes, width, text_primary()));
     }
     let approves = match (&form.waiting, mark) {
@@ -1457,14 +1461,21 @@ fn render_form(frame: &mut Frame, area: Rect, form: &RepositoryForm) -> Vec<(Act
             text_dim(),
         ),
     };
-    // The fields, a blank, the text below them, a blank, the buttons, the keys.
-    let inner = popup(frame, area, "New Agent", 76, fields.len() + below.len() + 4);
+    let stopped = form.again.as_ref().and_then(|a| a.stopped.as_ref());
+    let mut lines = match stopped {
+        Some(note) => rows(" ", note, 72, text_primary()),
+        None => Vec::new(),
+    };
+    let above = lines.len();
+    // What it was stopped at, the fields, a blank, the text below them, a
+    // blank, the buttons, the keys.
+    let height = above + fields.len() + below.len() + 4;
+    let inner = popup(frame, area, "New Agent", 76, height);
     let mut targets = Vec::new();
-    let mut lines = Vec::new();
     // What of a value fits, with room for the cursor and a size's source.
     let room = usize::from(inner.width.saturating_sub(VALUE_AT + 12)).max(1);
     for (i, field) in fields.iter().copied().enumerate() {
-        let y = inner.y + i as u16;
+        let y = inner.y + (above + i) as u16;
         let focused = field == form.focused;
         let label = if focused {
             Style::default()
@@ -2120,6 +2131,36 @@ mod tests {
         assert!(answered(&mut ui, Answer::Approved(Ok(now))).is_none());
         assert!(flat(&seen(&ui)).contains(words::LOOK_AGAIN));
         assert_eq!(ui.mode, UiMode::RepositoryForm);
+    }
+
+    /// Scenario: an agent was stopped at its 8Gi of memory, and a person starts it again. The form says at what it was stopped and what it suggests, with that typed in; the review says that the stopped agent is closed and that its sandbox holds nothing to get at. For a start that failed the form has no such line.
+    #[spec("substrate/memory/010")]
+    #[test]
+    fn memory_010_the_form_says_what_it_was_stopped_at_and_suggests_more() {
+        let was = |stopped_at: Option<&str>| StartAgain {
+            repository: serde_json::from_value(serde_json::json!({"url": URL})).unwrap(),
+            command: Some("claude".into()),
+            size: Some(crate::substrate::settings::SizeSettings {
+                cpu: None,
+                memory: Some("16Gi".into()),
+            }),
+            stopped_at: stopped_at.map(String::from),
+            ..StartAgain::default()
+        };
+        let note = "It was stopped at 8Gi. Suggested: 16Gi.";
+        for stopped in [true, false] {
+            let mut ui = opened();
+            let filled = was(stopped.then_some("8Gi"));
+            ui.repository_form
+                .as_mut()
+                .unwrap()
+                .fill("7".into(), filled);
+            let shown = drawn(&ui, 100, 50).0;
+            assert_eq!(shown.contains(note), stopped, "{shown}");
+            assert_eq!(form(&ui).value(Field::Memory), "16Gi");
+        }
+        let closes = words::replaces(false, true);
+        assert!(closes.contains("Its sandbox holds nothing"), "{closes}");
     }
 
     /// Scenario: a person holds `s` while the repository is read, and the review appears under it. However long the key repeats nothing is approved; let go and pressed again it is. The same holds for a team shown by the arrow, and for a key that arrives while another is held.

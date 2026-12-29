@@ -61,7 +61,7 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 use super::frame::{Attach, Event, Frame, LINK_VERSION, LinkError, Sequenced, StartSpec};
 use super::log::Bound;
 use super::session::{self, Inbound, LinkEnd, PING_EVERY, PumpOptions};
-use super::transport::{AfterFailedSuspend, LinkTransport, Sleeper, open_link};
+use super::transport::{AfterFailedSuspend, HostEnd, LinkTransport, Sleeper, open_link};
 use crate::agent_pty::{AgentPty, AgentPtyError};
 
 mod conns;
@@ -85,6 +85,13 @@ pub const KILL_CONFIRM_LIMIT: Duration = Duration::from_secs(1);
 
 /// The first reconnect waits this long; each failure doubles it.
 const BACKOFF_FIRST: Duration = Duration::from_millis(100);
+/// PRD #2662 M9i: how long a host that cannot be reached, and has not ended,
+/// is left before it is asked again whether it has.
+#[cfg(not(test))]
+const ASK_AGAIN_AFTER: Duration = Duration::from_secs(30);
+/// Shortened for the unit tests, which wait it out.
+#[cfg(test)]
+const ASK_AGAIN_AFTER: Duration = Duration::from_millis(200);
 /// The longest a reconnect waits.
 const BACKOFF_MAX: Duration = Duration::from_secs(5);
 /// How long a dial, the upgrade and the greeting may take together.
@@ -352,6 +359,21 @@ struct Fate {
     why: Mutex<Option<String>>,
     /// Told why the agent never started ([`RemoteLaunch::on_start_failed`]).
     start_failed: Mutex<Option<StartFailedSaver>>,
+    /// PRD #2662 M9i: how the host ended, when that is what ended the session:
+    /// nothing in it can be read any more.
+    lost: Mutex<Option<HostEnd>>,
+    /// Words it ([`RemoteLaunch::on_lost`]).
+    on_lost: Mutex<Option<LostTeller>>,
+}
+
+/// PRD #2662 M9i: told how an agent's host ended, answers with what a person
+/// is told of it.
+struct LostTeller(Box<dyn Fn(&HostEnd) -> String + Send + Sync>);
+
+impl std::fmt::Debug for LostTeller {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LostTeller")
+    }
 }
 
 /// PRD #2662 M9h: keeps why an agent never started.
@@ -383,6 +405,10 @@ impl Fate {
         if let Some(StartFailedSaver(save)) = &*saver {
             save(&why.0);
         }
+    }
+
+    fn lost(&self) -> Option<HostEnd> {
+        self.lost.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn lock_why(&self) -> std::sync::MutexGuard<'_, Option<String>> {
@@ -615,6 +641,17 @@ impl RemoteLaunch {
         *saver = Some(StartFailedSaver(save));
     }
 
+    /// PRD #2662 M9i: told how the host ended, once that is known, before
+    /// anyone else is; its answer is what the pane and the clients say.
+    pub fn on_lost(&self, tell: Box<dyn Fn(&HostEnd) -> String + Send + Sync>) {
+        *self.fate.on_lost.lock().unwrap_or_else(|e| e.into_inner()) = Some(LostTeller(tell));
+    }
+
+    /// PRD #2662 M9i: how the host ended, when that is what ended the agent.
+    pub fn lost(&self) -> Option<HostEnd> {
+        self.fate.lost()
+    }
+
     /// PRD #2662 M9h: whether the session ended for good, so that no next
     /// generation can start on it.
     pub fn is_over_for_good(&self) -> bool {
@@ -829,11 +866,10 @@ impl RemoteLaunch {
                     drop(slot);
                     return then();
                 };
-                tracing::warn!(
-                    why,
-                    "agent link: the agent ended without a close; its host is kept"
-                );
-                kept(&why);
+                tracing::warn!(why, "agent link: the agent ended without a close");
+                if fate.lost().is_none() {
+                    kept(&why);
+                }
                 *slot = Some(then);
                 Err(why)
             }));
@@ -1411,8 +1447,17 @@ impl RemoteLaunch {
             (Some(_), _) => LinkView::Ended,
             (None, link) => link,
         };
+        let lost = self.lost().filter(|_| kept.is_some());
+        let out_of_memory = lost == Some(HostEnd::OutOfMemory);
+        let (lost, kept) = match lost {
+            Some(_) => (kept, None),
+            None => (None, kept),
+        };
         crate::agent_pty::PlacementView {
-            start_again: link == LinkView::StartFailed && self.start_again.load(Ordering::SeqCst),
+            start_again: (link == LinkView::StartFailed || out_of_memory)
+                && self.start_again.load(Ordering::SeqCst),
+            lost,
+            out_of_memory,
             link,
             wake_error: self.wake_error(),
             start_error: self.start_error(),
@@ -1421,6 +1466,26 @@ impl RemoteLaunch {
             network_note: self.network_note(),
             restarted: self.restarted(),
             size: self.size.clone(),
+            usage: self.usage().filter(|_| link == LinkView::Connected),
+        }
+    }
+
+    fn usage(&self) -> Option<crate::agent_pty::SandboxUse> {
+        self.live_session()?.core.procs.used()
+    }
+
+    /// PRD #2662 M9i: read what the sandbox of an agent that is awake uses, for
+    /// [`Self::view`], and tell the clients when what they show of it changed.
+    /// It is nothing that happens for the agent, so it delays no sleep.
+    pub async fn read_use(&self) {
+        let Some(session) = self.live_session() else {
+            return;
+        };
+        let line = |core: &Core| core.procs.used().map(|used| used.line());
+        let before = line(&session.core);
+        session.core.procs.read_use(procs::PROCS_LIMIT).await;
+        if line(&session.core) != before {
+            session.core.poke_watcher();
         }
     }
 
@@ -2843,6 +2908,13 @@ impl Core {
                 }
                 Err(why) => {
                     let why = Reason::of(&why).0;
+                    let lost = tokio::select! {
+                        lost = self.is_lost() => lost,
+                        () = self.stop.notified() => return Slept::Stop,
+                    };
+                    if lost {
+                        return Slept::Stop;
+                    }
                     // Qodo finding 4884343857: a host whose suspend may never
                     // have happened (its state unknown) can be running and
                     // reachable through the router while the control plane
@@ -3219,6 +3291,33 @@ impl Core {
         self.poke_watcher();
     }
 
+    /// PRD #2662 M9i: whether the host, which could not be reached, has ended
+    /// with everything in it; the session is then ended for good. Asked
+    /// between connections and with no lock held.
+    async fn is_lost(&self) -> bool {
+        let end = match self.transport.ended().await {
+            None => return false,
+            Some(HostEnd::Crashed(words)) => HostEnd::Crashed(
+                crate::untrusted_text::cut_keeping_substrate_frame(&Reason::of(&words).0, 200),
+            ),
+            Some(end) => end,
+        };
+        if self.stopping.load(Ordering::SeqCst) {
+            return false;
+        }
+        tracing::warn!(?end, host = %self.transport.describe(), "agent link: the agent's host ended");
+        let sentence = {
+            let teller = self.fate.on_lost.lock().unwrap_or_else(|e| e.into_inner());
+            match &*teller {
+                Some(LostTeller(tell)) => tell(&end),
+                None => end.sentence(&Default::default(), false),
+            }
+        };
+        *self.fate.lost.lock().unwrap_or_else(|e| e.into_inner()) = Some(end);
+        self.fail_for_good(&sentence);
+        true
+    }
+
     /// End the session for good with `why`.
     fn fail_for_good(&self, why: &str) {
         let why = Reason::of(why);
@@ -3230,7 +3329,10 @@ impl Core {
             !self.greeted.load(Ordering::SeqCst) && !self.adopting.load(Ordering::SeqCst);
         let why = if self.fate.would_keep() {
             *self.fate.why.lock().unwrap_or_else(|e| e.into_inner()) = Some(why.0.clone());
-            Reason(format!("{}{HOST_KEPT}", why.0.trim_end_matches('.')))
+            match self.fate.lost() {
+                Some(_) => why,
+                None => Reason(format!("{}{HOST_KEPT}", why.0.trim_end_matches('.'))),
+            }
         } else {
             why
         };
@@ -3317,6 +3419,8 @@ impl Core {
         // is out of reach, not starting: [`FIRST_ATTACH_LIMIT`] is not its.
         let mut attached_once = self.adopting.load(Ordering::SeqCst);
         let mut last_error = String::new();
+        // When its host may be asked again how it stands.
+        let mut ask_from = tokio::time::Instant::now();
         // A connection [`Self::sleep_and_wake`] already attached.
         let mut handed: Option<Attached> = None;
         // PRD #2662 M9a: an adopted host that is asleep stays asleep until
@@ -3364,6 +3468,7 @@ impl Core {
                     self.set_pump_up(true);
                     self.set_link(LinkState::Connected);
                     backoff = BACKOFF_FIRST;
+                    ask_from = tokio::time::Instant::now();
                     let (rows, cols) = *self.size.lock().unwrap_or_else(|e| e.into_inner());
                     self.end.control(Frame::Resize { rows, cols });
                     tracing::info!(host = %self.transport.describe(), "agent link: attached");
@@ -3412,6 +3517,16 @@ impl Core {
                     // earlier one failed: that reason stays.
                     if why != UNFINISHED_ATTEMPT || last_error.is_empty() {
                         last_error = why;
+                    }
+                    if attached_once && tokio::time::Instant::now() >= ask_from {
+                        let lost = tokio::select! {
+                            lost = self.is_lost() => lost,
+                            () = self.stop.notified() => break,
+                        };
+                        if lost {
+                            break;
+                        }
+                        ask_from = tokio::time::Instant::now() + ASK_AGAIN_AFTER;
                     }
                 }
             }

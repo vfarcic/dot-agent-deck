@@ -109,12 +109,9 @@ pub fn placement_at_end(
             .start_error
             .filter(|_| view.link == LinkView::StartFailed),
         start_again: view.start_again,
-        kept: None,
-        wake_error: None,
-        blocked: None,
-        network_note: None,
-        restarted: None,
-        size: Default::default(),
+        lost: view.lost,
+        out_of_memory: view.out_of_memory,
+        ..Default::default()
     })
 }
 
@@ -159,9 +156,10 @@ impl EndedRole {
     /// the fields already on the wire, so a client older than these words
     /// shows that exit code instead.
     ///
-    /// PRD #2662 M9h: one that never started says why, as an agent's card does.
+    /// PRD #2662 M9h: one that never started says why, as an agent's card does,
+    /// and so does (M9i) one whose sandbox ended.
     pub fn reason(&self) -> String {
-        if let Some(why) = self.did_not_start() {
+        if let Some(why) = self.own_words() {
             return why;
         }
         if self.link_lost() {
@@ -173,7 +171,7 @@ impl EndedRole {
     /// `<role> exited: <reason>`, or `<role> ended: <reason>` for a role the
     /// deck lost.
     pub fn headline(&self) -> String {
-        if let Some(why) = self.did_not_start() {
+        if let Some(why) = self.own_words() {
             return format!("{}: {why}", self.role_name);
         }
         let template = if self.link_lost() {
@@ -186,9 +184,12 @@ impl EndedRole {
             .replace("{reason}", &self.reason())
     }
 
-    /// Why this role never started ([`crate::agent_pty::PlacementView::start_failed_line`]).
-    fn did_not_start(&self) -> Option<String> {
-        self.placement.as_ref()?.start_failed_line()
+    /// Why this role never started, or how its sandbox ended with it, as an
+    /// agent's card says it.
+    fn own_words(&self) -> Option<String> {
+        let placement = self.placement.as_ref()?;
+        let lost = || placement.lost.as_ref().and_then(|_| placement.kept_line());
+        placement.start_failed_line().or_else(lost)
     }
 
     /// Whether the deck lost this role's Substrate link for good, as its
@@ -360,13 +361,7 @@ mod tests {
         let substrate = |link| PlacementView {
             link,
             wake_error: None,
-            start_error: None,
-            start_again: false,
-            blocked: None,
-            network_note: None,
-            restarted: None,
-            kept: None,
-            size: Default::default(),
+            ..PlacementView::default()
         };
         let badge = |link| placement_at_end(Some(substrate(link))).map(|p| p.badge());
         assert_eq!(
@@ -428,6 +423,26 @@ mod tests {
             );
         }
         assert_eq!(role(exited()).reason(), "its command exited (code 1)");
+    }
+
+    /// Scenario: A team's coder is stopped at its memory limit. Where its card and the desktop's row say how a role ended, both say the sentence for it, without the marks around text from outside the deck, and not that its command exited or its link was lost.
+    #[spec::spec("substrate/memory/008")]
+    #[test]
+    fn memory_008_a_role_whose_sandbox_ended_says_how() {
+        use crate::agent_pty::{LinkView, PlacementView};
+        let mut ended = role(None);
+        ended.placement = placement_at_end(Some(PlacementView {
+            link: LinkView::Failed,
+            lost: Some(format!(
+                "Ended: its sandbox failed. Substrate says: {}. What it had not pushed is lost.",
+                crate::untrusted_text::mark_substrate_text("the disk is gone")
+            )),
+            ..PlacementView::default()
+        }));
+        let said = "Ended: its sandbox failed. Substrate says: the disk is gone. What it had not \
+                    pushed is lost.";
+        assert_eq!(ended.reason(), said);
+        assert_eq!(ended.headline(), format!("reviewer: {said}"));
     }
 
     /// PRD #2662 M3: the ended role's placement rides the record additively:

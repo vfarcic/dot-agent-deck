@@ -41,6 +41,9 @@
 //!   write is refused, as a cluster that does not answer refuses it, and
 //!   while [`NET_HOLD_FILE`] is there a write waits. Without the variable a
 //!   direct host has no policy and every change is in force at once.
+//! - PRD #2662 M9i: [`HOST_ENDED_FILE`] in a host's directory says how the
+//!   sandbox ended, once the link is cut, and
+//!   [`crate::agent_host::procs::E2E_USE_FILE`] what it uses.
 //! - On Linux each direct host is a child subreaper, so a command the agent
 //!   leaves with no parent is re-parented to the host, as it is in an actor,
 //!   where the host is the sandbox's first process.
@@ -109,17 +112,35 @@ pub const HOLD_FIRST_ATTACH_ENV: &str = "DOT_AGENT_DECK_E2E_DIRECT_HOLD_FIRST_AT
 /// deleted.
 pub const START_FAIL_ENV: &str = "DOT_AGENT_DECK_E2E_DIRECT_START_FAIL";
 
-/// The direct transport whose preparation fails with `why`
-/// ([`START_FAIL_ENV`]).
+/// In a host's directory, written by a test before it cuts the link: how the
+/// host ended, as Substrate would say it of an actor: `out of memory`,
+/// `deleted`, or the words of another failure. The process runs on until the
+/// agent is closed.
+pub const HOST_ENDED_FILE: &str = "e2e-host-ended";
+
+/// The direct transport to the host in `dir`. Its preparation fails with
+/// `refused` ([`START_FAIL_ENV`]).
 #[derive(Debug)]
-struct RefusedStart {
+struct DirectHost {
     inner: DirectTransport,
-    why: String,
+    dir: PathBuf,
+    refused: Option<String>,
 }
 
-impl super::transport::LinkTransport for RefusedStart {
+impl super::transport::LinkTransport for DirectHost {
     fn prepare(&self) -> super::transport::BoxFuture<'_, Result<(), String>> {
-        Box::pin(async move { Err(self.why.clone()) })
+        Box::pin(async move { self.refused.clone().map_or(Ok(()), Err) })
+    }
+
+    fn ended(&self) -> super::transport::BoxFuture<'_, Option<super::transport::HostEnd>> {
+        use super::transport::HostEnd;
+        let how = std::fs::read_to_string(self.dir.join(HOST_ENDED_FILE)).ok();
+        let how = how.map(|how| match how.trim() {
+            "out of memory" => HostEnd::OutOfMemory,
+            "deleted" => HostEnd::Deleted,
+            words => HostEnd::Crashed(crate::untrusted_text::mark_substrate_text(words)),
+        });
+        Box::pin(std::future::ready(how))
     }
 
     fn dial(
@@ -297,7 +318,7 @@ pub fn provision(
         addr: addr.to_string(),
         pid: child.id(),
     };
-    let sleeper = Arc::new(DirectSleeper::new(child.id(), dir));
+    let sleeper = Arc::new(DirectSleeper::new(child.id(), dir.clone()));
     let thaw = Arc::clone(&sleeper);
     let cleanup = Box::new(move || {
         // A host stopped by a suspend would sit out the `SIGTERM`, and its
@@ -307,14 +328,13 @@ pub fn provision(
         // The checkout goes with its sandbox, as an actor's disk does.
         let _ = std::fs::remove_dir_all(work);
     });
-    let transport: Arc<dyn super::transport::LinkTransport> = match std::env::var(START_FAIL_ENV) {
-        Ok(why) if !why.is_empty() && opts.command != Some(READER) => Arc::new(RefusedStart {
-            inner: DirectTransport::Tcp(addr),
-            why,
-        }),
-        _ => Arc::new(DirectTransport::Tcp(addr)),
+    let refused = std::env::var(START_FAIL_ENV).ok();
+    let transport = DirectHost {
+        inner: DirectTransport::Tcp(addr),
+        dir,
+        refused: refused.filter(|why| !why.is_empty() && opts.command != Some(READER)),
     };
-    let launch = RemoteLaunch::new(transport, true, hook_socket, cleanup)
+    let launch = RemoteLaunch::new(Arc::new(transport), true, hook_socket, cleanup)
         .with_session_key(session_key)
         .with_saved_host(saved)
         .with_checkout(checkout);
@@ -348,7 +368,11 @@ pub fn adopt(
         let _ = std::fs::remove_dir_all(host_dir.join("work"));
     });
     let launch = RemoteLaunch::new(
-        Arc::new(DirectTransport::Tcp(socket)),
+        Arc::new(DirectHost {
+            inner: DirectTransport::Tcp(socket),
+            dir: dir.to_path_buf(),
+            refused: None,
+        }),
         true,
         hook_socket,
         cleanup,

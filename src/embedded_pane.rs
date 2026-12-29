@@ -471,6 +471,10 @@ pub enum PaneLostReason {
     /// sandbox was kept: the daemon lists it until the pane is closed, which
     /// deletes the sandbox ([`crate::agent_pty::PlacementView::kept`]).
     SandboxKept,
+    /// PRD #2662 M9i: the pane's agent ended with its sandbox and everything
+    /// in it: the daemon lists it until the pane is closed
+    /// ([`crate::agent_pty::PlacementView::lost`]).
+    SandboxLost,
 }
 
 impl PaneLostReason {
@@ -495,6 +499,7 @@ impl PaneLostReason {
             }
             Self::StartFailed => START_FAILED_MESSAGE,
             Self::SandboxKept => SANDBOX_KEPT_MESSAGE,
+            Self::SandboxLost => SANDBOX_LOST_MESSAGE,
         }
     }
 
@@ -514,6 +519,17 @@ pub const START_FAILED_MESSAGE: &str =
 /// `{key}` the key that does; the desktop's terminal says the same
 /// (`START_AGAIN_NOTICE` in its `terminalInput.ts`, CLAUDE.md rule 22).
 pub const START_AGAIN_MESSAGE: &str = "The agent did not start — pane is disconnected. Press {key} on the dashboard to Start again, or close it.";
+
+/// PRD #2662 M9i: what typing into the pane of an agent whose sandbox ended
+/// with it says; the desktop's terminal says the same (`SANDBOX_LOST_NOTICE`
+/// in its `terminalInput.ts`, CLAUDE.md rule 22).
+pub const SANDBOX_LOST_MESSAGE: &str =
+    "The agent ended and its sandbox is gone — pane is disconnected. Close it to start over.";
+
+/// PRD #2662 M9i: the same where it was stopped at its memory limit and a
+/// person may start it again, with `{key}` the key that does; the desktop's
+/// terminal says the same (`START_LARGER_NOTICE`).
+pub const START_LARGER_MESSAGE: &str = "The agent was stopped at its memory limit — pane is disconnected. Press {key} on the dashboard to Start again larger, or close it.";
 
 /// PRD #2662 M9b: what a start says when its pane could not attach to an
 /// agent in Substrate, which is then not stopped.
@@ -5011,6 +5027,8 @@ async fn resolve_and_reattach(
                     return Err(ReattachEnd::Over(
                         if placement.link == crate::agent_pty::LinkView::StartFailed {
                             PaneLostReason::StartFailed
+                        } else if placement.lost.is_some() {
+                            PaneLostReason::SandboxLost
                         } else {
                             PaneLostReason::SandboxKept
                         },
@@ -6810,6 +6828,7 @@ mod tests {
             PaneLostReason::DeckUnidentified,
             PaneLostReason::StartFailed,
             PaneLostReason::SandboxKept,
+            PaneLostReason::SandboxLost,
         ] {
             let msg = reason.user_message();
             assert!(

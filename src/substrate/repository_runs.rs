@@ -1179,10 +1179,8 @@ fn run_id(saved: &SavedAgent) -> Option<String> {
     }
 }
 
-/// The run of `saved`, whose start failed, when a person may start it again:
-/// a person started it, and it is no worker. It never ran
-/// ([`SavedAgent::failed`]), so a team's orchestrator gave nobody a task.
-/// Blocking.
+/// The run of `saved`, when a person may start it again: a person started it,
+/// and it is no worker. Blocking.
 fn again(dir: &Path, saved: &SavedAgent) -> Option<Run> {
     let id = run_id(saved)?;
     let run = load(dir, &id).ok()?;
@@ -1193,18 +1191,23 @@ fn again(dir: &Path, saved: &SavedAgent) -> Option<Run> {
     (leads && !run.by_agent).then_some(run)
 }
 
-/// Whether the clients offer to start `saved`, whose start failed, again.
-/// Blocking.
-pub(crate) fn can_start_again(dir: &Path, saved: &SavedAgent) -> bool {
-    again(dir, saved).is_some()
+/// Whether the clients offer to start `saved` again: its start failed, or
+/// (`ran`) it was stopped at its memory limit. Then no team is: its workers
+/// can hold work that closing them would delete. Blocking.
+pub(crate) fn can_start_again(dir: &Path, saved: &SavedAgent, ran: bool) -> bool {
+    let team = matches!(
+        saved.tab_membership,
+        Some(TabMembership::Orchestration { .. })
+    );
+    !(ran && team) && again(dir, saved).is_some()
 }
 
-/// What the failed start of agent `id` was given. Blocking.
+/// What agent `id`, which a person may start again, was given; with twice
+/// the memory it had when it was stopped for using more. Blocking.
 pub(crate) fn start_of(registry: &AgentPtyRegistry, id: &str) -> Result<StartAgain, String> {
     let dir = state_dir(registry)?;
-    let failed = registry
-        .placement_view_of(id)
-        .is_some_and(|view| view.start_again);
+    let view = registry.placement_view_of(id).unwrap_or_default();
+    let failed = view.start_again;
     let agents = registry.cluster_state().map(|state| state.agents());
     let mut agents = agents.unwrap_or_default().into_iter();
     let saved = agents.find(|agent| agent.agent_id == id && failed);
@@ -1229,6 +1232,15 @@ pub(crate) fn start_of(registry: &AgentPtyRegistry, id: &str) -> Result<StartAga
         Some(TabMembership::Orchestration { display_title, .. }) => display_title.clone(),
         _ => saved.display_name.clone(),
     };
+    let mut size = run
+        .given
+        .filter(|given| given.by == GivenBy::Person)
+        .map(|given| given.size);
+    let had = view.size.memory.filter(|_| view.out_of_memory);
+    if let Some(had) = &had {
+        let larger = super::sizes::twice(&had.value);
+        size.get_or_insert_default().memory = larger.or_else(|| Some(had.value.clone()));
+    }
     Ok(StartAgain {
         repository: run.source,
         command: team.is_none().then(|| saved.command.clone()).flatten(),
@@ -1237,10 +1249,8 @@ pub(crate) fn start_of(registry: &AgentPtyRegistry, id: &str) -> Result<StartAga
         name,
         task: run.task,
         branches: run.branches.filter(|named| Some(named) != own.as_ref()),
-        size: run
-            .given
-            .filter(|given| given.by == GivenBy::Person)
-            .map(|given| given.size),
+        size,
+        stopped_at: had.map(|had| had.value),
     })
 }
 
@@ -1860,11 +1870,40 @@ mod tests {
         let one = prepared(&deck, ask("again", &known, &one, &shown, true));
 
         let lead = |run| failed("1", run, Some(seat_of(run, 0, "lead")));
-        assert!(can_start_again(&dir, &lead(&team)));
-        assert!(can_start_again(&dir, &failed("2", &one, None)));
-        assert!(!can_start_again(&dir, &lead(&by_agent)));
+        assert!(can_start_again(&dir, &lead(&team), false));
+        assert!(can_start_again(&dir, &failed("2", &one, None), false));
+        assert!(!can_start_again(&dir, &lead(&by_agent), false));
         let coder = failed("3", &team, Some(seat_of(&team, 1, "coder")));
-        assert!(!can_start_again(&dir, &coder));
+        assert!(!can_start_again(&dir, &coder, false));
+    }
+
+    /// Scenario: A person starts a team and one agent, and an agent starts one, too. All of them ran, and were stopped at their memory limit. The person's one agent can be started again; the agent's cannot, and neither can the team, whose workers may hold work.
+    #[spec("substrate/memory/007")]
+    #[test]
+    fn memory_007_one_agent_of_a_persons_is_started_again_after_it_ran() {
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let dir = tmp.path().join("state");
+        let deck = crate::agent_pty::cluster_registry_for_test(tmp.path());
+        deck.set_cluster_state(ClusterState::open(&dir).unwrap());
+        let known = read("ran", 'a', &feature(), TEAM, &[]);
+        let shown = view(&deck, &known, &feature());
+        let team = prepared(&deck, ask("ran", &known, &feature(), &shown, true));
+        let one = What::Agent("claude".into(), None);
+        let known = read("ran", 'a', &one, "", &[]);
+        let shown = view(&deck, &known, &one);
+        let by_person = prepared(&deck, ask("ran", &known, &one, &shown, true));
+        let mut by_agent = ask("ran", &known, &one, &shown, false);
+        by_agent.agent = planner();
+        let by_agent = prepared(&deck, by_agent);
+        let ran = |id, run, seat| {
+            let mut agent = failed(id, run, seat);
+            (agent.started, agent.failed) = (true, None);
+            agent
+        };
+        assert!(can_start_again(&dir, &ran("1", &by_person, None), true));
+        assert!(!can_start_again(&dir, &ran("2", &by_agent, None), true));
+        let lead = ran("3", &team, Some(seat_of(&team, 0, "lead")));
+        assert!(!can_start_again(&dir, &lead, true));
     }
 
     /// Scenario: A person starts a team, and it does not start. Its coder is closed and what was prepared for the team stays, as its orchestrator is still there; with the orchestrator closed it is gone at once, however new it is. Another start that nothing was started from yet stays.
@@ -1921,7 +1960,9 @@ mod tests {
         };
         let offered = |deck: &AgentPtyRegistry| {
             let agents = deck.cluster_state().unwrap().agents();
-            let offered = agents.iter().filter(|saved| can_start_again(&dir, saved));
+            let offered = agents
+                .iter()
+                .filter(|saved| can_start_again(&dir, saved, false));
             offered.map(|a| a.agent_id.clone()).collect::<Vec<_>>()
         };
 

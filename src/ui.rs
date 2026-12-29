@@ -8813,19 +8813,21 @@ fn forward_to_focused_pane(
         // sentence per pane. The submit debounce above can hold an
         // Enter typed during the disconnect until after the reattach
         // found the restarted deck.
-        use crate::embedded_pane::{PaneLostReason, START_AGAIN_MESSAGE};
+        use crate::embedded_pane::{PaneLostReason, START_AGAIN_MESSAGE, START_LARGER_MESSAGE};
         let said = match embedded.pane_lost_reason(&pane_id) {
             Some(PaneLostReason::DeckRestarted) => None,
             // PRD #2662 M9h: as its card offers it. A key that is unbound
             // offers nothing.
-            Some(PaneLostReason::StartFailed)
+            Some(reason @ (PaneLostReason::StartFailed | PaneLostReason::SandboxLost))
                 if snapshot.failed_start_to_repeat(&pane_id).is_some()
                     && !ui.keybindings.notation(KbAction::StartAgain).is_empty() =>
             {
                 let key = ui.keybindings.notation(KbAction::StartAgain);
-                Some(PaneError::CommandFailed(
-                    START_AGAIN_MESSAGE.replace("{key}", &key),
-                ))
+                let message = match reason {
+                    PaneLostReason::SandboxLost => START_LARGER_MESSAGE,
+                    _ => START_AGAIN_MESSAGE,
+                };
+                Some(PaneError::CommandFailed(message.replace("{key}", &key)))
             }
             _ => Some(e),
         };
@@ -16209,7 +16211,7 @@ fn dispatch_action(
                 Some(agent) => repository_view::open_again(ui, agent),
                 None => {
                     ui.status_message = Some((
-                        "Start again is for what you started and what did not start.".to_string(),
+                        "Start again is for an agent or team you started that did not start, and an agent you started that ran out of memory.".to_string(),
                         std::time::Instant::now(),
                     ));
                 }
@@ -25759,7 +25761,7 @@ fn render_card_grid(
                 )
             }) {
                 let again = ended.placement.as_ref().is_some_and(|p| p.start_again);
-                let again = again.then(|| start_again_line(&ui.keybindings));
+                let again = again.then(|| start_again_line(&ui.keybindings, false));
                 render_ended_role_card(
                     frame,
                     card_area,
@@ -25812,8 +25814,9 @@ fn render_card_grid(
                 session
                     .pane_id
                     .as_deref()
-                    .and_then(|pane_id| placements?.failed_start_to_repeat(pane_id))
-                    .map(|_| start_again_line(&ui.keybindings))
+                    .and_then(|pane_id| placements.and_then(|p| p.pane_placement(pane_id)))
+                    .filter(|placement| placement.start_again)
+                    .map(|placement| start_again_line(&ui.keybindings, placement.out_of_memory))
                     .as_deref(),
                 &session
                     .pane_id
@@ -25821,13 +25824,12 @@ fn render_card_grid(
                     .and_then(|pane_id| placements.and_then(|p| p.pane_placement(pane_id)))
                     .map(crate::agent_pty::PlacementView::restart_lines)
                     .unwrap_or_default(),
-                session
+                &session
                     .pane_id
                     .as_deref()
                     .and_then(|pane_id| placements.and_then(|p| p.pane_placement(pane_id)))
-                    .map(|placement| placement.size.words())
-                    .filter(|words| !words.is_empty())
-                    .as_deref(),
+                    .map(sandbox_rows)
+                    .unwrap_or_default(),
             );
             // PRD #80 M4: record this card's screen rect (paired with its flat
             // selection index) for the mouse hit-test. Safe to mutate `ui` here
@@ -33488,9 +33490,12 @@ fn render_ended_role_card(
 }
 
 /// PRD #2662 M9h: how the card of an agent that did not start offers to start
-/// it again; the desktop's button says the same.
-fn start_again_line(keys: &KeybindingConfig) -> String {
-    format!("{}: Start again", keys.notation(KbAction::StartAgain))
+/// it again, or (`larger`) one that was stopped at its memory limit; the
+/// desktop's button says the same.
+fn start_again_line(keys: &KeybindingConfig, larger: bool) -> String {
+    let key = keys.notation(KbAction::StartAgain);
+    let larger = if larger { " larger" } else { "" };
+    format!("{key}: Start again{larger}")
 }
 
 /// `why` an agent did not start as the first of a card's `rows`: where that is
@@ -33552,9 +33557,9 @@ fn render_session_card(
     // ([`crate::agent_pty::PlacementView::restart_lines`]), the lines the
     // desktop's pane header shows. Only the live card grid sets them.
     restarted: &[String],
-    // PRD #2662 M9g: the size of the agent's sandbox, in the words the
-    // desktop's pane header shows. Only the live card grid sets it.
-    sandbox_size: Option<&str>,
+    // PRD #2662 M9g, M9i: the size of the agent's sandbox and what it uses
+    // ([`sandbox_rows`]). Only the live card grid sets it.
+    sandbox: &[(String, Style)],
 ) {
     // The type the card SHOWS. A launcher command (`devbox run -- codex`)
     // identifies nothing, so without a declaration this stays
@@ -34219,16 +34224,36 @@ fn render_session_card(
         lines.push(Line::from(""));
     }
     lines.extend(tool_lines);
-    // Where a row is left: nothing gives way to it.
-    let room = usize::from(inner.height).saturating_sub(lines.len());
-    if let Some(size) = sandbox_size.filter(|_| room > 0) {
-        let rows = card_wrapped_rows(&format!("Size: {size}"), w, room);
-        let rows = rows.into_iter();
-        lines.extend(rows.map(|row| Line::from(Span::styled(row, text_primary()))));
+    // Where a row is left: nothing gives way to them.
+    for (text, style) in sandbox {
+        let room = usize::from(inner.height).saturating_sub(lines.len());
+        if room > 0 {
+            let rows = card_wrapped_rows(text, w, room).into_iter();
+            lines.extend(rows.map(|row| Line::from(Span::styled(row, *style))));
+        }
     }
 
     let content = Paragraph::new(lines);
     frame.render_widget(content, inner);
+}
+
+/// PRD #2662 M9g, M9i: the rows a card has for the size of its agent's sandbox
+/// and what the agent uses of it, in the words the desktop shows; the one that
+/// matters more first, as a short card has room for one.
+fn sandbox_rows(placement: &crate::agent_pty::PlacementView) -> Vec<(String, Style)> {
+    let size = Some(placement.size.words()).filter(|words| !words.is_empty());
+    let size = size.map(|words| (format!("Size: {words}"), text_primary()));
+    let warning = Style::default().fg(palette::status_color(&SessionStatus::WaitingForInput));
+    match placement.usage {
+        Some(used) if used.close_to_limit() => [Some((used.line(), warning)), size]
+            .into_iter()
+            .flatten()
+            .collect(),
+        used => {
+            let used = used.map(|used| (used.line(), text_primary()));
+            [size, used].into_iter().flatten().collect()
+        }
+    }
 }
 
 /// Issue #1947: the orchestrator seat's card badge, at the end of its title or
@@ -35554,7 +35579,7 @@ pub fn render_card_with_declared_agent_to_buffer(
                 None,
                 None,
                 &[],
-                None,
+                &[],
             );
         })
         .expect("TestBackend draw should succeed");
@@ -35635,7 +35660,7 @@ pub fn render_dashboard_cards_to_buffer(
                     None,
                     None,
                     &[],
-                    None,
+                    &[],
                 );
             }
         })
@@ -49953,7 +49978,7 @@ mod tests {
                         None,
                         None,
                         &[],
-                        None,
+                        &[],
                     );
                 })
                 .unwrap();
@@ -50073,7 +50098,7 @@ mod tests {
                         None,
                         None,
                         &[],
-                        None,
+                        &[],
                     );
                 })
                 .unwrap();
@@ -50223,7 +50248,7 @@ mod tests {
                     None,
                     None,
                     &[],
-                    None,
+                    &[],
                 );
             })
             .unwrap();
@@ -50544,6 +50569,93 @@ mod tests {
         }
     }
 
+    /// Scenario: A card of an agent in Substrate shows the size of its sandbox and then what it uses. Close to its limit, the card says that first, which is what a card with room for one line then shows. Stopped at its limit, the card reads Error with the badge, the sentence and Start again larger.
+    #[spec("substrate/memory/009")]
+    #[test]
+    fn memory_009_a_card_shows_what_its_sandbox_uses_and_how_it_ended() {
+        use crate::agent_pty::{LinkView, PlacementView, SandboxUse};
+        let drawn = |height: u16, view: PlacementView| {
+            let mut state = AppState::default();
+            let mut session = make_session(SessionStatus::Working);
+            session.session_id = "s-7".into();
+            session.pane_id = Some("7".into());
+            state.sessions.insert(session.session_id.clone(), session);
+            state.set_pane_placement("7", "1", view);
+            let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+            let sessions: Vec<&SessionState> = state.sessions.values().collect();
+            let id = "s-7".to_string();
+            let backend = ratatui::backend::TestBackend::new(110, height);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            let area = Rect::new(0, 0, 110, height);
+            terminal
+                .draw(|frame| {
+                    let now = Utc::now();
+                    let state = Some(&state);
+                    render_card_grid(
+                        frame,
+                        area,
+                        &mut ui,
+                        &sessions,
+                        &[&id],
+                        1,
+                        0,
+                        now,
+                        None,
+                        state,
+                    );
+                })
+                .unwrap();
+            buffer_to_string(terminal.backend().buffer())
+        };
+        let mut size = crate::substrate::sizes::AgentSize::default();
+        let given = crate::substrate::settings::SizeSettings {
+            cpu: Some("2".into()),
+            memory: Some("8Gi".into()),
+        };
+        size.over(&given, crate::substrate::sizes::GivenBy::Deck);
+        let using = |tenths: u64| PlacementView {
+            link: LinkView::Connected,
+            size: size.clone(),
+            usage: Some(SandboxUse {
+                cpu_millis: Some(1340),
+                memory: (tenths << 30) / 10,
+                memory_limit: 8 << 30,
+            }),
+            ..PlacementView::default()
+        };
+        let has = |card: &str, text: &str| assert!(card.contains(text), "{text:?} in:\n{card}");
+        let (used, close) = (
+            "Using 1.3 CPU, 6.1Gi of 8Gi",
+            "Using 7.4Gi of 8Gi: close to its limit",
+        );
+        let roomy = drawn(20, using(61));
+        has(&roomy, "Size: 2 CPU, 8Gi memory");
+        has(&roomy, used);
+        has(&drawn(20, using(74)), close);
+        // A short card shows the first of the two.
+        let first = |card: &str| card.find("Using").unwrap() < card.find("Size: ").unwrap();
+        assert!(!first(&roomy) && first(&drawn(20, using(74))));
+        let ended = drawn(
+            20,
+            PlacementView {
+                link: LinkView::Failed,
+                lost: Some("Stopped: it used more than its 8Gi of memory.".into()),
+                out_of_memory: true,
+                start_again: true,
+                size: size.clone(),
+                ..PlacementView::default()
+            },
+        );
+        for text in [
+            "Error",
+            "Substrate · out of memory",
+            "Stopped: it used more than its 8Gi of memory.",
+            "t: Start again larger",
+        ] {
+            has(&ended, text);
+        }
+    }
+
     /// PRD #2662 M9h: a role that ended because it never started says why on
     /// its card, and the key that starts its team again, also in one row.
     #[test]
@@ -50593,7 +50705,7 @@ mod tests {
                         Some("Did not start: the cluster has no room for the agent"),
                         None,
                         &[],
-                        None,
+                        &[],
                     );
                 })
                 .unwrap();
@@ -50646,7 +50758,7 @@ mod tests {
                     None,
                     None,
                     &[],
-                    None,
+                    &[],
                 );
             })
             .unwrap();
@@ -51101,7 +51213,7 @@ mod tests {
                     None,
                     None,
                     &[],
-                    None,
+                    &[],
                 );
             })
             .unwrap();

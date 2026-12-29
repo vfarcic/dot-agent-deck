@@ -4,7 +4,7 @@ import words from "../../../tests/fixtures/inbox-display.json";
 import type { AgentSession, SendResult } from "../types";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { agentStatusInputReason, SANDBOX_KEPT_NOTICE, START_AGAIN_NOTICE, START_FAILED_NOTICE, terminalInputState, unreachableDeckTerminalState } from "./terminalInput";
+import { agentStatusInputReason, SANDBOX_KEPT_NOTICE, SANDBOX_LOST_NOTICE, START_AGAIN_NOTICE, START_FAILED_NOTICE, START_LARGER_NOTICE, terminalInputState, unreachableDeckTerminalState } from "./terminalInput";
 import { displayActivity } from "./displayText";
 
 /** A real fixture agent with only the two fields this derivation reads moved. */
@@ -49,6 +49,22 @@ describe("terminalInputState", () => {
     expect(terminalInputState(agent)).toEqual({ state: undefined, readOnly: true, tone: "blocked", notice: SANDBOX_KEPT_NOTICE });
     const tui = readFileSync(resolve("../src/embedded_pane.rs"), "utf8");
     expect(tui.replace(/\s+/g, " ")).toContain(`pub const SANDBOX_KEPT_MESSAGE: &str = ${JSON.stringify(SANDBOX_KEPT_NOTICE)};`);
+  });
+
+  /**
+   * Scenario: an agent ended with its sandbox (PRD #2662 M9i). Its terminal
+   * takes no input and says, in the TUI pane's own words, that the sandbox is
+   * gone; where it may be started again with more memory, it names that and
+   * its key instead.
+   */
+  it("reads an agent whose sandbox ended with it as over, in the TUI's words", () => {
+    const agent = { ...pane("write"), keptLine: "Stopped: it used more than its 8Gi of memory. What it had not pushed is lost.", sandboxLost: true };
+    const over = { state: undefined, readOnly: true, tone: "blocked" };
+    expect(terminalInputState(agent)).toEqual({ ...over, notice: SANDBOX_LOST_NOTICE });
+    expect(terminalInputState(agent, true)).toEqual({ ...over, notice: START_LARGER_NOTICE });
+    const tui = readFileSync(resolve("../src/embedded_pane.rs"), "utf8").replace(/\s+/g, " ");
+    expect(tui).toContain(`pub const SANDBOX_LOST_MESSAGE: &str = ${JSON.stringify(SANDBOX_LOST_NOTICE)};`);
+    expect(tui).toContain(`pub const START_LARGER_MESSAGE: &str = ${JSON.stringify(START_LARGER_NOTICE.replace("Press t on", "Press {key} on"))};`);
   });
 
   /**

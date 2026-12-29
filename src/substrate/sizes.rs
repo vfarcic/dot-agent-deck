@@ -132,6 +132,16 @@ impl AgentSize {
     }
 }
 
+/// PRD #2662 M9i: twice `memory`, in its own unit: what is suggested for an
+/// agent that used more than it. `None` when that is no size.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn twice(memory: &str) -> Option<String> {
+    let unit = memory.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let number: f64 = memory.strip_suffix(unit)?.parse().ok()?;
+    let twice = format!("{}{unit}", number * 2.0);
+    super::settings::parse_bytes(&twice).ok().map(|_| twice)
+}
+
 /// `size` as it was typed or read, without the numbers that are left empty,
 /// or why the deck does not take it, never with the value.
 pub fn checked(size: &SizeSettings) -> Result<SizeSettings, String> {
@@ -177,6 +187,18 @@ mod tests {
         assert_eq!(one.numbers(), size("500m", "16Gi"));
         let kept = serde_json::to_string(&one).unwrap();
         assert_eq!(serde_json::from_str::<AgentSize>(&kept).unwrap(), one);
+    }
+
+    /// Scenario: An agent used more than the memory it had. What is suggested for the next one is twice that, in the unit it was written in, and nothing where that is no size.
+    #[spec("substrate/memory/006")]
+    #[test]
+    fn memory_006_twice_the_memory_is_suggested() {
+        for (had, suggested) in [("8Gi", "16Gi"), ("1.5Gi", "3Gi"), ("500M", "1000M")] {
+            assert_eq!(twice(had).as_deref(), Some(suggested));
+        }
+        for none in ["", "Gi", "lots", "9999999999999999999Gi"] {
+            assert_eq!(twice(none), None, "{none}");
+        }
     }
 
     /// Scenario: A size is given with spaces around it, with a number left empty, and then as zero, as a negative number, as words, as a number of a thousand digits, as a one after a thousand zeros and as what looks like a token. The first two are taken; the rest are refused saying which number it is, without repeating it.

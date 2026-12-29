@@ -118,8 +118,57 @@ pub trait LinkTransport: Send + Sync + std::fmt::Debug {
     }
     /// Open a stream to the host's HTTP port.
     fn dial(&self) -> BoxFuture<'_, io::Result<Box<dyn LinkIo>>>;
+    /// Asked while a host that was reached before cannot be: how it ended, when
+    /// it is certain that it did. `None` while it may still be reached. It
+    /// wakes nothing and bounds itself. By default nothing is known of it.
+    fn ended(&self) -> BoxFuture<'_, Option<HostEnd>> {
+        Box::pin(async { None })
+    }
     /// Where it leads, for logs and messages.
     fn describe(&self) -> String;
+}
+
+/// PRD #2662 M9i: how an agent's host ended, with everything in it
+/// ([`LinkTransport::ended`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostEnd {
+    /// It was stopped for using more memory than its limit.
+    OutOfMemory,
+    /// It ended for another reason: Substrate's own words, framed.
+    Crashed(String),
+    /// It was deleted.
+    Deleted,
+}
+
+impl HostEnd {
+    /// What a person is told of an agent of `size` whose host ended so, and
+    /// that `leads` a team, on its card and as its pane's last line.
+    pub fn sentence(&self, size: &crate::substrate::sizes::AgentSize, leads: bool) -> String {
+        let ended = match self {
+            HostEnd::OutOfMemory => format!("Stopped: it used {}", more_than(size)),
+            HostEnd::Crashed(words) => {
+                format!("Ended: its sandbox failed. Substrate says: {words}")
+            }
+            HostEnd::Deleted => "Ended: its sandbox was deleted".to_string(),
+        };
+        let team = if leads {
+            " Have its workers push before you close the team."
+        } else {
+            ""
+        };
+        format!("{ended}. What it had not pushed is lost.{team}")
+    }
+}
+
+/// "more than its 8Gi of memory", for an agent of `size`.
+pub fn more_than(size: &crate::substrate::sizes::AgentSize) -> String {
+    match &size.memory {
+        Some(memory) => format!(
+            "more than its {} of memory",
+            crate::untrusted_text::visible(&memory.value)
+        ),
+        None => "more than its memory limit".to_string(),
+    }
 }
 
 /// PRD #2662 M4: what the daemon last learned of the host's processes,

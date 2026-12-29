@@ -1,6 +1,6 @@
 //! PRD #2662 M9f: a cluster deck's open tasks, unread reports and first
 //! prompts, what its orchestrators have not read of a worker that did not
-//! start or is blocked, and what its dispatched units reported, kept on its
+//! start, is blocked or was stopped at its memory limit, and what its dispatched units reported, kept on its
 //! volume so a restart of the deck does not lose them.
 //!
 //! The agents of a cluster deck go on working while the deck restarts, but
@@ -40,8 +40,12 @@ pub(crate) const NOT_STARTED: &str = "worker did not start";
 /// provider.
 pub(crate) const BLOCKED: &str = "worker blocked by a usage limit";
 
+/// The subject of what an orchestrator is told of a worker, and a dispatcher
+/// of a unit's agent, that was stopped at its memory limit.
+pub(crate) const OUT_OF_MEMORY: &str = "agent stopped at its memory limit";
+
 /// The deck's own messages that are kept, by subject: nothing says them again.
-const KEPT: [&str; 3] = [FIRST_PROMPT, NOT_STARTED, BLOCKED];
+const KEPT: [&str; 4] = [FIRST_PROMPT, NOT_STARTED, BLOCKED, OUT_OF_MEMORY];
 
 /// The subject of what an orchestrator is told about a task its worker had
 /// not confirmed when the deck restarted.
@@ -78,8 +82,8 @@ impl OpenTask {
 pub(crate) enum Told {
     /// The worker that has this task is blocked.
     Blocked(String),
-    /// The worker that is this agent did not start.
-    NotStarted(String),
+    /// This agent did not start, or was stopped at its memory limit.
+    Lost(String),
 }
 
 /// A report, or one of the deck's messages that are [`KEPT`], that its
@@ -143,8 +147,9 @@ struct TeamWork {
     unread: Vec<UnreadMessage>,
     #[serde(default)]
     units: Vec<FinishedUnit>,
-    /// The workers that did not start whose orchestrator was told, by agent
-    /// id: written with the message that told it.
+    /// The agents that did not start or were stopped at their memory limit
+    /// whose orchestrator or dispatcher was told, by agent id: written with
+    /// the message that told it.
     #[serde(default)]
     told_failures: std::collections::BTreeSet<String>,
 }
@@ -153,7 +158,7 @@ impl HubState {
     /// Whether `told` was, or no longer needs to be.
     fn was_told(&self, told: &Told) -> bool {
         match told {
-            Told::NotStarted(agent) => self.told_failures.contains(agent),
+            Told::Lost(agent) => self.told_failures.contains(agent),
             Told::Blocked(id) => {
                 let told = self.guarded_read(|reports| match reports.tasks.lookup(id) {
                     TaskLookup::Open(task) => task.block_told,
@@ -544,7 +549,7 @@ impl InboxHub {
     fn note_told(&self, told: &Told) {
         let mut st = self.lock();
         let _ = match told {
-            Told::NotStarted(agent) => {
+            Told::Lost(agent) => {
                 st.told_failures.insert(agent.clone());
                 Ok(())
             }
@@ -556,7 +561,7 @@ impl InboxHub {
         };
     }
 
-    /// Forget what was told of workers other than `agents`.
+    /// Forget what was told of agents other than `agents`.
     pub(crate) fn keep_told_failures(&self, agents: &HashSet<String>) {
         self.lock().told_failures.retain(|id| agents.contains(id));
     }

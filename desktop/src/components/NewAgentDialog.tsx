@@ -4,7 +4,7 @@ import { LaunchCleanupError } from "../lib/actionError";
 import { CleanupWarning } from "./CleanupWarning";
 import { ProjectTrustDialog } from "./ProjectTrustDialog";
 import { RepositoryReviewDialog } from "./RepositoryReviewDialog";
-import { REPLACES_AGENT, REPLACES_TEAM, type AskedRepositoryStart, type DeckRepositoryStart, type FailedStart, type PreparedRepositoryStart, type ReviewedRepository } from "../lib/repositoryStart";
+import { replacesWords, stoppedNote, type AskedRepositoryStart, type DeckRepositoryStart, type FailedStart, type PreparedRepositoryStart, type ReviewedRepository } from "../lib/repositoryStart";
 import type { StartAgainTarget } from "../lib/startAgain";
 import { EMPTY_REPOSITORY_START, NO_COMMAND, NO_REPOSITORY, REVIEW_FIRST, RepositoryStartFields, repositoryRequest, type DeckSizes } from "./RepositoryStartFields";
 import { Prose } from "./Prose";
@@ -1969,6 +1969,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, again, onClose, 
           {variant?.intro && <p className="new-agent-hint" data-testid="new-agent-intro"><span><Prose text={variant.intro} /></span></p>}
           {/* A variant's hidden deck is named in the header once chosen: the field shows only while it cannot be. */}
           {(!hides("deck") || !deck) && deckField}
+          {replacing && stoppedNote(replacing.start) !== undefined && <p className="new-agent-hint" data-testid="new-agent-stopped-note">{stoppedNote(replacing.start)}</p>}
           {hides("directory") ? fixedDirectory : !inCluster && directoryPanel}
           {form}
         </div>
@@ -1990,7 +1991,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, again, onClose, 
         <RepositoryReviewDialog
           deckName={deck.name}
           url={reviewing.repository.url}
-          {...(replacing ? { team: replacing.start.orchestration, closes: replacing.start.orchestration === undefined ? REPLACES_AGENT : REPLACES_TEAM } : {})}
+          {...(replacing ? { team: replacing.start.orchestration, closes: replacesWords(replacing.start) } : {})}
           read={() => readRepository(deck.deckId, reviewing, repositoryApi)}
           start={async (commit, start, approves) => {
             const answer = await repositoryApi.start(deck.deckId, reviewing, commit, start, approves);

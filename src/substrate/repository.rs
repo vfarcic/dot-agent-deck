@@ -196,7 +196,8 @@ pub struct PreparedRepositoryStart {
 pub(crate) const NOT_AGAIN: &str = "that agent cannot be started again: close it, and start it \
      from the New agent form. Nothing was started.";
 
-/// PRD #2662 M9h: what a start that failed was given, for a person to start it
+/// PRD #2662 M9h: what a start that failed was given, or (M9i) the start of an
+/// agent that was stopped at its memory limit, for a person to start it
 /// again from the form ([`crate::daemon_protocol::AttachRequest::ReadStart`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartAgain {
@@ -216,9 +217,24 @@ pub struct StartAgain {
     /// How its branches were named, when not as its project file says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branches: Option<BranchPatterns>,
-    /// The size a person gave each of its agents.
+    /// The size a person gave each of its agents; after [`Self::stopped_at`],
+    /// with the memory suggested instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<SizeSettings>,
+    /// PRD #2662 M9i: the memory of an agent that used more than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_at: Option<String>,
+}
+
+impl StartAgain {
+    /// PRD #2662 M9i: what both clients say above the form that starts an
+    /// agent again that was stopped at its memory limit.
+    pub fn stopped_note(&self) -> Option<String> {
+        let had = visible(self.stopped_at.as_ref()?);
+        let memory = visible(self.size.as_ref()?.memory.as_ref()?);
+        let note = super::repository_review::STOPPED_NOTE;
+        Some(note.replace("{had}", &had).replace("{memory}", &memory))
+    }
 }
 
 /// PRD #2662 M9f: the branches a team's run has in its repository, which stay

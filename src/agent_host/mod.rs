@@ -630,7 +630,8 @@ impl Host {
                     let host_pid = std::process::id();
                     let hooks_exe = self.options.exe.clone();
                     let agent_uid = self.options.agent_uid;
-                    let (procs, deck_pids) = tokio::task::spawn_blocking(move || {
+                    let state = self.options.state.clone();
+                    let (procs, deck_pids, usage) = tokio::task::spawn_blocking(move || {
                         let procs = procs::list();
                         // Review A5-2: the deck's own binary is the host's,
                         // and the one the agent's hooks run.
@@ -641,7 +642,7 @@ impl Host {
                             &[own.as_path(), hooks_exe.as_path()],
                             agent_uid,
                         );
-                        (procs, deck_pids)
+                        (procs, deck_pids, procs::usage(&state))
                     })
                     .await
                     .unwrap_or_default();
@@ -652,6 +653,7 @@ impl Host {
                             agent_pgid,
                             host_pid: Some(host_pid),
                             deck_pids,
+                            usage,
                         }));
                 }
                 Inbound::Control(Frame::Mode(ask)) => {

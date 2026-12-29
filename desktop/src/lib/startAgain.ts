@@ -5,12 +5,20 @@ import type { FailedStart } from "./repositoryStart";
 
 /**
  * PRD #2662 M9h — **Start again**, on an agent of a deck in a cluster that did
- * not start: New agent opens filled in with what that start was given. The
+ * not start, or (M9i) was stopped at its memory limit: New agent opens filled in with what that start was given. The
  * TUI's is `t` on the card (`src/ui_repository_form.rs`).
  */
 export const START_AGAIN = "Start again";
 
-/** The agent that did not start. */
+/** PRD #2662 M9i — the same for an agent that was stopped at its memory limit: the form suggests more. */
+export const START_AGAIN_LARGER = "Start again larger";
+
+/** What the button on `agent` says. */
+export function startAgainLabel(agent: { outOfMemory?: boolean }): string {
+  return agent.outOfMemory ? START_AGAIN_LARGER : START_AGAIN;
+}
+
+/** The agent that is started again. */
 export interface StartAgainTarget {
   deckId: string;
   agentId: string;

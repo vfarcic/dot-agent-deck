@@ -66,6 +66,23 @@ it("substrate/pane: an agent that ended with its sandbox kept says so, reads err
   expect(container.querySelector(".status-label")).toHaveTextContent(/^error$/);
 });
 
+/// Scenario: An agent's pane header shows what its sandbox uses, and marks the line once it is close to the limit. A record that is the deck's last answer and not its current one shows no use (PRD #2662 M9i).
+it("substrate/pane: the header says what the sandbox uses, and when it is close to its limit", () => {
+  const original = createFixtureStartedAgent({ id: "9", daemonId: "deck-2662", displayName: "In the cluster", command: "claude", cwd: "/project" });
+  const tile = (use: { sandboxUse?: string; closeToLimit?: boolean }, held = false) => <AgentTile agent={{ ...original, placement: "Substrate", ...use }} mode="live" {...(held ? { recordFreshness: "held" as const } : {})}
+    onTerminalInput={vi.fn(async () => {})} onTerminalResize={vi.fn(async () => {})} />;
+  const { rerender } = render(tile({ sandboxUse: "Using 1.3 CPU, 6.1Gi of 8Gi" }));
+  expect(screen.getByTestId("sandbox-use-9")).toHaveTextContent(/^Using 1\.3 CPU, 6\.1Gi of 8Gi$/);
+  expect(screen.getByTestId("sandbox-use-9")).not.toHaveClass("is-close");
+  const close = { sandboxUse: "Using 7.4Gi of 8Gi: close to its limit", closeToLimit: true };
+  rerender(tile(close));
+  expect(screen.getByTestId("sandbox-use-9")).toHaveClass("is-close");
+  rerender(tile(close, true));
+  expect(screen.queryByTestId("sandbox-use-9")).toBeNull();
+  rerender(tile({}));
+  expect(screen.queryByTestId("sandbox-use-9")).toBeNull();
+});
+
 /// Scenario: An agent the daemon took back after DOT Deck restarted shows, in its pane header, the TUI card's two lines: that the deck restarted, and the message that may not have arrived. Its terminal clears the screen and redraws, and its pane is resized; the header still shows both lines, and the terminal never carries them (PRD #2662 M9a, CLAUDE.md rule 22).
 it("substrate/pane: the restart lines stay in the pane header whatever the terminal draws", () => {
   const original = createFixtureStartedAgent({ id: "9", daemonId: "deck-2662", displayName: "In the cluster", command: "claude", cwd: "/project" });

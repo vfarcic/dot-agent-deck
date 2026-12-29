@@ -6,6 +6,7 @@
 //! name, whatever address the daemon dials, and only then is the bearer token sent: it is
 //! never put on an unverified channel.
 
+use crate::agent_link::transport::HostEnd;
 use std::time::Duration;
 
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
@@ -528,15 +529,7 @@ impl Control {
         atespace: &str,
         actor: &str,
     ) -> Result<(i32, Option<String>), ControlError> {
-        let actor = self
-            .client
-            .get_actor(api::GetActorRequest {
-                actor: Some(object_ref(atespace, actor)),
-            })
-            .await
-            .map_err(|s| self.bearer.error(&s))?
-            .into_inner();
-        let status = actor.status.unwrap_or_default();
+        let status = self.actor_status(atespace, actor).await?;
         Ok((
             status.state,
             status
@@ -544,6 +537,34 @@ impl Control {
                 .map(|c| self.bearer.marked(&c.message))
                 .filter(|m| !m.is_empty()),
         ))
+    }
+
+    async fn actor_status(
+        &mut self,
+        atespace: &str,
+        actor: &str,
+    ) -> Result<api::ActorStatus, ControlError> {
+        let asked = self
+            .client
+            .get_actor(api::GetActorRequest {
+                actor: Some(object_ref(atespace, actor)),
+            })
+            .await
+            .map_err(|s| self.bearer.error(&s))?;
+        Ok(asked.into_inner().status.unwrap_or_default())
+    }
+
+    /// PRD #2662 M9i: how the actor `actor` ended; `None` while it has not.
+    pub async fn actor_end(
+        &mut self,
+        atespace: &str,
+        actor: &str,
+    ) -> Result<Option<HostEnd>, ControlError> {
+        match self.actor_status(atespace, actor).await {
+            Ok(status) => Ok(end_of(&status, |words| self.bearer.marked(words))),
+            Err(ControlError::NotFound(_)) => Ok(Some(HostEnd::Deleted)),
+            Err(e) => Err(e),
+        }
     }
 
     /// Delete the actor `actor`; its egress policy goes with it (Substrate
@@ -563,6 +584,29 @@ impl Control {
             Err(s) => Err(self.bearer.error(&s)),
         }
     }
+}
+
+/// What Substrate (v1.0.1) says of a sandbox that used more than its memory,
+/// alone or before a `: ` and more.
+const OUT_OF_MEMORY: &str = "killed for exceeding its memory limit";
+
+/// How the actor with `status` ended, with Substrate's words as `marked`
+/// frames them.
+fn end_of(status: &api::ActorStatus, marked: impl Fn(&str) -> String) -> Option<HostEnd> {
+    if status.state != api::ActorState::Crashed as i32 {
+        return None;
+    }
+    let said = status.crash.as_ref().map_or("", |crash| &crash.message);
+    let rest = said.trim().strip_prefix(OUT_OF_MEMORY);
+    if rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(": ")) {
+        return Some(HostEnd::OutOfMemory);
+    }
+    let words = marked(said);
+    Some(HostEnd::Crashed(if words.is_empty() {
+        "no reason given".to_string()
+    } else {
+        words
+    }))
 }
 
 /// PRD #2662 M9e: the deck's atespace as a removal sees it, through the
@@ -1367,6 +1411,48 @@ mod policy_write_tests {
                 "{code:?}: the allow arrived after it was taken back"
             );
             assert_eq!(cluster.version, 8, "{code:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod end_tests {
+    use super::{HostEnd, api, end_of};
+    use crate::untrusted_text::mark_substrate_text;
+    use spec::spec;
+
+    /// Scenario: Substrate answers with an actor that crashed at its memory limit, alone or with more words after it, one that crashed with other words, one that crashed without any, and actors that run, sleep or are being woken. The first two ended out of memory, the others that crashed keep Substrate's words as outside text, and one that did not crash has not ended.
+    #[spec("substrate/memory/001")]
+    #[test]
+    fn memory_001_only_a_crash_ends_an_actor_and_only_the_memory_message_is_out_of_memory() {
+        let end = |state: api::ActorState, message: Option<&str>| {
+            let crash = message.map(|message| api::ActorCrash {
+                message: message.into(),
+                ..Default::default()
+            });
+            let status = api::ActorStatus {
+                state: state as i32,
+                crash,
+                ..Default::default()
+            };
+            end_of(&status, mark_substrate_text)
+        };
+        use api::ActorState as S;
+        let memory = "killed for exceeding its memory limit";
+        assert_eq!(end(S::Crashed, Some(memory)), Some(HostEnd::OutOfMemory));
+        let more = format!("{memory}: container agent-host");
+        assert_eq!(end(S::Crashed, Some(&more)), Some(HostEnd::OutOfMemory));
+        for other in [
+            "gVisor sandbox exited",
+            "killed for exceeding its memory limits policy",
+        ] {
+            let framed = HostEnd::Crashed(mark_substrate_text(other));
+            assert_eq!(end(S::Crashed, Some(other)), Some(framed));
+        }
+        let silent = Some(HostEnd::Crashed("no reason given".into()));
+        assert_eq!(end(S::Crashed, None), silent);
+        for state in [S::Running, S::Suspended, S::Suspending, S::Resuming] {
+            assert_eq!(end(state, Some(memory)), None, "{state:?}");
         }
     }
 }

@@ -12,6 +12,7 @@ use tokio::sync::oneshot;
 
 use crate::agent_link::frame::{Frame, ProcsReply};
 use crate::agent_link::session::LinkEnd;
+use crate::agent_pty::SandboxUse;
 
 /// How long the daemon waits for the host's answer.
 pub(crate) const PROCS_LIMIT: Duration = Duration::from_secs(5);
@@ -31,6 +32,9 @@ struct State {
     /// ([`crate::agent_link::transport::SuspendHint`]).
     last: crate::agent_link::transport::SuspendHint,
     waiting: HashMap<u32, oneshot::Sender<ProcsReply>>,
+    /// PRD #2662 M9i: what the sandbox used when it was last read
+    /// ([`ProcsAsker::read_use`]), and its processors' time then.
+    used: Option<(SandboxUse, tokio::time::Instant, u64)>,
 }
 
 impl ProcsAsker {
@@ -57,6 +61,7 @@ impl ProcsAsker {
         let mut state = self.lock();
         state.connected = false;
         state.waiting.clear();
+        state.used = None;
     }
 
     /// The host's answer, kept when it answers a question still waiting.
@@ -110,12 +115,44 @@ impl ProcsAsker {
         self.lock().waiting.remove(&req);
         answer.ok()?.ok()
     }
+
+    /// PRD #2662 M9i: what the sandbox used when it was last read on this
+    /// connection.
+    pub(crate) fn used(&self) -> Option<SandboxUse> {
+        self.lock().used.map(|(used, ..)| used)
+    }
+
+    /// Read what the sandbox uses; the processors' share is that since the
+    /// reading before.
+    pub(crate) async fn read_use(&self, limit: Duration) {
+        let Some(now) = self.ask(limit).await.and_then(|reply| reply.usage) else {
+            return;
+        };
+        let at = tokio::time::Instant::now();
+        let mut state = self.lock();
+        if !state.connected {
+            return;
+        }
+        let cpu_millis = state.used.and_then(|(_, before, ticks)| {
+            let worked = now.cpu_ticks.checked_sub(ticks)? as f64 * 10.0;
+            let passed = at.duration_since(before).as_secs_f64();
+            (passed > 0.0).then_some((worked / passed) as u64)
+        });
+        let used = SandboxUse {
+            cpu_millis,
+            memory: now.memory,
+            memory_limit: now.memory_limit,
+        };
+        state.used = Some((used, at, now.cpu_ticks));
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_link::frame::HostUse;
     use crate::agent_link::log::Bound;
+    use spec::spec;
 
     fn reply(req: u32) -> ProcsReply {
         ProcsReply {
@@ -124,6 +161,7 @@ mod tests {
             agent_pgid: Some(10),
             host_pid: Some(1),
             deck_pids: None,
+            usage: None,
         }
     }
 
@@ -137,6 +175,45 @@ mod tests {
             }
         }
         asks
+    }
+
+    /// Scenario: What a sandbox uses is read twice, 15 seconds apart, in which one and a half processors worked. The first reading names the memory alone, the second the processors too; when the link is cut nothing is known, and the next reading starts over.
+    #[spec("substrate/memory/005")]
+    #[tokio::test(start_paused = true)]
+    async fn memory_005_the_processors_share_is_between_two_readings() {
+        let end = Arc::new(LinkEnd::new(Bound::DAEMON));
+        let asker = Arc::new(ProcsAsker::new(Arc::clone(&end)));
+        let read = async |memory: u64, cpu_ticks: u64| {
+            let reading = tokio::spawn({
+                let asker = Arc::clone(&asker);
+                async move { asker.read_use(PROCS_LIMIT).await }
+            });
+            tokio::task::yield_now().await;
+            let asked = asked(&end).await;
+            let mut reply = reply(asked[0]);
+            reply.usage = Some(HostUse {
+                memory_limit: 8 << 30,
+                memory,
+                cpu_ticks,
+            });
+            asker.reply(reply);
+            reading.await.unwrap();
+            asker.used()
+        };
+        let used = |cpu_millis, memory| SandboxUse {
+            cpu_millis,
+            memory,
+            memory_limit: 8 << 30,
+        };
+        asker.connected();
+        assert_eq!(read(1 << 30, 500).await, Some(used(None, 1 << 30)));
+        tokio::time::advance(Duration::from_secs(15)).await;
+        let second = read(2 << 30, 500 + 2250).await;
+        assert_eq!(second, Some(used(Some(1500), 2 << 30)));
+        asker.disconnected();
+        assert_eq!(asker.used(), None);
+        asker.connected();
+        assert_eq!(read(1 << 30, 9000).await, Some(used(None, 1 << 30)));
     }
 
     /// A question is answered by the reply naming it; a reply to another

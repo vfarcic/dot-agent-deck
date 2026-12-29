@@ -5624,7 +5624,7 @@ impl DaemonClient {
             };
             if listed(&self.list_agents_detailed().await?, &id) {
                 return Err(ClientError::Server(format!(
-                    "what did not start could not be closed: {why}. Nothing was started."
+                    "what it replaces could not be closed: {why}. Nothing was started."
                 )));
             }
         }

@@ -11,7 +11,7 @@ use spec::spec;
 use super::{RemoteLaunch, RemoteStart};
 use crate::agent_host::test_support::{STEP, bounded, read_to_eof};
 use crate::agent_host::{HostOptions, LISTEN_ADDR_FILE, Listen};
-use crate::agent_link::transport::DirectTransport;
+use crate::agent_link::transport::{DirectTransport, HostEnd};
 
 struct Served {
     dir: tempfile::TempDir,
@@ -2277,6 +2277,10 @@ struct CountingDials {
     /// While set, every dial goes to this host instead, as a router reaching
     /// an actor whose host was replaced would.
     elsewhere: std::sync::Mutex<Option<DirectTransport>>,
+    /// How its host ended, as its transport learns it, and how often it was
+    /// asked.
+    ended: std::sync::Mutex<Option<HostEnd>>,
+    asked: std::sync::atomic::AtomicUsize,
 }
 
 impl crate::agent_link::transport::LinkTransport for CountingDials {
@@ -2301,6 +2305,11 @@ impl crate::agent_link::transport::LinkTransport for CountingDials {
         self.inner.dial()
     }
 
+    fn ended(&self) -> crate::agent_link::transport::BoxFuture<'_, Option<HostEnd>> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { self.ended.lock().unwrap().clone() })
+    }
+
     fn describe(&self) -> String {
         "counting".into()
     }
@@ -2317,6 +2326,8 @@ fn sleeping_launch(
         dials: std::sync::atomic::AtomicUsize::new(0),
         refuse: AtomicBool::new(false),
         elsewhere: std::sync::Mutex::new(None),
+        ended: std::sync::Mutex::new(None),
+        asked: std::sync::atomic::AtomicUsize::new(0),
     });
     let cleaned = Arc::clone(cleaned);
     let launch = RemoteLaunch::new(
@@ -6802,4 +6813,136 @@ fn start_020_a_roles_failed_start_is_listed_after_a_restart() {
     let (next, _state) = cluster_daemon(&state_dir);
     next.adopt_saved_agents();
     assert_eq!(ended(&next), before);
+}
+
+/// A launch of `size` on a host that greets the deck and runs, or whose links
+/// are cut and refused once `refuse` is set on its transport.
+fn watched_launch(socket: std::path::PathBuf) -> (RemoteLaunch, Arc<CountingDials>) {
+    let transport = Arc::new(CountingDials {
+        inner: DirectTransport::Unix(socket),
+        dials: std::sync::atomic::AtomicUsize::new(0),
+        refuse: AtomicBool::new(false),
+        elsewhere: std::sync::Mutex::new(None),
+        ended: std::sync::Mutex::new(None),
+        asked: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let mut size = crate::substrate::sizes::AgentSize::default();
+    let named = crate::substrate::settings::SizeSettings {
+        cpu: Some("2".into()),
+        memory: Some("8Gi".into()),
+    };
+    size.over(&named, crate::substrate::sizes::GivenBy::Person);
+    let launch = RemoteLaunch::new(
+        Arc::clone(&transport) as Arc<dyn crate::agent_link::transport::LinkTransport>,
+        false,
+        None,
+        Box::new(|| {}),
+    )
+    .with_session_key("ab".repeat(32))
+    .with_size(size.clone());
+    launch.on_lost(Box::new(move |end| end.sentence(&size, false)));
+    (launch, transport)
+}
+
+/// Scenario: An agent's connection drops while Substrate says nothing of its sandbox, and the deck goes on reconnecting. Then Substrate says that the sandbox was stopped at its memory limit, failed with words of its own, or was deleted. The deck stops reconnecting: the card and the pane's last line say which, with the size it had, that what was not pushed is lost, and nothing of a sandbox that was kept. Substrate's words are framed as outside text.
+#[spec("substrate/memory/002")]
+#[test]
+fn memory_002_a_lost_agent_says_how_its_sandbox_ended() {
+    use crate::agent_link::frame::{Frame, HostState};
+    let framed = crate::untrusted_text::mark_substrate_text("gVisor sandbox exited");
+    let lost = "What it had not pushed is lost.";
+    for (end, badge, line) in [
+        (
+            HostEnd::OutOfMemory,
+            "Substrate · out of memory",
+            format!("Stopped: it used more than its 8Gi of memory. {lost}"),
+        ),
+        (
+            HostEnd::Crashed(framed.clone()),
+            "Substrate · link lost",
+            format!("Ended: its sandbox failed. Substrate says: gVisor sandbox exited. {lost}"),
+        ),
+        (
+            HostEnd::Deleted,
+            "Substrate · link lost",
+            format!("Ended: its sandbox was deleted. {lost}"),
+        ),
+    ] {
+        let cut = Arc::new(AtomicBool::new(false));
+        let cutting = Arc::clone(&cut);
+        let (_dir, socket) = serve_scripted_host(move |frame| match frame {
+            Frame::Attach(_) => vec![scripted_hello_of(1, HostState::Running, Some(true))],
+            // A frame no host sends ends the connection.
+            _ if cutting.load(Ordering::SeqCst) => vec![scripted_hello(Some(true))],
+            _ => Vec::new(),
+        });
+        let (launch, transport) = watched_launch(socket);
+        let kept = Arc::new(AtomicBool::new(false));
+        let was_kept = Arc::clone(&kept);
+        launch.keep_unless_closed(Box::new(move |_| was_kept.store(true, Ordering::SeqCst)));
+        let mut pty = launch
+            .adopt(1, "scripted-boot".into(), plain_start("exec cat"))
+            .unwrap();
+        wait_link(&launch, super::LinkState::Connected);
+        transport.refuse.store(true, Ordering::SeqCst);
+        cut.store(true, Ordering::SeqCst);
+        let _ = pty.writer.write_all(b"x");
+        wait_link(&launch, super::LinkState::Reconnecting);
+        wait_for("it is asked again", || {
+            transport.asked.load(Ordering::SeqCst) >= 2
+        });
+        assert_eq!(launch.link_state(), super::LinkState::Reconnecting);
+        assert!(!launch.view().is_over());
+        *transport.ended.lock().unwrap() = Some(end.clone());
+        let mut shown = String::new();
+        pty.reader.read_to_string(&mut shown).unwrap();
+        let view = launch.view();
+        assert_eq!(view.badge(), badge);
+        assert_eq!(view.kept_line().as_deref(), Some(line.as_str()));
+        assert!(view.is_over() && view.kept.is_none());
+        assert_eq!(view.out_of_memory, end == HostEnd::OutOfMemory);
+        let last = launch.view().lost.unwrap();
+        assert!(
+            shown.ends_with(&format!("[dot-agent-deck] {line}\r\n")),
+            "{shown:?}"
+        );
+        assert_eq!(
+            last.contains(&framed),
+            end == HostEnd::Crashed(framed.clone())
+        );
+        assert!(
+            !kept.load(Ordering::SeqCst),
+            "the settings name no kept sandbox"
+        );
+        assert!(
+            launch.keeps_host(),
+            "a close still deletes what is left of it"
+        );
+    }
+}
+
+/// Scenario: An agent sleeps, and its sandbox fails while it is being woken. The card says how the sandbox ended, and typing in the pane does not ask for another wake.
+#[spec("substrate/memory/003")]
+#[test]
+fn memory_003_a_wake_that_meets_a_sandbox_that_ended_is_not_tried_again() {
+    let served = serve_host();
+    let sleeper = FakeSleeper::new();
+    let (launch, transport) = watched_launch(served.socket.clone());
+    let launch =
+        launch.with_sleeper(Arc::clone(&sleeper) as Arc<dyn crate::agent_link::transport::Sleeper>);
+    launch.keep_unless_closed(Box::new(|_| {}));
+    let mut pty = launch.start(start_command("echo READY; exec cat")).unwrap();
+    let mut seen = String::new();
+    read_until(&mut pty.reader, &mut seen, "READY");
+    assert!(launch.try_sleep());
+    wait_link(&launch, super::LinkState::Asleep);
+    *sleeper.fail_resume.lock().unwrap() = Some("the actor crashed".into());
+    *transport.ended.lock().unwrap() = Some(HostEnd::OutOfMemory);
+    launch.wake(super::WakeTrigger::Person);
+    let mut shown = String::new();
+    pty.reader.read_to_string(&mut shown).unwrap();
+    assert!(launch.view().out_of_memory, "{shown:?}");
+    assert!(!shown.contains("could not be woken"), "{shown:?}");
+    launch.wake(super::WakeTrigger::Person);
+    assert_eq!(sleeper.count("resume"), 1);
 }

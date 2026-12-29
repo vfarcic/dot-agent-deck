@@ -706,7 +706,7 @@ fn with_a_failed_coder(dir: &Path, lead_has_room: bool) -> (Arc<AgentPtyRegistry
 async fn start_032_a_failed_worker_counts_as_told_only_with_its_message_saved() {
     let dir = crate::test_temp::tempdir().unwrap();
     let tell = |registry: &AgentPtyRegistry| {
-        registry.tell_of_workers_that_did_not_start("o-1", None);
+        registry.tell_of_lost_workers("o-1", None);
         count(registry, "lead", NOT_STARTED)
     };
     let (first, _) = with_a_failed_coder(dir.path(), false);

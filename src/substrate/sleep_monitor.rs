@@ -3,6 +3,9 @@
 //! [`super::sleep::may_sleep`] decides from, and asks the link to put the host
 //! to sleep when that and the process check ([`super::sleep::check`]) agree.
 //!
+//! PRD #2662 M9i: on the same round it has each agent that is awake read what
+//! its sandbox uses ([`RemoteLaunch::read_use`]).
+//!
 //! The link does the suspend itself, between pumps ([`RemoteLaunch::try_sleep`]),
 //! so this module never acts on the cluster. Waking is not done here: every
 //! wake trigger (typing, showing the pane, mail, a typed press, a restart)
@@ -160,6 +163,7 @@ impl Monitor {
         registry: &Arc<AgentPtyRegistry>,
         state: &SharedState,
     ) -> Vec<(String, Result<(), Awake>)> {
+        read_use(registry).await;
         let candidates: Vec<Candidate> = registry
             .live_pane_agents()
             .into_iter()
@@ -313,6 +317,16 @@ impl Monitor {
             ))
         }
     }
+}
+
+/// PRD #2662 M9i: read what the sandbox of each agent that is awake uses, all
+/// at once.
+async fn read_use(registry: &AgentPtyRegistry) {
+    let agents = registry.live_pane_agents().into_iter();
+    let launches: Vec<_> = agents
+        .filter_map(|(_, agent)| registry.remote_launch_of(&agent))
+        .collect();
+    futures_util::future::join_all(launches.iter().map(|launch| launch.read_use())).await;
 }
 
 /// What [`sleep::may_sleep`] decides from for `candidate` now, with its

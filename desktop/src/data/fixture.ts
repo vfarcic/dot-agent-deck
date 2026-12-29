@@ -617,6 +617,7 @@ export function fixtureSubstrateBadge(): string | undefined {
   const state = requested.trim().toLowerCase();
   if (state === "start-failed") return "Substrate · start failed";
   if (state === "ended") return "Substrate · ended";
+  if (state === "out-of-memory") return "Substrate · out of memory";
   return state === "reconnecting" || state === "starting" ? `Substrate · ${state}` : "Substrate";
 }
 
@@ -642,7 +643,7 @@ export const FIXTURE_UNCONFIRMED_ID = "m-oj4hazfz-5d1c2e7a90b34f61";
  * drew, a full-screen repaint. The words are the crate's (`START_FAILED_LEAD`,
  * `RESTARTED_LINE` and `UNCONFIRMED_LEAD` in `src/agent_pty.rs`).
  */
-export function fixtureSubstrateStart(): Pick<AgentSession, "transcript"> & Partial<Pick<AgentSession, "startFailedLine" | "startAgain" | "keptLine" | "restartLines" | "status" | "daemonStatus">> | undefined {
+export function fixtureSubstrateStart(): Pick<AgentSession, "transcript"> & Partial<Pick<AgentSession, "startFailedLine" | "startAgain" | "keptLine" | "sandboxLost" | "outOfMemory" | "sandboxUse" | "closeToLimit" | "restartLines" | "status" | "daemonStatus">> | undefined {
   const requested = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("substrate");
   const line = (sentence: string) => `\r\n[dot-agent-deck] ${sentence}\r\n`;
   if (requested === "start-failed") {
@@ -657,6 +658,20 @@ export function fixtureSubstrateStart(): Pick<AgentSession, "transcript"> & Part
     return {
       transcript: "Pushed agent/widgets-fix. Done.\r\n",
       keptLine: "Ended: the agent exited by itself. Its sandbox was kept, with its clone and files. Close the agent to delete it.",
+      status: "failed",
+      daemonStatus: "error",
+    };
+  }
+  // PRD #2662 M9i: what its sandbox uses, in the crate's words (`SandboxUse::line`), and one stopped for using more.
+  if (requested === "using") return { transcript: "Running the tests.\r\n", sandboxUse: "Using 1.3 CPU, 6.1Gi of 8Gi" };
+  if (requested === "close-to-limit") return { transcript: "Running the tests.\r\n", sandboxUse: "Using 7.4Gi of 8Gi: close to its limit", closeToLimit: true };
+  if (requested === "out-of-memory") {
+    return {
+      transcript: "Running the tests.\r\n",
+      keptLine: "Stopped: it used more than its 8Gi of memory. What it had not pushed is lost.",
+      sandboxLost: true,
+      outOfMemory: true,
+      startAgain: true,
       status: "failed",
       daemonStatus: "error",
     };

@@ -1072,6 +1072,13 @@ pub struct DesktopAgent {
     /// PRD #2662 M9g: its sandbox's size, in the TUI card's words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sandbox_size: Option<String>,
+    /// PRD #2662 M9i: what it uses of that, as the TUI's card says it
+    /// ([`dot_agent_deck::agent_pty::SandboxUse::line`]), and whether that is
+    /// close to its memory limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox_use: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub close_to_limit: bool,
     /// PRD #2662 M5a: the hosts the agent's network refused, the most recent
     /// first, for the blocked hosts list; absent when there are none, and
     /// from a daemon predating the field.
@@ -1103,6 +1110,14 @@ pub struct DesktopAgent {
     /// otherwise, and from a daemon predating the field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kept_line: Option<String>,
+    /// PRD #2662 M9i: with [`Self::kept_line`], that its sandbox ended with it
+    /// ([`dot_agent_deck::agent_pty::PlacementView::lost`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sandbox_lost: bool,
+    /// PRD #2662 M9i: and that it was for using more than its memory
+    /// ([`dot_agent_deck::agent_pty::PlacementView::out_of_memory`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub out_of_memory: bool,
     /// PRD #2662 M9a: the lines for an agent this daemon process took back
     /// after the deck restarted, in the TUI card's words
     /// ([`dot_agent_deck::agent_pty::PlacementView::restart_lines`]): the
@@ -2439,6 +2454,7 @@ fn write_lease_name(writable: &Writable) -> &'static str {
 
 pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
     let live = record.live.as_ref();
+    let used = record.placement.as_ref().and_then(|p| p.usage);
     // The wire identity, resolved with the same precedence the DAEMON uses to
     // resolve the binary name beside it (`AgentRecord::reported_agent_type`) —
     // which is what keeps the two from disagreeing about which agent this is.
@@ -2670,6 +2686,8 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
             .as_ref()
             .map(|p| p.size.words())
             .filter(|words| !words.is_empty()),
+        sandbox_use: used.map(|used| used.line()),
+        close_to_limit: used.is_some_and(|used| used.close_to_limit()),
         // PRD #2662 M5a: the names come from the agent's network, through its
         // host; they are bounded and checked like any other daemon text.
         blocked_hosts: record.placement.as_ref().and_then(|p| {
@@ -2707,6 +2725,8 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
             .as_ref()
             .and_then(|p| p.kept_line())
             .map(safe_message),
+        sandbox_lost: record.placement.as_ref().is_some_and(|p| p.lost.is_some()),
+        out_of_memory: record.placement.as_ref().is_some_and(|p| p.out_of_memory),
         restart_lines: record
             .placement
             .as_ref()

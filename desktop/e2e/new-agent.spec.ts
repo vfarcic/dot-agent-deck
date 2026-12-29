@@ -515,6 +515,31 @@ test.describe("Start again (PRD #2662 M9h)", () => {
     }
   });
 
+  /** Scenario: an agent ran out of memory and its pane is open. `t` opens New agent over the pane, which says at what it was stopped and has twice that typed in, whole in a wide window and a narrow one; its review says that the stopped agent is closed. */
+  test("an agent that ran out of memory is started again larger from its pane", async ({ page }) => {
+    for (const [width, height] of [[1600, 1000], [420, 700]]) {
+      await page.setViewportSize({ width, height });
+      await page.goto("/?fixture=1&state=docs&substrate=out-of-memory");
+      await page.getByTestId("overview-new-agent").click();
+      await page.getByTestId("new-agent-repository").fill("https://github.com/acme/widgets");
+      await page.getByTestId("new-agent-command").fill("claude");
+      await page.getByTestId("new-agent-start").click();
+      await expect(page.getByTestId("repository-review")).toHaveAttribute("data-keys-ready", "true");
+      // The narrow window shows part of the review, and Start waits for its end.
+      await page.getByTestId("repository-review-body").evaluate((body) => body.scrollTo(0, body.scrollHeight));
+      await expect(page.getByTestId("repository-review").getByRole("button", { name: "Start" })).toBeEnabled();
+      await page.keyboard.press("s");
+      await expect(page.getByTestId("agent-pane-overlay").getByRole("button", { name: "Start again larger" })).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press("t");
+      const note = page.getByTestId("new-agent-stopped-note");
+      await expect(note).toHaveText("It was stopped at 8Gi. Suggested: 16Gi.");
+      await expect(note).toBeInViewport({ ratio: 1 });
+      await expect(page.getByTestId("new-agent-memory")).toHaveValue("16Gi");
+      await page.keyboard.press("Enter");
+      await expect(page.getByTestId("repository-review-closes")).toContainText("The agent that was stopped is closed.");
+    }
+  });
+
   /** Scenario: one agent did not start and its pane is open, where the keyboard is after the start. `t` opens New agent over the pane, filled in with its command, and typing `t` there types it. */
   test("t in the pane of an agent that did not start opens the filled-in form", async ({ page }) => {
     await page.goto("/?fixture=1&state=docs&substrate=start-failed");

@@ -1201,6 +1201,9 @@ export interface AgentSession {
   placement?: string;
   /** HONEST. PRD #2662 M9g — its sandbox's size and who named it, as the TUI's card says it. */
   sandboxSize?: string;
+  /** PRD #2662 M9i: what it uses of that, in the TUI card's words, and whether that is close to its memory limit. */
+  sandboxUse?: string;
+  closeToLimit?: boolean;
   /**
    * HONEST. PRD #2662 M5a — the hosts this agent's network refused, the most
    * recent first, as its deck reported them. Absent when there are none.
@@ -1236,6 +1239,9 @@ export interface AgentSession {
    * then takes no input and closing the agent deletes the sandbox.
    */
   keptLine?: string;
+  /** PRD #2662 M9i: with `keptLine`, its sandbox ended with it, and that it was for using more than its memory. */
+  sandboxLost?: boolean;
+  outOfMemory?: boolean;
   /**
    * HONEST. PRD #2662 M9a — the lines for an agent the daemon took back after
    * the deck restarted, in the crate's words, the same the TUI's card shows:

@@ -478,6 +478,7 @@ mod tests {
             agent_pgid: Some(10),
             host_pid: Some(1),
             deck_pids: Some(vec![]),
+            usage: None,
         }
     }
 
