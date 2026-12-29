@@ -487,9 +487,9 @@ impl DeckRemoval {
     }
 }
 
-/// What a person does about what a removal kept. The steps are those of
-/// [`crate::cluster_deck_cli::owner::remove_commands`].
-const KEPT_NEXT: &str = "If another deck uses a sandbox above, leave them all, and leave out steps 2 and 4 of the Substrate owner's commands: they are for the whole atespace. If nothing uses them, a Substrate owner deletes the sandboxes first, then the templates, and then runs every step.";
+/// What a person does about what a removal kept. The rest is with the steps
+/// it names ([`crate::cluster_deck_cli::owner::remove_commands`]).
+const KEPT_NEXT: &str = "If another deck uses a sandbox above, leave them all. The Substrate owner's commands say which steps to leave out then, and what to delete if nothing uses them.";
 
 /// Each of `left` on a line with its reason and command, and what to do with
 /// a part a command hides.
@@ -1121,7 +1121,7 @@ mod tests {
             "the sandbox dxyz-p1-x: another deck may use it",
             "delete actor dxyz-p2-x -a ns-a",
             "the agent templates: a sandbox above may need one",
-            "leave out steps 2 and 4",
+            "leave them all",
         ] {
             assert!(said.contains(part), "{part:?} in {said}");
         }

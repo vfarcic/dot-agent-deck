@@ -189,6 +189,11 @@ pub fn remove_commands(target: &Target, id: &str, credentials: Option<&Credentia
         ns = target.namespace,
         ctx = shell_quote(&target.context),
     );
+    text.push_str(
+        "# First check that no other deck uses this atespace: step 1 lists its sandboxes. If another deck\n\
+         # does, delete none that is not this deck's, and leave out steps 2 and 4, which are for the\n\
+         # whole atespace. If nothing uses what is left, delete the sandboxes, then the templates.\n\n",
+    );
     text.push_str(&format!(
         "# 1. What is left in its atespace. Delete a sandbox with: {ate} delete actor <name> -a {atespace}\n\
          {ate} get actors -a {atespace}\n\
@@ -287,6 +292,11 @@ mod tests {
         ] {
             assert!(text.contains(needle), "{needle}:\n{text}");
         }
+        // The deck may be gone by now, and nobody left to say what it kept.
+        let shared = text.find("another deck").expect(&text);
+        assert!(shared < list, "{text}");
+        let warned = &text[shared..list];
+        assert!(warned.contains("leave out steps 2 and 4"), "{text}");
         let none = remove_commands(&target, "k7m2q4xa", Some(&CredentialList::default()));
         assert!(
             none.contains("had no credentials") && !none.contains("edit configmap"),

@@ -2154,6 +2154,7 @@ echo "the stand-in helm refuses: $*" >&2; exit 3
             owner.contains("delete atespace dot-agent-deck-k7m2q4xa"),
             "{owner}"
         );
+        assert!(owner.contains("leave out steps 2 and 4"), "{owner}");
         assert!(keys_deleted(&cluster.calls()) && !cluster.listed());
     }
 
