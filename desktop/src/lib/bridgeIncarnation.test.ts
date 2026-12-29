@@ -46,6 +46,8 @@ const snapshot: DesktopSnapshotDto = {
   source: "daemon",
 };
 
+type Bridge = InstanceType<typeof import("./bridge")["TauriDeckBridge"]>;
+
 const as = (incarnation: string): AgentTarget => ({ deckId: DECK, agentId: "agent-1", incarnation });
 const A = as("process-a");
 const B = as("process-b");
@@ -103,7 +105,7 @@ describe("desktop/config-gen/001: the config-generation bridge", () => {
 /** The backend's half: an attach bound to the old process is refused with the gone sentence; the successor's is accepted. */
 function backend(attachA?: () => Promise<unknown>) {
   invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
-    if (command === "desktop_bootstrap") return snapshot;
+    if (command === "desktop_bootstrap" || command === "desktop_reconnect_deck") return snapshot;
     if (command === "desktop_terminal_attach") {
       if (args?.incarnation === "process-a") {
         if (attachA) return attachA();
@@ -188,6 +190,49 @@ describe("TauriDeckBridge terminal caches carry the incarnation (G-fix6)", () =>
     await shown;
     await typed;
     expect(calls("desktop_terminal_write")).toHaveLength(0);
+    await bridge.dispose();
+  });
+
+  /** Scenario: keys are typed into a pane whose attach never answers, and then the pane is closed, the deck is reconnected, the whole app is reconnected, the deck's daemon is stopped, or the app shuts down. Each time the keys are refused instead of waiting for ever, and nothing is written. */
+  it.each([
+    ["closing the pane", (bridge: Bridge) => bridge.setShownTerminals([])],
+    ["reconnecting the deck", (bridge: Bridge) => bridge.reconnectDeck(DECK)],
+    ["reconnecting", (bridge: Bridge) => bridge.connect()],
+    ["stopping the daemon", (bridge: Bridge) => bridge.runAction({ type: "stop_daemon", deckId: DECK, force: false })],
+    ["disposing", (bridge: Bridge) => bridge.dispose()],
+  ])("refuses input that waits for an attach that never answers: %s", async (_, end) => {
+    const { TauriDeckBridge } = await import("./bridge");
+    backend(() => new Promise(() => {}));
+    const bridge = new TauriDeckBridge();
+    await bridge.subscribe(vi.fn(), vi.fn());
+    await bridge.connect();
+    void bridge.setShownTerminals([A]);
+    await vi.waitFor(() => expect(calls("desktop_terminal_attach")).toHaveLength(1));
+    const typed = ["l", "s"].map((data) => bridge.sendTerminalInput(A, data).then(() => "written", String));
+    void end(bridge);
+    const outcome = await Promise.race([Promise.all(typed), new Promise((resolve) => setTimeout(() => resolve("still waiting"), 500))]);
+    expect(outcome).toEqual(Array(2).fill("Error: Terminal for agent-1 is not attached."));
+    expect(calls("desktop_terminal_write")).toHaveLength(0);
+    await bridge.dispose();
+  });
+
+  /** Scenario: a very large paste goes into a pane whose attach has not answered. What fits waits and is written once the session is there; the chunk that does not fit is refused at once and says so. */
+  it("bounds the input that waits for an attach", async () => {
+    const { TauriDeckBridge, MAX_WAITING_INPUT } = await import("./bridge");
+    let settle!: (value: unknown) => void;
+    backend(() => new Promise((resolve) => { settle = resolve; }));
+    const bridge = new TauriDeckBridge();
+    await bridge.subscribe(vi.fn(), vi.fn());
+    await bridge.connect();
+    const shown = bridge.setShownTerminals([A]);
+    await vi.waitFor(() => expect(calls("desktop_terminal_attach")).toHaveLength(1));
+    const fits = bridge.sendTerminalInput(A, "x".repeat(MAX_WAITING_INPUT));
+    await expect(Promise.race([bridge.sendTerminalInput(A, "y"), new Promise((resolve) => setTimeout(resolve, 500))])).rejects.toThrow("still attaching");
+    settle({ sessionId: "session-a", agentId: "agent-1", generation: 1, reused: false });
+    await shown;
+    await fits;
+    await bridge.sendTerminalInput(A, "z");
+    expect(calls("desktop_terminal_write").map(([, args]) => (args as { data: number[] }).data.length)).toEqual([MAX_WAITING_INPUT, 1]);
     await bridge.dispose();
   });
 

@@ -1159,6 +1159,23 @@ interface PendingTerminalAttachment {
    * (`sendTerminalInput`).
    */
   settled: Promise<void>;
+  settle: () => void;
+  /** How much input is waiting, in UTF-16 units. */
+  waiting: number;
+}
+
+/**
+ * The most input that may wait for one attach, in UTF-16 units: far more than
+ * anyone types meanwhile, and a bound on what is pasted into a terminal whose
+ * deck never answers.
+ */
+export const MAX_WAITING_INPUT = 64 * 1024;
+
+/** The part of a {@link PendingTerminalAttachment} that typed input waits on. */
+function inputWait(): Pick<PendingTerminalAttachment, "settled" | "settle" | "waiting"> {
+  let settle = () => {};
+  const settled = new Promise<void>((resolve) => { settle = resolve; });
+  return { settled, settle, waiting: 0 };
 }
 
 
@@ -3926,7 +3943,7 @@ export class TauriDeckBridge implements DeckBridge {
       under `(A, planner)` can only ever be read back for `(A, planner)`.
     */
     this.terminalChannels.delete(key);
-    this.pendingAttachments.delete(key);
+    this.cancelPendingAttachment(key);
     // Chunks buffered while no listener was installed belong to the session
     // being torn down here. Keeping them would replay a dead pane's scrollback
     // ahead of the live one at the next `subscribe` drain.
@@ -3944,6 +3961,17 @@ export class TauriDeckBridge implements DeckBridge {
     if (!session) return;
     const invoke = await this.getInvoke();
     await invoke("desktop_terminal_detach", { sessionId: session.result.sessionId }).catch(() => undefined);
+  }
+
+  /**
+   * Drops the attach that is still in flight for `key`, and refuses the input
+   * that waits for it: its command may never answer, and then nothing else would
+   * settle it.
+   */
+  private cancelPendingAttachment(key: string): void {
+    const pending = this.pendingAttachments.get(key);
+    this.pendingAttachments.delete(key);
+    pending?.settle();
   }
 
   /**
@@ -3968,6 +3996,14 @@ export class TauriDeckBridge implements DeckBridge {
    * until the app restarts.
    */
   private clearAttachSuppression(deckId?: string): void {
+    // Input that waits for an attach from before is refused with it. The attach
+    // itself may still answer and install, so it stays pending, and what is
+    // typed from here on waits for it afresh.
+    for (const pending of this.pendingAttachments.values()) {
+      if (deckId !== undefined && pending.deckId !== deckId) continue;
+      pending.settle();
+      Object.assign(pending, inputWait());
+    }
     if (deckId === undefined) {
       this.attachInvocations.clear();
       this.attachRequested.clear();
@@ -4015,10 +4051,8 @@ export class TauriDeckBridge implements DeckBridge {
       const key = boundAgentKey(target);
       this.attached.add(key);
       const onOutput = new Channel<ArrayBuffer>();
-      let settle = () => {};
-      const settled = new Promise<void>((resolve) => { settle = resolve; });
       const attempt: PendingTerminalAttachment = {
-        settled,
+        ...inputWait(),
         lifecycle,
         deckId: target.deckId,
         channel: onOutput,
@@ -4039,6 +4073,7 @@ export class TauriDeckBridge implements DeckBridge {
         if (attempt.session) this.deliverOutput(target, data, attempt.session.generation);
       };
       this.terminalChannels.set(key, onOutput);
+      this.cancelPendingAttachment(key);
       this.pendingAttachments.set(key, attempt);
       this.attachInvocations.add(key);
       try {
@@ -4117,7 +4152,7 @@ export class TauriDeckBridge implements DeckBridge {
         this.sessions.set(key, { target, result: session });
         this.sessionKeys.set(session.sessionId, key);
         this.pendingAttachments.delete(key);
-        settle();
+        attempt.settle();
 
         const replayLength = attempt.output.reduce((total, chunk) => total + chunk.byteLength, 0);
         const replay = new Uint8Array(replayLength);
@@ -4157,7 +4192,7 @@ export class TauriDeckBridge implements DeckBridge {
         }
         throw cause;
       } finally {
-        settle();
+        attempt.settle();
         this.attachInvocations.delete(key);
         // A declaration suppressed while this invocation was outstanding is
         // coalesced rather than dropped: replay exactly one, and only while the
@@ -5042,7 +5077,9 @@ export class TauriDeckBridge implements DeckBridge {
    * deck reached through an ssh child of its own the attach takes a login, so
    * the first keys of a line would otherwise be refused. Every waiting chunk
    * resumes in the order typed, in the same turn the session is installed. An
-   * attach that fails or is cancelled refuses them as not attached.
+   * attach that fails or is cancelled refuses them as not attached, and so does
+   * closing the pane, reconnecting or disposing while the attach never answers.
+   * At most `MAX_WAITING_INPUT` waits; a chunk beyond it is refused at once.
    */
   async sendTerminalInput(target: AgentTarget, data: string): Promise<void> {
     /* PRD #1666 part 2 (G-fix6): the session installed for THIS target's
@@ -5051,6 +5088,10 @@ export class TauriDeckBridge implements DeckBridge {
     const key = boundAgentKey(target);
     const attaching = this.sessions.has(key) ? undefined : this.pendingAttachments.get(key);
     if (attaching) {
+      if (attaching.waiting + data.length > MAX_WAITING_INPUT) {
+        throw new Error(`Terminal for ${target.agentId} is still attaching and cannot hold more input. Try again once it shows the agent.`);
+      }
+      attaching.waiting += data.length;
       await attaching.settled;
       // Evicted, or replaced by an attempt these keys were not typed into.
       if (attaching.session === undefined || this.sessions.get(key)?.result !== attaching.session) {
@@ -5375,7 +5416,7 @@ export class TauriDeckBridge implements DeckBridge {
     for (const [key, pending] of Array.from(this.pendingAttachments.entries())) {
       if (pending.deckId !== deckId) continue;
       pending.cancelled = true;
-      this.pendingAttachments.delete(key);
+      this.cancelPendingAttachment(key);
       this.attached.delete(key);
       if (this.terminalChannels.get(key) === pending.channel) this.terminalChannels.delete(key);
     }
@@ -5513,7 +5554,7 @@ export class TauriDeckBridge implements DeckBridge {
     this.sessions.clear();
     this.sessionKeys.clear();
     this.terminalChannels.clear();
-    this.pendingAttachments.clear();
+    for (const key of Array.from(this.pendingAttachments.keys())) this.cancelPendingAttachment(key);
     this.pendingTerminal.clear();
     this.pendingResizes.clear();
     this.resizeFrames.clear();
