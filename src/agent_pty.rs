@@ -23427,6 +23427,7 @@ impl AgentPtyRegistry {
                         .to_string(),
                 ),
             };
+            let team = unit.kind.orchestration_id();
             let (subject, body) = if view.out_of_memory {
                 let body = format!(
                     "The {who} of the unit {name} you dispatched was stopped: it used {}. What it \
@@ -23438,7 +23439,9 @@ impl AgentPtyRegistry {
                 let program = crate::platform::paths::binary_name();
                 // It has nothing to report, which a plain close waits for.
                 let close = format!("close the unit with `{program} close --force` and its name");
-                let again = if view.no_room {
+                let again = if team.is_some_and(|team| self.another_ran(team, agent)) {
+                    then
+                } else if view.no_room {
                     format!(
                         "You may dispatch it again yourself, {WHEN_THERE_IS_ROOM}: {close}, then \
                          run the same `{program} dispatch` command."
@@ -23466,6 +23469,24 @@ impl AgentPtyRegistry {
             );
         }
         inbox.keep_team_work();
+    }
+
+    /// Whether an agent of team `team` other than `than` runs or ran. One
+    /// whose sandbox is still being prepared has not.
+    #[cfg(unix)]
+    fn another_ran(&self, team: &str, than: &str) -> bool {
+        let inner = self.inner.lock();
+        inner.agents.iter().any(|(id, agent)| {
+            let in_team = matches!(&agent.tab_membership, Some(TabMembership::Orchestration {
+                orchestration_id: Some(id), ..
+            }) if id == team);
+            let view = agent.placement.as_ref().map(|placement| placement.view());
+            in_team
+                && id != than
+                && view.is_none_or(|view| {
+                    view.never_ran().is_none() && view.link != LinkView::Starting
+                })
+        })
     }
 
     /// PRD #2662 M9h: tell the orchestrator of team `team` of its workers that

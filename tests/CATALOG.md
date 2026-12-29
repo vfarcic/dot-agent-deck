@@ -23676,9 +23676,9 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Platform coverage:** Linux.
 
 ##### substrate/dispatch/008 — A dispatcher hears that a unit did not start, and starts it again itself.
-- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_dispatch.rs`), with a stand-in for a cluster that has no room.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_dispatch.rs`), with a stand-in for a cluster that has no room, and L0 unit (`src/agent_pty_team_work_tests.rs`).
 - **Agent:** none; shells on direct agent hosts that run the deck's real CLI, with a git shim in place of the transport.
-- **Asserts:** one message for a single agent and one for a team, with Substrate's words marked as from outside the deck and what the dispatcher may do itself; the message outlives a restart of the deck under its own id; a refusal that comes before the unit has its task is answered with the same reason; with room again the same commands start both, and nobody approves anything.
+- **Asserts:** when a worker of a team whose orchestrator did not start runs, the dispatcher is told to tell the user before closing, not to close and dispatch again; one message for a single agent and one for a team, with Substrate's words marked as from outside the deck and what the dispatcher may do itself; the message outlives a restart of the deck under its own id; a refusal that comes before the unit has its task is answered with the same reason; with room again the same commands start both, and nobody approves anything.
 - **Does not assert:** Substrate's own refusal (`src/substrate/actors.rs`'s unit test; `substrate/kind/037`), or a real agent acting on the message.
 - **Platform coverage:** Linux.
 

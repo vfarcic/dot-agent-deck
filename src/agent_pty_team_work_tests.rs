@@ -651,11 +651,9 @@ async fn restart_084_an_unread_message_without_room_is_kept_and_posted_later() {
     assert_eq!(again.disposition, WorkDoneDisposition::AlreadyAccepted);
 }
 
-/// The next daemon process of the deck in `dir`, with a team's orchestrator,
-/// whose id it answers, and its coder, which did not start.
-fn with_a_failed_coder(dir: &Path, lead_has_room: bool) -> (Arc<AgentPtyRegistry>, String) {
-    use crate::substrate::cluster_state::ClusterState;
-    let seat = |at: usize, role: &str| TabMembership::Orchestration {
+/// The seat of `role` in the team `o-1`, which the first one leads.
+fn seat(at: usize, role: &str) -> TabMembership {
+    TabMembership::Orchestration {
         name: "feature".into(),
         role_index: at,
         role_name: role.into(),
@@ -663,18 +661,98 @@ fn with_a_failed_coder(dir: &Path, lead_has_room: bool) -> (Arc<AgentPtyRegistry
         orchestration_cwd: None,
         display_title: None,
         orchestration_id: Some("o-1".into()),
-    };
+    }
+}
+
+/// The agent `id` in that seat, in the pane its role names, which did not
+/// start.
+fn failed(id: &str, at: usize, role: &str) -> crate::substrate::cluster_state::SavedAgent {
+    let agent = serde_json::json!({
+        "agent_id": id, "capability": "cap", "rows": 24, "cols": 80,
+        "env": [[DOT_AGENT_DECK_PANE_ID, role]], "command": "cat",
+        "tab_membership": seat(at, role), "generation": 1, "started": false,
+        "host": {"kind": "actor", "name": format!("d1-p{id}-c")},
+        "session_key": id[..1].repeat(64),
+        "failed": {"why": "no room", "host_gone": true},
+    });
+    serde_json::from_value(agent).unwrap()
+}
+
+/// Scenario: The orchestrator of a unit an agent dispatched did not start. When its coder did not start either, the dispatcher is told to close the unit and dispatch it again. When its coder runs, the dispatcher is told instead that the workers may hold work, which closing deletes, and to tell the user first.
+#[spec("substrate/dispatch/008")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dispatch_008_a_unit_whose_worker_ran_is_not_closed_unasked() {
+    use crate::dispatched_units::{Dispatcher, UnitKind, UnitOrigin};
+    use crate::substrate::cluster_state::ClusterState;
+    for coder_runs in [false, true] {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let state = ClusterState::open(&dir.path().join("state")).unwrap();
+        state.save(failed("66", 0, "lead")).unwrap();
+        if !coder_runs {
+            state.save(failed("77", 1, "coder")).unwrap();
+        }
+        registry.set_cluster_state(state);
+        let inbox = registry.inbox();
+        inbox.restore_team_work(dir.path(), &[], &|_, _| true, &HashMap::new());
+        let boss = spawn_cat(&registry, "boss");
+        if coder_runs {
+            registry
+                .spawn_agent(SpawnOptions {
+                    command: Some("cat"),
+                    env: vec![(DOT_AGENT_DECK_PANE_ID.into(), "coder".into())],
+                    tab_membership: Some(seat(1, "coder")),
+                    ..SpawnOptions::default()
+                })
+                .unwrap();
+        }
+        registry.adopt_saved_agents();
+        let gone = if coder_runs { 1 } else { 2 };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while registry.lost_agents().len() < gone {
+            assert!(std::time::Instant::now() < deadline, "they are listed");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let origin = UnitOrigin {
+            name: "gadget".into(),
+            worktree: Default::default(),
+            branch: String::new(),
+            clone_dir: Default::default(),
+            existing_dir: false,
+            dispatcher: Dispatcher {
+                pane_id: "boss".into(),
+                agent_id: boss,
+            },
+        };
+        let kind = UnitKind::Orchestration {
+            orchestration_id: "o-1".into(),
+            name: "feature".into(),
+            terminal_pane_id: "lead".into(),
+            terminal_agent_id: "66".into(),
+        };
+        registry
+            .dispatched_units()
+            .register(origin.into_unit(kind, 0));
+        registry.tell_of_lost_units(None);
+        let told = inbox.bodies_for_test("boss");
+        assert_eq!(told.len(), 1, "{told:?}");
+        let said = &told[0].1;
+        assert!(said.contains("did not start"), "{said}");
+        assert_eq!(said.contains("close --force"), !coder_runs, "{said}");
+        let warned = said.contains("tell the user before you close it");
+        assert_eq!(warned, coder_runs, "{said}");
+        registry.shutdown_all();
+    }
+}
+
+/// The next daemon process of the deck in `dir`, with a team's orchestrator,
+/// whose id it answers, and its coder, which did not start.
+fn with_a_failed_coder(dir: &Path, lead_has_room: bool) -> (Arc<AgentPtyRegistry>, String) {
+    use crate::substrate::cluster_state::ClusterState;
     let registry = Arc::new(AgentPtyRegistry::new());
     let state = ClusterState::open(&dir.join("state")).unwrap();
     if state.agents().is_empty() {
-        let coder = serde_json::json!({
-            "agent_id": "77", "capability": "cap", "rows": 24, "cols": 80,
-            "env": [[DOT_AGENT_DECK_PANE_ID, "coder"]], "command": "cat",
-            "tab_membership": seat(1, "coder"), "generation": 1, "started": false,
-            "host": {"kind": "actor", "name": "d1-p77-c"}, "session_key": "7".repeat(64),
-            "failed": {"why": "no room", "host_gone": true},
-        });
-        state.save(serde_json::from_value(coder).unwrap()).unwrap();
+        state.save(failed("77", 1, "coder")).unwrap();
     }
     registry.set_cluster_state(state);
     let live = |pane: &str, agent: &str| registry.agent_is_live_on_pane(agent, pane);
