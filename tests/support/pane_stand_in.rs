@@ -192,11 +192,18 @@ impl Records {
                 units.extend(std::mem::take(&mut self.open).encode_utf16());
             }
         }
-        // A lone Escape is a key of its own.
-        if self.open == "\x1b" {
-            units.extend(std::mem::take(&mut self.open).encode_utf16());
-        }
         String::from_utf16_lossy(&units)
+    }
+
+    /// The Escape still held back once the console has gone quiet: nothing
+    /// follows it, so it is a key of its own. Until then it can be the start of
+    /// a record that a read ended just past.
+    pub fn quiet(&mut self) -> String {
+        if self.open == "\x1b" {
+            std::mem::take(&mut self.open)
+        } else {
+            String::new()
+        }
     }
 }
 
@@ -342,11 +349,11 @@ mod windows {
         }
 
         /// The keys pressed within a short wait, and whether the pane's size
-        /// changed.
-        fn keys(&self) -> (String, bool) {
+        /// changed; `None` when the console had no event at all.
+        fn events(&self) -> Option<(String, bool)> {
             // SAFETY: the handle is open for the whole call.
             if unsafe { WaitForSingleObject(self.input.as_raw_handle(), 50) } != WAIT_OBJECT_0 {
-                return (String::new(), false);
+                return None;
             }
             // SAFETY: a record is plain old data for which zeroes are valid.
             let mut records: [INPUT_RECORD; 512] = unsafe { std::mem::zeroed() };
@@ -386,7 +393,12 @@ mod windows {
                     _ => {}
                 }
             }
-            (String::from_utf16_lossy(&keys), resized)
+            Some((String::from_utf16_lossy(&keys), resized))
+        }
+
+        /// [`Self::events`], where it does not matter whether there were any.
+        fn keys(&self) -> (String, bool) {
+            self.events().unwrap_or_default()
         }
     }
 
@@ -673,8 +685,10 @@ mod windows {
                 interrupt(&dir);
                 std::fs::remove_file(dir.join("interrupt")).expect("take the order");
             }
-            let (keys, resized) = console.keys();
-            let keys = records.plain(&keys);
+            let (keys, resized) = match console.events() {
+                Some((keys, resized)) => (records.plain(&keys), resized),
+                None => (records.quiet(), false),
+            };
             if !keys.is_empty() {
                 append(&dir, "keys", &keys);
             }

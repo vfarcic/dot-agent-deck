@@ -68,10 +68,17 @@ fn a_console_record_is_read_as_the_key_it_stands_for() {
     let mut read = pane_stand_in::Records::default();
     assert_eq!(read.plain(&records), sent);
     assert_eq!(read.plain(sent), sent, "nothing to undo");
-    let (first, rest) = "\x1b[0;0;98;1;0;1_".split_at(5);
-    assert_eq!(read.plain(first), "");
-    assert_eq!(read.plain(rest), "b");
-    assert_eq!(read.plain("\x1b"), "\x1b");
+    let pressed = "\x1b[0;0;98;1;0;1_";
+    let released = "\x1b[73;23;105;0;0;1_";
+    for (sent, stands_for) in [(pressed, "b"), (released, "")] {
+        for at in 1..sent.len() {
+            let (first, rest) = sent.split_at(at);
+            assert_eq!(read.plain(first), "", "cut at {at}");
+            assert_eq!(read.plain(rest), stands_for, "cut at {at}");
+        }
+    }
+    assert_eq!(read.plain("\x1b"), "", "more may follow");
+    assert_eq!(read.quiet(), "\x1b", "a key of its own");
 }
 
 /// Not a test of its own: the `codex app-server` the deck asks for its hooks.
