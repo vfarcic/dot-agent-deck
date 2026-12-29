@@ -211,6 +211,18 @@ pub fn try_lock_file(file: &std::fs::File) -> std::io::Result<bool> {
     }
 }
 
+/// Whether another handle holds an exclusive lock on an open file, asked
+/// without waiting. It asks with a shared lock, so that callers who ask at the
+/// same time don't take each other for the holder, as they would with
+/// [`try_lock_file`]. The shared lock goes with `file` on return.
+pub fn is_locked_exclusively(file: std::fs::File) -> std::io::Result<bool> {
+    match file.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
+    }
+}
+
 /// Name of the Windows named mutex that stands in for the Unix `flock(2)` on
 /// `lock_path` (PRD #163 M2). `user_token` is
 /// [`crate::platform::paths::endpoint_user_suffix`] — the current user's SID.
