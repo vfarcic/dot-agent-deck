@@ -573,11 +573,8 @@ impl Control {
         atespace: &str,
         actor: &str,
     ) -> Result<Option<HostEnd>, ControlError> {
-        match self.actor_status(atespace, actor).await {
-            Ok(status) => Ok(end_of(&status, |words| self.bearer.marked(words))),
-            Err(ControlError::NotFound(_)) => Ok(Some(HostEnd::Deleted)),
-            Err(e) => Err(e),
-        }
+        let asked = self.actor_status(atespace, actor).await;
+        end_from(asked, |words| self.bearer.marked(words))
     }
 
     /// Delete the actor `actor`; its egress policy goes with it (Substrate
@@ -602,6 +599,19 @@ impl Control {
 /// What Substrate (v1.0.1) says of a sandbox that used more than its memory,
 /// alone or before a `: ` and more.
 const OUT_OF_MEMORY: &str = "killed for exceeding its memory limit";
+
+/// How the actor ended whose record Substrate was `asked` for: one it does not
+/// know was deleted, and a record that could not be read says nothing.
+fn end_from(
+    asked: Result<api::ActorStatus, ControlError>,
+    marked: impl Fn(&str) -> String,
+) -> Result<Option<HostEnd>, ControlError> {
+    match asked {
+        Ok(status) => Ok(end_of(&status, marked)),
+        Err(ControlError::NotFound(_)) => Ok(Some(HostEnd::Deleted)),
+        Err(e) => Err(e),
+    }
+}
 
 /// How the actor with `status` ended, with Substrate's words as `marked`
 /// frames them.
@@ -1459,11 +1469,11 @@ mod policy_write_tests {
 
 #[cfg(test)]
 mod end_tests {
-    use super::{HostEnd, api, end_of};
+    use super::{HostEnd, api, classify_status, end_from};
     use crate::untrusted_text::mark_substrate_text;
     use spec::spec;
 
-    /// Scenario: Substrate answers with an actor that crashed at its memory limit, alone or with more words after it, one that crashed with other words, one that crashed without any, and actors that run, sleep or are being woken. The first two ended out of memory, the others that crashed keep Substrate's words as outside text, and one that did not crash has not ended.
+    /// Scenario: Substrate answers with an actor that crashed at its memory limit, alone or with more words after it, one that crashed with other words, one that crashed without any, and actors that run, sleep or are being woken. The first two ended out of memory, the others that crashed keep Substrate's words as outside text, and one that did not crash has not ended. An actor that Substrate does not know was deleted, and a question it refuses or does not answer says nothing.
     #[spec("substrate/memory/001")]
     #[test]
     fn memory_001_only_a_crash_ends_an_actor_and_only_the_memory_message_is_out_of_memory() {
@@ -1477,7 +1487,7 @@ mod end_tests {
                 crash,
                 ..Default::default()
             };
-            end_of(&status, mark_substrate_text)
+            end_from(Ok(status), mark_substrate_text).unwrap()
         };
         use api::ActorState as S;
         let memory = "killed for exceeding its memory limit";
@@ -1495,6 +1505,18 @@ mod end_tests {
         assert_eq!(end(S::Crashed, None), silent);
         for state in [S::Running, S::Suspended, S::Suspending, S::Resuming] {
             assert_eq!(end(state, Some(memory)), None, "{state:?}");
+        }
+        use tonic::Code;
+        let refused = |code| end_from(Err(classify_status(code, "control")), mark_substrate_text);
+        assert_eq!(refused(Code::NotFound).unwrap(), Some(HostEnd::Deleted));
+        for code in [
+            Code::Unavailable,
+            Code::DeadlineExceeded,
+            Code::PermissionDenied,
+            Code::Unauthenticated,
+            Code::Internal,
+        ] {
+            assert!(refused(code).is_err(), "{code:?} says nothing of an end");
         }
     }
 }
