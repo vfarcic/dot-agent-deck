@@ -1317,7 +1317,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, again, onClose, 
     setFormCleanup(undefined);
     if (missing !== undefined) return;
     const task = repository.task.trim();
-    setReviewing({ ...(replacing ? { replaces: replacing.agentId } : {}), ...repositoryRequest(repository), ...(repository.starts === "team" ? (task ? { task } : {}) : { command }) });
+    setReviewing({ ...(replacing ? { replaces: replacing.agentId } : {}), ...(name.trim() ? { name: name.trim() } : {}), ...repositoryRequest(repository), ...(repository.starts === "team" ? (task ? { task } : {}) : { command }) });
   };
 
   const repositoryApi = runtime.repositoryStart;
@@ -1340,7 +1340,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, again, onClose, 
   /** Start what the review approved: the deck fills in what a team's roles run. */
   const startReviewed = (prepared: PreparedRepositoryStart, start: DeckRepositoryStart) => {
     setReviewing(undefined);
-    /* The deck closed it. */
+    /* It was closed. */
     setFailed(undefined);
     if (!deck) return;
     const from = { ...repositoryRequest(repository).repository, prepared: prepared.prepared };

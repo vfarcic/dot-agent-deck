@@ -141,6 +141,12 @@ pub fn cluster_dir() -> PathBuf {
     PathBuf::from(CLUSTER_DIR)
 }
 
+/// Whether this process runs in the pod of a deck in a cluster, which mounts
+/// what the installation decided.
+pub fn in_the_decks_pod() -> bool {
+    cluster_dir().join(INSTALL_FILE).exists()
+}
+
 /// [`INSTALL_FILE`]: what the installation decided. The chart writes it into
 /// the deck's install ConfigMap (`charts/dot-agent-deck`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

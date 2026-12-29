@@ -64,6 +64,17 @@ pub fn prepare(socket: &Path, repository: &Value, found: &Value, approve: bool) 
 
 /// Start `role` of the team `prepared`, as the pane of its name.
 pub fn start(socket: &Path, repository: &Value, prepared: &Value, role: &str) -> Value {
+    start_as(socket, repository, prepared, role, "repository-team")
+}
+
+/// [`start`], as the team `id`.
+pub fn start_as(
+    socket: &Path,
+    repository: &Value,
+    prepared: &Value,
+    role: &str,
+    id: &str,
+) -> Value {
     let lead = role == "lead";
     let mut repository = repository.clone();
     repository["prepared"] = prepared["prepared"].clone();
@@ -73,7 +84,7 @@ pub fn start(socket: &Path, repository: &Value, prepared: &Value, role: &str) ->
             "env":[["DOT_AGENT_DECK_PANE_ID",role]],
             "tab_membership":{"kind":"orchestration","name":"feature",
                 "role_index":if lead {0} else {1},"role_name":role,"is_start_role":lead,
-                "orchestration_id":"repository-team","orchestration_cwd":prepared["project_dir"]}}),
+                "orchestration_id":id,"orchestration_cwd":prepared["project_dir"]}}),
     )
 }
 

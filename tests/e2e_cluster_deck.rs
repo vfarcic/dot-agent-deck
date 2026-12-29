@@ -689,3 +689,57 @@ fn setup_094_d_confirm_and_the_result_in_a_terminal() {
     });
     assert!(ended, "Enter leaves the TUI; screen:\n{}", tui.screen());
 }
+
+/// Scenario: In the pod of a deck in a cluster, whose mounts tell a command there where it runs, every `schedule` command is refused with the sentence that such a deck has no scheduled tasks, and no schedules file is written.
+#[spec("cluster/schedules/004")]
+#[test]
+fn schedules_004_the_schedule_commands_are_refused_in_the_decks_pod() {
+    let dir = common::race_safe_tempdir();
+    let mounts = dir.path().join("mounts");
+    std::fs::create_dir(&mounts).unwrap();
+    std::fs::write(mounts.join(cluster_deck::INSTALL_FILE), "").unwrap();
+    let schedules = dir.path().join("schedules.toml");
+    let folder = dir.path().to_str().unwrap();
+    let add = [
+        "add",
+        "--name",
+        "nightly",
+        "--cron",
+        "0 3 * * *",
+        "--working-dir",
+        folder,
+        "--command",
+        "true",
+        "--prompt",
+        "Go.",
+    ];
+    for args in [
+        &add[..],
+        &["update", "--name", "nightly", "--prompt", "Go."],
+        &["list"],
+        &["enable", "--name", "nightly"],
+        &["disable", "--name", "nightly"],
+        &["remove", "--name", "nightly"],
+        &["run-now", "--name", "nightly"],
+        &["reload"],
+    ] {
+        let mut command = std::process::Command::new(common::contained_deck_binary());
+        command
+            .arg("schedule")
+            .args(args)
+            .env_clear()
+            .envs(common::config_containment_env())
+            .env("HOME", dir.path())
+            .env("DOT_AGENT_DECK_SCHEDULES", &schedules)
+            .env("DOT_AGENT_DECK_ATTACH_SOCKET", dir.path().join("a.sock"))
+            .env(cluster_deck::CLUSTER_DIR_ENV, &mounts);
+        let out = command.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{args:?}: {said}");
+        assert!(
+            said.contains(cluster_deck::NO_SCHEDULES),
+            "{args:?}: {said}"
+        );
+        assert!(!schedules.exists(), "{args:?} wrote a file");
+    }
+}

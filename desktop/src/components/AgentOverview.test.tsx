@@ -3543,7 +3543,7 @@ describe("an orchestration role whose agent exited (issue #1965)", () => {
   });
 
   /// Scenario: Every role of an orchestration has exited, so no live agent is left to group them by. The dashboard still shows
-  /// the orchestration, headed by its title, with each role's Exited row in role order.
+  /// the orchestration, headed by its title, with each role's Exited row in role order, and its Close button.
   it("gives an orchestration whose roles have all exited a group of its own", () => {
     window.history.replaceState({}, "", "/?fixture=1");
     const snapshot = deckWithEndedRole();
@@ -3556,7 +3556,7 @@ describe("an orchestration role whose agent exited (issue #1965)", () => {
     const group = screen.getByTestId(/^overview-group-orchestration/);
     expect(within(group).getByRole("heading", { level: 3 })).toHaveTextContent("Release review");
     expect(within(group).getAllByTestId("overview-ended-role").map((row) => row.querySelector(".overview-ended-name")?.textContent)).toEqual(["coder", "reviewer"]);
-    expect(within(group).queryByTestId("overview-close-orchestration")).not.toBeInTheDocument();
+    expect(within(group).getByTestId("overview-close-orchestration")).toBeInTheDocument();
   });
 
   /// Scenario: With a dashboard filter active, the exited rows have no agent for the filter to match, so they are left out,

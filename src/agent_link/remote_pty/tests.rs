@@ -6502,6 +6502,7 @@ fn start_018_a_failed_start_survives_a_stop_between_any_two_writes() {
         Some(FailedStart {
             why: NO_ROOM.into(),
             host_gone,
+            told: false,
         })
     };
     type Change = Box<dyn Fn(&mut SavedAgent)>;

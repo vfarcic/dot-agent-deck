@@ -790,6 +790,8 @@ pub struct Task {
     pub state: TaskState,
     /// Its worker's exit decided which notices it owed (D12 rule 4).
     pub exit_walked: bool,
+    /// Its orchestrator was told that its worker is blocked by a usage limit.
+    pub block_told: bool,
 }
 
 /// A task that is not open, and the worker generation it was bound to.
@@ -856,6 +858,7 @@ impl TaskLedger {
                 delivery: TaskDelivery::Live,
                 state: TaskState::Open { revision: 0 },
                 exit_walked: false,
+                block_told: false,
             },
         );
         Ok(())

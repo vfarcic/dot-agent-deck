@@ -85,7 +85,7 @@ const review = async () => {
 describe("Start again (PRD #2662 M9h)", () => {
   beforeEach(() => localStorage.clear());
 
-  /** Scenario: A team did not start, and its exited orchestrator's row on the Dashboard says why once, with Start again. Press it: New agent opens with the repository, branch, size, name and task that start had. Its review opens on the same team, not the project file's default, with its branches named as they were, and says that the team that did not start is closed; Start sends which one it replaces. */
+  /** Scenario: A team did not start, and its exited orchestrator's row on the Dashboard says why once, with Start again. Press it: New agent opens with the repository, branch, size, name and task that start had. Its review opens on the same team, not the project file's default, with its branches named as they were, and says that the team that did not start is closed; Start sends which one it replaces, and the name. */
   it("desktop/start-again/001: a team is started again from its row, as it was given", async () => {
     const api = apiOf(TEAM);
     render(<DeckShell runtime={runtimeOf(api, { endedRoles: [planner(true)] })} initialView={{ kind: "overview" }} />);
@@ -106,7 +106,7 @@ describe("Start again (PRD #2662 M9h)", () => {
     expect(dialog).toHaveTextContent("Base branch: mine/{run}");
     expect(within(dialog).getByTestId("repository-review-closes")).toHaveTextContent(REPLACES_TEAM);
     fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
-    await waitFor(() => expect(api.start).toHaveBeenCalledExactlyOnceWith(CLUSTER, expect.objectContaining({ replaces: "7", task: "Fix the build." }), expect.any(String), expect.objectContaining({ orchestration: "docs" }), true));
+    await waitFor(() => expect(api.start).toHaveBeenCalledExactlyOnceWith(CLUSTER, expect.objectContaining({ replaces: "7", name: "widgets", task: "Fix the build." }), expect.any(String), expect.objectContaining({ orchestration: "docs" }), true));
   });
 
   /** Scenario: One agent did not start. On the Dashboard `t` on its focused row, and in its open pane `t` or its button, open New agent filled in with its command, and the review says that the agent is closed. `t` with Ctrl opens nothing. */

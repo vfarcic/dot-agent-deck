@@ -183,7 +183,7 @@ fn listed(socket: &Path) -> Vec<String> {
     ids.map(|id| id.as_str().unwrap().to_string()).collect()
 }
 
-/// Scenario: A team's coder runs and its orchestrator did not start, as a branch of the repository is in the way. The deck is killed and started again, and still offers to start the team again: a person is given what they had typed, an agent is refused. The person removes the branch, and the repository has a newer commit that asks again: a start that is only reviewed closes nothing, and the approved one closes the whole failed team and starts at the newer commit.
+/// Scenario: A team's coder runs and its orchestrator did not start, as a branch of the repository is in the way. The deck is killed and started again, and still offers to start the team again: a person is given what they had typed, an agent is refused. The person removes the branch, and the repository has a newer commit that asks again: neither its review nor its preparation closes anything, and with the failed team closed the prepared one starts at the newer commit.
 #[spec("substrate/start/022")]
 #[test]
 fn start_022_a_team_that_did_not_start_is_started_again() {
@@ -228,17 +228,25 @@ fn start_022_a_team_that_did_not_start_is_started_again() {
             socket,
             json!({"op":"prepare-repository-orchestration","repository":from(),
                 "commit":shown["commit"],"digest":one["digest"],"orchestration":"feature",
-                "task":was["task"],"approve":approve,"replaces":lead}),
+                "task":was["task"],"approve":approve}),
         )
     };
-    assert!(prepare(false)["resolved_repository"].is_object());
-    let mut both = listed(socket);
-    both.sort();
     let mut old = vec![coder.clone(), lead.clone()];
     old.sort();
-    assert_eq!(both, old, "a review closes nothing");
+    let still_there = |why: &str| {
+        let mut both = listed(socket);
+        both.sort();
+        assert_eq!(both, old, "{why}");
+    };
+    assert!(prepare(false)["resolved_repository"].is_object());
+    still_there("a review closes nothing");
     let prepared = prepare(true);
     assert!(prepared["prepared_repository"].is_object(), "{prepared}");
+    still_there("nor does the preparation");
+    for agent in [&coder, &lead] {
+        let closed = request(socket, json!({"op":"stop-agent","id":agent}));
+        assert_eq!(closed["ok"], true, "{closed}");
+    }
     assert_eq!(listed(socket), Vec::<String>::new());
     let lead = id(&start(
         socket,
@@ -247,12 +255,17 @@ fn start_022_a_team_that_did_not_start_is_started_again() {
         "lead",
     ));
     Pane::of(socket, &lead).shows(&format!("AT:{newest}"), LIMIT);
-    let again = prepare(true);
-    assert_eq!(again["ok"], false, "it is gone: {again}");
     assert_eq!(listed(socket), [lead]);
 }
 
-/// Scenario: A team's orchestrator runs, and its coder does not start, as the repository went away meanwhile. The orchestrator gets one message that the coder did not start, with why. Its deck is killed and started again, and it gets no second one: its card names the one it had not confirmed.
+/// What an orchestrator was told of workers that did not start.
+fn told_of_failures(socket: &Path) -> Vec<Value> {
+    let mail = messages(socket, "lead").into_iter();
+    mail.filter(|m| m["text"].to_string().contains("did not start"))
+        .collect()
+}
+
+/// Scenario: A team's orchestrator runs, and its coder does not start, as the repository went away meanwhile. The orchestrator gets one message that the coder did not start, with why framed as text from outside the deck. Its deck is killed and started again before the orchestrator read it, and the same message waits for it again. Once it confirmed the message, another restart of the deck brings no second one.
 #[spec("substrate/start/023")]
 #[test]
 fn start_023_the_orchestrator_is_told_of_a_worker_that_did_not_start() {
@@ -268,25 +281,59 @@ fn start_023_the_orchestrator_is_told_of_a_worker_that_did_not_start() {
     assert_eq!(failed["agent_id"], coder.as_str());
     assert!(failed["placement"]["start_again"].is_null(), "{failed}");
     let why = failed["placement"]["start_error"].as_str().unwrap();
-    let told = || {
-        let mail = messages(&socket, "lead").into_iter();
-        mail.filter(|m| m["text"].to_string().contains("did not start"))
-            .collect::<Vec<_>>()
-    };
+    let told = || told_of_failures(&socket);
     assert!(wait(|| !told().is_empty()), "the orchestrator was not told");
     let first = told();
     assert_eq!(first.len(), 1, "{first:?}");
     let said = first[0]["text"].as_str().unwrap();
     assert!(said.contains("coder"), "{said}");
-    assert!(said.contains(why.trim_end_matches('.')), "{why}: {said}");
+    let framed = dot_agent_deck::untrusted_text::mark_substrate_text(why);
+    assert!(said.contains(&framed), "{framed}: {said}");
 
     deck.replace(libc::SIGKILL, false);
     assert_eq!(did_not_start(&socket)["agent_id"], coder.as_str());
-    let run = "\"$DOT_AGENT_DECK_EXE\" inbox list";
-    Pane::of(&socket, &lead).runs(run, "LISTED");
-    assert!(told().is_empty(), "{:?}", told());
-    let restarted = repository::reported_restart(&socket, &lead).expect("the lead was taken back");
-    assert_eq!(restarted.unconfirmed, [first[0]["id"].as_str().unwrap()]);
+    assert!(wait(|| !told().is_empty()), "it was lost");
+    let again = told();
+    assert_eq!(again.len(), 1, "{again:?}");
+    assert_eq!(again[0]["id"], first[0]["id"]);
+    let run = |line: &str, mark: &str| {
+        let line = format!("\"$DOT_AGENT_DECK_EXE\" {line}");
+        Pane::of(&socket, &lead).runs(&line, mark);
+    };
+    run("inbox fetch", "TAKEN");
+    run(&format!("ack {}", again[0]["id"].as_str().unwrap()), "READ");
+
+    deck.replace(libc::SIGKILL, false);
+    assert_eq!(did_not_start(&socket)["agent_id"], coder.as_str());
+    run("inbox list", "LISTED");
+    let unread = told().into_iter().filter(|m| m["id"] != first[0]["id"]);
+    assert_eq!(unread.collect::<Vec<_>>(), Vec::<Value>::new());
+}
+
+/// Scenario: A team's coder is started first and does not start, before the team has an orchestrator. The orchestrator then starts, and gets a message that the coder did not start. Once more with the deck killed between the two: the orchestrator that starts on the new one is told as well.
+#[spec("substrate/start/029")]
+#[test]
+fn start_029_an_orchestrator_is_told_of_a_worker_that_failed_before_it_was_there() {
+    for restart in [false, true] {
+        let mut deck = deck();
+        let socket = deck.socket.clone();
+        commit(&deck, &project_file("Write it.", ""));
+        let team = approved(&socket);
+        let (there, away) = (deck.root.join("fixture"), deck.root.join("away"));
+        std::fs::rename(&there, &away).unwrap();
+        id(&start(&socket, &from(), &team, "coder"));
+        did_not_start(&socket);
+        std::fs::rename(&away, &there).unwrap();
+        if restart {
+            deck.replace(libc::SIGKILL, false);
+            did_not_start(&socket);
+        }
+        id(&start(&socket, &from(), &team, "lead"));
+        let told = || told_of_failures(&socket);
+        assert!(wait(|| !told().is_empty()), "not told; restart: {restart}");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert_eq!(told().len(), 1, "{:?}", told());
+    }
 }
 
 /// Scenario: The lead of a team from a repository delegates a task to its coder, who confirms it. The deck's daemon is killed and started again. The coder, still running, reports the task and the lead gets the report once; the deck is killed again before the lead read it, and the lead gets the same report again under its own id. Then the lead gives the coder a second task, as before the restarts.
@@ -397,4 +444,44 @@ fn sizes_005_a_delegate_sizes_the_worker_it_starts() {
         !mail.iter().any(|m| m.to_string().contains("TWO-2662")),
         "{mail:?}"
     );
+}
+
+/// Scenario: On a cluster deck a team's lead runs and its coder did not start. A person connects with the TUI, which shows the team's tab with why the coder did not start, and closes the tab: the deck lists neither any more. The same with a team of which no role started.
+#[spec("substrate/start/030")]
+#[test]
+fn start_030_the_tui_closes_the_roles_that_did_not_start() {
+    let deck = deck();
+    let socket = deck.socket.as_path();
+    commit(&deck, &project_file("Write it.", ""));
+    let (there, away) = (deck.root.join("fixture"), deck.root.join("away"));
+    let at = |name: &str| deck.root.join(name).to_string_lossy().into_owned();
+    for (team, not_started) in [("o-1", 1), ("o-2", 2)] {
+        let prepared = approved(socket);
+        let role = |role: &str| id(&start_as(socket, &from(), &prepared, role, team));
+        if not_started == 1 {
+            Pane::of(socket, &role("lead")).shows("AT:", LIMIT);
+        }
+        std::fs::rename(&there, &away).unwrap();
+        if not_started == 2 {
+            role("lead");
+        }
+        role("coder");
+        let ended = || request(socket, json!({"op":"list-agents"}))["ended_roles"].clone();
+        let failures = || ended().as_array().map_or(0, Vec::len);
+        assert!(wait(|| failures() == not_started), "{}", ended());
+        std::fs::rename(&away, &there).unwrap();
+
+        let tui = common::TuiDeck::builder()
+            .with_env("DOT_AGENT_DECK_ATTACH_SOCKET", at("a.sock"))
+            .with_env("DOT_AGENT_DECK_SOCKET", at("h.sock"))
+            .with_env("DOT_AGENT_DECK_STATE_DIR", at("state"))
+            .launch_with_fixture("minimal");
+        tui.wait_for_string("Did not start");
+        tui.send_keys(b"\x17");
+        tui.wait_for_string("Close this tab and all its agents?");
+        tui.wait_for_string(dot_agent_deck::agent_pty::closing_deletes(true));
+        tui.send_keys(b"\x1b[B");
+        tui.send_keys(b"\r");
+        assert!(wait(|| listed(socket).is_empty()), "{:?}", listed(socket));
+    }
 }

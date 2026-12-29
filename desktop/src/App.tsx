@@ -891,7 +891,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     const stopped = () => setView((current) => current === agentView ? { kind: "overview" } : current);
     const overviewAgent = toOverviewAgent(paneAgent);
     // Issue #2436: a role of an orchestration is also offered closing the whole orchestration.
-    const question = stopAgentConfirmation(overviewAgent, paneDeck.connection, runtime.runAction, stopped, runtime.previewWorktreeClose, orchestrationOf(overviewAgent, paneDeck.agents.map(toOverviewAgent)));
+    const question = stopAgentConfirmation(overviewAgent, paneDeck.connection, runtime.runAction, stopped, runtime.previewWorktreeClose, orchestrationOf(overviewAgent, paneDeck.agents.map(toOverviewAgent), paneDeck.endedRoles));
     const tracked = (stop: ConfirmAction) => async (choice: ConfirmChoice) => {
       const attempt = { view: agentView };
       stoppingAttempt.current = attempt;

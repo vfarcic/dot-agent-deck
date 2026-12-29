@@ -184,9 +184,9 @@ mod reports;
 mod claims;
 #[path = "inbox_team_work.rs"]
 mod team_work;
-pub(crate) use team_work::FIRST_PROMPT;
+pub(crate) use team_work::{BLOCKED, FIRST_PROMPT};
 #[cfg(unix)]
-pub(crate) use team_work::{finished_units, unread_messages};
+pub(crate) use team_work::{NOT_STARTED, finished_units, team_has_open_task, unread_messages};
 
 #[cfg(all(test, unix))]
 pub(crate) use claims::claim_seams;

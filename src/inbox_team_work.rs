@@ -1,6 +1,7 @@
 //! PRD #2662 M9f: a cluster deck's open tasks, unread reports and first
-//! prompts, and what its dispatched units reported, kept on its volume so a
-//! restart of the deck does not lose them.
+//! prompts, what its orchestrators have not read of a worker that did not
+//! start or is blocked, and what its dispatched units reported, kept on its
+//! volume so a restart of the deck does not lose them.
 //!
 //! The agents of a cluster deck go on working while the deck restarts, but
 //! what joins them, the task ledger and the messages the inbox holds, is in
@@ -32,6 +33,16 @@ const FILE: &str = "team-work.json";
 /// The subject of an agent's first prompt, by which it is kept.
 pub(crate) const FIRST_PROMPT: &str = "first prompt";
 
+/// The subject of what an orchestrator is told of a worker that never ran.
+pub(crate) const NOT_STARTED: &str = "worker did not start";
+
+/// The subject of what an orchestrator is told of a worker that waits on its
+/// provider.
+pub(crate) const BLOCKED: &str = "worker blocked by a usage limit";
+
+/// The deck's own messages that are kept, by subject: nothing says them again.
+const KEPT: [&str; 3] = [FIRST_PROMPT, NOT_STARTED, BLOCKED];
+
 /// The subject of what an orchestrator is told about a task its worker had
 /// not confirmed when the deck restarted.
 const UNCONFIRMED_SUBJECT: &str = "a task may not have arrived";
@@ -51,6 +62,9 @@ pub(super) struct OpenTask {
     /// worker had until then.
     #[serde(default)]
     coming: bool,
+    /// Whether its orchestrator was told that its worker is blocked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    block_told: bool,
 }
 
 impl OpenTask {
@@ -59,7 +73,8 @@ impl OpenTask {
     }
 }
 
-/// A report or first prompt its recipient has not confirmed, as it is posted.
+/// A report, or one of the deck's messages that are [`KEPT`], that its
+/// recipient has not confirmed, as it is posted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct UnreadMessage {
     message_id: String,
@@ -72,7 +87,7 @@ struct UnreadMessage {
     spill_path: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     preface: Option<String>,
-    /// `None` for a first prompt.
+    /// `None` for a message of the deck's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     report: Option<AcceptedReport>,
     /// The task's binding and the report's digest, for a worker that runs
@@ -114,7 +129,7 @@ struct FinishedUnit {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct TeamWork {
     tasks: Vec<OpenTask>,
-    /// The reports and first prompts nobody confirmed.
+    /// The messages nobody confirmed.
     #[serde(rename = "reports")]
     unread: Vec<UnreadMessage>,
     #[serde(default)]
@@ -167,6 +182,15 @@ pub(crate) fn unread_messages(dir: &Path) -> HashSet<String> {
 pub(crate) fn finished_units(dir: &Path) -> HashSet<String> {
     let units = load(dir).unwrap_or_default().units.into_iter();
     units.map(|unit| unit.id).collect()
+}
+
+/// Whether an open task kept in `dir` is one of a worker of the team
+/// `instance`; also when that cannot be read.
+pub(crate) fn team_has_open_task(dir: &Path, instance: &str) -> bool {
+    load(dir).map_or(true, |work| {
+        let mut tasks = work.tasks.iter();
+        tasks.any(|task| task.binding.instance.as_deref() == Some(instance))
+    })
 }
 
 /// What was left in `dir`, or why it cannot be read, without its words.
@@ -245,6 +269,7 @@ impl InboxHub {
             binding,
             confirmed: false,
             coming: true,
+            block_told: false,
         }))
     }
 
@@ -273,6 +298,7 @@ impl InboxHub {
                 },
                 confirmed: task.delivery == TaskDelivery::Acknowledged,
                 coming: false,
+                block_told: task.block_told,
             });
             let unread = reports.accepted.iter().filter_map(|(id, report)| {
                 let message = st.inbox.get(id, &report.original.pane_id)?;
@@ -294,9 +320,9 @@ impl InboxHub {
                     ..unread
                 })
             });
-            let first = st.inbox.messages().filter(|message| {
+            let own = st.inbox.messages().filter(|message| {
                 matches!(message.from, crate::inbox::Sender::Deck { .. })
-                    && message.subject == FIRST_PROMPT
+                    && KEPT.contains(&message.subject.as_str())
             });
             // A closed unit's outcome is not kept. One whose pane is being
             // restarted is, and so is each while the deck itself stops, which
@@ -320,7 +346,7 @@ impl InboxHub {
             let coming = st.coming_tasks.iter().cloned();
             let mut work = TeamWork {
                 tasks: tasks.chain(coming).collect(),
-                unread: unread.chain(first.filter_map(UnreadMessage::of)).collect(),
+                unread: unread.chain(own.filter_map(UnreadMessage::of)).collect(),
                 units: units.collect(),
             };
             work.tasks.sort_by(|a, b| a.id.cmp(&b.id));
@@ -371,7 +397,13 @@ impl InboxHub {
             binding.orchestrator = binding.orchestrator.filter(|to| lives(to));
             let (pane, agent) = (binding.worker_pane.clone(), binding.worker_agent.clone());
             let (role, orchestrator) = (binding.role.clone(), binding.orchestrator.clone());
-            if !self.carry_over_task(&task.id, binding, &|| live(&pane, &agent)) || task.confirmed {
+            if !self.carry_over_task(&task.id, binding, &|| live(&pane, &agent)) {
+                continue;
+            }
+            if task.block_told {
+                self.set_block_told(std::slice::from_ref(&task.id));
+            }
+            if task.confirmed {
                 continue;
             }
             let mut st = self.lock();
@@ -414,6 +446,43 @@ impl InboxHub {
             .store(true, std::sync::atomic::Ordering::Relaxed);
         self.keep_team_work();
         self.post_owed_notices();
+    }
+
+    /// The open tasks of worker `(pane, agent)` whose orchestrators do not
+    /// know yet that it is blocked, each with its orchestrator.
+    pub(crate) fn tasks_untold_of_a_block(
+        &self,
+        pane: &str,
+        agent: &str,
+    ) -> Vec<(String, Recipient)> {
+        let untold = self.lock().guarded_read(|reports| {
+            let ids = reports.tasks.awaiting_report_of_generation(pane, agent);
+            let of = |id: String| match reports.tasks.lookup(&id) {
+                TaskLookup::Open(task) if !task.block_told => {
+                    Some((id, task.binding.orchestrator.clone()?))
+                }
+                _ => None,
+            };
+            ids.into_iter().filter_map(of).collect()
+        });
+        untold.unwrap_or_default()
+    }
+
+    /// The orchestrators of `tasks` were told that their worker is blocked.
+    /// Blocking.
+    pub(crate) fn note_block_told(&self, tasks: &[String]) {
+        self.set_block_told(tasks);
+        self.keep_team_work();
+    }
+
+    fn set_block_told(&self, tasks: &[String]) {
+        let _ = self.lock().guarded_section(|_, reports| {
+            for id in tasks {
+                if let Some(task) = reports.tasks.open_task_mut(id) {
+                    task.block_told = true;
+                }
+            }
+        });
     }
 
     fn post_again(&self, unread: UnreadMessage) {

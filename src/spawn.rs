@@ -1421,6 +1421,10 @@ async fn spawn_with_unit(
                         if let Some(tx) = event_tx {
                             state.announce_unproven_evictions(tx);
                         }
+                        #[cfg(unix)]
+                        if idx == orch_idx {
+                            registry.tell_of_workers_that_failed_before(identity.id.clone());
+                        }
                         // Issue #1395: the orchestrator's own context file, for its
                         // `ListAgents` record and for removal when this ends.
                         if idx == orch_idx

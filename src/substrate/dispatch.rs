@@ -156,7 +156,7 @@ async fn start_unit(
             }
         }
     };
-    what.check(Some(task), true)?;
+    what.check(Some(task), None)?;
     let found = match found {
         Some(found) => found,
         None => runs::resolve(registry, source, &what).await?,

@@ -920,6 +920,25 @@ pub(crate) fn restore_work(
     registry
         .inbox()
         .restore_team_work(dir, orchestrators, &live, &units);
+    // What the daemon process before this one did not get to say.
+    for (pane, agent) in registry.live_pane_agents() {
+        registry.tell_of_a_block_on_carried_over_tasks(&pane, &agent);
+    }
+    let agents = registry.cluster_state().map(|cluster| cluster.agents());
+    let teams: std::collections::BTreeSet<String> = agents
+        .into_iter()
+        .flatten()
+        .filter(|saved| saved.failed.is_some())
+        .filter_map(|saved| match saved.tab_membership {
+            Some(crate::agent_pty::TabMembership::Orchestration {
+                orchestration_id, ..
+            }) => orchestration_id,
+            _ => None,
+        })
+        .collect();
+    for team in &teams {
+        registry.tell_of_workers_that_did_not_start(team, None);
+    }
 }
 
 mod relinking {

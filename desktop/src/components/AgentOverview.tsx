@@ -997,6 +997,11 @@ export const STOP_TARGET_RESTARTED = `${AGENT_GONE_AFTER_RESTART[0].toUpperCase(
 /** A confirmation is already open; a second would replace it under the user's pointer. */
 export const CONFIRMATION_ALREADY_OPEN = "A confirmation is already open — answer it first. Nothing else was stopped.";
 
+/** What a role that ended is called on its row and in a close's question. */
+function endedRoleName(role: EndedRole): string {
+  return displayIdentity(role.roleName, DISPLAY_LIMITS.name, `role ${role.roleIndex + 1}`);
+}
+
 /** What a stop or close confirmation calls one agent — the sanitised identity its row shows, or, in an orchestration, its role. */
 function stopTargetName(agent: OverviewAgent): string {
   const raw = agent.tab.kind === "orchestration" && agent.tab.roleName ? agent.tab.roleName : agent.displayName;
@@ -1012,27 +1017,31 @@ function stopTargetName(agent: OverviewAgent): string {
  * stop this role alone (Qodo, PR #2437). That role's dialog keeps the
  * single-role warning instead.
  */
-export function orchestrationOf(agent: OverviewAgent, deckAgents: readonly OverviewAgent[]): OverviewGroup | undefined {
+export function orchestrationOf(agent: OverviewAgent, deckAgents: readonly OverviewAgent[], endedRoles?: readonly EndedRole[]): OverviewGroup | undefined {
   if (agent.tab.kind !== "orchestration" || agent.tab.orchestrationId === undefined) return undefined;
   const key = agentKey(agent);
-  return groupAgents([...deckAgents]).find((group) => group.kind === "orchestration" && group.agents.some((member) => agentKey(member) === key));
+  return withEndedRoles(groupAgents([...deckAgents]), endedRoles, agent.daemonId).find((group) => group.kind === "orchestration" && group.agents.some((member) => agentKey(member) === key));
 }
 
 /** A `stop_orchestration` role: the agent the deck closes, the name its report uses, and the daemon process that listed it. */
 type OrchestrationStopRole = { agentId: string; name: string; incarnation?: string };
 
 /** PRD #2662 — the sentence a close of `agents` in Substrate adds to its question, after a space; nothing for agents that run on their deck's machine. */
-function deletes(agents: readonly Pick<OverviewAgent, "placement">[], team: boolean): string {
+function deletes(agents: readonly { placement?: string }[], team: boolean): string {
   return agents.some((agent) => agent.placement) ? ` ${closingDeletes(team)}` : "";
 }
 
 /**
- * What closing a whole orchestration stops and how it is worded: the group's
+ * What closing a whole orchestration stops, its ended roles too, and how it is worded: the group's
  * own Close and an orchestration role's Close dialog (issue #2436) read the
  * same copy, so both name the orchestration and every role it stops.
  */
 function orchestrationCloseOf(group: OverviewGroup, connection: ConnectionView): { title: string; count: string; names: string; body: string; label: string; roles: OrchestrationStopRole[] } {
-  const roles = group.agents.map((agent) => ({ agentId: agent.id, name: stopTargetName(agent), ...(agent.incarnation ? { incarnation: agent.incarnation } : {}) }));
+  const ended = group.endedRoles ?? [];
+  const roles = [
+    ...group.agents.map((agent) => ({ agentId: agent.id, name: stopTargetName(agent), ...(agent.incarnation ? { incarnation: agent.incarnation } : {}) })),
+    ...ended.map((role) => ({ agentId: role.agentId, name: endedRoleName(role), ...(connection.incarnation ? { incarnation: connection.incarnation } : {}) })),
+  ];
   const title = displayIdentity(group.title, DISPLAY_LIMITS.name, unnamedGroupLabel(group));
   const count = roles.length === 1 ? "its 1 role" : `all ${roles.length} of its roles`;
   const names = roles.map((role) => role.name).join(", ");
@@ -1042,7 +1051,7 @@ function orchestrationCloseOf(group: OverviewGroup, connection: ConnectionView):
     names,
     roles,
     label: roles.length === 1 ? "Close 1 role" : `Close all ${roles.length} roles`,
-    body: `This stops every role of this orchestration on ${deckName(connection)} — ${count}: ${names}. Unsaved terminal work in any of them may be interrupted.${deletes(group.agents, true)}`,
+    body: `This stops every role of this orchestration on ${deckName(connection)} — ${count}: ${names}.${group.agents.length ? " Unsaved terminal work in any of them may be interrupted." : ""}${deletes([...group.agents, ...ended], true)}`,
   };
 }
 
@@ -1054,7 +1063,7 @@ function closeOrchestrationConfirmation(group: OverviewGroup, connection: Connec
     body,
     label,
     busyLabel: "Stopping…",
-    worktreePreview: worktreePreview(runtime, deckId, group.agents),
+    worktreePreview: worktreePreview(runtime, deckId, [...group.agents, ...(group.endedRoles ?? []).map(({ paneId }) => ({ paneId, incarnation: connection.incarnation }))]),
     // Issue #1958: the keep goes on every role's stop; the crate fans it out.
     action: ({ keepWorktree }) => run({ type: "stop_orchestration", deckId, roles, ...(keepWorktree ? { keepWorktree: true } : {}) }),
     keepWorktree: true,
@@ -1866,11 +1875,29 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
   /* Every agent of the daemons that answer, in the Table's order, with
      whether the filter keeps it: what the open pane moves among. */
   const stepOrder = useMemo<SteppedAgent[]>(() => decks.flatMap((deck) => (deck.connected
-    ? deck.groups.flatMap((group) => group.agents.map((agent) => ({ deckId: agent.daemonId, agentId: agent.id, ...(agent.incarnation !== undefined ? { incarnation: agent.incarnation } : {}), needsYou: agentNeedsYou(agent), shown: deck.matchingAgents.includes(agent) })))
-    : [])), [decks]);
+    ? deck.groups.flatMap((group) => [
+      ...group.agents.map((agent) => ({ deckId: agent.daemonId, agentId: agent.id, ...(agent.incarnation !== undefined ? { incarnation: agent.incarnation } : {}), needsYou: agentNeedsYou(agent), shown: deck.matchingAgents.includes(agent) })),
+      ...(group.endedRoles ?? []).filter(endedRoleNeedsYou).map((role) => ({ deckId: deck.snapshot.connection.deckId ?? "", agentId: role.agentId, needsYou: true, shown: !filtering, ended: true })),
+    ])
+    : [])), [decks, filtering]);
+  /* A role that ended has no pane: a move to it closes the open one and goes to its row. */
+  const [endedRowToFocus, setEndedRowToFocus] = useState<{ deckId: string; agentId: string }>();
   const openStepped = useCallback((agent: SteppedAgent) => {
+    if (agent.ended) {
+      setEndedRowToFocus({ deckId: agent.deckId, agentId: agent.agentId });
+      onNavigate({ kind: "overview" });
+      return;
+    }
     openAgentView(overviewControls, { deckId: agent.deckId, agentId: agent.agentId, from: "overview", incarnation: agent.incarnation });
-  }, [overviewControls]);
+  }, [onNavigate, overviewControls]);
+  useEffect(() => {
+    if (!endedRowToFocus || agentPane) return;
+    setEndedRowToFocus(undefined);
+    const key = agentDomKey({ daemonId: endedRowToFocus.deckId, id: endedRowToFocus.agentId });
+    const row = Array.from(bodyRef.current?.querySelectorAll<HTMLElement>(".overview-row-ended") ?? []).find((candidate) => candidate.dataset.endedAgent === key);
+    row?.scrollIntoView?.({ block: "nearest" });
+    row?.focus();
+  }, [agentPane, endedRowToFocus]);
   const view = useOverviewView({ order: stepOrder, openAgent: openStepped, pane: agentPane });
   /* How many agents on screen need the user, after the dashboard filter, which
      hides ended roles; a daemon that is not answering is said to be uncounted. */
@@ -2073,10 +2100,10 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
         const deck = deckOf(agent.daemonId);
         if (!deck) return;
         // Issue #2436: the whole deck's roles, not only the rows a dashboard filter shows.
-        setConfirm(stopAgentConfirmation(agent, deck.connection, runtime.runAction, undefined, runtime.previewWorktreeClose, orchestrationOf(agent, deck.agents.map(toOverviewAgent))));
+        setConfirm(stopAgentConfirmation(agent, deck.connection, runtime.runAction, undefined, runtime.previewWorktreeClose, orchestrationOf(agent, deck.agents.map(toOverviewAgent), deck.endedRoles)));
       },
       closeOrchestration: (group) => {
-        const deckId = group.agents[0]?.daemonId;
+        const deckId = group.agents[0]?.daemonId ?? group.endedOn;
         const deck = deckId === undefined ? undefined : deckOf(deckId);
         if (deckId === undefined || !deck) return;
         setConfirm(closeOrchestrationConfirmation(group, deck.connection, deckId, runtime, run));
@@ -3445,8 +3472,7 @@ function OverviewGroupCard({ group, now, columns }: { group: OverviewGroup; now:
           <span className={`status-label status-${entry.status}`} key={entry.status}>{entry.count} {statusWordLabel(entry.status)}</span>
         ))}</div>
         {/* PRD #1223 U4: the TUI's Ctrl+W on this orchestration's tab — every role, after a confirmation that names them. */}
-        {/* Issue #1965: a group whose roles have all exited has no agent left to stop. */}
-        {stopControls && group.kind === "orchestration" && group.agents.length > 0 && (
+        {stopControls && group.kind === "orchestration" && (
           <button
             type="button"
             className="button secondary compact overview-close-orchestration"
@@ -3489,23 +3515,23 @@ function OverviewGroupCard({ group, now, columns }: { group: OverviewGroup; now:
 function EndedRoleRow({ role, deckId }: { role: EndedRole; deckId?: string }) {
   const startAgain = useContext(StartAgainContext);
   const again = startAgain && role.startAgain && deckId !== undefined ? () => startAgain({ deckId, agentId: role.agentId }) : undefined;
-  const name = displayIdentity(role.roleName, DISPLAY_LIMITS.name, `role ${role.roleIndex + 1}`);
+  const name = endedRoleName(role);
   const reason = displayText(role.reason, DISPLAY_LIMITS.title);
   /* PRD #2662 M3: a role that ran in Substrate keeps its badge, the TUI's ended card's words. */
   const placement = role.placement ? displayText(role.placement, DISPLAY_LIMITS.name) : undefined;
   return (
-    <tr className="overview-row overview-row-ended" role="row" data-status="failed" data-testid="overview-ended-role" title={displayText(role.headline, DISPLAY_LIMITS.title)}>
+    <tr className="overview-row overview-row-ended" role="row" data-status="failed" data-testid="overview-ended-role" data-ended-agent={agentDomKey({ daemonId: deckId ?? "", id: role.agentId })} tabIndex={-1} title={displayText(role.headline, DISPLAY_LIMITS.title)} onKeyDown={again && ((event) => {
+      if (!isStartAgainKey(event)) return;
+      event.preventDefault();
+      again();
+    })}>
       <td role="cell" className="overview-ended-cell">
         <div className="overview-ended-head">
           <strong className="overview-ended-name">{name}</strong>
           {placement && <span className="placement-badge" data-testid="overview-ended-placement" title={`Ran in ${placement}`}>{placement}</span>}
           <span className="status-label status-failed">{ENDED_ROLE_WORDS.status}</span>
           <span className="overview-ended-reason">{reason}</span>
-          {again && <button type="button" className="button secondary compact start-again" data-testid="overview-ended-start-again" aria-keyshortcuts="t" onClick={again} onKeyDown={(event) => {
-            if (!isStartAgainKey(event)) return;
-            event.preventDefault();
-            again();
-          }}><kbd aria-hidden="true">t</kbd> {START_AGAIN}</button>}
+          {again && <button type="button" className="button secondary compact start-again" data-testid="overview-ended-start-again" aria-keyshortcuts="t" onClick={again}><kbd aria-hidden="true">t</kbd> {START_AGAIN}</button>}
         </div>
         {role.lastOutput.length > 0 && (
           <div className="overview-ended-output">

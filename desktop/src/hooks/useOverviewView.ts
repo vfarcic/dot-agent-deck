@@ -6,7 +6,7 @@ import { readOverviewMode } from "../lib/overviewMode";
 /** Which agent the open pane moves to: the next or previous in the dashboard's order, or the next that needs the user. */
 export type AgentStep = "next" | "previous" | "needs-you";
 
-/** One agent the pane can move to, in the dashboard's order. */
+/** One agent a move can go to, in the dashboard's order. */
 export interface SteppedAgent {
   deckId: string;
   agentId: string;
@@ -15,6 +15,8 @@ export interface SteppedAgent {
   needsYou: boolean;
   /** Whether the dashboard filter keeps it. A move skips an agent it hides, whose place in the order still says where a move starts. */
   shown: boolean;
+  /** A role that ended: it has a row on the dashboard and no pane, so only `needs-you` goes to it. */
+  ended?: boolean;
 }
 
 const NO_OTHER_AGENT = "There is no other agent to move to.";
@@ -33,6 +35,7 @@ export function stepAgentIndex(order: readonly SteppedAgent[], from: number, ste
   const start = from < 0 && back ? count : from;
   for (let offset = 1; offset <= count; offset += 1) {
     const at = (start + (back ? count - offset : offset)) % count;
+    if (order[at].ended && step !== "needs-you") continue;
     if (at !== from && order[at].shown && (order[at].needsYou || !(needsYouOnly || step === "needs-you"))) return at;
   }
   return undefined;
@@ -52,7 +55,7 @@ export interface OverviewViewState {
  * between agents.
  */
 export function useOverviewView({ order, openAgent, pane }: {
-  /** Every agent of the decks that answer, in the Table's order. */
+  /** Every agent of the decks that answer, and every ended role that needs the user, in the Table's order. */
   order: readonly SteppedAgent[];
   openAgent: (agent: SteppedAgent) => void;
   /** The agent whose pane is open over the dashboard, if any: where a move starts from. */

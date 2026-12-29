@@ -7577,6 +7577,16 @@ async fn run_schedule_cli(action: ScheduleAction) -> ExitCode {
     use dot_agent_deck::schedule_cli;
     use dot_agent_deck::substrate::cluster_deck::NO_SCHEDULES;
 
+    // PRD #2662 M3, M9h: in a sandbox or in the deck's own pod a command would
+    // only write a file no deck reads. Refused before anything is read or
+    // written.
+    if dot_agent_deck::agent_link::in_agent_host()
+        || dot_agent_deck::substrate::cluster_deck::in_the_decks_pod()
+    {
+        eprintln!("Error: {NO_SCHEDULES} Nothing was changed.");
+        return ExitCode::FAILURE;
+    }
+
     // Subcommands that purely talk to the daemon (no file write).
     match &action {
         ScheduleAction::RunNow { name } => {
@@ -7647,10 +7657,6 @@ async fn run_schedule_cli(action: ScheduleAction) -> ExitCode {
             };
         }
         ScheduleAction::List => {
-            if dot_agent_deck::agent_link::in_agent_host() {
-                eprintln!("Error: {NO_SCHEDULES}");
-                return ExitCode::FAILURE;
-            }
             let loaded = LoadedSchedules::load();
             for err in &loaded.errors {
                 eprintln!("warning: skipped malformed entry: {}", err.message);
@@ -7666,14 +7672,6 @@ async fn run_schedule_cli(action: ScheduleAction) -> ExitCode {
             return ExitCode::SUCCESS;
         }
         _ => {}
-    }
-
-    // PRD #2662 M3, M9h: an agent in a Substrate actor would only write a
-    // file in its own actor, which no deck reads. Refused before anything is
-    // read or written.
-    if dot_agent_deck::agent_link::in_agent_host() {
-        eprintln!("Error: {NO_SCHEDULES} Nothing was changed.");
-        return ExitCode::FAILURE;
     }
 
     // Mutating subcommands: load → apply → atomic write → reload trigger.

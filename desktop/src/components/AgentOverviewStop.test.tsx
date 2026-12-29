@@ -3,9 +3,10 @@ import { resolve } from "node:path";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { createFixtureFleet, createFixtureStartedAgent, FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID } from "../data/fixture";
-import type { AgentSession, DeckActionResult, DeckFleet, DeckRuntimeState } from "../types";
+import type { AgentSession, DeckActionResult, DeckFleet, DeckRuntimeState, EndedRole } from "../types";
 import { actionErrorFrom, StopRefusedError } from "../lib/actionError";
 import { STOP_ANYWAY_HINT, STOP_REFUSED_TITLE } from "../lib/stopDaemon";
+import { closingDeletes } from "../lib/substrate";
 import { AgentOverview, agentKey } from "./AgentOverview";
 
 /**
@@ -122,18 +123,18 @@ it("substrate/work/003: closing agents in Substrate says their sandboxes are del
   await waitFor(() => expect(preview).toHaveBeenCalled());
 });
 
-describe("orchestration/on-demand/010: open instances in the orchestration view", () => {
-  function instances(): DeckFleet {
-    return createFixtureFleet("fleet").filter((deck) => deck.connection.deckId === FIXTURE_REMOTE_DAEMON_ID).map((deck) => ({
-      ...deck,
-      agents: [
-        role(FIXTURE_REMOTE_DAEMON_ID, "orch", "orchestrator", 0),
-        { ...role(FIXTURE_REMOTE_DAEMON_ID, "first", "reviewer-1", 1), status: "idle" as const, daemonStatus: "idle" as const },
-        role(FIXTURE_REMOTE_DAEMON_ID, "second", "reviewer-2", 1),
-      ],
-    }));
-  }
+function instances(): DeckFleet {
+  return createFixtureFleet("fleet").filter((deck) => deck.connection.deckId === FIXTURE_REMOTE_DAEMON_ID).map((deck) => ({
+    ...deck,
+    agents: [
+      role(FIXTURE_REMOTE_DAEMON_ID, "orch", "orchestrator", 0),
+      { ...role(FIXTURE_REMOTE_DAEMON_ID, "first", "reviewer-1", 1), status: "idle" as const, daemonStatus: "idle" as const },
+      role(FIXTURE_REMOTE_DAEMON_ID, "second", "reviewer-2", 1),
+    ],
+  }));
+}
 
+describe("orchestration/on-demand/010: open instances in the orchestration view", () => {
   /// Scenario: The daemon lists the orchestrator and two reviewer instances sharing the declared reviewer's role index. The orchestration view shows both by name, including the first's Idle status, and a later listing without reviewer-1 removes only its row.
   it("shows both instance names and removes a closed instance without a declared-role slot", () => {
     const fleet = instances();
@@ -177,6 +178,35 @@ describe("orchestration/on-demand/010: open instances in the orchestration view"
     expect(confirmation()).toBeNull();
   });
 
+});
+
+describe("closing roles that ended or did not start (PRD #2662)", () => {
+  const ended = (roleIndex: number, roleName: string, placement?: string): EndedRole => ({ paneId: `pane-ended-${roleIndex}`, agentId: `ended-${roleIndex}`, roleIndex, roleName, orchestrationId: "orc-loop", orchestrationName: "loop", reason: "Did not start", headline: "", lastOutput: [], ...(placement ? { placement } : {}) });
+  const close = async (live: string[], endedRoles: EndedRole[]) => {
+    const runAction = vi.fn(async (): Promise<DeckActionResult> => ({ ok: true }));
+    const fleet = instances().map((deck) => ({ ...deck, connection: { ...deck.connection, incarnation: "listed-process-a" }, agents: deck.agents.filter((agent) => live.includes(agent.id)), endedRoles }));
+    render(<AgentOverview runtime={runtime(runAction, fleet)} onNavigate={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("overview-close-orchestration"));
+    const said = confirmation()!.textContent!;
+    await act(async () => fireEvent.click(within(confirmation()!).getByRole("button", { name: /^Close (all|1)/ })));
+    return { runAction, said };
+  };
+  const stopped = (agentId: string, name: string) => ({ agentId, name, incarnation: "listed-process-a" });
+
+  /// Scenario: A team in a cluster has a live orchestrator and a coder that did not start. Close on its group names both roles, says their sandboxes are deleted, and stops both.
+  it("closes a role that did not start beside a live one", async () => {
+    const { runAction, said } = await close(["orch"], [ended(1, "coder", "Substrate · start failed")]);
+    expect(said).toContain("all 2 of its roles: orchestrator, coder");
+    expect(said).toContain(closingDeletes(true));
+    expect(runAction).toHaveBeenCalledExactlyOnceWith({ type: "stop_orchestration", deckId: FIXTURE_REMOTE_DAEMON_ID, roles: [stopped("orch", "orchestrator"), stopped("ended-1", "coder")] });
+  });
+
+  /// Scenario: No role of a team started. Its group still has Close, which stops every one of them on the deck that lists them.
+  it("closes a team with no live role", async () => {
+    const { runAction, said } = await close([], [ended(0, "planner", "Substrate · start failed"), ended(1, "coder", "Substrate · start failed")]);
+    expect(said).toContain(closingDeletes(true));
+    expect(runAction).toHaveBeenCalledExactlyOnceWith({ type: "stop_orchestration", deckId: FIXTURE_REMOTE_DAEMON_ID, roles: [stopped("ended-0", "planner"), stopped("ended-1", "coder")] });
+  });
 });
 
 describe("closing an on-demand instance asks the TUI's question (issue #929)", () => {

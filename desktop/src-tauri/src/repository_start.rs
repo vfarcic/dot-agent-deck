@@ -164,14 +164,26 @@ pub(crate) async fn desktop_start_from_repository(
     approves: bool,
     command: Option<String>,
     task: Option<String>,
+    name: Option<String>,
     replaces: Option<String>,
 ) -> Result<StartAnswer, String> {
     crate::ensure_main_webview(&webview)?;
-    let within = crate::daemon_bridge::DECK_REPLY_TIMEOUT;
+    // With what did not start closed too.
+    let closes = u32::from(replaces.is_some());
+    let within = crate::daemon_bridge::DECK_REPLY_TIMEOUT * (1 + closes);
     let answer = asked(deck(&state, &deck_id).await?, within, async move |client| {
         let agent = command.map(|command| (command, None));
         client
-            .prepare_repository_start(repository, commit, &start, agent, task, approves, replaces)
+            .prepare_repository_start(
+                repository,
+                commit,
+                &start,
+                agent,
+                task,
+                approves,
+                name,
+                replaces.as_deref(),
+            )
             .await
     });
     Ok(match answer.await? {

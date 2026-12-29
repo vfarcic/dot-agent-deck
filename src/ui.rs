@@ -5168,11 +5168,11 @@ fn dashboard_stats(ui: &UiState, state: &AppState) -> crate::state::DashboardSta
     }))
 }
 
-/// Issue #1965: for each synthetic dead slot in `role_pane_ids`, remember the
-/// role whose agent exited there, so its card says which role died and why.
-/// Matched on the orchestration instance's id and the role's index, the two
-/// keys the slot itself was minted from; a slot with no reported role keeps
-/// its plain `No agent` card. `from` is the daemon process `ended` came from.
+/// Issue #1965: for each slot in `role_pane_ids`, remember the role whose agent
+/// exited there, so its card says which role died and why. A synthetic dead
+/// slot is matched on the orchestration instance's id and the role's index, the
+/// two keys the slot itself was minted from, and any other on its pane; a slot
+/// with no reported role keeps the card it has. `from` is the daemon process `ended` came from.
 fn remember_ended_roles(
     ui: &mut UiState,
     role_pane_ids: &[Option<String>],
@@ -5181,12 +5181,15 @@ fn remember_ended_roles(
     from: &crate::daemon_client::Incarnation,
 ) {
     for (role_index, slot) in role_pane_ids.iter().enumerate() {
-        let Some(slot) = slot.as_deref().filter(|p| is_dead_slot_pane_id(p)) else {
+        let Some(slot) = slot.as_deref() else {
             continue;
         };
+        let dead = is_dead_slot_pane_id(slot);
         if let Some(role) = ended.iter().rev().find(|role| {
-            role.role_index == role_index
-                && role.orchestration_id.as_deref() == Some(orchestration_id)
+            role.pane_id == slot
+                || dead
+                    && role.role_index == role_index
+                    && role.orchestration_id.as_deref() == Some(orchestration_id)
         }) {
             remember_ended_role(ui, slot.to_string(), role.clone(), from.clone());
         }
@@ -21798,6 +21801,11 @@ pub fn run_tui(
             let lookup_config = |cache: &mut std::collections::HashMap<String, ConfigLookup>,
                                  cwd: &str|
              -> ConfigLookup {
+                // PRD #2662 M9h: a team with no live role names no directory,
+                // and this TUI's own is not its.
+                if cwd.is_empty() {
+                    return Ok(None);
+                }
                 if let Some(cached) = cache.get(cwd) {
                     return cached.clone();
                 }
@@ -21975,16 +21983,17 @@ pub fn run_tui(
                     instance_names,
                 });
             }
-            // Issue #1965: which role died and why, for the dead slots, from
-            // the daemon process these panes came from. A daemon request, so
-            // asked here rather than at the commit point.
+            // Issue #1965: which role died and why, for the dead slots and
+            // the roles that ended in a sandbox, from the daemon process
+            // these panes came from. A daemon request, so asked here rather
+            // than at the commit point.
             let learned_from = hydrated
                 .first()
                 .map(|h| h.incarnation.clone())
                 .unwrap_or(crate::daemon_client::Incarnation::UNNAMED);
-            let ended = if buckets
-                .iter()
-                .any(|b| !b.dead_slot_synthetic_ids.is_empty())
+            let mut dead = buckets.iter().map(|b| &b.dead_slot_synthetic_ids);
+            let ended = if dead.any(|ids| !ids.is_empty())
+                || hydrated.iter().any(|h| h.placement.is_some())
             {
                 embedded.ended_roles(&learned_from)
             } else {
@@ -22168,17 +22177,15 @@ pub fn run_tui(
                             );
                         }
                         // Issue #1965: say which role died and why on its
-                        // dead slot, from the daemon process these panes came
+                        // card, from the daemon process these panes came
                         // from.
-                        if !dead_slot_synthetic_ids.is_empty() {
-                            remember_ended_roles(
-                                &mut ui,
-                                &role_pane_ids,
-                                &bucket.orchestration_id,
-                                &ended,
-                                &learned_from,
-                            );
-                        }
+                        remember_ended_roles(
+                            &mut ui,
+                            &role_pane_ids,
+                            &bucket.orchestration_id,
+                            &ended,
+                            &learned_from,
+                        );
                         // CodeRabbit PR #118 finding #3: seed placeholder
                         // sessions for dead slots only after the tab has
                         // been built, so an `Err` from the open never

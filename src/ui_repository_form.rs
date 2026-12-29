@@ -554,6 +554,7 @@ impl RepositoryForm {
             return;
         };
         let task = self.given(Field::Task).filter(|_| self.team());
+        let name = self.given(Field::Name);
         let replaces = self.again.as_ref().map(|again| again.agent.clone());
         self.ask(
             ANSWER_TIMEOUT,
@@ -564,7 +565,14 @@ impl RepositoryForm {
                     let agent = command.map(|command| (command, None));
                     client
                         .prepare_repository_start(
-                            source, commit, &start, agent, task, approves, replaces,
+                            source,
+                            commit,
+                            &start,
+                            agent,
+                            task,
+                            approves,
+                            name,
+                            replaces.as_deref(),
                         )
                         .await
                 })
@@ -838,7 +846,7 @@ pub(super) fn drain(ui: &mut UiState) -> Option<Box<NewPaneRequest>> {
             Answer::Prepared(Ok(RepositoryAnswer::Prepared(prepared))) => {
                 let request = form.request(prepared)?;
                 form.step = Step::Sent;
-                // The deck closed it.
+                // It was closed.
                 form.again = None;
                 ui.pending_last_command = record_candidate(&request.command);
                 ui.mode = UiMode::Normal;

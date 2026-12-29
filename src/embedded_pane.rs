@@ -23,6 +23,23 @@ use crate::terminal_modes::{
     ModeDirective, MouseEncoding, MouseModes, MouseProtocol, PrivateModeScanner,
 };
 
+/// The agents of `listing` that have a pane to show and to close: the live
+/// ones and, PRD #2662 M9h, the orchestration roles that ended or never
+/// started on another machine than the deck's, whose sandboxes only a close
+/// ends. Not one whose pane a live agent has again.
+fn closable(listing: &mut crate::daemon_client::AgentListing) -> Vec<agent_pty::AgentRecord> {
+    let mut records = std::mem::take(&mut listing.records);
+    let ended = std::mem::take(&mut listing.ended_roles);
+    let ended = ended.into_iter().filter(|role| role.placement.is_some());
+    let live: HashSet<String> = records
+        .iter()
+        .filter_map(|record| record.pane_id_env.clone())
+        .collect();
+    let gone = ended.filter(|role| !live.contains(&role.pane_id));
+    records.extend(gone.map(crate::ended_role::EndedRole::record));
+    records
+}
+
 /// Result of [`EmbeddedPaneController::hydrate_from_daemon`]. One entry per
 /// daemon-side agent that was successfully reconnected on TUI bootstrap; the
 /// caller uses the pair to register the pane with [`crate::state::AppState`]
@@ -2779,8 +2796,8 @@ impl EmbeddedPaneController {
         let (records, incarnation, instance_agents) = match runtime.block_on(async move {
             tokio::time::timeout(HYDRATE_LIST_TIMEOUT, list_client.list_agents_detailed()).await
         }) {
-            Ok(Ok(listing)) => (
-                listing.records,
+            Ok(Ok(mut listing)) => (
+                closable(&mut listing),
                 listing.incarnation,
                 listing.on_demand_instance_agents,
             ),
@@ -3019,7 +3036,7 @@ impl EmbeddedPaneController {
         let (records, incarnation) = match self.runtime.block_on(async move {
             tokio::time::timeout(HYDRATE_LIST_TIMEOUT, list_client.list_agents_detailed()).await
         }) {
-            Ok(Ok(listing)) => (listing.records, listing.incarnation),
+            Ok(Ok(mut listing)) => (closable(&mut listing), listing.incarnation),
             // The card's agent is not reachable through this deck any more, or
             // the card names no process to reach it on: the close is done
             // here, and stops nothing on whatever answers now.
@@ -3180,7 +3197,7 @@ impl EmbeddedPaneController {
         let (records, incarnation) = match runtime.block_on(async move {
             tokio::time::timeout(HYDRATE_LIST_TIMEOUT, list_client.list_agents_detailed()).await
         }) {
-            Ok(Ok(listing)) => (listing.records, listing.incarnation),
+            Ok(Ok(mut listing)) => (closable(&mut listing), listing.incarnation),
             Ok(Err(e)) => {
                 self.notice_identity_refusal(&e);
                 tracing::debug!(

@@ -53,9 +53,6 @@ const FILE: &str = ".run.json";
 /// The workers that joined a team after its start, each with the branch it
 /// has, beside it.
 const JOINED: &str = ".joined.json";
-/// Beside it once one of its workers was given a task: its sandboxes may hold
-/// work ([`can_start_again`]).
-const TASKED: &str = ".tasked";
 /// How long a run nothing was started from is kept.
 const UNUSED_FOR: Duration = Duration::from_secs(60 * 60);
 
@@ -84,6 +81,11 @@ const TOO_LONG: &str = "the team's name, the command or the task is too long. No
 const CREDENTIAL_IN_A_COMMAND: &str = "a command in it looks like it holds a credential (a token \
      or a key), which the deck does not keep for a person to approve: add it to the credentials \
      the deck is installed with instead. Nothing was started.";
+
+/// Never the value.
+const CREDENTIAL_IN_A_START: &str = "its name or its task looks like it holds a credential (a \
+     token or a key), which the deck does not keep: leave it out, and add it to the credentials \
+     the deck is installed with if its agents need it. Nothing was started.";
 
 /// The longest name of a team or a role.
 const MAX_NAME_BYTES: usize = 200;
@@ -177,9 +179,9 @@ impl What {
         }
     }
 
-    /// Refuse what is too long, before any work, and an agent's own command
-    /// that holds a credential, before it is kept.
-    pub(crate) fn check(&self, task: Option<&str>, by_agent: bool) -> Result<(), String> {
+    /// Refuse what is too long, before any work, and what holds a credential,
+    /// before it is kept. `called` is what it is to be called.
+    pub(crate) fn check(&self, task: Option<&str>, called: Option<&str>) -> Result<(), String> {
         let (name, command) = match self {
             What::Team(name) => (name.as_deref(), None),
             What::Agent(command, _) => (None, Some(command.as_str())),
@@ -191,8 +193,15 @@ impl What {
         {
             return Err(TOO_LONG.into());
         }
-        if by_agent && command.is_some_and(holds_credential) {
+        if command.is_some_and(holds_credential) {
             return Err(CREDENTIAL_IN_A_COMMAND.into());
+        }
+        if [name, task, called]
+            .into_iter()
+            .flatten()
+            .any(holds_credential)
+        {
+            return Err(CREDENTIAL_IN_A_START.into());
         }
         Ok(())
     }
@@ -899,20 +908,14 @@ fn branches_in(
 
 /// The branches of the task `worker` is given, or reports, in the team whose
 /// run's folder is `project`; `None` for a team that has none of the deck's.
-/// From then on the team is not started again ([`TASKED`]). Blocking.
+/// Blocking.
 pub(crate) fn worker_branches(
     registry: &AgentPtyRegistry,
     project: &Path,
     worker: &str,
 ) -> Option<WorkerBranches> {
     let (_, team, patterns, key) = branches_in(registry, project)?;
-    let own = project.parent()?;
-    if !own.join(TASKED).exists()
-        && let Err(e) = super::cluster_state::write_owner_only(own, &own.join(TASKED), b"")
-    {
-        tracing::warn!(error = %e, "that a team was given a task could not be kept");
-    }
-    let joined = joined(own).ok()?;
+    let joined = joined(project.parent()?).ok()?;
     team_branches::of_worker(&(&team).into(), &patterns, joined, worker, &key).ok()
 }
 
@@ -1081,6 +1084,14 @@ pub(crate) fn admit(
         // No repository at all: the start's own check says so.
         (None, None) => return Ok(None),
     };
+    let title = match &opts.tab_membership {
+        Some(TabMembership::Orchestration { display_title, .. }) => display_title.as_deref(),
+        _ => None,
+    };
+    let mut called = [opts.display_name, title].into_iter().flatten();
+    if called.any(holds_credential) {
+        return Err(CREDENTIAL_IN_A_START.into());
+    }
     let dir = state_dir(registry)?;
     let run = load(&dir, &id)?;
     let deck = AgentSize::of_the_deck(registry);
@@ -1168,14 +1179,20 @@ fn run_id(saved: &SavedAgent) -> Option<String> {
 }
 
 /// The run of `saved`, whose start failed, when a person may start it again:
-/// a person started it, it is no worker, and none of its team was given a
+/// a person started it, it is no worker, and none of its team has an open
 /// task. Blocking.
 fn again(dir: &Path, saved: &SavedAgent) -> Option<Run> {
     let id = run_id(saved)?;
     let run = load(dir, &id).ok()?;
-    let team = saved.tab_membership.is_some();
-    let leads = !team || is_start(saved.tab_membership.as_ref());
-    let tasked = dir.join(FOLDER).join(&id).join(TASKED).exists();
+    let (leads, team) = match &saved.tab_membership {
+        Some(TabMembership::Orchestration {
+            is_start_role,
+            orchestration_id,
+            ..
+        }) => (*is_start_role, orchestration_id.as_deref()),
+        _ => (true, None),
+    };
+    let tasked = team.is_some_and(|team| crate::inbox_hub::team_has_open_task(dir, team));
     (leads && !run.by_agent && !tasked).then_some(run)
 }
 
@@ -1236,6 +1253,30 @@ pub(crate) fn start_of(registry: &AgentPtyRegistry, id: &str) -> Result<StartAga
     })
 }
 
+/// Delete the run `closed` was started from, unless one of `others`, the
+/// agents the deck still has, was started from it too. Blocking.
+pub(super) fn agent_gone<'a>(
+    dir: &Path,
+    closed: &SavedAgent,
+    mut others: impl Iterator<Item = &'a SavedAgent>,
+) {
+    let Some(id) = run_id(closed).filter(|id| is_id(id)) else {
+        return;
+    };
+    if !others.any(|agent| run_id(agent).as_ref() == Some(&id)) {
+        delete(&dir.join(FOLDER).join(id));
+    }
+}
+
+fn delete(run: &Path) {
+    match std::fs::remove_dir_all(run) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            tracing::warn!(error = %e, "an unused start from a repository could not be deleted");
+        }
+        _ => {}
+    }
+}
+
 /// Delete the runs nothing on the deck needs: one is kept while an agent
 /// started from it is, and any for [`UNUSED_FOR`] after it was prepared.
 pub(crate) fn prune(registry: &AgentPtyRegistry) {
@@ -1253,12 +1294,8 @@ pub(crate) fn prune(registry: &AgentPtyRegistry) {
         .flatten()
     {
         let id = entry.file_name().to_string_lossy().into_owned();
-        if is_id(&id)
-            && !used.contains(&id)
-            && old(&entry.path())
-            && let Err(e) = std::fs::remove_dir_all(entry.path())
-        {
-            tracing::warn!(error = %e, "an unused start from a repository could not be deleted");
+        if is_id(&id) && !used.contains(&id) && old(&entry.path()) {
+            delete(&entry.path());
         }
     }
 }
@@ -1586,18 +1623,30 @@ mod tests {
         assert_eq!(view(&deck, &known, &feature()).trust, RepositoryTrust::New);
     }
 
-    /// Scenario: An agent asks for a start whose command holds what looks like a token, and one asks for a team whose role's command does. Each is refused, saying to add it as a credential of the deck without repeating it, and nothing waits. A person's own command is not refused, and neither client nor agent may send more than the deck keeps.
+    /// Scenario: A start is asked for with what looks like a token in its command, its task or a name. Whoever asks, it is refused in words that do not repeat it, and so is an agent's request for a team whose role's command in the repository holds one, and nothing waits. Neither client nor agent may send more than the deck keeps.
     #[spec("substrate/trust/015")]
     #[test]
-    fn trust_015_an_agents_credential_is_not_kept() {
+    fn trust_015_a_credential_is_not_kept_whoever_gives_it() {
         use crate::trust_requests;
         let (dir, deck) = deck();
         let channel = tokio::sync::broadcast::channel(8).0;
         trust_requests::install(channel, None, Some(dir.path().join("state")));
         let token = format!("ghp_{}", "a".repeat(36));
         let own = What::Agent(format!("claude --name {token}"), None);
-        assert_eq!(own.check(None, true).unwrap_err(), CREDENTIAL_IN_A_COMMAND);
-        assert_eq!(own.check(None, false), Ok(()));
+        let task = format!("Push with {token}.");
+        for (what, task) in [
+            (own, None),
+            (What::Team(Some(token.clone())), None),
+            (feature(), Some(task.as_str())),
+        ] {
+            let refused = what.check(task, None).unwrap_err();
+            assert!(refused.contains("holds a credential"), "{refused}");
+            assert!(!refused.contains(&token), "{refused}");
+        }
+
+        let refused = feature().check(None, Some(&token)).unwrap_err();
+        assert!(!refused.contains(&token), "{refused}");
+        assert_eq!(feature().check(Some("Go."), Some("widgets")), Ok(()));
 
         let config = CONFIG.replace("\"codex\"", &format!("\"codex --name {token}\""));
         let known = read("holds", 'a', &feature(), &config, &[]);
@@ -1608,14 +1657,14 @@ mod tests {
         assert!(refused.contains(CREDENTIAL_IN_A_COMMAND), "{refused}");
         assert!(!refused.contains(&token), "{refused}");
         assert!(trust_requests::list().unwrap().requests.is_empty());
-        prepared(&deck, ask("holds", &known, &feature(), &shown, true));
+        assert_eq!(view(&deck, &known, &feature()).trust, RepositoryTrust::New);
 
         for (what, task) in [
             (What::Agent("x".repeat(MAX_COMMAND_BYTES + 1), None), None),
             (What::Team(Some("x".repeat(MAX_NAME_BYTES + 1))), None),
             (feature(), Some("x".repeat(MAX_TASK_BYTES + 1))),
         ] {
-            assert_eq!(what.check(task.as_deref(), false).unwrap_err(), TOO_LONG);
+            assert_eq!(what.check(task.as_deref(), None).unwrap_err(), TOO_LONG);
         }
     }
 
@@ -1779,7 +1828,7 @@ mod tests {
         .unwrap()
     }
 
-    /// Scenario: A person starts a team and one agent, and an agent starts the team too; none of them starts. The person's two can be started again, and the agent's, and the person's team's coder, cannot. Once a worker of the person's team was given a task, that team cannot either.
+    /// Scenario: A person starts a team and one agent, and an agent starts the team too; none of them starts. The person's two can be started again, and the agent's, and the person's team's coder, cannot. Once an open task names a worker of the person's team, that team cannot either.
     #[spec("substrate/start/024")]
     #[test]
     fn start_024_only_a_persons_start_that_was_given_no_work_is_made_again() {
@@ -1806,7 +1855,45 @@ mod tests {
         assert!(!can_start_again(&dir, &coder));
 
         worker_branches(&deck, Path::new(&team.project_dir), "coder").unwrap();
+        assert!(can_start_again(&dir, &lead(&team)), "no task names it");
+        let open = |instance: &str| {
+            let task = serde_json::json!({"tasks": [{"id": "m-oj4hazfz-2662000000000001",
+                "confirmed": true, "binding": {"worker_pane": "coder", "worker_agent": "3",
+                "instance": instance, "role": "coder"}}], "reports": []});
+            let at = dir.join("team-work.json");
+            super::super::cluster_state::write_owner_only(&dir, &at, task.to_string().as_bytes())
+                .unwrap();
+        };
+        open("o-2");
+        assert!(can_start_again(&dir, &lead(&team)), "another team's");
+        open("o-1");
         assert!(!can_start_again(&dir, &lead(&team)));
+    }
+
+    /// Scenario: A person starts a team, and it does not start. Its coder is closed and what was prepared for the team stays, as its orchestrator is still there; with the orchestrator closed it is gone at once, however new it is. Another start that nothing was started from yet stays.
+    #[spec("substrate/start/028")]
+    #[test]
+    fn start_028_what_was_prepared_goes_with_its_last_agent() {
+        let (tmp, deck) = deck();
+        let runs = tmp.path().join("state").join(FOLDER);
+        let known = read("goes", 'a', &feature(), TEAM, &[]);
+        let shown = view(&deck, &known, &feature());
+        let team = prepared(&deck, ask("goes", &known, &feature(), &shown, true));
+        let trusted = view(&deck, &known, &feature());
+        let unused = prepared(&deck, ask("goes", &known, &feature(), &trusted, false));
+        let state = deck.cluster_state().unwrap();
+        let mut lead = failed("1", &team, Some(seat_of(&team, 0, "lead")));
+        lead.failed.as_mut().unwrap().host_gone = true;
+        let coder = failed("2", &team, Some(seat_of(&team, 1, "coder")));
+        for agent in [&lead, &coder] {
+            state.save(agent.clone()).unwrap();
+        }
+        state.close(&coder.session_key).unwrap();
+        state.ended(&coder.session_key, &Ok(()));
+        assert!(runs.join(&team.prepared).exists(), "its lead is there");
+        state.close(&lead.session_key).unwrap();
+        assert!(!runs.join(&team.prepared).exists());
+        assert!(runs.join(&unused.prepared).exists());
     }
 
     /// Scenario: A team did not start, and a person starts it again. The deck stops after the new start was prepared, again after the old team's coder was closed, and once more after its orchestrator was. Until the orchestrator is closed the team can still be started again, its run kept however old it is; then the old run goes, and the new one is there to start from.

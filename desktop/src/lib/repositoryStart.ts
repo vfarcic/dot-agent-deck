@@ -91,7 +91,9 @@ export interface AskedRepositoryStart {
   task?: string;
   /** The size of each agent's sandbox, where it is not the project file's or the deck's. */
   size?: { cpu?: string; memory?: string };
-  /** The agent whose failed start this one is made in place of: the deck closes it. */
+  /** What it is to be called, which the deck checks before it prepares anything. */
+  name?: string;
+  /** The agent whose failed start this one is made in place of: it is closed once this one is prepared. */
   replaces?: string;
 }
 
@@ -140,8 +142,8 @@ export function tauriRepositoryStartApi(invoke: () => Promise<Invoke>): Reposito
     async nameBranches({ url, branch, commit }, start, base, role) {
       return (await invoke())<ReviewedStart>("desktop_name_repository_branches", { url, branch: branch ?? null, commit, start, base, role });
     },
-    async start(deckId, { repository, command, task, replaces }, commit, start, approves) {
-      return (await invoke())<RepositoryStartAnswer>("desktop_start_from_repository", { deckId, repository, commit, start, approves, command: command ?? null, task: task ?? null, replaces: replaces ?? null });
+    async start(deckId, { repository, command, task, name, replaces }, commit, start, approves) {
+      return (await invoke())<RepositoryStartAnswer>("desktop_start_from_repository", { deckId, repository, commit, start, approves, command: command ?? null, task: task ?? null, name: name ?? null, replaces: replaces ?? null });
     },
     async waiting(deckId, { id, digest }, revision) {
       return (await invoke())<ReviewedRepository>("desktop_review_waiting_start", { deckId, id, digest, approve: revision ?? null });

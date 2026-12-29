@@ -3648,7 +3648,9 @@ fn notify_orchestrator_of_quota_block(
         );
         return None;
     }
-    registry.spawn_worker_blocked_notice(pane_id, agent_id, epoch, None)
+    registry
+        .spawn_worker_blocked_notice(pane_id, agent_id, epoch, None)
+        .or_else(|| registry.spawn_carried_over_block_notice(pane_id, agent_id))
 }
 
 /// Issue #714: normalise a PRODUCER's raw event before it is ingested.
@@ -13310,74 +13312,162 @@ mod hook_ingestion_tests {
         fx.registry.shutdown_all();
     }
 
+    /// A cluster deck's worker and orchestrator, whose open task and unread
+    /// messages are kept on `volume` over [`Self::restarted`].
+    struct KeptTeam {
+        volume: tempfile::TempDir,
+        now: QuotaNoticeFixture,
+    }
+
+    impl KeptTeam {
+        const TASK: &'static str = "m-oj4hazfz-2662000000000001";
+
+        /// The worker was given [`Self::TASK`] and confirmed it.
+        async fn new(worker: &'static str, orch: &'static str) -> Self {
+            use crate::inbox::Recipient;
+            let volume = crate::test_temp::tempdir().unwrap();
+            let now = QuotaNoticeFixture::new(worker, orch).await;
+            let team = Self { volume, now };
+            team.take_over();
+            let fx = &team.now;
+            let binding = crate::report_recovery::TaskBinding {
+                worker_pane: worker.into(),
+                worker_agent: fx.worker_id.clone(),
+                instance: None,
+                role: "coder".into(),
+                orchestrator: Some(Recipient::bound(orch, &fx.orch_id)),
+                arm_id: None,
+                seq: None,
+            };
+            let inbox = fx.registry.inbox();
+            assert!(inbox.carry_over_task(Self::TASK, binding, &|| true));
+            inbox.keep_team_work();
+            team
+        }
+
+        fn take_over(&self) {
+            let fx = &self.now;
+            let to = crate::inbox::Recipient::bound(fx.orch_pane, &fx.orch_id);
+            crate::team_restore::restore_work(&fx.registry, self.volume.path(), &[to]);
+        }
+
+        /// The deck restarts, in the order the daemon starts in: the worker's
+        /// card is shown as it was kept, then the team's work is taken over.
+        async fn restarted(self) -> Self {
+            let before = self.now;
+            before.registry.inbox().keep_team_work();
+            let saved = {
+                let state = before.state.read().await;
+                let card = state.sessions.values().find(|s| s.blocked.is_some());
+                card.map(|card| {
+                    crate::substrate::cluster_state::SavedStatus::of_card(
+                        &card.session_id,
+                        &card.agent_type,
+                        &card.status,
+                        card.blocked.as_ref(),
+                        chrono::Utc::now(),
+                    )
+                    .expect("what the deck keeps of it")
+                })
+            };
+            before.registry.shutdown_all();
+            let now = QuotaNoticeFixture::undelegated(before.worker_pane, before.orch_pane).await;
+            assert_eq!(now.worker_id, before.worker_id, "it kept its id");
+            if let Some(saved) = saved {
+                let again = saved.event(now.worker_pane, &now.worker_id);
+                let again = again.expect("the event");
+                ingest_event(&now.state, &now.event_tx, &now.registry, again).await;
+            }
+            let team = Self { now, ..self };
+            team.take_over();
+            assert!(team.now.registry.inbox().knows_task(Self::TASK));
+            team
+        }
+
+        /// The orchestrator reads every message it has.
+        fn read(&self) {
+            let inbox = self.now.registry.inbox();
+            inbox.test_take_acked(self.now.orch_pane, &self.now.orch_id);
+        }
+    }
+
     /// PRD #2662 M9h: a worker of a cluster deck is blocked, and its
-    /// orchestrator was told, when the deck restarts. The next daemon takes over
-    /// the worker's open task and shows its card Blocked again from what the
-    /// deck kept, and its orchestrator is not told a second time; a task
+    /// orchestrator was told and read it, when the deck restarts. The next
+    /// daemon takes over the worker's open task and shows its card Blocked
+    /// again from what the deck kept, and its orchestrator is not told a second
+    /// time, nor when the worker reports another block of the same task; a task
     /// delegated to it after the restart is reported, once.
     #[tokio::test]
     async fn a_block_shown_again_after_a_deck_restart_is_not_reported_again() {
-        use crate::inbox::Recipient;
-        const TASK: &str = "m-oj4hazfz-2662000000000001";
-        let (worker, orch) = ("quota-kept-worker", "quota-kept-orch");
-        let volume = crate::test_temp::tempdir().unwrap();
-        let take_over = |fx: &QuotaNoticeFixture| {
-            let registry = fx.registry.clone();
-            fx.registry.inbox().restore_team_work(
-                volume.path(),
-                &[Recipient::bound(orch, &fx.orch_id)],
-                &|pane, agent| registry.agent_is_live_on_pane(agent, pane),
-                &std::collections::HashMap::new(),
-            );
-        };
-        let before = QuotaNoticeFixture::new(worker, orch).await;
-        take_over(&before);
-        let binding = crate::report_recovery::TaskBinding {
-            worker_pane: worker.into(),
-            worker_agent: before.worker_id.clone(),
-            instance: None,
-            role: "coder".into(),
-            orchestrator: Some(Recipient::bound(orch, &before.orch_id)),
-            arm_id: None,
-            seq: None,
-        };
-        let inbox = before.registry.inbox();
-        assert!(inbox.carry_over_task(TASK, binding, &|| true));
-        before.report_block().await;
-        assert_eq!(before.settled_notices().await, 1);
-        inbox.keep_team_work();
-        let saved = {
-            let state = before.state.read().await;
-            let card = state.sessions.values().find(|s| s.blocked.is_some());
-            let card = card.expect("the blocked card");
-            crate::substrate::cluster_state::SavedStatus::of_card(
-                &card.session_id,
-                &card.agent_type,
-                &card.status,
-                card.blocked.as_ref(),
-                chrono::Utc::now(),
-            )
-            .expect("what the deck keeps of it")
-        };
+        let team = KeptTeam::new("quota-kept-worker", "quota-kept-orch").await;
+        team.now.report_block().await;
+        assert_eq!(team.now.settled_notices().await, 1);
+        team.read();
 
-        let after = QuotaNoticeFixture::undelegated(worker, orch).await;
-        assert_eq!(after.worker_id, before.worker_id, "it kept its id");
-        // In the order the daemon starts in.
-        let again = saved.event(worker, &after.worker_id).expect("the event");
-        ingest_event(&after.state, &after.event_tx, &after.registry, again).await;
-        take_over(&after);
-        assert!(after.registry.inbox().knows_task(TASK), "the task goes on");
+        let team = team.restarted().await;
+        let after = &team.now;
         assert_eq!(after.blocked_cards().await, 1);
         assert_eq!(after.notices().await, 0, "the orchestrator was told twice");
+        after.work_hook().await;
+        after.report_block().await;
+        assert_eq!(after.notices().await, 0, "the task was reported already");
 
         after.arm_delegation();
-        let seq = after.registry.outstanding_delegation_seq(worker).unwrap();
-        after
-            .registry
-            .report_published_block_to_new_delegation(worker, seq, &after.worker_id);
+        let seq = after.registry.outstanding_delegation_seq(after.worker_pane);
+        after.registry.report_published_block_to_new_delegation(
+            after.worker_pane,
+            seq.unwrap(),
+            &after.worker_id,
+        );
         assert_eq!(after.settled_notices().await, 1);
-        before.registry.shutdown_all();
         after.registry.shutdown_all();
+    }
+
+    /// PRD #2662 M9h: a worker takes a task, the deck restarts, and only then
+    /// is the worker blocked: its orchestrator is told, once however often the
+    /// worker reports it. A block that the deck kept and never told the
+    /// orchestrator of is told as the deck takes the team over.
+    #[tokio::test]
+    async fn a_block_after_a_deck_restart_is_reported_for_the_task_before_it() {
+        let team = KeptTeam::new("quota-later-worker", "quota-later-orch").await;
+        let team = team.restarted().await;
+        assert_eq!(team.now.notices().await, 0);
+        team.now.report_block().await;
+        assert_eq!(team.now.settled_notices().await, 1);
+        team.now.work_hook().await;
+        team.now.report_block().await;
+        assert_eq!(team.now.notices().await, 1, "the task was reported already");
+        team.now.registry.shutdown_all();
+
+        let team = KeptTeam::new("quota-untold-worker", "quota-untold-orch").await;
+        team.now.latch_block().await;
+        let team = team.restarted().await;
+        assert_eq!(team.now.settled_notices().await, 1);
+        team.now.registry.shutdown_all();
+    }
+
+    /// PRD #2662 M9h: an orchestrator is told that its worker is blocked and
+    /// has not read it when the deck restarts, twice over. After each restart
+    /// the notice waits for it again, the same one.
+    #[tokio::test]
+    async fn a_blocked_notice_nobody_read_is_there_after_a_deck_restart() {
+        let mut team = KeptTeam::new("quota-unread-worker", "quota-unread-orch").await;
+        team.now.report_block().await;
+        let notices = |team: &KeptTeam| {
+            let mail = team.now.registry.inbox().rendered(team.now.orch_pane);
+            let about = mail
+                .into_iter()
+                .filter(|m| m.text.contains(QuotaNoticeFixture::NOTICE));
+            about.map(|m| m.id.to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(team.now.settled_notices().await, 1);
+        let told = notices(&team);
+        for _ in 0..2 {
+            team = team.restarted().await;
+            assert_eq!(team.now.settled_notices().await, 1);
+            assert_eq!(notices(&team), told);
+        }
+        team.now.registry.shutdown_all();
     }
 
     /// Issue #714 (review): every pane's hooks pass through `ingest_event`, so

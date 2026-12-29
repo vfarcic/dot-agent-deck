@@ -65,6 +65,28 @@ pub struct EndedRole {
     pub placement: Option<crate::agent_pty::PlacementView>,
 }
 
+impl EndedRole {
+    /// PRD #2662 M9h: this role as a client lists an agent, for its pane to be
+    /// shown and closed like a live one's.
+    pub(crate) fn record(self) -> crate::agent_pty::AgentRecord {
+        crate::agent_pty::AgentRecord {
+            pane_id_env: Some(self.pane_id),
+            display_name: Some(self.role_name.clone()).filter(|name| !name.is_empty()),
+            tab_membership: Some(crate::agent_pty::TabMembership::Orchestration {
+                name: self.orchestration_name,
+                role_index: self.role_index,
+                role_name: self.role_name,
+                is_start_role: false,
+                orchestration_cwd: None,
+                display_title: self.display_title,
+                orchestration_id: self.orchestration_id,
+            }),
+            placement: self.placement,
+            ..crate::agent_pty::AgentRecord::of_id(self.agent_id)
+        }
+    }
+}
+
 /// PRD #2662 M3: the placement an ended role's card shows, from its agent's
 /// placement when its pane ended. The link word says why the role ended,
 /// not how the link was at that instant: `link lost` only when the deck lost

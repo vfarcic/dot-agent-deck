@@ -164,7 +164,11 @@ An agent whose start fails for good stays on the deck, so you can read why: no r
 
 **Start it again** once you fixed what the reason names: press **Start again** on its row or in its pane in the desktop app, or select its card and press `t` in the TUI. **New agent** opens filled in with what you gave it the first time, so you can change something, such as a smaller **Memory** when the cluster has no room. **Review** reads the repository's newest commit and says that the agent that did not start is closed, and **Start** closes it and starts the new one.
 
-For a team, **Start again** is on its orchestrator, and starting again closes the whole team that did not start, with its sandboxes. It is not offered once one of the team's workers was given a task, for a worker alone, or for something an agent started: the orchestrator is told when a worker does not start, and so is the agent that dispatched work. Close those yourself.
+For a team, **Start again** is on its orchestrator, and starting again closes the whole team that did not start, with its sandboxes. It is not offered while one of the team's workers has an open task, for a worker alone, or for something an agent started: the orchestrator is told when a worker does not start, and so is the agent that dispatched work. Close those yourself: in the desktop app **Close** beside the team's name on the Dashboard closes the whole team, the roles that did not start or ended included, and in the TUI press `Ctrl+w` in the team's tab.
+
+**If the new start does not begin**, press **Start** again. The form keeps everything while the deck reads or refuses it, and nothing is closed before the deck accepted the new start. When the sandboxes of what did not start still hold the cluster's room, the new one can fail for that reason: start it again once they are gone.
+
+The deck refuses to start with a command, a task or a name that looks like it holds a token or a key, from you or from an agent.
 
 **An agent's keys stay in the cluster, not on the deck, and it reaches only the sites it is allowed.** A site it may not reach shows on its card or row as `Blocked: <site>`, and you can allow it there ([Credentials and Network for Agents in Substrate](substrate-credentials.md)). Claude Code shows its status as a local agent's does.
 
@@ -217,7 +221,7 @@ If the deck does not start and says `This deck's saved state was written by a ne
 **What does not work in Substrate yet:**
 
 - Anything that starts an agent from a directory of the deck's machine, such as `dispatch --dir`. A deck in a cluster refuses it.
-- [Schedules](scheduled-tasks.md). A deck in a cluster has none, so neither client offers them on it, and `dot-agent-deck schedule` in one of its agents says so. The agent's other `dot-agent-deck` commands reach the deck while its connection to the deck is up, and `daemon stop` asks you first, as it does for any agent.
+- [Schedules](scheduled-tasks.md). A deck in a cluster has none, so neither client offers them on it, and `dot-agent-deck schedule`, in one of its agents or in the deck's own pod, says so and changes nothing. The agent's other `dot-agent-deck` commands reach the deck while its connection to the deck is up, and `daemon stop` asks you first, as it does for any agent.
 - What an agent used, in [telemetry](telemetry.md): its run is exported without tokens and cost, and an agent it starts in its own terminal, such as `codex exec`, gets no run of its own.
 - The deck's own checks of the pull requests and issues an agent names in its [Brief](brief.md). Ask the agent to use ordinary links there; the rest of Brief works.
 - **Idle** when you interrupt Claude Code with `Esc` or `Ctrl+C`: it keeps the status it had until your next prompt.

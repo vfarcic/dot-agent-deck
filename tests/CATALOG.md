@@ -20368,6 +20368,12 @@ These entries are Vitest + Testing Library tests in the webview (`cd desktop && 
 - **Asserts:** the ⋯ counts an agent that did not start, one that ended with its sandbox kept, and a team role that did not start; Needs you only shows those with their reasons, and leaves out an ordinary error and a role that ended on a deck on a machine.
 - **Does not assert:** the drawing.
 
+##### desktop/dashboard-view/008 — Next needing you goes to a role that did not start.
+- **Test:** vitest `desktop/dashboard-view/008: …` in `desktop/src/AgentPaneOverlay.test.tsx`.
+- **Layer:** desktop pane (jsdom).
+- **Asserts:** `n` in an agent's pane closes it and puts the focus on the Dashboard row of the team role that did not start.
+- **Does not assert:** the drawing.
+
 ##### desktop/start-again/001 — What did not start is started again in the desktop app.
 - **Test:** vitest `desktop/start-again/001: …` in `desktop/src/StartAgain.test.tsx`; Playwright `Start again` in `desktop/e2e/new-agent.spec.ts`.
 - **Asserts:** Start again, or `t`, on the Dashboard's row and in the pane opens New agent filled in with what the start was given; the review opens on the same team with its branches named as they were and says what is closed; Start names what it replaces; it is offered only where the deck offers it, and a refusal is shown.
@@ -22929,7 +22935,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/kind/037 — A full cluster refuses another agent visibly, and the agent stays listed as failed until it is started again.
 - **Layer:** L2 synthetic daemon and attached terminal, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); requires the cluster, image, dummy Secret and stub, and fails its preflight instead of skipping under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`.
 - **Agent:** shell stand-ins, dummy git credentials only.
-- **Asserts:** two test-owned 2Gi actors fill the two-worker fixture; a third start, approved while there was room to read its repository, displays in its terminal the complete no-room reason within 30 seconds, plain and without the `UNTRUSTED-SUBSTRATE-TEXT` frame; the deck lists it as a start that failed within 30 seconds, its reason exactly the deck's words with Substrate's framed as `[UNTRUSTED-SUBSTRATE-TEXT: … :END-UNTRUSTED-SUBSTRATE-TEXT]`; its attach stream ends within 20 seconds; and, once a filler was closed, starting it again reads what it was given, prepares the start and removes its record. The shared fixture guard closes every filler and deletes its actors. Each filler starts right after the sandbox that read its repository was deleted, on the worker that one leaves.
+- **Asserts:** two test-owned 2Gi actors fill the two-worker fixture; a third start, approved while there was room to read its repository, displays in its terminal the complete no-room reason within 30 seconds, plain and without the `UNTRUSTED-SUBSTRATE-TEXT` frame; the deck lists it as a start that failed within 30 seconds, its reason exactly the deck's words with Substrate's framed as `[UNTRUSTED-SUBSTRATE-TEXT: … :END-UNTRUSTED-SUBSTRATE-TEXT]`; its attach stream ends within 20 seconds; and, once a filler was closed, what it was given is read and prepared again, it is closed, and the prepared start runs with its 1 CPU and 2Gi. The shared fixture guard closes every filler and deletes its actors. Each filler starts right after the sandbox that read its repository was deleted, on the worker that one leaves.
 - **Does not assert:** a different WorkerPool size, a real model, or a full client UI's handling of the failed pane.
 - **Platform coverage:** Linux with KinD.
 
@@ -23538,7 +23544,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/trust/015 — A deck in a cluster lists an agent's unapproved start once, keeps it over a restart, and tells the agent the answer.
 - **Layer:** fast unit (`src/trust_requests.rs`, `src/substrate/repository_runs.rs`).
 - **Agent:** none.
-- **Asserts:** the refusal says that approval was requested and that the agent is told; a repeated try adds nothing; a person's start of the same team closes the request and tells each agent that waited; an approval shows and approves the commit that was asked for, and one that names another digest or comes after the answer is refused; hidden characters in what waits are written out; a start for another version replaces the one that waited, whose agents are told; the same start asked for again with another size or from another branch is still one request, and shows the last; an agent's command that holds a credential is not kept; the list stays within what one answer holds; a kept request comes back under its number after a restart, and one about a machine's project does not.
+- **Asserts:** the refusal says that approval was requested and that the agent is told; a repeated try adds nothing; a person's start of the same team closes the request and tells each agent that waited; an approval shows and approves the commit that was asked for, and one that names another digest or comes after the answer is refused; hidden characters in what waits are written out; a start for another version replaces the one that waited, whose agents are told; the same start asked for again with another size or from another branch is still one request, and shows the last; a command, a task or a name that holds a credential is refused at the preparation, whoever gives it, in words that do not repeat it, and so is an agent's request for a repository whose own command holds one, and nothing is kept; the list stays within what one answer holds; a kept request comes back under its number after a restart, and one about a machine's project does not.
 - **Does not assert:** delivery into an inbox (`substrate/trust/018`).
 - **Platform coverage:** mac+linux.
 
@@ -23803,21 +23809,21 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/start/022 — A team that did not start is started again.
 - **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, the repository behind a git shim.
 - **Agent:** none: shells.
-- **Asserts:** after a restart of the deck the failed orchestrator is still offered, with what its start was given, and a running worker or an agent's request is refused; a start that is only reviewed closes nothing; the approved one closes the whole failed team and starts at the repository's newest commit; the same request once more is refused.
-- **Does not assert:** either client (`start/026`, `desktop/start-again/001`).
+- **Asserts:** after a restart of the deck the failed orchestrator is still offered, with what its start was given, and a running worker is refused; neither a start that is only reviewed nor one that is prepared closes anything; the failed team is then closed with the ordinary close and the prepared one starts at the repository's newest commit.
+- **Does not assert:** either client (`start/026`, `desktop/start-again/001`), or the order in which the client library closes the team (`what_did_not_start_is_closed_only_once_the_new_start_is_prepared` in `src/daemon_client.rs`).
 - **Platform coverage:** linux.
 
 ##### substrate/start/023 — The orchestrator is told of a worker that did not start.
 - **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, the repository behind a git shim.
 - **Agent:** none: shells.
-- **Asserts:** one message to the orchestrator names the worker and why it did not start; a restart of the deck sends no second one and names the unconfirmed one on the orchestrator's card; the worker is not offered to be started again.
+- **Asserts:** one message to the orchestrator names the worker and why it did not start, the reason framed as text from outside the deck; after a restart of the deck the same message waits, once, and none comes after the orchestrator confirmed it; the worker is not offered to be started again.
 - **Does not assert:** that an agent acts on the message.
 - **Platform coverage:** linux.
 
 ##### substrate/start/024 — Only a person's start that was given no work is made again.
 - **Layer:** L0 unit (`src/substrate/repository_runs.rs`).
 - **Agent:** none.
-- **Asserts:** a person's failed team and failed agent are offered; a team an agent started, a worker, and a team one of whose workers was given a task are not.
+- **Asserts:** a person's failed team and failed agent are offered, also while another team's worker has an open task; a team an agent started, a worker, and a team one of whose workers has an open task are not.
 - **Does not assert:** the closing of what failed (`start/022`).
 - **Platform coverage:** Unix.
 
@@ -23841,6 +23847,27 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** where the agent may be started again, the line names Start again and its key as configured; where it may not, or the key is unbound, it says only to close the pane.
 - **Does not assert:** the press itself (`start/026`).
 - **Platform coverage:** Unix.
+
+##### substrate/start/028 — What was prepared goes with its last agent.
+- **Layer:** L0 unit (`src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** closing one of two agents of a prepared start keeps it on disk, and closing the last one deletes it.
+- **Does not assert:** one no agent was started from, which goes after an hour (`start/025`).
+- **Platform coverage:** Unix.
+
+##### substrate/start/029 — An orchestrator is told of a worker that failed before it was there.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, the repository behind a git shim.
+- **Agent:** none: shells.
+- **Asserts:** a worker fails while its team has no orchestrator; the orchestrator is told once when it starts, also when the deck was restarted in between.
+- **Does not assert:** that an agent acts on the message.
+- **Platform coverage:** linux.
+
+##### substrate/start/030 — A TUI that was not there closes the roles that did not start.
+- **Layer:** L2 PTY, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, the repository behind a git shim.
+- **Agent:** none: shells.
+- **Asserts:** a TUI attached afterwards shows a tab for a team with one failed worker, and for a team none of whose roles started, with `Did not start`; closing the tab leaves the deck none of the team's agents.
+- **Does not assert:** the desktop (`desktop/src/components/AgentOverviewStop.test.tsx`).
+- **Platform coverage:** linux.
 
 ##### substrate/start/009 — An agent whose start failed reads Error, not working, in either client.
 - **Layer:** desktop Rust unit (`desktop/src-tauri/src/dto.rs`, `start_009_a_failed_start_maps_to_error_not_running`); Vitest (`desktop/src/components/AgentOverview.test.tsx`, `substrate/start/009: the Dashboard row of a failed start reads error, not working` and `substrate/start/009: the pane header of a failed start reads error, not working`); L2, lane 1 (`tests/e2e_substrate_failed_start.rs`, `start_009_a_failed_start_reads_error_not_working_in_the_tui`) for the TUI half, on the direct host stand-in with its start refused.
@@ -24635,6 +24662,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** the button bar has no Schedules button and the help does not list the manager; `s`, `S` and `Ctrl+s` open nothing and the status line says the deck runs in a cluster and has no scheduled tasks; `schedule reload` from the deck's own shell fails with the same sentence.
 - **Does not assert:** the desktop, which has no schedules manager.
 - **Platform coverage:** linux.
+
+##### cluster/schedules/004 — The schedule commands are refused in the deck's own pod.
+- **Layer:** CLI, lane 1 (`tests/e2e_cluster_deck.rs`), with the installation's folder as the pod mounts it.
+- **Agent:** none.
+- **Asserts:** `schedule add`, `update`, `list`, `enable`, `disable`, `remove`, `run-now` and `reload` each fail with the usual sentence and that nothing was changed, and no schedules file is written.
+- **Does not assert:** an agent's own `schedule` command (`substrate/commands/004`).
+- **Platform coverage:** mac+linux.
 
 ### Adding a deck in a cluster (PRD #2662 M9d)
 

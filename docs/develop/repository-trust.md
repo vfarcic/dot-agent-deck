@@ -24,7 +24,11 @@ When an agent asks to prepare what no person approved, or a delegate or a restar
 
 `ReviewWaitingStart` with the id and the digest shows it, whatever the branch holds by now, and approves it when it names a revision. `DenyTrustRequest` takes the same two. Either is refused once the request was answered or replaced. A request closes when a person answers it, when anything else makes its start trusted, and when the same start is asked for at another version; the agents that waited are told which. The deck looks again when it starts, for an approval saved just before it stopped.
 
-An agent's request is refused before it is kept when a command in it looks like it holds a credential, and each field and the whole list have a limit (`What::check`, `Hub::fits`).
+A preparation is refused, whoever asks, when the command, the task or a name given with it looks like it holds a credential, before anything is kept. So is an agent's request for a repository whose own command does; a person sees that command with the value hidden and can approve it. Each field and the whole list have a limit (`What::check`, `Hub::fits`). A refusal does not repeat the value.
+
+## A start that failed, made again
+
+`DaemonClient::prepare_repository_start` does it with steps every client has. The deck prepares the new start, which knows nothing of the old one. Then the client closes what failed with the ordinary `stop-agent`, a team's workers first and its orchestrator last, and then it starts what was prepared. A step that fails leaves the failed orchestrator, whose start can be made again, or a form whose **Start** works again. A prepared start (`repository-runs/<id>`) is deleted with the last agent that came from it, or after an hour when none did.
 
 ## One repository, one URL
 
@@ -132,6 +136,7 @@ A cluster deck's agents outlive it, with their agent and pane ids. After the ado
 - A task is saved before its worker can fetch it, with who gave it, who has it and whether the worker confirmed it. When it cannot be saved, the delegation is refused and the orchestrator is told why. Before a `clear = true` worker is restarted for a task, the file is written once as a check, so a volume that takes no writes leaves the worker and its older task as they were. One that fills up between that check and the save ends the older task. After a restart a confirmed one carries on. For an unconfirmed one the orchestrator gets the message `a task may not have arrived`, and delegating again replaces it. A task that was being handed out when the deck died wins over the worker's older one.
 - A report is saved before the worker's `work-done` is answered. It is posted at least once: after a restart it is posted again, under its own id, unless the orchestrator's confirmation was saved. A deck that dies right after a confirmation can post the report again.
 - A report that cannot be saved is still taken, and the deck logs a warning. The next change saves it. It is lost if the deck restarts before that. A worker that repeats `work-done` is told that the report was already taken.
+- What the deck tells an orchestrator of a worker that did not start, or that its provider's usage limit stops, is kept until the orchestrator confirms it, like a report. Whether it was told is saved after the message: with the failed worker's entry in the actor map, or with the open task. So a deck that stops in between tells it twice, and never not at all. The check runs when the worker fails or blocks, when an orchestrator takes its seat, and when the deck takes a team over.
 - What belongs to an agent that is gone is dropped.
 - A file that cannot be read is kept as `team-work.unreadable-<time>.json`, and each orchestrator gets the message `open tasks may be lost`, which tells it to ask its workers.
 

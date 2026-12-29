@@ -2543,7 +2543,7 @@ pub(crate) fn adopt_or_remove(
                 Ok(()) => {
                     saved.failed = Some(crate::substrate::cluster_state::FailedStart {
                         why: RESTARTED_BEFORE_IT_STARTED.to_string(),
-                        host_gone: false,
+                        ..Default::default()
                     });
                 }
                 Err(e) => {
@@ -5148,7 +5148,16 @@ fn pump_reader(
         registry.record_pane_ending(&agent_id, Some(termination.wire()));
         registry.announce_ended_role(&agent_id);
         #[cfg(unix)]
-        registry.tell_of_a_worker_that_did_not_start(&agent_id);
+        if let Some(TabMembership::Orchestration {
+            orchestration_id: Some(team),
+            is_start_role: false,
+            ..
+        }) = registry
+            .agent_record_any(&agent_id)
+            .and_then(|record| record.tab_membership)
+        {
+            registry.tell_of_workers_that_did_not_start(&team, Some(&agent_id));
+        }
     }
     // PRD #1889: the attempt this generation was ends, as the deck observed
     // it. Best effort at a shutdown: this thread is detached, and the next
@@ -6613,6 +6622,33 @@ pub struct AgentRecord {
 }
 
 impl AgentRecord {
+    /// The record of agent `id`, of which nothing else is known. Nothing is
+    /// filled in for what the daemon did not say.
+    pub(crate) fn of_id(id: String) -> Self {
+        Self {
+            id,
+            pane_id_env: None,
+            display_name: None,
+            cwd: None,
+            tab_membership: None,
+            agent_type: None,
+            rows: 0,
+            cols: 0,
+            live: None,
+            spawned_at_ms: None,
+            cli_name: None,
+            crashed: None,
+            orchestrator_context_path: None,
+            authoring_kind: None,
+            inbox: None,
+            input_held: None,
+            input_discarded: None,
+            project_config_exists: None,
+            restore_warning: None,
+            placement: None,
+        }
+    }
+
     /// The agent identity this record REPORTS: the live session's where the
     /// `ListAgents` join attached one, else the registry's spawn-time value.
     ///
@@ -22496,6 +22532,59 @@ impl AgentPtyRegistry {
         Some(handle)
     }
 
+    /// PRD #2662 M9h: whether worker `(pane, agent)` of a cluster deck is
+    /// blocked with a task it was given before the deck restarted: a task of
+    /// this process has a delegation record, by which its orchestrator is told
+    /// ([`Self::spawn_worker_blocked_notice`]).
+    fn blocks_a_carried_over_task(&self, pane: &str, agent: &str) -> bool {
+        self.inbox().keeps_team_work()
+            && self.outstanding_delegation_seq(pane).is_none()
+            && self.quota_published_epoch(pane, agent).is_some()
+    }
+
+    /// PRD #2662 M9h: tell the orchestrator that its worker `(pane, agent)` is
+    /// blocked, once for each task the worker was given before the deck
+    /// restarted. Blocking.
+    pub(crate) fn tell_of_a_block_on_carried_over_tasks(&self, pane: &str, agent: &str) {
+        // Held from the look at a task to its mark.
+        static TELLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        if !self.blocks_a_carried_over_task(pane, agent) {
+            return;
+        }
+        let _telling = TELLING.lock().unwrap_or_else(|e| e.into_inner());
+        for (task, orchestrator) in self.inbox().tasks_untold_of_a_block(pane, agent) {
+            if self.is_pane_closing(&orchestrator.pane_id) {
+                continue;
+            }
+            match crate::inbox_hub::post_notice_to_live(
+                self,
+                orchestrator,
+                crate::inbox_hub::BLOCKED,
+                crate::state::compose_worker_blocked_notice(pane),
+            ) {
+                Ok(_) => self.inbox().note_block_told(&[task]),
+                Err(error) => {
+                    tracing::warn!(%error, "a blocked worker could not be reported");
+                }
+            }
+        }
+    }
+
+    /// [`Self::tell_of_a_block_on_carried_over_tasks`], off the caller's task.
+    pub(crate) fn spawn_carried_over_block_notice(
+        self: &Arc<Self>,
+        pane: &str,
+        agent: &str,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        if !self.blocks_a_carried_over_task(pane, agent) {
+            return None;
+        }
+        let (registry, pane, agent) = (Arc::clone(self), pane.to_string(), agent.to_string());
+        Some(tokio::task::spawn_blocking(move || {
+            registry.tell_of_a_block_on_carried_over_tasks(&pane, &agent);
+        }))
+    }
+
     /// Issue #714 (review): report a block that is ALREADY published to a
     /// delegation that has just been handed to that worker.
     ///
@@ -22646,10 +22735,15 @@ impl AgentPtyRegistry {
         match crate::inbox_hub::post_notice_to_live(
             self,
             crate::inbox::Recipient::bound(&orchestrator_pane_id, &expected_agent_id),
-            "worker blocked by a usage limit",
+            crate::inbox_hub::BLOCKED,
             text,
         ) {
             Ok(_) => {
+                if self.inbox().keeps_team_work() {
+                    let (registry, tasks) = (Arc::clone(self), stopped_tasks.clone());
+                    let noted = move || registry.inbox().note_block_told(&tasks);
+                    let _ = tokio::task::spawn_blocking(noted).await;
+                }
                 tracing::info!(
                     worker_pane_id = %worker_pane_id,
                     role = %notice.role,
@@ -23136,49 +23230,93 @@ impl AgentPtyRegistry {
         *self.ended_role_broadcast.lock().unwrap() = Some(tx);
     }
 
-    /// PRD #2662 M9h: tell the orchestrator of the worker `id`, which did not
-    /// start, that it did not and why, once. One that was given a task is told
-    /// of as that task's worker ([`crate::inbox_hub::InboxHub::agent_exited_as`]).
+    /// PRD #2662 M9h: tell the orchestrator of team `team` of its workers that
+    /// did not start, or of `only` that one, each once: the saved entry of
+    /// each says whether it was. Nothing while no orchestrator runs, which is
+    /// told once it does. One that was given a task is told of as that task's
+    /// worker ([`crate::inbox_hub::InboxHub::agent_exited_as`]). Blocking.
     #[cfg(unix)]
-    fn tell_of_a_worker_that_did_not_start(&self, id: &str) {
-        let leads = |membership: &Option<TabMembership>, of: &Option<String>| {
-            matches!(membership, Some(TabMembership::Orchestration {
-                is_start_role: true, orchestration_id, ..
-            }) if orchestration_id == of)
-        };
-        let Some(role) = self.ended_roles().into_iter().find(|r| r.agent_id == id) else {
+    pub(crate) fn tell_of_workers_that_did_not_start(&self, team: &str, only: Option<&str>) {
+        use crate::untrusted_text::{mark_substrate_text, without_substrate_frame};
+        // Held from the look at an entry to its mark.
+        static TELLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let Some(cluster) = self.cluster_state() else {
             return;
         };
-        let Some(why) = role.placement.and_then(|view| view.start_error) else {
-            return;
-        };
-        let told_before = self
-            .remote_launch_of(id)
-            .is_none_or(|launch| launch.never_started_before());
-        let tasks = self.inbox().tasks_awaiting_report(&role.pane_id, id);
-        if told_before || !tasks.is_empty() {
+        let inbox = self.inbox();
+        if !inbox.keeps_team_work() {
             return;
         }
+        let _telling = TELLING.lock().unwrap_or_else(|e| e.into_inner());
+        let of_team = |membership: &Option<TabMembership>, leads: bool| {
+            matches!(membership, Some(TabMembership::Orchestration {
+                is_start_role, orchestration_id: Some(id), ..
+            }) if id == team && *is_start_role == leads)
+        };
         let mut agents = self.agent_records().into_iter();
         let Some((pane, agent)) = agents
-            .find(|record| leads(&record.tab_membership, &role.orchestration_id))
+            .find(|record| of_team(&record.tab_membership, true))
             .and_then(|record| Some((record.pane_id_env?, record.id)))
         else {
             return;
         };
-        let body = format!(
-            "The worker in role {} did not start: {}. It was given no task. Do not delegate to it \
-             as it is: go on without it, or tell the user, who sees why on its card.",
-            crate::state::quote_untrusted_role(&role.role_name),
-            why.trim_end_matches('.')
-        );
-        if let Err(error) = crate::inbox_hub::post_notice_to_live(
-            self,
-            crate::inbox::Recipient::bound(&pane, &agent),
-            "worker did not start",
-            body,
-        ) {
-            tracing::warn!(%error, "a worker that did not start could not be reported");
+        let ended = self.ended_roles();
+        for saved in cluster.agents() {
+            let id = saved.agent_id.as_str();
+            let untold = saved.failed.as_ref().is_some_and(|failed| !failed.told);
+            if !untold
+                || only.is_some_and(|only| only != id)
+                || !of_team(&saved.tab_membership, false)
+            {
+                continue;
+            }
+            let Some(role) = ended.iter().find(|role| role.agent_id == id) else {
+                continue;
+            };
+            let Some(why) = role.placement.as_ref().and_then(|p| p.start_error.as_ref()) else {
+                continue;
+            };
+            if !inbox.tasks_awaiting_report(&role.pane_id, id).is_empty() {
+                continue;
+            }
+            let body = format!(
+                "The worker in role {} did not start: {}. It never ran, so nothing it was given \
+                 is being worked on. Do not delegate to it as it is: go on without it, or tell \
+                 the user, who sees why on its card.",
+                crate::state::quote_untrusted_role(&role.role_name),
+                mark_substrate_text(&without_substrate_frame(why)),
+            );
+            if let Err(error) = crate::inbox_hub::post_notice_to_live(
+                self,
+                crate::inbox::Recipient::bound(&pane, &agent),
+                crate::inbox_hub::NOT_STARTED,
+                body,
+            ) {
+                tracing::warn!(%error, "a worker that did not start could not be reported");
+                continue;
+            }
+            // The message first: a deck that stops in between tells it twice.
+            inbox.keep_team_work();
+            let told = cluster.update(&saved.session_key, |kept| {
+                if let Some(failed) = kept.failed.as_mut() {
+                    failed.told = true;
+                }
+            });
+            if let Err(error) = told {
+                tracing::warn!(%error, "that a failed worker was reported could not be kept");
+            }
+        }
+    }
+
+    /// PRD #2662 M9h: the orchestrator of `team` runs, so it can be told of
+    /// the workers that did not start before it.
+    #[cfg(unix)]
+    pub(crate) fn tell_of_workers_that_failed_before(self: &Arc<Self>, team: String) {
+        if self.cluster_state().is_some() {
+            let registry = Arc::clone(self);
+            tokio::task::spawn_blocking(move || {
+                registry.tell_of_workers_that_did_not_start(&team, None);
+            });
         }
     }
 

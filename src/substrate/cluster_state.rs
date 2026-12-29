@@ -181,6 +181,9 @@ pub struct FailedStart {
     /// Its host is gone: nothing of it is left but this entry.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub host_gone: bool,
+    /// The orchestrator of the team it is a worker of was told.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub told: bool,
 }
 
 /// PRD #2662 M9a: how an agent last said it stands, as the actor map keeps
@@ -696,7 +699,8 @@ impl ClusterState {
     }
 
     /// Forget the agent of `session_key`: it was closed and its actor
-    /// deleted. An error keeps the entry.
+    /// deleted. The prepared start it came from goes with the last agent of
+    /// it. An error keeps the entry.
     pub fn forget(&self, session_key: &str) -> std::io::Result<()> {
         // Recheck 5 of M9a, P3: the agent is gone, and so are its messages.
         self.drop_unconfirmed(session_key);
@@ -704,11 +708,13 @@ impl ClusterState {
         let Some(agent) = agents.remove(session_key) else {
             return Ok(());
         };
-        let written = self.write(&agents);
-        if written.is_err() {
+        if let Err(e) = self.write(&agents) {
             agents.insert(session_key.to_string(), agent);
+            return Err(e);
         }
-        written
+        #[cfg(unix)]
+        super::repository_runs::agent_gone(self.dir(), &agent, agents.values());
+        Ok(())
     }
 
     /// `session_key`'s agent is about to be closed and its host ended
@@ -767,7 +773,7 @@ impl ClusterState {
             if !kept.closing && kept.failed.is_none() {
                 kept.failed = Some(FailedStart {
                     why: why.to_string(),
-                    host_gone: false,
+                    ..FailedStart::default()
                 });
             }
         })
