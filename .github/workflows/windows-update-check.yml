@@ -24,3 +24,7 @@ jobs:
         run: |
           Get-ChildItem -Recurse update-test | ForEach-Object FullName
           ./.github/scripts/windows-desktop-update.ps1 -From (Get-ChildItem -Recurse update-test -Filter older-setup.exe).FullName -FromVersion 0.0.0-windows-desktop-check.0 -To (Get-ChildItem -Recurse update-test -Filter newer-setup.exe).FullName -ToVersion 0.0.0-windows-desktop-check.52450174865
+      - if: always()
+        shell: pwsh
+        run: |
+          ./.github/scripts/windows-desktop-smoke.ps1 -Installer (Get-ChildItem -Recurse update-test -Filter newer-setup.exe).FullName -Version 0.0.0-windows-desktop-check.52450174865

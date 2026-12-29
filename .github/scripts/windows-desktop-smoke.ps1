@@ -85,7 +85,6 @@ CheckInstalled
 RunSetup $uninstaller '/S'
 WaitFor "$dir is gone" { -not (Test-Path -LiteralPath $dir) }
 WaitFor 'the uninstall entry is gone' { -not (Test-Path -LiteralPath "HKCU:\$uninstallKey") }
-WaitFor 'the uninstaller has ended' { @(Get-Process -Name 'Au_', 'Un_*' -ErrorAction SilentlyContinue).Count -eq 0 }
 Check (-not (RunOnceCommand)) 'nothing is left for the next sign-in'
 foreach ($link in $shortcuts) { Check (-not (Test-Path -LiteralPath $link)) "$link is gone" }
 

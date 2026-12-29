@@ -58,6 +58,10 @@ function RunSetup([string] $file, [string[]] $arguments) {
         throw "FAILED: $file $arguments did not end within three minutes"
     }
     Check ($process.ExitCode -eq 0) "$(Split-Path -Leaf $file) $arguments exits 0 (got $($process.ExitCode))"
+    if ($file -eq $uninstaller) {
+        # It goes on in a copy of itself in the temporary folder.
+        WaitFor 'the uninstaller has ended' { @(Get-Process -Name 'Au_', 'Un_*' -ErrorAction SilentlyContinue).Count -eq 0 }
+    }
 }
 
 function LogonTasks { , @(Get-ScheduledTask -TaskName 'dot-agent-deck-daemon*' -ErrorAction SilentlyContinue) }
@@ -172,7 +176,10 @@ function Drive([string] $command, [string] $argument = '') {
 
 # Runs what an uninstall left for the next sign-in.
 function CleanUpAtSignIn {
-    $arguments = (RunOnceCommand) -replace '^cmd\.exe ', ''
+    $command = RunOnceCommand
+    # Without a command this would wait for a shell that nobody closes.
+    if (-not $command) { throw 'FAILED: the uninstaller left nothing for the next sign-in' }
+    $arguments = $command -replace '^cmd\.exe ', ''
     Start-Process -FilePath (Join-Path $system32 'cmd.exe') -ArgumentList $arguments -WindowStyle Hidden -Wait
     Remove-ItemProperty -LiteralPath $runOnce -Name $runOnceValue
 }
