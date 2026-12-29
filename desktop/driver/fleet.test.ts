@@ -158,7 +158,7 @@ async function connectedWindowsDeck(deck: Deck, label: string): Promise<Section>
 }
 
 async function openRemoteTerminal(deck: Deck, section: Section): Promise<void> {
-  await deck.session.click(await deck.element(`[data-daemon-id="${section.daemonId}"] [data-testid^="overview-agent-"]`, "the Windows agent's row"));
+  await deck.session.click(await deck.element(`[data-daemon-id="${section.daemonId}"] [data-testid^="overview-agent-"] .overview-agent-name`, "the Windows agent's name"));
   await deck.session.click(await deck.element(`${pane} [role="tab"][aria-label^="Terminal"]`, "the agent's Terminal tab"));
   await deck.element(`${pane} .xterm-helper-textarea`, "the remote terminal's keyboard input");
 }

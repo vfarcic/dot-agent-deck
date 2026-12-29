@@ -10943,7 +10943,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### remote/test/009 — A legacy row on a Windows host is retried over proxy-stdio and its platform recorded.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
 - **Agent:** none; the `ssh-windows-host` stand-in fails socket discovery and `uname` as cmd.exe does and answers the `%OS%` probe with `Windows_NT:AMD64:$PSEdition:`.
-- **Asserts:** for a row with no `platform` and no socket, `remote test` runs the Windows probe before `daemon proxy-stdio`, never passes `-L`, reports Reachable with the connect-only success line, exits 0, writes `platform = "windows-amd64"` into the row while keeping its other keys and the comment above it, records no socket, and reaps the stand-in.
+- **Asserts:** for a row with no `platform` and no socket, `remote test` runs the Windows probe before `daemon proxy-stdio`, never passes `-L`, reports Reachable with the Dashboard success line, exits 0, writes `platform = "windows-amd64"` into the row while keeping its other keys and the comment above it, records no socket, and reaps the stand-in.
 - **Does not assert:** a PowerShell host or an ARM64 answer (PRD #164 item 4 and unit tests), or `remote upgrade` recording `platform`.
 - **Platform coverage:** mac+linux (needs Python 3).
 
@@ -10957,7 +10957,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### remote/test/011 — A stale Unix tag on a Windows host is re-learned.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
 - **Agent:** none; the `ssh-windows-host` stand-in fails socket discovery and `uname` as cmd.exe does, answers the `%OS%` probe with `Windows_NT:AMD64:$PSEdition:`, and relays `daemon proxy-stdio` to a sandbox daemon.
-- **Asserts:** for a row with `platform = "linux-amd64"`, a key this build does not know and a comment above it, `remote test` runs the Windows probe before `daemon proxy-stdio`, never passes `-L`, reports Reachable with the connect-only success line and `Recorded that sandbox is a Windows host.`, exits 0, rewrites `platform` to `windows-amd64` while keeping every other key and the comment, records no socket, and reaps the stand-in.
+- **Asserts:** for a row with `platform = "linux-amd64"`, a key this build does not know and a comment above it, `remote test` runs the Windows probe before `daemon proxy-stdio`, never passes `-L`, reports Reachable with the Dashboard success line and `Recorded that sandbox is a Windows host.`, exits 0, rewrites `platform` to `windows-amd64` while keeping every other key and the comment, records no socket, and reaps the stand-in.
 - **Does not assert:** a PowerShell host behind a Unix tag, or `windows_binary` being learned (`remote/connect/006` pins that).
 - **Platform coverage:** mac+linux (needs Python 3).
 
