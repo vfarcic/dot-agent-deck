@@ -1682,14 +1682,20 @@ async fn establish(
     // changed is only how often: once per establishment rather than once per
     // `get_snapshot()`.
     if let Some(local) = endpoint.as_local() {
-        dot_agent_deck::platform::fsperm::verify_endpoint_trusted(local.path()).map_err(
-            |reason| {
-                safe_message(format!(
-                    "refusing to connect to the daemon at {}: {reason}",
-                    local.path().to_string_lossy()
-                ))
-            },
-        )?;
+        // Off this runtime's threads: on Windows the check connects to the pipe,
+        // and sleeps for up to two seconds while the pipe is busy.
+        let path = local.path().to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            dot_agent_deck::platform::fsperm::verify_endpoint_trusted(&path)
+        })
+        .await
+        .unwrap_or_else(|error| Err(error.to_string()))
+        .map_err(|reason| {
+            safe_message(format!(
+                "refusing to connect to the daemon at {}: {reason}",
+                local.path().to_string_lossy()
+            ))
+        })?;
     }
     // PRD #741 M7: the address comes from a LEASE on the transport, not from
     // the endpoint. `Endpoint::connect_address` errors for the `Remote` arm by
