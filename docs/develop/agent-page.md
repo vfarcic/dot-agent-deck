@@ -62,9 +62,11 @@ What an author can write in a page without scripts works here too, through the s
 
 **The app decides nothing from what a page says about itself.** Where the text is one that a button of the page declares, the app takes that button's decision from its own copy of the HTML, not from the message (`agentPagePress`); a script's word for a decision counts only for a text that no button declares, and the press path checks it as it does any other. The message also names the button pressed, by the key the script-free frame uses. That only chooses between buttons that send the same text for the same decision in the app's copy. Badges and decision marks go from the app to the page, never back.
 
-**A badge in a page with scripts proves nothing to the user**, as the page's scripts can change it once the deck has filled it in. `docs/brief.md` says so. Nothing in the page's own document could make that safe.
+**A badge in a page with scripts proves nothing to the user**, as the page's scripts can change it once the deck has filled it in. `docs/brief.md` tells the user to check a badge that matters on any page, as a page's look does not tell whether it has scripts. Nothing in the page's own document could make that safe.
 
 A text may have 4000 characters, counted in code points as the app and the daemon count. `deck.send` refuses a longer one itself, with the reason. A button's goes to the app as its beginning, marked `cut`, and the deck's question says so and offers no Send. The app checks the length again, whatever the page did.
+
+A text or decision with half of a surrogate pair is refused in both places too (`FLEET_HALF_CHARACTER`, `AGENT_PAGE_HALF_DECISION`): the daemon's strings cannot hold one, and a repaired text is not the one the user confirmed.
 
 After a send the deck could not confirm, the page's `reason` is a short one (`told` in `AgentPageSendResult`). The deck's own sentence is about its line under the page.
 

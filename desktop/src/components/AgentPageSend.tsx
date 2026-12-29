@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import { agentPageTextProblem, type AgentPageRequest, type AgentPageSendCallback } from "../lib/agentPage";
+import { agentPageSendProblem, type AgentPageRequest, type AgentPageSendCallback } from "../lib/agentPage";
 import { FLEET_TOO_LONG } from "../lib/fleetLimits";
 import type { FleetPageTarget } from "../lib/fleetPage";
 import { SendReview } from "./SendReview";
@@ -82,7 +82,7 @@ export function AgentPageSend({ request, cut = false, onSend, onCancel }: { requ
       label="Send what the page asks to send"
       asks={cut ? "The page asks to send a long text, which begins:" : "The page asks to send this text:"}
       text={request.text}
-      problem={cut ? FLEET_TOO_LONG : agentPageTextProblem(request.text)}
+      problem={cut ? FLEET_TOO_LONG : agentPageSendProblem(request)}
       action="Send"
       onAccept={async () => {
         const result = await onSend(request);

@@ -142,10 +142,7 @@ A part your app cannot draw reads "This part needs a newer version of the app.";
 - **Opening one:** a pull request, issue or CI page opens in your browser, and an agent opens its pane. If the deck has not checked it, nothing opens and Brief says why.
 - **An ordinary link** opens in your browser, and shows its address before you press it. Only `http` and `https` links open.
 
-The deck keeps the badges current until the agent sends another page or stops. How far to trust one depends on the page:
-
-- **On a page of only text and buttons**, a badge is the deck's own check, not the agent's words. Where the two disagree, trust the badge.
-- **On a page with [forms, filters, diagrams or charts](#forms-filters-diagrams-and-charts)**, the page can change a badge after the deck filled it in. Before you act on one, open the link and check on GitHub; for an agent, look at the Dashboard. You can tell such a page by its buttons: each one that sends asks you first, with **The page asks to send this text**.
+The deck keeps the badges current until the agent sends another page or stops. Some pages can change a badge after the deck filled it in, and you cannot tell by looking. **Before you act on a badge that matters**, open the link and check on GitHub; for an agent, look at the Dashboard.
 
 Nothing in a page is loaded from the network.
 

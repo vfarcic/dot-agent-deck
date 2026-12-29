@@ -74,8 +74,8 @@ function roomIn(place: HTMLElement): Room {
     if (over.top - top >= bottom - over.bottom) bottom = Math.max(top, Math.floor(over.top));
     else top = Math.min(bottom, Math.ceil(over.bottom));
   }
-  if (top === box.top && right === box.right && bottom === box.bottom && left === box.left) return ALL_ROOM;
   const fits = bigEnough({ top, right, bottom, left });
+  if (fits && top === box.top && right === box.right && bottom === box.bottom && left === box.left) return ALL_ROOM;
   return { top: top - box.top, right: box.right - right, bottom: box.bottom - bottom, left: left - box.left, fits, noticed: !fits && bigEnough(seen) };
 }
 
@@ -297,14 +297,14 @@ export function AgentPageHost({ page, visible, obscured, native, onSend, onOpen,
     if (showing) goBack.current = false;
   }, [native, open, shown, measure]);
 
-  /* Looked at in every frame: a layout can move the page's place, and a notice come over it, without any event that says so. Also while a notice leaves the page no room, to show it again. */
+  /* Looked at in every frame: a layout can move the page's place, and a notice come over it, without any event that says so. Also while there is no room for the page, to show it again, and with no view open: a page that came meanwhile is opened once there is room. */
   useEffect(() => {
-    if (open === undefined || !uncovered) return;
+    if (!uncovered) return;
     let last: AgentPageBounds | undefined;
     let frame = 0;
     const look = () => {
       const left = measure();
-      if (shows.current.shown === true && left.fits && place.current && slot.current && open.id !== undefined && !open.over) {
+      if (shows.current.shown === true && left.fits && place.current && slot.current && open?.id !== undefined && !open.over) {
         const bounds = clearOf(place.current, left, slot.current);
         if (!sameBounds(last, bounds)) {
           last = bounds;

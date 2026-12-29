@@ -3,9 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { agentPagePress, agentPageSend, type AgentPageEvent, type AgentPageMarks, type AgentPageNative, type AgentPagePlace, type AgentPageRequest, type AgentPageSendResult } from "../lib/agentPage";
 import { useAgentPageLeft } from "../lib/agentPageLeft";
 import { createAgentPageNative } from "../lib/agentPageNative";
+import { pageRoom } from "../test/agentPage";
 import { AgentPageHost } from "./AgentPageHost";
 
 beforeEach(() => { vi.useFakeTimers(); });
+beforeEach(pageRoom);
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 const MARKS: AgentPageMarks = { stages: [], holds: [], refs: { "pr:1": { text: "#1 open", tone: "info", title: "Open" } } };
@@ -287,6 +289,19 @@ describe("desktop/agent-page — from the user's Send to the app's press path", 
     expect(question.textContent).toContain("longer than 4000 characters");
     expect(within(question).getByRole("button", { name: "Send" })).toBeDisabled();
     expect(page.onSend).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: a page gets past `deck.send` and asks to send a text, and then a decision, with half of a character. The deck's question says why it cannot be sent and offers no Send, and the press path is not reached either.
+  it.each([["text", { text: "Ship \uD83D" }], ["decision", { text: "Ship", decision: "re\uDEA2lease" }]])("desktop/agent-page/026: a %s with half of a character is not sent", async (_what, request) => {
+    const page = await draw();
+    await page.says({ type: "send", ...request });
+    await read();
+    const question = screen.getByRole("dialog");
+    expect(question.textContent).toContain("half of a character");
+    expect(within(question).getByRole("button", { name: "Send" })).toBeDisabled();
+    const press = vi.fn(() => undefined);
+    expect(await agentPageSend(HTML, press)(request)).toMatchObject({ ok: false, reason: expect.stringContaining("half of a character") });
+    expect(press).not.toHaveBeenCalled();
   });
 
   /// Scenario: the user sends texts that are blank, too long, hide a character or start as a command. None reaches the press path, whichever way the deck would deliver it; a plain text does, exactly, and the path's refusal comes back in its words.

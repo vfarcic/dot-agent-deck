@@ -81,7 +81,14 @@ async function drawn(view: Page, selector: string, labels: string[]) {
   expect(box!.height).toBeGreaterThan(10);
 }
 
-/// Scenario: open the catalog's form beside a diagram as an agent would send it. The diagram is drawn; typing 30 and pressing Send asks the deck to send exactly that answer under its decision, and the page then shows what came of it. The agent then changes the diagram and the form: the new diagram is drawn, and the new form sends too.
+/** Has the agent send a version that replaces the element at `selector`, and not only what is in it. */
+async function replaced(view: Page, selector: string, update: () => Promise<void>) {
+  const old = await view.locator(selector).elementHandle();
+  await update();
+  expect(await old!.evaluate((element) => element.isConnected), `${selector} is another element`).toBe(false);
+}
+
+/// Scenario: open the catalog's form beside a diagram as an agent would send it. The diagram is drawn; typing 30 and pressing Send asks the deck to send exactly that answer under its decision, and the page then shows what came of it. The agent then changes the diagram and the form: the new diagram is drawn, and the new form sends too. A version with another element for the diagram draws in that one.
 test("desktop/agent-page/033: the catalog's form beside a diagram draws and sends", async ({ page }) => {
   const shown = await show(page, example("form-and-diagram.html"));
   await drawn(page, "#flow", ["Write", "Archive", "Delete"]);
@@ -102,6 +109,8 @@ test("desktop/agent-page/033: the catalog's form beside a diagram draws and send
   expect(again).toMatchObject({ text: "Keep 21 days of logs", decision: "log-retention" });
   await shown.answer({ type: "answer", id: again.id, status: "sent" });
   await expect(page.locator("#said")).toHaveText("Sent.");
+  await replaced(page, "#flow", () => shown.update('<pre id="flow"', '<pre id="flow" style="margin:0"'));
+  await drawn(page, "#flow", ["Write", "Compress", "Drop"]);
   expect(shown.wrong).toEqual([]);
 });
 
@@ -120,13 +129,15 @@ for (const [what, change] of [
   });
 }
 
-/// Scenario: open the catalog's Mermaid, Chart.js and D3 examples, each on a page of its own. Each draws with the bundled library: the diagram's steps, ink on the chart's canvas, and a labelled bar for each job. The agent then sends other data with the same scripts, and each draws that.
+/// Scenario: open the catalog's Mermaid, Chart.js and D3 examples, each on a page of its own. Each draws with the bundled library: the diagram's steps, ink on the chart's canvas, and a labelled bar for each job. The agent then sends other data with the same scripts, and each draws that; then a version with another element for the drawing, and each draws in the new one.
 test("desktop/agent-page/033: the catalog's Mermaid example draws", async ({ page }) => {
   const shown = await show(page, example("mermaid.html"));
   await drawn(page, "#stages", ["Build", "Test", "Release"]);
   await shown.update("Build --> Test --> Release", "Plan --> Ship");
   await drawn(page, "#stages", ["Plan", "Ship"]);
   await expect(page.locator("#stages svg")).toHaveCount(1);
+  await replaced(page, "#stages", () => shown.update('<pre id="stages"', '<pre id="stages" style="margin:0"'));
+  await drawn(page, "#stages", ["Plan", "Ship"]);
   expect(shown.wrong).toEqual([]);
 });
 
@@ -151,12 +162,13 @@ test("desktop/agent-page/033: a diagram takes the colour the catalog tells agent
 
 test("desktop/agent-page/033: the catalog's Chart.js example draws", async ({ page }) => {
   const shown = await show(page, example("chart.html"));
-  await expect.poll(() => page.locator("#runs").evaluate((canvas: HTMLCanvasElement) => {
+  const ink = () => page.locator("#runs").evaluate((canvas: HTMLCanvasElement) => {
     const { data } = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
     let ink = 0;
     for (let at = 3; at < data.length; at += 4) if (data[at] > 0) ink += 1;
     return ink / (data.length / 4);
-  })).toBeGreaterThan(0.05);
+  });
+  await expect.poll(ink).toBeGreaterThan(0.05);
   expect((await page.locator("#runs").boundingBox())!.height).toBeGreaterThan(200);
   const bars = () => page.evaluate(() => {
     const { data } = (window as unknown as { Chart: { getChart(id: string): { data: { datasets: { data: unknown }[] } } } }).Chart.getChart("runs");
@@ -167,6 +179,13 @@ test("desktop/agent-page/033: the catalog's Chart.js example draws", async ({ pa
   await shown.update('"Tue": 1', '"Tue": 9, "Wed": 2');
   expect(await bars()).toEqual({ Mon: 4, Tue: 9, Wed: 2 });
   await expect.poll(async () => (await page.locator("#runs").screenshot()).equals(before)).toBe(false);
+  await replaced(page, "#runs", () => shown.update("height:240px", "height:300px"));
+  await expect.poll(ink).toBeGreaterThan(0.05);
+  expect(await bars()).toEqual({ Mon: 4, Tue: 9, Wed: 2 });
+  expect((await page.locator("#runs").boundingBox())!.height).toBeGreaterThan(260);
+  // The new chart takes later data too.
+  await shown.update('"Wed": 2', '"Wed": 5');
+  expect(await bars()).toEqual({ Mon: 4, Tue: 9, Wed: 5 });
   expect(shown.wrong).toEqual([]);
 });
 
@@ -179,6 +198,9 @@ test("desktop/agent-page/033: the catalog's D3 example draws", async ({ page }) 
   await expect(page.locator("#jobs text")).toHaveText(["build 15 min", "lint 3 min", "test 30 min"]);
   await expect(page.locator("#jobs rect")).toHaveCount(3);
   expect((await page.locator("#jobs").boundingBox())!.height).toBe(90);
+  await replaced(page, "#jobs", () => shown.update('width="320"', 'width="400"'));
+  await expect(page.locator("#jobs text")).toHaveText(["build 15 min", "lint 3 min", "test 30 min"]);
+  expect((await page.locator("#jobs").boundingBox())!.width).toBe(400);
   expect(shown.wrong).toEqual([]);
 });
 

@@ -146,6 +146,24 @@ describe("desktop/agent-page — the native page host", () => {
     await waitFor(() => expect(host.native.setVisible).toHaveBeenLastCalledWith("native-1", false));
   });
 
+  /// Scenario: the page's place is all to be seen, but the layout makes it too narrow, and then too low. The native view is hidden and the app says why; it comes back when the place grows, also when another page has taken the place meanwhile.
+  it.each([["width", 80], ["height", 95]] as const)("desktop/agent-page/010: a place of too little %s holds no native view until it grows", async (side, size) => {
+    const host = await draw();
+    await waitFor(() => expect(host.native.setVisible).toHaveBeenLastCalledWith("native-1", true));
+    rectangle = { ...FIRST, [side]: size };
+    await waitFor(() => expect(host.native.setVisible).toHaveBeenLastCalledWith("native-1", false));
+    expect(host.container.textContent).toMatch(/too little room/i);
+    rectangle = { ...FIRST, [side]: 96 };
+    await waitFor(() => expect(host.native.setVisible).toHaveBeenLastCalledWith("native-1", true));
+    expect(host.native.setBounds).toHaveBeenLastCalledWith("native-1", rectangle);
+    expect(host.container.textContent).not.toMatch(/too little room/i);
+    rectangle = { ...FIRST, [side]: size };
+    await waitFor(() => expect(host.native.setVisible).toHaveBeenLastCalledWith("native-1", false));
+    await host.update({ page: { ...PAGE, key: "view-a:page:8" } });
+    rectangle = FIRST;
+    await waitFor(() => expect(host.native.setVisible).toHaveBeenLastCalledWith("native-2", true));
+  });
+
   /// Scenario: an inactive tab initially contains a page. No native view is shown until that tab becomes visible.
   it("desktop/agent-page/010: an initially hidden page does not flash into view", async () => {
     const host = await draw({ visible: false });

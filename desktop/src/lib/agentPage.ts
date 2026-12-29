@@ -12,7 +12,7 @@
  */
 
 import { FLEET_PAGE_MAX_DECISION, FLEET_PAGE_MAX_TEXT, fleetPageButtons, fleetPageTarget, fleetPageTooLarge, fleetWebAddress, isFleetScriptPage, type FleetPageTarget } from "./fleetPage";
-import { fleetLeadingCommandProblem, fleetTypedProblem } from "./fleetLimits";
+import { fleetHalfCharacter, fleetLeadingCommandProblem, fleetTypedProblem } from "./fleetLimits";
 
 /** Where a page is drawn, in CSS pixels of the app's document. */
 export interface AgentPageBounds { x: number; y: number; width: number; height: number }
@@ -158,9 +158,13 @@ export function agentPageAsk(message: string): AgentPageAsk | undefined {
   };
 }
 
-/** Why a text a page asks to send cannot be, or `undefined` when it can. The same for every way it could be delivered. */
-export function agentPageTextProblem(text: string): string | undefined {
+/** Why a text cannot be sent under a decision whose name has half of a character. */
+export const AGENT_PAGE_HALF_DECISION = "The name of the decision this answers has half of a character, so this cannot be sent. Ask the agent for another name.";
+
+/** Why what a page asks to send cannot be, or `undefined` when it can. The same for every way it could be delivered. */
+export function agentPageSendProblem({ text, decision }: AgentPageRequest): string | undefined {
   if (text.trim() === "") return "This is empty, so there is nothing to send.";
+  if (decision !== undefined && fleetHalfCharacter(decision)) return AGENT_PAGE_HALF_DECISION;
   return fleetTypedProblem(text, true) ?? fleetLeadingCommandProblem(text);
 }
 
@@ -223,7 +227,7 @@ export function agentPageOwnPress(html: string, choice: AgentPageRequest, key?: 
  */
 export function agentPageSend(html: string, press: (press: AgentPagePress) => string | undefined | Promise<string | undefined>): AgentPageSendCallback {
   return async (request) => {
-    const problem = agentPageTextProblem(request.text);
+    const problem = agentPageSendProblem(request);
     if (problem !== undefined) return { ok: false, reason: problem };
     const refused = await press(agentPagePress(html, request));
     return refused === undefined ? { ok: true } : { ok: false, reason: refused };

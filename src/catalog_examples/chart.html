@@ -2,8 +2,13 @@
 <div style="height:240px"><canvas id="runs"></canvas></div>
 <script src="lib/chart.js"></script>
 <script>
-const chart = new Chart(document.getElementById("runs"), { type: "bar", data: { datasets: [{ label: "Failed runs" }] }, options: { maintainAspectRatio: false } });
+let chart;
 const draw = () => {
+  const canvas = document.getElementById("runs");
+  if (chart?.canvas !== canvas) {
+    chart?.destroy();
+    chart = new Chart(canvas, { type: "bar", data: { datasets: [{ label: "Failed runs" }] }, options: { maintainAspectRatio: false } });
+  }
   chart.data.datasets[0].data = JSON.parse(document.getElementById("failed").textContent);
   chart.update();
 };

@@ -8,8 +8,8 @@
  * can then do no more than send the app the same messages (`agentPage.ts`).
  */
 
-import { pageElements } from "./agentPage";
-import { FLEET_LIMITS, FLEET_TOO_LONG } from "./fleetLimits";
+import { AGENT_PAGE_HALF_DECISION, pageElements } from "./agentPage";
+import { FLEET_HALF_CHARACTER, FLEET_LIMITS, FLEET_TOO_LONG } from "./fleetLimits";
 import { FLEET_PAGE_ACTION, FLEET_PAGE_MARKS, FLEET_PAGE_MARKS_CSS, FLEET_PAGE_MAX_DECISION, FLEET_PAGE_MAX_TEXT, FLEET_PAGE_READY, FLEET_PAGE_UPDATE, fleetPageBridge, fleetPageTitle, type FleetPageTheme } from "./fleetPage";
 
 /** The event a page's document gets once the agent's next version, or the app's new theme, is in it. */
@@ -37,6 +37,16 @@ const END_OF = `function endOf(text, most) {
     return -1;
   }`;
 
+/** Declares `halved(text)`: whether a text has half of a surrogate pair without the other. By index, as {@link END_OF}. */
+const HALVED = `function halved(text) {
+    for (var at = 0; at < text.length; at++) {
+      if (text[at] < "\\uD800" || text[at] > "\\uDFFF") continue;
+      if (text[at] > "\\uDBFF" || at + 1 === text.length || text[at + 1] < "\\uDC00" || text[at + 1] > "\\uDFFF") return true;
+      at++;
+    }
+    return false;
+  }`;
+
 /**
  * `deck.send(text, { decision })`. First in the document, so what it uses is
  * the engine's own whatever the page replaces later, and `deck` cannot be
@@ -56,6 +66,7 @@ export const AGENT_PAGE_SEND = `(function () {
     answer(said.status === "refused" ? refused(said.reason) : { status: said.status });
   });
   ${END_OF}
+  ${HALVED}
   function send(text, options) {
     return new Later(function (answer) {
       var decision;
@@ -67,6 +78,8 @@ export const AGENT_PAGE_SEND = `(function () {
       if (typeof text !== "string") return answer(refused("The text to send must be a string."));
       if (endOf(text, ${FLEET_LIMITS.sentText}) !== -1) return answer(refused(${JSON.stringify(FLEET_TOO_LONG)}));
       if (decision !== undefined && (typeof decision !== "string" || decision === "" || endOf(decision, ${FLEET_PAGE_MAX_DECISION}) !== -1)) return answer(refused("A decision must be a string of 1 to ${FLEET_PAGE_MAX_DECISION} characters."));
+      if (halved(text)) return answer(refused(${JSON.stringify(FLEET_HALF_CHARACTER)}));
+      if (decision !== undefined && halved(decision)) return answer(refused(${JSON.stringify(AGENT_PAGE_HALF_DECISION)}));
       if (waiting !== null) return answer(refused("The user has not answered the page's last question yet."));
       waiting = { id: ++count, answer: answer };
       try {

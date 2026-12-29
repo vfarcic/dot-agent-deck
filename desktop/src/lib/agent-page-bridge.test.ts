@@ -162,6 +162,19 @@ describe("desktop/agent-page — the deck's side of a page with scripts", () => 
     expect(page.asks().at(-1)).toEqual({ kind: "send", id: 1, request: { text: most } });
   });
 
+  /// Scenario: a page's script sends a text, and then a decision, with one half of a character that takes two units. deck.send refuses each with the reason and without a message to the deck, also when the page replaced the string's own methods; whole characters go out as they are.
+  it.each([["a page", ""], ["a page that replaced built-ins", `String.prototype.isWellFormed = () => true; String.prototype.codePointAt = String.prototype.charCodeAt = () => 0; RegExp.prototype.test = () => false; RegExp.prototype.exec = () => null;`]])("desktop/agent-page/016: half of a character is refused, from %s", async (_who, spoil) => {
+    const page = open(`<script>${spoil}</script>`);
+    const before = page.said.length;
+    for (const half of ["\uD83D now", "\uDEA2 now", "Ship \uD83D", "\uDEA2\uD83D", "\uD83D\uD83D\uDEA2"]) {
+      const answers = [page.window.deck.send(half), page.window.deck.send("Ship", { decision: half })];
+      expect(page.said, JSON.stringify(half)).toHaveLength(before);
+      for (const answer of answers) expect(await answer).toMatchObject({ status: "refused", reason: expect.stringContaining("half of a character") });
+    }
+    void page.window.deck.send("Ship \u{1F6A2}", { decision: "\u{1F6A2}" });
+    expect(page.asks().at(-1)).toEqual({ kind: "send", id: 1, request: { text: "Ship \u{1F6A2}", decision: "\u{1F6A2}" } });
+  });
+
   /// Scenario: the deck sends its marks to a page with scripts. A checked badge is filled, the pressed button shows its stage, and the other buttons of a held decision are marked held.
   it("desktop/agent-page/019: badges, stages and held decisions are drawn from the deck's facts", () => {
     const page = open(`<span data-fleet-ref="pr:12">?</span>

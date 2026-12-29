@@ -18,6 +18,7 @@ import { StartupNoticeDialog } from "./StartupNoticeDialog";
 import { AntigravityNoticeDialog } from "./AntigravityNoticeDialog";
 import { WhatsNewDialog } from "./WhatsNewDialog";
 import { createFleetPressStore } from "../lib/fleetPresses";
+import { pageRoom } from "../test/agentPage";
 import { BriefShell, briefRuntime, visitBrief } from "../test/briefView";
 import { DECK, fleetViews, messagesWith, type FleetViews } from "../test/fleetView";
 
@@ -30,6 +31,7 @@ vi.mock("../lib/agentPageNative", () => ({ createAgentPageNative: () => pages.na
 const FORM = '<section id="ask"><input id="typed"></section><button id="ship" data-fleet-prompt="Ship it" data-fleet-decision="release">Ship</button><script>/* a form */</script>';
 const delivery = (requestId: string, text: string, state: "queued" | "uncertain" | "delivered" = "uncertain") => ({ requestId, sourceComponentId: "page", text, sentAt: new Date().toISOString(), revision: 7, messageId: `t-${requestId}`, state, route: "typed", typedState: state === "uncertain" ? "unconfirmed" : state === "delivered" ? "delivered" : "waiting" });
 
+beforeEach(pageRoom);
 beforeEach(() => {
   vi.clearAllMocks();
   pages.listeners.clear();

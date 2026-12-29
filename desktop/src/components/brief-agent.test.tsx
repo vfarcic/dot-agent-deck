@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { pageRoom } from "../test/agentPage";
 import { DeckShell } from "../App";
 import { boundAgentKey } from "../lib/agentKey";
 import { FleetControlUnanswered } from "../lib/bridge";
@@ -28,6 +29,7 @@ vi.mock("../lib/agentPageNative", () => ({ createAgentPageNative: () => pages.na
 
 vi.mock("./TerminalViewport", () => ({ TerminalViewport: ({ agentId }: { agentId: string }) => <pre data-testid={`terminal-${agentId}`}>Retained terminal contents</pre> }));
 
+beforeEach(pageRoom);
 beforeEach(() => {
   vi.clearAllMocks(); pages.reset();
   window.localStorage.clear(); setDashboardFilter(clearDashboardFilter());

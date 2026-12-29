@@ -1,5 +1,5 @@
 import type { ComponentType } from "react";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 
 /** Test-facing contract for the native boundary; no Tauri or native view is mocked globally. */
 export interface AgentPageBounds { x: number; y: number; width: number; height: number }
@@ -63,6 +63,15 @@ export async function sendPanel(): Promise<ComponentType<AgentPageSendProps>> {
 
 export async function pageHost(): Promise<ComponentType<AgentPageHostProps>> {
   return await load("../components/AgentPageHost.tsx", "AgentPageHost") as ComponentType<AgentPageHostProps>;
+}
+
+/** Gives a page's place a size, as jsdom lays nothing out and a place of no size shows no page. For `beforeEach`, which takes the answer as its clean-up. */
+export function pageRoom(): () => void {
+  const real = Element.prototype.getBoundingClientRect;
+  const spy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    return this.closest(".agent-page") ? DOMRect.fromRect({ width: 640, height: 360 }) : real.call(this);
+  });
+  return () => spy.mockRestore();
 }
 
 /** A raw native Message(String), not a trusted user action. */
