@@ -5351,13 +5351,22 @@ fn serve_scripted_host(
 
 /// The greeting of a scripted host running generation 1.
 fn scripted_hello(ran: Option<bool>) -> crate::agent_link::frame::Frame {
-    use crate::agent_link::frame::{Frame, Hello, HostInput, HostState, LINK_VERSION};
+    scripted_hello_of(1, crate::agent_link::frame::HostState::Running, ran)
+}
+
+/// The greeting of a scripted host whose newest generation is `generation`.
+fn scripted_hello_of(
+    generation: u32,
+    state: crate::agent_link::frame::HostState,
+    ran: Option<bool>,
+) -> crate::agent_link::frame::Frame {
+    use crate::agent_link::frame::{Frame, Hello, HostInput, LINK_VERSION};
     Frame::Hello(Hello {
         link: LINK_VERSION,
         host_version: "scripted".into(),
         boot_id: "scripted-boot".into(),
-        state: HostState::Running,
-        generation: 1,
+        state,
+        generation,
         out_head: 0,
         out_tail: 0,
         in_applied: 0,
@@ -5369,11 +5378,15 @@ fn scripted_hello(ran: Option<bool>) -> crate::agent_link::frame::Frame {
 
 /// Generation 1's exit with `error`, as a host that could not start it says.
 fn scripted_exit(error: &str) -> crate::agent_link::frame::Frame {
+    scripted_exit_of(1, error)
+}
+
+fn scripted_exit_of(generation: u32, error: &str) -> crate::agent_link::frame::Frame {
     use crate::agent_link::frame::{Event, Frame, Sequenced};
     Frame::Seq(
         1,
         Sequenced::Event(Event::Exited {
-            generation: 1,
+            generation,
             code: None,
             signal: None,
             error: Some(error.into()),
@@ -5434,6 +5447,51 @@ fn restart_057_an_adopted_agent_is_asked_to_redraw_only_once_it_ran() {
             assert_eq!(next.start_error().as_deref(), Some("git clone: fatal: no"));
         }
         assert_eq!(shown.contains("did not start"), ran != Some(true));
+    }
+}
+
+/// Scenario: An agent's pane was restarted before the deck was, and the new run could not start on its host, which the next daemon learns once it took the agent back: from the host's next report, or because the run had already ended. The agent ran before the pane was restarted, so its card says that it ended and its sandbox is kept, and it is not a start that failed. An agent whose pane was never restarted is one.
+#[spec("substrate/start/031")]
+#[test]
+fn start_031_an_agent_that_ran_before_a_pane_restart_is_no_failed_start() {
+    use crate::agent_link::frame::{Frame, HostState, Sequenced};
+    for (generation, state) in [
+        (1, HostState::Running),
+        (1, HostState::Exited),
+        (2, HostState::Running),
+        (2, HostState::Exited),
+    ] {
+        let (_dir, socket) = serve_scripted_host(move |frame| match frame {
+            Frame::Attach(_) => vec![scripted_hello_of(generation, state, Some(false))],
+            Frame::Seq(_, Sequenced::In(_)) => {
+                vec![scripted_exit_of(generation, "no such command")]
+            }
+            _ => Vec::new(),
+        });
+        let next = RemoteLaunch::new(
+            Arc::new(DirectTransport::Unix(socket)),
+            false,
+            None,
+            Box::new(|| {}),
+        )
+        .with_session_key("ab".repeat(32));
+        let failed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let saved = Arc::clone(&failed);
+        next.on_start_failed(Box::new(move |why| {
+            saved.lock().unwrap().push(why.to_string())
+        }));
+        next.keep_unless_closed(Box::new(|_| {}));
+        let mut pty = next
+            .adopt(generation, "scripted-boot".into(), plain_start("exec cat"))
+            .unwrap();
+        wait_for("it is taken back", || next.restarted().is_some());
+        let _ = pty.writer.write_all(b"go on");
+        let mut shown = String::new();
+        pty.reader.read_to_string(&mut shown).unwrap();
+        let never_ran = generation == 1;
+        assert_eq!(next.start_error().is_some(), never_ran, "{shown:?}");
+        assert_eq!(failed.lock().unwrap().len(), usize::from(never_ran));
+        assert_eq!(next.kept().is_some(), !never_ran, "{shown:?}");
     }
 }
 
@@ -6502,7 +6560,6 @@ fn start_018_a_failed_start_survives_a_stop_between_any_two_writes() {
         Some(FailedStart {
             why: NO_ROOM.into(),
             host_gone,
-            told: false,
         })
     };
     type Change = Box<dyn Fn(&mut SavedAgent)>;

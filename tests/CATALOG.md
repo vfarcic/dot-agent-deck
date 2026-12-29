@@ -23544,7 +23544,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/trust/015 — A deck in a cluster lists an agent's unapproved start once, keeps it over a restart, and tells the agent the answer.
 - **Layer:** fast unit (`src/trust_requests.rs`, `src/substrate/repository_runs.rs`).
 - **Agent:** none.
-- **Asserts:** the refusal says that approval was requested and that the agent is told; a repeated try adds nothing; a person's start of the same team closes the request and tells each agent that waited; an approval shows and approves the commit that was asked for, and one that names another digest or comes after the answer is refused; hidden characters in what waits are written out; a start for another version replaces the one that waited, whose agents are told; the same start asked for again with another size or from another branch is still one request, and shows the last; a command, a task or a name that holds a credential is refused at the preparation, whoever gives it, in words that do not repeat it, and so is an agent's request for a repository whose own command holds one, and nothing is kept; the list stays within what one answer holds; a kept request comes back under its number after a restart, and one about a machine's project does not.
+- **Asserts:** the refusal says that approval was requested and that the agent is told; a repeated try adds nothing; a person's start of the same team closes the request and tells each agent that waited; an approval shows and approves the commit that was asked for, and one that names another digest or comes after the answer is refused; hidden characters in what waits are written out; a start for another version replaces the one that waited, whose agents are told; the same start asked for again with another size or from another branch is still one request, and shows the last; a command, a task or a name that holds a credential is refused at the preparation, whoever gives it, in words that do not repeat it, and so are an agent's request for a repository whose own command holds one and a branch pattern that holds one though no role uses it, and nothing is kept; what a preparation says of an earlier prepared start is not kept; the list stays within what one answer holds; a kept request comes back under its number after a restart, and one about a machine's project does not.
 - **Does not assert:** delivery into an inbox (`substrate/trust/018`).
 - **Platform coverage:** mac+linux.
 
@@ -23820,11 +23820,11 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** that an agent acts on the message.
 - **Platform coverage:** linux.
 
-##### substrate/start/024 — Only a person's start that was given no work is made again.
+##### substrate/start/024 — Only a person's start is made again.
 - **Layer:** L0 unit (`src/substrate/repository_runs.rs`).
 - **Agent:** none.
-- **Asserts:** a person's failed team and failed agent are offered, also while another team's worker has an open task; a team an agent started, a worker, and a team one of whose workers has an open task are not.
-- **Does not assert:** the closing of what failed (`start/022`).
+- **Asserts:** a person's failed team and failed agent are offered; a team an agent started and a worker are not.
+- **Does not assert:** which agents count as failed (`start/031`), or the closing of what failed (`start/022`).
 - **Platform coverage:** Unix.
 
 ##### substrate/start/025 — A deck that stops while a team is replaced still offers it.
@@ -23868,6 +23868,20 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** a TUI attached afterwards shows a tab for a team with one failed worker, and for a team none of whose roles started, with `Did not start`; closing the tab leaves the deck none of the team's agents.
 - **Does not assert:** the desktop (`desktop/src/components/AgentOverviewStop.test.tsx`).
 - **Platform coverage:** linux.
+
+##### substrate/start/031 — An agent that ran before a pane restart is no failed start.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`), on a scripted agent host.
+- **Agent:** none.
+- **Asserts:** an adopted agent whose host says that its newest run never started, in its greeting or later, is a failed start when its pane was never restarted; otherwise it ended, its host is kept, and nothing is saved as a failed start.
+- **Does not assert:** a pane restarted under the same daemon process, where the session itself knows that the agent ran.
+- **Platform coverage:** Unix.
+
+##### substrate/start/032 — A worker that did not start counts as told only with its message saved.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`).
+- **Agent:** none (`cat` stand-ins).
+- **Asserts:** with a full inbox the orchestrator is told once there is room, once, or by the next deck process when this one stops first; a message that could not be saved is told again after a restart, and one that was saved is not.
+- **Does not assert:** the message's words (`start/022`).
+- **Platform coverage:** Unix.
 
 ##### substrate/start/009 — An agent whose start failed reads Error, not working, in either client.
 - **Layer:** desktop Rust unit (`desktop/src-tauri/src/dto.rs`, `start_009_a_failed_start_maps_to_error_not_running`); Vitest (`desktop/src/components/AgentOverview.test.tsx`, `substrate/start/009: the Dashboard row of a failed start reads error, not working` and `substrate/start/009: the pane header of a failed start reads error, not working`); L2, lane 1 (`tests/e2e_substrate_failed_start.rs`, `start_009_a_failed_start_reads_error_not_working_in_the_tui`) for the TUI half, on the direct host stand-in with its start refused.
@@ -24424,6 +24438,20 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** the new daemon lists the agent as blocked by a usage limit, with the same reset and detection times and without the provider's own message, and the TUI's card reads Blocked.
 - **Does not assert:** that a real provider's refusal has this shape (`e2e_quota_blocked.rs` holds the shapes).
 - **Platform coverage:** linux.
+
+##### substrate/restart/083 — A block that a full inbox refused is told once there is room.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`).
+- **Agent:** none (`cat` stand-ins that keep their ids).
+- **Asserts:** for a task of this deck process and for one from before a restart, the notice reaches the orchestrator once its inbox has room, once, and after a restart when the deck stopped before that.
+- **Does not assert:** a real provider's refusal.
+- **Platform coverage:** Unix.
+
+##### substrate/restart/084 — An unread message the deck has no room for is kept and posted later.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`).
+- **Agent:** none (`cat` stand-ins that keep their ids).
+- **Asserts:** a report and a message of the deck's own that a full deck cannot take back after a restart stay in its file, over another restart too, and are posted under their ids, once, when there is room; the worker's repeated `work-done` is answered as taken.
+- **Does not assert:** a message whose recipient ended meanwhile.
+- **Platform coverage:** Unix.
 
 ##### substrate/restart/073 — A team from a repository goes on after its deck is killed.
 - **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, with the real CLI in each role's sandbox.

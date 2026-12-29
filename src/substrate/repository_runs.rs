@@ -25,9 +25,9 @@ use serde::{Deserialize, Serialize};
 use super::bootstrap::{self, For, Known};
 use super::cluster_state::SavedAgent;
 use super::repository::{
-    ANSWERED, ApprovedStart, Launch, PreparedRepositoryStart, RepositoryAnswer, RepositoryRole,
-    RepositorySource, RepositoryStart, RepositoryTrust, ResolvedRepository, StartAgain, Started,
-    guarded, holds_credential,
+    ANSWERED, ApprovedStart, Launch, NOT_AGAIN, PreparedRepositoryStart, RepositoryAnswer,
+    RepositoryRole, RepositorySource, RepositoryStart, RepositoryTrust, ResolvedRepository,
+    StartAgain, Started, guarded, holds_credential,
 };
 use super::repository_trust::{
     self as trust, Permissions, TeamSetup, Verdict, WaitingStart, shown,
@@ -413,6 +413,7 @@ fn prepare_blocking(
         source: RepositorySource {
             branch: known.contents.branch.clone(),
             subdirectory: checkout.subdir.clone(),
+            prepared: None,
             ..ask.source
         },
         commit: ask.commit,
@@ -1179,21 +1180,17 @@ fn run_id(saved: &SavedAgent) -> Option<String> {
 }
 
 /// The run of `saved`, whose start failed, when a person may start it again:
-/// a person started it, it is no worker, and none of its team has an open
-/// task. Blocking.
+/// a person started it, and it is no worker. It never ran
+/// ([`SavedAgent::failed`]), so a team's orchestrator gave nobody a task.
+/// Blocking.
 fn again(dir: &Path, saved: &SavedAgent) -> Option<Run> {
     let id = run_id(saved)?;
     let run = load(dir, &id).ok()?;
-    let (leads, team) = match &saved.tab_membership {
-        Some(TabMembership::Orchestration {
-            is_start_role,
-            orchestration_id,
-            ..
-        }) => (*is_start_role, orchestration_id.as_deref()),
-        _ => (true, None),
+    let leads = match &saved.tab_membership {
+        Some(TabMembership::Orchestration { is_start_role, .. }) => *is_start_role,
+        _ => true,
     };
-    let tasked = team.is_some_and(|team| crate::inbox_hub::team_has_open_task(dir, team));
-    (leads && !run.by_agent && !tasked).then_some(run)
+    (leads && !run.by_agent).then_some(run)
 }
 
 /// Whether the clients offer to start `saved`, whose start failed, again.
@@ -1201,9 +1198,6 @@ fn again(dir: &Path, saved: &SavedAgent) -> Option<Run> {
 pub(crate) fn can_start_again(dir: &Path, saved: &SavedAgent) -> bool {
     again(dir, saved).is_some()
 }
-
-const NOT_AGAIN: &str = "that agent cannot be started again: close it, and start it from the New \
-     agent form. Nothing was started.";
 
 /// What the failed start of agent `id` was given. Blocking.
 pub(crate) fn start_of(registry: &AgentPtyRegistry, id: &str) -> Result<StartAgain, String> {
@@ -1236,10 +1230,7 @@ pub(crate) fn start_of(registry: &AgentPtyRegistry, id: &str) -> Result<StartAga
         _ => saved.display_name.clone(),
     };
     Ok(StartAgain {
-        repository: RepositorySource {
-            prepared: None,
-            ..run.source
-        },
+        repository: run.source,
         command: team.is_none().then(|| saved.command.clone()).flatten(),
         orchestration: team,
         dispatcher: saved.authoring_kind == Some(crate::authoring_seeds::AuthoringKind::Dispatcher),
@@ -1623,7 +1614,7 @@ mod tests {
         assert_eq!(view(&deck, &known, &feature()).trust, RepositoryTrust::New);
     }
 
-    /// Scenario: A start is asked for with what looks like a token in its command, its task or a name. Whoever asks, it is refused in words that do not repeat it, and so is an agent's request for a team whose role's command in the repository holds one, and nothing waits. Neither client nor agent may send more than the deck keeps.
+    /// Scenario: A start is asked for with what looks like a token in its command, its task or a name. Whoever asks, it is refused in words that do not repeat it, and so is an agent's request for a team whose role's command in the repository holds one, and nothing waits. A pattern for its branches that holds one is refused too, though no role uses it, and one in the field that names a prepared start is not kept. Neither client nor agent may send more than the deck keeps.
     #[spec("substrate/trust/015")]
     #[test]
     fn trust_015_a_credential_is_not_kept_whoever_gives_it() {
@@ -1658,6 +1649,27 @@ mod tests {
         assert!(!refused.contains(&token), "{refused}");
         assert!(trust_requests::list().unwrap().requests.is_empty());
         assert_eq!(view(&deck, &known, &feature()).trust, RepositoryTrust::New);
+
+        // Its orchestrator alone, so that no role uses the pattern `role`.
+        let alone = CONFIG.split("[[orchestrations.roles]]").take(2);
+        let alone = alone.collect::<Vec<_>>().join("[[orchestrations.roles]]");
+        let known = read("alone", 'a', &feature(), &alone, &[]);
+        let shown = view(&deck, &known, &feature());
+        assert_eq!(shown.roles.len(), 1);
+        let mut asks = ask("alone", &known, &feature(), &shown, true);
+        asks.branches = Some(BranchPatterns {
+            role: format!("{token}/{{run}}/{{role}}"),
+            ..BranchPatterns::default()
+        });
+        let refused = prepare_blocking(&deck, asks).unwrap_err();
+        assert!(refused.contains("holds a credential"), "{refused}");
+        assert!(!refused.contains(&token), "{refused}");
+        let mut asks = ask("alone", &known, &feature(), &shown, true);
+        asks.source.prepared = Some(token.clone());
+        let run = prepared(&deck, asks);
+        let kept = dir.path().join("state").join(FOLDER).join(&run.prepared);
+        let kept = std::fs::read_to_string(kept.join(FILE)).unwrap();
+        assert!(!kept.contains(&token), "{kept}");
 
         for (what, task) in [
             (What::Agent("x".repeat(MAX_COMMAND_BYTES + 1), None), None),
@@ -1828,10 +1840,10 @@ mod tests {
         .unwrap()
     }
 
-    /// Scenario: A person starts a team and one agent, and an agent starts the team too; none of them starts. The person's two can be started again, and the agent's, and the person's team's coder, cannot. Once an open task names a worker of the person's team, that team cannot either.
+    /// Scenario: A person starts a team and one agent, and an agent starts the team too; none of them starts. The person's two can be started again, and the agent's, and the person's team's coder, cannot.
     #[spec("substrate/start/024")]
     #[test]
-    fn start_024_only_a_persons_start_that_was_given_no_work_is_made_again() {
+    fn start_024_only_a_persons_start_is_made_again() {
         let tmp = crate::test_temp::tempdir().unwrap();
         let dir = tmp.path().join("state");
         let deck = crate::agent_pty::cluster_registry_for_test(tmp.path());
@@ -1853,21 +1865,6 @@ mod tests {
         assert!(!can_start_again(&dir, &lead(&by_agent)));
         let coder = failed("3", &team, Some(seat_of(&team, 1, "coder")));
         assert!(!can_start_again(&dir, &coder));
-
-        worker_branches(&deck, Path::new(&team.project_dir), "coder").unwrap();
-        assert!(can_start_again(&dir, &lead(&team)), "no task names it");
-        let open = |instance: &str| {
-            let task = serde_json::json!({"tasks": [{"id": "m-oj4hazfz-2662000000000001",
-                "confirmed": true, "binding": {"worker_pane": "coder", "worker_agent": "3",
-                "instance": instance, "role": "coder"}}], "reports": []});
-            let at = dir.join("team-work.json");
-            super::super::cluster_state::write_owner_only(&dir, &at, task.to_string().as_bytes())
-                .unwrap();
-        };
-        open("o-2");
-        assert!(can_start_again(&dir, &lead(&team)), "another team's");
-        open("o-1");
-        assert!(!can_start_again(&dir, &lead(&team)));
     }
 
     /// Scenario: A person starts a team, and it does not start. Its coder is closed and what was prepared for the team stays, as its orchestrator is still there; with the orchestrator closed it is gone at once, however new it is. Another start that nothing was started from yet stays.

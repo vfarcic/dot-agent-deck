@@ -515,3 +515,224 @@ async fn restart_081_a_closed_units_outcome_leaves_the_file() {
     deck.registry.inbox().check_team_work().unwrap();
     assert!(finished(dir.path()).contains(&left[0]));
 }
+
+/// Fill the inbox of `(pane, agent)` with messages that are not kept.
+fn fill(registry: &AgentPtyRegistry, pane: &str, agent: &str) {
+    let to = crate::inbox::Recipient::bound(pane, agent);
+    let inbox = registry.inbox();
+    while inbox.post_notice(to.clone(), "filler", "x").is_ok() {}
+}
+
+/// [`fill`], and every other inbox until the deck holds what it may.
+fn fill_deck(registry: &AgentPtyRegistry, pane: &str, agent: &str) {
+    use crate::inbox::{PostError, Recipient};
+    fill(registry, pane, agent);
+    for other in 0.. {
+        let to = Recipient {
+            pane_id: format!("other-{other}"),
+            agent_id: None,
+        };
+        let posted =
+            std::iter::repeat_with(|| registry.inbox().post_notice(to.clone(), "filler", "x"));
+        let refused = posted.into_iter().find_map(Result::err);
+        if matches!(refused, Some(PostError::DeckFull { .. })) {
+            return;
+        }
+    }
+}
+
+/// How many messages called `subject` wait in `pane`.
+fn count(registry: &AgentPtyRegistry, pane: &str, subject: &str) -> usize {
+    let messages = registry.inbox().list(pane).into_iter();
+    messages
+        .filter(|m| m.state == StateName::Queued && m.subject == subject)
+        .count()
+}
+
+const BLOCKED: &str = "worker blocked by a usage limit";
+const NOT_STARTED: &str = "worker did not start";
+
+/// Scenario: An orchestrator's inbox is full when its worker is stopped by a provider limit, once with a task of this deck process and once with one from before a restart. The notice waits for room: when the orchestrator has read its messages it gets the notice, once, however often the worker is reported blocked. A deck that stops before there was room tells it after the restart.
+#[spec("substrate/restart/083")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_083_a_block_a_full_inbox_refused_is_told_once_there_is_room() {
+    let dir = crate::test_temp::tempdir().unwrap();
+    let first = process(dir.path());
+    first.delegate_saved("write it");
+    first.acknowledge();
+    let registry = first.registry();
+    let armed = registry
+        .arm_outstanding_delegation(
+            &first.worker_pane,
+            "coder",
+            &first.orch_pane,
+            &first.orch,
+            None,
+        )
+        .unwrap();
+    registry.bind_delegation_worker_agent_id(&first.worker_pane, armed.seq, &first.worker);
+    fill(registry, &first.orch_pane, &first.orch);
+    let epoch = registry
+        .note_quota_block(&first.worker_pane, &first.worker)
+        .unwrap();
+    registry
+        .spawn_worker_blocked_notice(&first.worker_pane, &first.worker, epoch, Some(armed.seq))
+        .unwrap()
+        .await
+        .unwrap();
+    assert_eq!(count(registry, &first.orch_pane, BLOCKED), 0, "no room");
+    let left = left_in(dir.path());
+    registry
+        .inbox()
+        .test_take_acked(&first.orch_pane, &first.orch);
+    registry.inbox().post_owed_notices();
+    assert_eq!(count(registry, &first.orch_pane, BLOCKED), 1);
+
+    let second = process(left.path());
+    let registry = second.registry();
+    let (pane, agent) = (&second.worker_pane, &second.worker);
+    registry.note_quota_block(pane, agent).unwrap();
+    fill(registry, &second.orch_pane, &second.orch);
+    registry.tell_of_a_block_on_carried_over_tasks(pane, agent);
+    registry.tell_of_a_block_on_carried_over_tasks(pane, agent);
+    assert_eq!(count(registry, &second.orch_pane, BLOCKED), 0, "no room");
+    registry
+        .inbox()
+        .test_take_acked(&second.orch_pane, &second.orch);
+    registry.inbox().post_owed_notices();
+    registry.tell_of_a_block_on_carried_over_tasks(pane, agent);
+    assert_eq!(count(registry, &second.orch_pane, BLOCKED), 1);
+}
+
+/// Scenario: A deck restarts with a report and a message of its own that the orchestrator had not read, and the new deck has no room for them. They stay on the volume: the orchestrator gets both under their own ids once there is room, and so it does when the deck restarts again before that.
+#[spec("substrate/restart/084")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_084_an_unread_message_without_room_is_kept_and_posted_later() {
+    let dir = crate::test_temp::tempdir().unwrap();
+    let first = process(dir.path());
+    let task = first.delegate("write it");
+    first.acknowledge();
+    reply(first.report_task(&task, "It is written.").await);
+    let to = crate::inbox::Recipient::bound(&first.orch_pane, &first.orch);
+    let inbox = first.registry().inbox();
+    inbox.post_notice(to, NOT_STARTED, "x").unwrap();
+    inbox.keep_team_work();
+    let mut posted = waiting(&first, &first.orch_pane);
+    posted.sort();
+    assert_eq!(posted.len(), 2);
+    drop(first);
+
+    let full = || {
+        let team = team_on(deck(), "restarted");
+        fill_deck(team.registry(), &team.orch_pane, &team.orch);
+        let inbox = team.registry().inbox();
+        inbox.restore_team_work(dir.path(), &[], &|_, _| true, &HashMap::new());
+        inbox.keep_team_work();
+        let kept = crate::inbox_hub::unread_messages(dir.path());
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        let ours = |team: &Team| {
+            let mut ours = waiting(team, &team.orch_pane);
+            ours.retain(|(_, subject)| subject != "filler");
+            ours.sort();
+            ours
+        };
+        assert_eq!(ours(&team), [], "no room");
+        (team, ours)
+    };
+    drop(full());
+    let (team, ours) = full();
+    let inbox = team.registry().inbox();
+    inbox.test_take_acked(&team.orch_pane, &team.orch);
+    inbox.post_owed_notices();
+    assert_eq!(ours(&team), posted);
+    inbox.post_owed_notices();
+    assert_eq!(ours(&team), posted);
+    let again = reply(team.report_task(&task, "It is written.").await);
+    assert_eq!(again.disposition, WorkDoneDisposition::AlreadyAccepted);
+}
+
+/// The next daemon process of the deck in `dir`, with a team's orchestrator,
+/// whose id it answers, and its coder, which did not start.
+fn with_a_failed_coder(dir: &Path, lead_has_room: bool) -> (Arc<AgentPtyRegistry>, String) {
+    use crate::substrate::cluster_state::ClusterState;
+    let seat = |at: usize, role: &str| TabMembership::Orchestration {
+        name: "feature".into(),
+        role_index: at,
+        role_name: role.into(),
+        is_start_role: at == 0,
+        orchestration_cwd: None,
+        display_title: None,
+        orchestration_id: Some("o-1".into()),
+    };
+    let registry = Arc::new(AgentPtyRegistry::new());
+    let state = ClusterState::open(&dir.join("state")).unwrap();
+    if state.agents().is_empty() {
+        let coder = serde_json::json!({
+            "agent_id": "77", "capability": "cap", "rows": 24, "cols": 80,
+            "env": [[DOT_AGENT_DECK_PANE_ID, "coder"]], "command": "cat",
+            "tab_membership": seat(1, "coder"), "generation": 1, "started": false,
+            "host": {"kind": "actor", "name": "d1-p77-c"}, "session_key": "7".repeat(64),
+            "failed": {"why": "no room", "host_gone": true},
+        });
+        state.save(serde_json::from_value(coder).unwrap()).unwrap();
+    }
+    registry.set_cluster_state(state);
+    let live = |pane: &str, agent: &str| registry.agent_is_live_on_pane(agent, pane);
+    let inbox = registry.inbox();
+    inbox.restore_team_work(dir, &[], &live, &HashMap::new());
+    let lead = registry
+        .spawn_agent(SpawnOptions {
+            command: Some("cat"),
+            env: vec![(DOT_AGENT_DECK_PANE_ID.into(), "lead".into())],
+            tab_membership: Some(seat(0, "lead")),
+            ..SpawnOptions::default()
+        })
+        .unwrap();
+    if !lead_has_room {
+        fill(&registry, "lead", &lead);
+    }
+    registry.adopt_saved_agents();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while registry.ended_roles().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the coder is listed");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    (registry, lead)
+}
+
+/// Scenario: A team's coder did not start, and its orchestrator's inbox is full. The orchestrator is told, once, when it has room; a deck that stops before that tells the orchestrator after the restart. A deck that cannot save the message does not count it as told: the next one tells it again, and one after a message that was saved does not.
+#[spec("substrate/start/032")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn start_032_a_failed_worker_counts_as_told_only_with_its_message_saved() {
+    let dir = crate::test_temp::tempdir().unwrap();
+    let tell = |registry: &AgentPtyRegistry| {
+        registry.tell_of_workers_that_did_not_start("o-1", None);
+        count(registry, "lead", NOT_STARTED)
+    };
+    let (first, _) = with_a_failed_coder(dir.path(), false);
+    assert_eq!(tell(&first), 0, "no room");
+    first.shutdown_all();
+    drop(first);
+
+    let (second, lead) = with_a_failed_coder(dir.path(), false);
+    assert_eq!(tell(&second), 0, "no room");
+    // A folder where the file goes: it cannot be written.
+    let file = dir.path().join("team-work.json");
+    let _ = std::fs::remove_file(&file);
+    std::fs::create_dir_all(file.join("x")).unwrap();
+    second.inbox().test_take_acked("lead", &lead);
+    second.inbox().post_owed_notices();
+    second.inbox().keep_team_work();
+    assert_eq!(count(&second, "lead", NOT_STARTED), 1);
+    assert_eq!(tell(&second), 1, "once");
+    second.shutdown_all();
+    drop(second);
+    std::fs::remove_dir_all(&file).unwrap();
+
+    let (third, _) = with_a_failed_coder(dir.path(), true);
+    assert_eq!(tell(&third), 1, "it was not saved");
+    third.shutdown_all();
+    drop(third);
+    let (fourth, _) = with_a_failed_coder(dir.path(), true);
+    assert_eq!(tell(&fourth), 0, "it was");
+}

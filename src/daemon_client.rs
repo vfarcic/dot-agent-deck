@@ -1348,19 +1348,24 @@ pub struct AgentListing {
 
 /// The agents of the start that failed as `failed`, as `listing` has them: the
 /// one agent, or a team's workers and then its orchestrator. None when it is
-/// not listed as one that can be started again.
-fn failed_start(listing: &AgentListing, failed: &str) -> Vec<String> {
+/// gone, and an error when it is listed but cannot be started again.
+fn failed_start(listing: &AgentListing, failed: &str) -> Result<Vec<String>, ClientError> {
     let again = |placement: &Option<crate::agent_pty::PlacementView>| {
         placement.as_ref().is_some_and(|view| view.start_again)
     };
     let alone = |agent: &&AgentRecord| agent.id == failed && again(&agent.placement);
     if listing.records.iter().any(|agent| alone(&agent)) {
-        return vec![failed.to_string()];
+        return Ok(vec![failed.to_string()]);
     }
     let lead =
         |role: &&crate::ended_role::EndedRole| role.agent_id == failed && again(&role.placement);
     let Some(lead) = listing.ended_roles.iter().find(lead) else {
-        return Vec::new();
+        return match listed(listing, failed) {
+            true => Err(ClientError::Server(
+                crate::substrate::repository::NOT_AGAIN.into(),
+            )),
+            false => Ok(Vec::new()),
+        };
     };
     let team = lead.orchestration_id.as_ref();
     let live = listing.records.iter().filter(|agent| {
@@ -1373,7 +1378,13 @@ fn failed_start(listing: &AgentListing, failed: &str) -> Vec<String> {
     });
     let live = live.map(|agent| agent.id.clone());
     let ended = ended.map(|role| role.agent_id.clone());
-    live.chain(ended).chain([failed.to_string()]).collect()
+    Ok(live.chain(ended).chain([failed.to_string()]).collect())
+}
+
+/// Whether `listing` names agent `id`, running or ended.
+fn listed(listing: &AgentListing, id: &str) -> bool {
+    listing.records.iter().any(|agent| agent.id == id)
+        || listing.ended_roles.iter().any(|role| role.agent_id == id)
 }
 
 /// Sanitize a single `AgentRecord` echoed by the daemon before it reaches the
@@ -5545,7 +5556,8 @@ impl DaemonClient {
     ///
     /// `replaces` is the agent whose failed start is made again: once this one
     /// is prepared, it is closed, and with a team's orchestrator its whole
-    /// team ([`Self::close_failed_start`]). An error then means that nothing
+    /// team ([`Self::close_failed_start`]), all on the deck that answered
+    /// first ([`Self::bound_to_current`]). An error then means that nothing
     /// was started, and the same request can be made again.
     /// **Withheld unless the daemon advertises
     /// [`crate::daemon_protocol::CAP_REPOSITORY_ORCHESTRATION`].**
@@ -5577,34 +5589,40 @@ impl DaemonClient {
             name,
             from_agent_pane: self.from_agent_pane,
         };
-        let answer = self
-            .repository_request(&req, |resp| {
-                let prepared = resp.prepared_repository.map(RepositoryAnswer::Prepared);
-                prepared.or(resp.resolved_repository.map(RepositoryAnswer::Asks))
-            })
-            .await?;
-        if let (GatedQuery::Answered(RepositoryAnswer::Prepared(_)), Some(failed)) =
-            (&answer, replaces)
-        {
-            self.close_failed_start(failed).await?;
-        }
-        Ok(answer)
+        let answered = |resp: AttachResponse| {
+            let prepared = resp.prepared_repository.map(RepositoryAnswer::Prepared);
+            prepared.or(resp.resolved_repository.map(RepositoryAnswer::Asks))
+        };
+        let Some(failed) = replaces else {
+            return self.repository_request(&req, answered).await;
+        };
+        let again = async {
+            let deck = self.bound_to_current().await?;
+            let answer = deck.repository_request(&req, answered).await?;
+            if let GatedQuery::Answered(RepositoryAnswer::Prepared(_)) = &answer {
+                deck.close_failed_start(failed).await?;
+            }
+            Ok(answer)
+        };
+        again.await.map_err(|why| match why {
+            ClientError::DaemonRestarted => ClientError::Server(
+                "the deck restarted meanwhile. Nothing was started. Press Start again.".into(),
+            ),
+            why => why,
+        })
     }
 
     /// PRD #2662 M9h: close `failed`, an agent that did not start, and with a
     /// team's orchestrator its workers first, so that one of them that cannot
     /// be closed leaves the orchestrator, whose start can be made again.
-    /// Nothing to do for one that is gone.
+    /// Nothing to do for one that is gone; one that is there but cannot be
+    /// started again is refused.
     async fn close_failed_start(&self, failed: &str) -> Result<(), ClientError> {
-        for id in failed_start(&self.list_agents_detailed().await?, failed) {
+        for id in failed_start(&self.list_agents_detailed().await?, failed)? {
             let Err(why) = self.stop_agent(&id).await else {
                 continue;
             };
-            let listing = self.list_agents_detailed().await?;
-            let mut ended = listing.ended_roles.iter();
-            if listing.records.iter().any(|agent| agent.id == id)
-                || ended.any(|role| role.agent_id == id)
-            {
+            if listed(&self.list_agents_detailed().await?, &id) {
                 return Err(ClientError::Server(format!(
                     "what did not start could not be closed: {why}. Nothing was started."
                 )));
@@ -8250,7 +8268,10 @@ mod tests {
     /// prepare the start as it is asked for any other, and only once it did is
     /// the failed team closed, as a person closes one: its workers first and
     /// its orchestrator last, one that is gone already being no error. A start
-    /// that is refused, or has to be reviewed again, closes nothing.
+    /// that is refused, or has to be reviewed again, closes nothing. Neither
+    /// does one for an agent that is listed but may not be started again, nor
+    /// one whose deck was replaced by another once it prepared: both are
+    /// refused in words, whatever has the agent's id there.
     #[cfg(unix)]
     #[test]
     fn what_did_not_start_is_closed_only_once_the_new_start_is_prepared() {
@@ -8273,7 +8294,8 @@ mod tests {
             ..Default::default()
         };
         let asked = |answers: &'static str| {
-            let ended = serde_json::json!([role("7", 0, true), role("8", 1, false), of_another]);
+            let again = answers != "not again";
+            let ended = serde_json::json!([role("7", 0, again), role("8", 1, false), of_another]);
             let start = start.clone();
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -8301,14 +8323,22 @@ mod tests {
                                         .push(format!("{op} {id}").trim().into());
                                 }
                                 let resp = match op.as_str() {
-                                    "hello" => AttachResponse {
-                                        capabilities: Some(vec![
-                                            crate::daemon_protocol::CAP_HELLO_FOLLOW_ON.into(),
-                                            crate::daemon_protocol::CAP_REPOSITORY_ORCHESTRATION
-                                                .into(),
-                                        ]),
-                                        ..AttachResponse::hello(PROTOCOL_VERSION)
-                                    },
+                                    "hello" => {
+                                        // Another deck answers there once it prepared.
+                                        let prepared = !told.lock().unwrap().is_empty();
+                                        let other = answers == "replaced" && prepared;
+                                        AttachResponse {
+                                            capabilities: Some(vec![
+                                                crate::daemon_protocol::CAP_HELLO_FOLLOW_ON.into(),
+                                                crate::daemon_protocol::CAP_REPOSITORY_ORCHESTRATION
+                                                    .into(),
+                                            ]),
+                                            instance_id: Some(
+                                                if other { "other" } else { "deck" }.into(),
+                                            ),
+                                            ..AttachResponse::hello(PROTOCOL_VERSION)
+                                        }
+                                    }
                                     "list-agents" => {
                                         // As the deck lists them once a stop went through.
                                         let gone = told.lock().unwrap().clone();
@@ -8333,14 +8363,18 @@ mod tests {
                                     }
                                     "stop-agent" => AttachResponse::ok(),
                                     _ => match answers {
-                                        "prepared" => AttachResponse {
-                                            prepared_repository: Some(PreparedRepositoryStart {
-                                                prepared: "run".into(),
-                                                project_dir: "/runs/run/widgets".into(),
-                                                news: Vec::new(),
-                                            }),
-                                            ..AttachResponse::ok()
-                                        },
+                                        "prepared" | "not again" | "replaced" | "gone" => {
+                                            AttachResponse {
+                                                prepared_repository: Some(
+                                                    PreparedRepositoryStart {
+                                                        prepared: "run".into(),
+                                                        project_dir: "/runs/run/widgets".into(),
+                                                        news: Vec::new(),
+                                                    },
+                                                ),
+                                                ..AttachResponse::ok()
+                                            }
+                                        }
                                         "asks" => AttachResponse {
                                             resolved_repository: Some(ResolvedRepository {
                                                 url: "https://example.test/widgets".into(),
@@ -8364,6 +8398,7 @@ mod tests {
                     }
                 });
                 let answer = DaemonClient::new(path)
+                    .with_protocol_gate()
                     .prepare_repository_start(
                         RepositorySource::default(),
                         "c".into(),
@@ -8372,7 +8407,7 @@ mod tests {
                         None,
                         true,
                         None,
-                        Some("7"),
+                        Some(if answers == "gone" { "6" } else { "7" }),
                     )
                     .await;
                 server.abort();
@@ -8392,6 +8427,17 @@ mod tests {
         assert_eq!(seen, [PREPARE, "stop-agent 8", "stop-agent 7"]);
         for refused in ["asks", "refused"] {
             assert_eq!(asked(refused).1, [PREPARE], "{refused}");
+        }
+        // Closed by someone else.
+        let (answer, seen) = asked("gone");
+        assert!(answer.is_ok(), "{answer:?}");
+        assert_eq!(seen, [PREPARE]);
+        for (refused, part) in [("not again", "close it"), ("replaced", "restarted")] {
+            let (answer, seen) = asked(refused);
+            let why = answer.unwrap_err().to_string();
+            assert!(why.contains(part), "{why}");
+            assert!(why.contains("Nothing was started."), "{why}");
+            assert_eq!(seen, [PREPARE], "{refused}");
         }
     }
 

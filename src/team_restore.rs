@@ -925,6 +925,10 @@ pub(crate) fn restore_work(
         registry.tell_of_a_block_on_carried_over_tasks(&pane, &agent);
     }
     let agents = registry.cluster_state().map(|cluster| cluster.agents());
+    if let Some(agents) = &agents {
+        let there = agents.iter().map(|saved| saved.agent_id.clone()).collect();
+        registry.inbox().keep_told_failures(&there);
+    }
     let teams: std::collections::BTreeSet<String> = agents
         .into_iter()
         .flatten()

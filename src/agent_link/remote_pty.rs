@@ -3198,14 +3198,19 @@ impl Core {
     }
 
     /// PRD #2662 M9a: the host could not start `generation`'s agent: its
-    /// clone failed, say. When it is the newest and none of the session's ever
+    /// clone failed, say. When it is the newest and none of the agent's ever
     /// ran, the agent never started, as one whose host could not be made
     /// ([`LinkState::StartFailed`]). Told before the generation ends, so its
-    /// pane's end finds it.
+    /// pane's end finds it. PRD #2662 M9h: a host says only whether its newest
+    /// generation ran, so an agent adopted after its pane was restarted is
+    /// taken to have run before.
     fn did_not_start(&self, generation: u32, why: &Reason) {
         {
             let gens = self.lock_gens();
-            if gens.keys().copied().max() != Some(generation) || gens.values().any(|g| g.started) {
+            if self.adopt_generation.is_some_and(|adopted| adopted > 1)
+                || gens.keys().copied().max() != Some(generation)
+                || gens.values().any(|g| g.started)
+            {
                 return;
             }
             *self.start_failure() = Some(why.clone());
@@ -3813,10 +3818,10 @@ impl Core {
                     let open: Vec<mpsc::Sender<PaneText>> = self
                         .lock_gens()
                         .values_mut()
-                        .filter(|g| g.exit.is_none())
                         .filter_map(|g| {
+                            // What was lost may have said so.
                             g.started = true;
-                            g.out.clone()
+                            g.out.clone().filter(|_| g.exit.is_none())
                         })
                         .collect();
                     for out in open {

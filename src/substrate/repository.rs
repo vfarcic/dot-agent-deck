@@ -191,6 +191,11 @@ pub struct PreparedRepositoryStart {
     pub news: Vec<String>,
 }
 
+/// PRD #2662 M9h: why an agent that did start, or that no person started,
+/// is not started again.
+pub(crate) const NOT_AGAIN: &str = "that agent cannot be started again: close it, and start it \
+     from the New agent form. Nothing was started.";
+
 /// PRD #2662 M9h: what a start that failed was given, for a person to start it
 /// again from the form ([`crate::daemon_protocol::AttachRequest::ReadStart`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

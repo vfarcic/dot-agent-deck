@@ -96,6 +96,14 @@ pub fn preview(team: &Team<'_>, patterns: &BranchPatterns) -> Result<TeamBranche
 }
 
 fn named(team: &Team<'_>, patterns: &BranchPatterns, run: &str) -> Result<TeamBranches, String> {
+    // Both as they are written, whether or not a role uses them.
+    for (key, pattern) in [("base", &patterns.base), ("role", &patterns.role)] {
+        if holds_credential(pattern) {
+            return Err(format!(
+                "the branch pattern `{key}` looks like it holds a credential (a token or a key)"
+            ));
+        }
+    }
     let worker = |role: &&str| {
         let name = match team.on_demand {
             true => format!("{role}-1"),
@@ -165,11 +173,6 @@ fn filled(
         None => ("base", &patterns.base),
         Some(_) => ("role", &patterns.role),
     };
-    if holds_credential(pattern) {
-        return Err(format!(
-            "the branch pattern `{key}` looks like it holds a credential (a token or a key)"
-        ));
-    }
     let shown = || visible(&pattern.chars().take(MAX_BYTES).collect::<String>());
     let needs = |placeholder: &str, why: &str| {
         format!(

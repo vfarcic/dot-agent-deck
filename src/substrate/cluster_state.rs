@@ -181,9 +181,6 @@ pub struct FailedStart {
     /// Its host is gone: nothing of it is left but this entry.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub host_gone: bool,
-    /// The orchestrator of the team it is a worker of was told.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub told: bool,
 }
 
 /// PRD #2662 M9a: how an agent last said it stands, as the actor map keeps

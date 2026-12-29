@@ -892,6 +892,13 @@ pub enum PostError {
     RecipientGone { pane_id: String },
 }
 
+impl PostError {
+    /// Whether the message may go in once others are gone.
+    pub fn is_for_room(&self) -> bool {
+        matches!(self, Self::InboxFull { .. } | Self::DeckFull { .. })
+    }
+}
+
 /// [`Inbox::publish`]'s result. Subscribers whose inbox is full are named,
 /// not skipped silently.
 #[derive(Debug, Clone, PartialEq, Eq)]

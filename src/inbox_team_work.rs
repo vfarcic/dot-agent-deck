@@ -73,10 +73,19 @@ impl OpenTask {
     }
 }
 
+/// What an orchestrator is told once in a notice of the deck's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Told {
+    /// The worker that has this task is blocked.
+    Blocked(String),
+    /// The worker that is this agent did not start.
+    NotStarted(String),
+}
+
 /// A report, or one of the deck's messages that are [`KEPT`], that its
 /// recipient has not confirmed, as it is posted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct UnreadMessage {
+pub(super) struct UnreadMessage {
     message_id: String,
     to: Recipient,
     from: crate::inbox::Sender,
@@ -134,6 +143,26 @@ struct TeamWork {
     unread: Vec<UnreadMessage>,
     #[serde(default)]
     units: Vec<FinishedUnit>,
+    /// The workers that did not start whose orchestrator was told, by agent
+    /// id: written with the message that told it.
+    #[serde(default)]
+    told_failures: std::collections::BTreeSet<String>,
+}
+
+impl HubState {
+    /// Whether `told` was, or no longer needs to be.
+    fn was_told(&self, told: &Told) -> bool {
+        match told {
+            Told::NotStarted(agent) => self.told_failures.contains(agent),
+            Told::Blocked(id) => {
+                let told = self.guarded_read(|reports| match reports.tasks.lookup(id) {
+                    TaskLookup::Open(task) => task.block_told,
+                    _ => true,
+                });
+                told.unwrap_or(true)
+            }
+        }
+    }
 }
 
 /// The file, and what it holds.
@@ -182,15 +211,6 @@ pub(crate) fn unread_messages(dir: &Path) -> HashSet<String> {
 pub(crate) fn finished_units(dir: &Path) -> HashSet<String> {
     let units = load(dir).unwrap_or_default().units.into_iter();
     units.map(|unit| unit.id).collect()
-}
-
-/// Whether an open task kept in `dir` is one of a worker of the team
-/// `instance`; also when that cannot be read.
-pub(crate) fn team_has_open_task(dir: &Path, instance: &str) -> bool {
-    load(dir).map_or(true, |work| {
-        let mut tasks = work.tasks.iter();
-        tasks.any(|task| task.binding.instance.as_deref() == Some(instance))
-    })
 }
 
 /// What was left in `dir`, or why it cannot be read, without its words.
@@ -344,10 +364,13 @@ impl InboxHub {
                 })
             });
             let coming = st.coming_tasks.iter().cloned();
+            let unposted = st.unposted.iter().cloned();
+            let unread = unread.chain(own.filter_map(UnreadMessage::of));
             let mut work = TeamWork {
                 tasks: tasks.chain(coming).collect(),
-                unread: unread.chain(own.filter_map(UnreadMessage::of)).collect(),
+                unread: unread.chain(unposted).collect(),
                 units: units.collect(),
+                told_failures: st.told_failures.clone(),
             };
             work.tasks.sort_by(|a, b| a.id.cmp(&b.id));
             work.unread.sort_by(|a, b| a.message_id.cmp(&b.message_id));
@@ -401,7 +424,7 @@ impl InboxHub {
                 continue;
             }
             if task.block_told {
-                self.set_block_told(std::slice::from_ref(&task.id));
+                self.note_told(&Told::Blocked(task.id.clone()));
             }
             if task.confirmed {
                 continue;
@@ -420,11 +443,12 @@ impl InboxHub {
                     .push((orchestrator, UNCONFIRMED_SUBJECT, told));
             }
         }
-        for message in &left.unread {
-            if lives(&message.to) {
-                self.post_again(message.clone());
-            }
-        }
+        let unread = left.unread.iter().filter(|message| lives(&message.to));
+        let mut st = self.lock();
+        st.unposted.extend(unread.cloned());
+        st.told_failures = left.told_failures.clone();
+        drop(st);
+        self.post_unposted();
         let _ = self.lock().guarded_section(|_, reports| {
             for unit in &left.units {
                 // Its pane may have been restarted since this was saved.
@@ -468,24 +492,96 @@ impl InboxHub {
         untold.unwrap_or_default()
     }
 
-    /// The orchestrators of `tasks` were told that their worker is blocked.
-    /// Blocking.
-    pub(crate) fn note_block_told(&self, tasks: &[String]) {
-        self.set_block_told(tasks);
-        self.keep_team_work();
+    /// Owe `to` a notice that tells `told`, and post it now when there is
+    /// room. It counts as told once it is posted, and is saved so together
+    /// with the message. With `once`, nothing when each of that was told or is
+    /// owed already; a caller without it has its own claim on the notice.
+    /// Whether it is posted or owed.
+    pub(crate) fn owe_telling(
+        &self,
+        to: Recipient,
+        subject: &'static str,
+        body: String,
+        told: Vec<Told>,
+        once: bool,
+    ) -> bool {
+        let key = (to.clone(), body.clone());
+        let is_owed = |st: &HubState, told: &Told| {
+            let owed = st.owed_telling.get(&key);
+            owed.is_some_and(|owed| owed.iter().flatten().any(|owed| owed == told))
+        };
+        let settled = |st: &HubState| told.iter().all(|t| is_owed(st, t) || st.was_told(t));
+        let mut st = self.lock();
+        if once && settled(&st) {
+            return true;
+        }
+        let owed = st.owed_telling.entry(key.clone()).or_default();
+        owed.push(told.clone());
+        st.owed_notices.push((to, subject, body));
+        drop(st);
+        self.post_owed_notices();
+        settled(&self.lock())
     }
 
-    fn set_block_told(&self, tasks: &[String]) {
-        let _ = self.lock().guarded_section(|_, reports| {
-            for id in tasks {
+    /// The notice with `body` that `to` was owed is `posted`, or never will
+    /// be.
+    pub(super) fn told(&self, to: Recipient, body: String, posted: bool) {
+        use std::collections::hash_map::Entry;
+        let mut st = self.lock();
+        let Entry::Occupied(mut owed) = st.owed_telling.entry((to, body)) else {
+            return;
+        };
+        let told = owed.get_mut().pop().unwrap_or_default();
+        if owed.get().is_empty() {
+            owed.remove();
+        }
+        drop(st);
+        for told in told.iter().filter(|_| posted) {
+            self.note_told(told);
+        }
+    }
+
+    fn note_told(&self, told: &Told) {
+        let mut st = self.lock();
+        let _ = match told {
+            Told::NotStarted(agent) => {
+                st.told_failures.insert(agent.clone());
+                Ok(())
+            }
+            Told::Blocked(id) => st.guarded_section(|_, reports| {
                 if let Some(task) = reports.tasks.open_task_mut(id) {
                     task.block_told = true;
                 }
-            }
-        });
+            }),
+        };
     }
 
-    fn post_again(&self, unread: UnreadMessage) {
+    /// Forget what was told of workers other than `agents`.
+    pub(crate) fn keep_told_failures(&self, agents: &HashSet<String>) {
+        self.lock().told_failures.retain(|id| agents.contains(id));
+    }
+
+    /// Post each message from before the restart there is room for now.
+    pub(super) fn post_unposted(&self) {
+        let ids: Vec<String> = {
+            let st = self.lock();
+            let ids = st.unposted.iter().map(|unread| unread.message_id.clone());
+            ids.collect()
+        };
+        for id in ids {
+            self.post_again(&id);
+        }
+    }
+
+    /// Post the unposted message `id`, which stays one while there is no room
+    /// for it: taken out and put back under one lock, so every save has it.
+    fn post_again(&self, id: &str) {
+        let mut st = self.lock();
+        let Some(at) = st.unposted.iter().position(|m| m.message_id == id) else {
+            return;
+        };
+        let unread = st.unposted.remove(at);
+        let again = unread.clone();
         let to = unread.to.clone();
         let report = unread.report;
         let content = Content {
@@ -498,8 +594,16 @@ impl InboxHub {
             preface: unread.preface,
             provenance: report.as_ref().map(|report| report.provenance.clone()),
         };
-        let mut st = self.lock();
         let posted = st.guarded_section(|st, reports| {
+            let gone = to.agent_id.as_deref().is_some_and(|agent| {
+                let live = st.live_agent.as_ref();
+                live.is_some_and(|live| !live(&to.pane_id, agent))
+            });
+            if gone {
+                return Err(PostError::RecipientGone {
+                    pane_id: to.pane_id.clone(),
+                });
+            }
             if let Some(report) = &report
                 && let (Some(task), Some(digest)) = (&report.task_id, unread.digest)
             {
@@ -540,6 +644,10 @@ impl InboxHub {
                 }
             }
         });
+        if matches!(&posted, Ok(Err(why)) if why.is_for_room()) {
+            st.unposted.insert(at, again);
+            return;
+        }
         drop(st);
         match posted {
             Ok(Ok(())) => match &to.agent_id {

@@ -184,9 +184,9 @@ mod reports;
 mod claims;
 #[path = "inbox_team_work.rs"]
 mod team_work;
-pub(crate) use team_work::{BLOCKED, FIRST_PROMPT};
+pub(crate) use team_work::{BLOCKED, FIRST_PROMPT, Told};
 #[cfg(unix)]
-pub(crate) use team_work::{NOT_STARTED, finished_units, team_has_open_task, unread_messages};
+pub(crate) use team_work::{NOT_STARTED, finished_units, unread_messages};
 
 #[cfg(all(test, unix))]
 pub(crate) use claims::claim_seams;
@@ -617,6 +617,16 @@ struct HubState {
     /// inbox or deck refused stays here until it is posted or its recipient
     /// is gone (PR #1735 fifth review, N3).
     owed_notices: Vec<(Recipient, &'static str, String)>,
+    /// PRD #2662 M9h: what each of [`Self::owed_notices`] with this recipient
+    /// and body tells, noted once it is posted ([`InboxHub::owe_telling`]).
+    owed_telling: HashMap<(Recipient, String), Vec<Vec<team_work::Told>>>,
+    /// PRD #2662 M9h: the workers that did not start whose orchestrator was
+    /// told, by agent id.
+    told_failures: std::collections::BTreeSet<String>,
+    /// PRD #2662 M9h: messages from before the deck restarted that their
+    /// recipient's inbox had no room for, posted and kept as
+    /// [`Self::owed_notices`] are.
+    unposted: Vec<team_work::UnreadMessage>,
     /// PRD #2662 M9f: tasks saved and about to be posted
     /// ([`InboxHub::save_coming_task`]).
     coming_tasks: Vec<team_work::OpenTask>,
@@ -1077,6 +1087,9 @@ impl InboxHub {
                 broadcast: None,
                 delegates: HashMap::new(),
                 owed_notices: Vec::new(),
+                owed_telling: HashMap::new(),
+                told_failures: Default::default(),
+                unposted: Vec::new(),
                 coming_tasks: Vec::new(),
                 owed_retry_at: None,
                 copy_poll_at: None,
@@ -2635,6 +2648,7 @@ impl InboxHub {
                 sink(notice);
             }
         }
+        self.post_unposted();
         // PR #1735 fifth review (N3): a notice a full inbox or deck refuses
         // is still owed. It stays owed and is tried again — on the next
         // acknowledgement or fetch, which make room, or at the latest after
@@ -2643,18 +2657,19 @@ impl InboxHub {
         for (to, subject, body) in owed {
             let pane_id = to.pane_id.clone();
             match self.post_notice(to.clone(), subject, body.clone()) {
-                Ok(_) => {}
-                Err(PostError::InboxFull { .. } | PostError::DeckFull { .. }) => {
+                Ok(_) => self.told(to, body, true),
+                Err(error) if error.is_for_room() => {
                     debug!(pane_id = %pane_id, subject, "inbox: an owed notice waits for room");
                     still_owed.push((to, subject, body));
                 }
                 Err(error) => {
                     warn!(pane_id = %pane_id, %error, subject, "inbox: could not post an owed notice");
+                    self.told(to, body, false);
                 }
             }
         }
-        if !still_owed.is_empty() {
-            let mut st = self.lock();
+        let mut st = self.lock();
+        if !still_owed.is_empty() || !st.unposted.is_empty() {
             still_owed.append(&mut st.owed_notices);
             st.owed_notices = still_owed;
             st.owed_retry_at = Some(Instant::now() + OWED_NOTICE_RETRY);
