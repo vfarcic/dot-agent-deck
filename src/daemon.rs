@@ -6715,6 +6715,9 @@ fn hook_line_for_log(line: &str) -> String {
 /// PR #1559). Re-serializing also normalises the line, which a diagnostic does
 /// not need preserved.
 ///
+/// The same strings and names have what looks like a credential hidden
+/// ([`mask_secrets`]), one by one, so hiding one never takes the event type.
+///
 /// The masking is shape-based, not a decoder: a capability re-encoded some
 /// other way — base64, percent-encoding, hex split by separators — under a key
 /// other than `token` is not recognised, and a legitimate value of the same
@@ -6757,7 +6760,7 @@ fn redact_hook_token(line: &str) -> std::borrow::Cow<'_, str> {
         Some(at) => (&line[..at], Some(line.len() - at)),
         None => (line, None),
     };
-    let head = match mask_capability_runs(head) {
+    let head = match mask_secrets(head) {
         Some(masked) => std::borrow::Cow::Owned(masked),
         None => std::borrow::Cow::Borrowed(head),
     };
@@ -6813,7 +6816,7 @@ fn withhold_reports(value: &mut serde_json::Value) {
 /// member name, at every depth parsing kept. Returns whether anything changed.
 fn redact_json_capabilities(value: &mut serde_json::Value) -> bool {
     match value {
-        serde_json::Value::String(text) => match mask_capability_runs(text) {
+        serde_json::Value::String(text) => match mask_secrets(text) {
             Some(masked) => {
                 *text = masked;
                 true
@@ -6834,7 +6837,7 @@ fn redact_json_capabilities(value: &mut serde_json::Value) -> bool {
             let entries = std::mem::take(map);
             for (key, mut item) in entries {
                 changed |= redact_json_capabilities(&mut item);
-                let key = match mask_capability_runs(&key) {
+                let key = match mask_secrets(&key) {
                     Some(masked) => {
                         changed = true;
                         masked
@@ -6847,6 +6850,16 @@ fn redact_json_capabilities(value: &mut serde_json::Value) -> bool {
         }
         _ => false,
     }
+}
+
+/// `text` with each credential a deck list hides hidden
+/// ([`crate::deck_list::hide_credentials`]) and then its capability runs masked
+/// ([`mask_capability_runs`]), or `None` when it holds neither. A cluster
+/// deck's log is its pod's log, which more people read than a file of the
+/// user's (PRD #2662).
+fn mask_secrets(text: &str) -> Option<String> {
+    let hidden = crate::deck_list::hide_credentials(text);
+    mask_capability_runs(&hidden).or_else(|| (hidden != text).then_some(hidden))
 }
 
 /// `text` with every run of [`crate::hook_provenance::TOKEN_LEN`] or more hex
@@ -14342,6 +14355,34 @@ mod hook_ingestion_tests {
 
         let split = format!("{{\"token\":\"\\u0030{}\"", &token[1..]);
         assert!(!hook_line_for_log(&split).contains(&token[1..]));
+    }
+
+    /// PRD #2662: a cluster deck's log is its pod's log, so no credential a
+    /// deck list would hide reaches it from a hook line, parsed or not, cut
+    /// at the bound or not, and the event type stays readable.
+    #[test]
+    fn hook_line_for_log_never_logs_a_credential() {
+        for (prefix, len) in crate::substrate::settings::CREDENTIAL_TOKENS {
+            let secret = format!("{prefix}{}", "Zq7".repeat(len));
+            let secret = &secret[..len];
+            let line = |pad: usize| {
+                serde_json::json!({
+                    "event_type": "sessoin_start",
+                    "metadata": { "note": format!("{}\n{secret}", "x ".repeat(pad)), secret: 1 },
+                    "session_id": "s",
+                    "tool_detail": format!("curl -H 'Authorization: Bearer {secret}'"),
+                    "user_prompt": format!("use {secret} for it"),
+                })
+                .to_string()
+            };
+            for line in [line(0), line(195), line(200), line(205)] {
+                let got = hook_line_for_log(&line);
+                assert!(!got.contains(&secret[..prefix.len() + 6]), "{got}");
+                assert!(got.contains("sessoin_start"), "{got}");
+                let got = hook_line_for_log(&line[..line.len() - 1]);
+                assert!(!got.contains(&secret[..prefix.len() + 6]), "{got}");
+            }
+        }
     }
 
     /// Issue #318 (Greptile, PR #1559): a capability nested anywhere in a line
