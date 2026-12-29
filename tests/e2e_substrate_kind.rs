@@ -732,6 +732,27 @@ fn kind_059_an_agent_that_ran_out_of_memory_finishes_with_twice_as_much() {
     assert!(placement.to_string().contains("no room"), "{placement}");
     assert_eq!(placement["start_again"], true, "{placement}");
     rt.block_on(client.stop_agent(&too_large)).unwrap();
+    // Substrate warms a template up in a sandbox of its own, which waits for
+    // room for as long as the template of a size no worker has is there.
+    let ate = |args: &[&str]| {
+        let tool = cluster.kubeconfig.parent().unwrap().join("bin/kubectl-ate");
+        let mut run = std::process::Command::new(tool);
+        run.arg("--kubeconfig").arg(&cluster.kubeconfig).args(args);
+        let out = run.output().unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let templates = ate(&["get", "actor-template", "-a", &cluster.atespace]);
+    let of_4gi = |name: &&str| name.contains("-c1000-m4096-");
+    for template in templates.split_whitespace().filter(of_4gi) {
+        ate(&[
+            "delete",
+            "actor-template",
+            template,
+            "-a",
+            &cluster.atespace,
+        ]);
+    }
 }
 
 /// Scenario: On the developer KinD cluster, an agent with 2Gi works on. The deck lists what it uses: its limit is the size it was given, to the byte, and once the agent holds 600 MiB more, the use rises by that, to within a tenth, and its processors' share is named.
