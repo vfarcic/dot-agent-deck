@@ -152,12 +152,37 @@ Nothing on this page bounded that. One crate is one `rustc` process, so `-j` and
 
 `.cargo/config.toml` sets `[build] rustc-wrapper = "./scripts/rustc-gate.sh"`, so cargo runs every `rustc` it starts as `rustc-gate.sh <rustc> <args…>`, whichever way cargo was invoked: `cargo build`, a raw `cargo nextest run`, the aliases, `cargo clippy`, a cargo that an xtask starts, rust-analyzer's `cargo check`. Hooking `rustc` rather than the aliases is what makes it hold for all of them. Cargo resolves the path against the checkout that holds the `.cargo` directory, as it does the linker's, and the pool sits at one fixed path, `/var/tmp/dad-build-gate-<uid>/rustc`, so every checkout and worktree of the user's on the machine that carries this configuration draws from the same slots.
 
-- **A compile of the main crate** is one whose argv carries `--crate-name dot_agent_deck`: the library, its test harness, and the `dot-agent-deck` binary and its harness all carry that name. The script takes one of N slots, writes its pid and working directory (the checkout) beside the slot, and `exec`s the compiler with the locked descriptor inherited. The slot is therefore held for exactly as long as that compiler runs, including the link it runs for a binary or test harness. A cargo that is itself SIGKILLed leaves its running compilers to finish, and their slots free when they do, which matches the memory they still hold.
+- **A compile of the main crate** is one whose argv carries `--crate-name dot_agent_deck` and whose source is not `src/main.rs`: the library and its test harness. The `dot-agent-deck` binary and its harness carry the same name and [pass through](#the-binary-does-not-wait). The script takes one of N slots, writes its pid and working directory (the checkout) beside the slot, and `exec`s the compiler with the locked descriptor inherited. The slot is therefore held for exactly as long as that compiler runs, including the link it runs for a binary or test harness. A cargo that is itself SIGKILLed leaves its running compilers to finish, and their slots free when they do, which matches the memory they still hold.
 - **Every other crate**, and cargo's `rustc -vV` probe, passes straight through with an `exec`, before any lock or directory is touched. A cold build's few hundred dependency compiles pay one `bash` start each and take no lock.
 
 **Which crates count.** Only the main crate, which is about 707,000 lines of `src/` in one crate. The next largest are the desktop crate (about 134,000 lines in `desktop/src-tauri/src`) and `xtask/linkage-check` (about 48,000). The incident's four large compiles were all the main crate. The desktop crate's compile was not measured; at about a fifth of the main crate's source it passes through, and adding a crate is a one-line change to the comparison in the script.
 
 **N defaults to 2.** Two compiles at the incident's largest, 6 GB, hold about 12 GB, which leaves a 27 GiB box room for the agents (about 2.2 GB in the incident), the daemon, the link pool (6 slots at roughly 0.7 GB, [above](#the-slot-count-and-how-it-is-chosen)) and the dependency compiles, which stay unbounded. Three would be about 18 GB, the `rustc` total at the moment of the OOM. One would make a single build wait on itself on an otherwise idle machine, because `cargo clippy --all-targets` and `cargo test-fast` compile the library and its test harness side by side. Unlike the link gate's, the default is a constant rather than derived from RAM, because the cost of one compile is set by the crate, not the machine; a machine with more memory raises it with `DAD_RUSTC_JOBS=N`.
+
+### The binary does not wait
+
+Issue #3074. The gate used to queue every compile that carried the crate's name, and the binary, `src/main.rs`, is one. One gate run compiles the main crate eight times, measured on 2026-12-29 on the 16-core / 27 GiB box in a worktree with no `target/`, each `rustc` under `/usr/bin/time` through `DAD_RUSTC_WRAPPER`, so without its time in the queue (load average 9-16, other worktrees building):
+
+| compile | in `cargo clippy` | in the test build |
+| --- | --- | --- |
+| the library | 3.0 GiB, 88 s | 4.4 GiB, 143 s |
+| the library's test harness | 6.1 GiB, 149 s | 8.9 GiB, 205 s |
+| the binary | 0.4 GiB, 2 s | 0.6 GiB, 7 s |
+| the binary's test harness | 0.4 GiB, 5 s | 0.6 GiB, 8 s |
+
+So half of a run's slot requests were for compiles the size of a link, and each could wait minutes behind another worktree's library. They now pass through. That is why the script tells them apart by source path; a `[[bin]]` section that moves the binary has to change the script too, and a test says so.
+
+**What the slow days waited for.** On 2026-12-20 the median passing full gate run took 44 minutes, with 2 slots. The box's 8 GiB of swap filled up repeatedly from 12-19 to 12-21 and up to 84% of CPU time was I/O wait, so the compiles holding the slots were paging. The waiting lines in the agents' session logs recorded about 480 waits that day, 195 s at the median and 793 s at the 90th percentile, against 60 s and 320 s the day before. The tests themselves took about 3 minutes, against 2.5. Two test-harness compiles at 8.9 GiB each do not fit beside the agents on a 27 GiB box, so set `DAD_RUSTC_JOBS=1` on a machine of that size. One slot does not remove the queue: with it, and with more swap, the median was still 21 minutes on 12-25 and 12-26.
+
+### Seeing what a run waited for
+
+`cargo xtask affected-checks --run` prints a line after a command that ran for a minute or more and spent a tenth of it or more waiting, and [records the same figures on the command's span](gate-telemetry.md#the-spans):
+
+```
+affected-checks: that took 664s, of which (overlapping) 192s waiting for a compile slot, 80s with the machine short of memory; docs/develop/build-gate.md
+```
+
+It sets `DAD_GATE_WAIT_LOG` to a temporary file, and both gates append `<pool> <start> <end>` to it, in Unix seconds, for each process that waited. The shortages come from `/proc/pressure` and cover the whole machine, not only this run. A cargo command run by hand has no such file and records nothing.
 
 ### The lock, and why a killed build cannot leave a slot held
 

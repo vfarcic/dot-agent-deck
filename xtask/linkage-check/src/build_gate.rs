@@ -361,6 +361,7 @@ fn expired_wait_budget_runs_ungated_rather_than_waiting_forever() {
     let pool = tempfile::tempdir().expect("pool dir");
     // Occupy the single slot for far longer than the waiter's budget.
     let mut holder = spawn_slot_holder(pool.path());
+    let wait_log = pool.path().join("waits");
 
     let began = std::time::Instant::now();
     let out = Command::new("bash")
@@ -369,6 +370,7 @@ fn expired_wait_budget_runs_ungated_rather_than_waiting_forever() {
             "--pool", "t", "--jobs", "1", "--wait", "2", "--", "bash", "-c", "echo ran",
         ])
         .env("DAD_BUILD_GATE_DIR", pool.path())
+        .env("DAD_GATE_WAIT_LOG", &wait_log)
         .output()
         .expect("run the waiter");
     let waited = began.elapsed();
@@ -390,6 +392,13 @@ fn expired_wait_budget_runs_ungated_rather_than_waiting_forever() {
     assert!(
         waited < std::time::Duration::from_secs(45),
         "a 2s budget waited {waited:?}; the budget is what bounds the hang"
+    );
+    // Issue #3074: the wait is on record, once, however often it retried.
+    let waits = fs::read_to_string(&wait_log).expect("the waiter records its wait");
+    let fields: Vec<&str> = waits.split_whitespace().collect();
+    assert!(
+        fields.len() == 3 && fields[0] == "t" && fields[1] < fields[2],
+        "one `<pool> <start> <end>` line, not {waits:?}"
     );
 }
 
