@@ -143,6 +143,36 @@ fn is_aside_of(name: &str, candidate: &str) -> bool {
         .is_some_and(|id| id.len() == ASIDE_ID_LEN && id.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+/// Make `target` the file whose SHA-256 is `previous` again: nothing to do when it
+/// still is, and otherwise the file set aside with that content takes its place
+/// back. For an installer that set `target` aside and was ended before it
+/// finished. The error says what `target` holds instead.
+pub fn put_back(target: &Path, previous: &str) -> Result<(), String> {
+    let is_previous =
+        |path: &Path| super::verify::file_sha256(path).is_ok_and(|hash| hash == previous);
+    if is_previous(target) {
+        return Ok(());
+    }
+    let name = file_name(target);
+    let aside = target
+        .parent()
+        .and_then(|dir| std::fs::read_dir(dir).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| is_aside_of(&name, &entry.file_name().to_string_lossy()))
+        .map(|entry| entry.path())
+        .find(|path| is_previous(path))
+        .ok_or_else(|| format!("{name} is gone"))?;
+    match std::fs::remove_file(target) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            return Err(format!("{}: {e}", target.display()));
+        }
+        _ => {}
+    }
+    rename_retrying(&aside, target).map_err(|e| format!("{}: {e}", target.display()))
+}
+
 /// Delete the files earlier upgrades of `target` set aside. One that still
 /// [`runs`] is left for the next time. Does nothing while
 /// `target` is missing, when a set-aside file may be the only copy there is.
@@ -159,7 +189,7 @@ pub fn sweep(target: &Path) {
 }
 
 /// [`sweep`] for this process's own executable, at the start of the TUI and of
-/// the daemon. Only Windows sets files aside.
+/// the daemon, and of the desktop app. Only Windows sets files aside.
 pub fn sweep_running() {
     if cfg!(windows)
         && let Ok(exe) = std::env::current_exe()

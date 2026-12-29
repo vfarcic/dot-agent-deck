@@ -790,7 +790,12 @@ enum DaemonCmd {
     Install,
     /// Remove the service `install` set up, so the daemon no longer starts at
     /// login. A daemon it started keeps running until `daemon stop`.
-    Uninstall,
+    Uninstall {
+        /// Plumbing (PRD #2829): what the Windows app's uninstaller passes.
+        /// Leaves a service that runs another copy than this one alone.
+        #[arg(long, hide = true)]
+        only_this_program: bool,
+    },
     /// Plumbing (PRD #164): what the Windows logon task `install` registers
     /// runs. Starts `daemon serve` with each `--env NAME=VALUE` set, and
     /// starts it again after any exit but a requested stop.
@@ -3749,7 +3754,9 @@ fn main() -> ExitCode {
             DaemonCmd::Restart { force } => run_daemon_restart_cli(force),
             DaemonCmd::Status { json } => run_daemon_status_cli(json),
             DaemonCmd::Install => run_daemon_install_cli(),
-            DaemonCmd::Uninstall => run_daemon_uninstall_cli(),
+            DaemonCmd::Uninstall { only_this_program } => {
+                run_daemon_uninstall_cli(only_this_program)
+            }
             DaemonCmd::Supervise { env } => {
                 let env = match env
                     .iter()
@@ -5661,8 +5668,8 @@ async fn run_daemon_install_cli() -> ExitCode {
 }
 
 #[tokio::main]
-async fn run_daemon_uninstall_cli() -> ExitCode {
-    match dot_agent_deck::daemon_service::run_uninstall().await {
+async fn run_daemon_uninstall_cli(only_this_program: bool) -> ExitCode {
+    match dot_agent_deck::daemon_service::run_uninstall(only_this_program).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("daemon uninstall: {e}");

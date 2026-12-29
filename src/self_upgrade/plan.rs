@@ -124,6 +124,9 @@ pub enum PlanAction {
         asset: String,
         team_id: String,
     },
+    /// Download the Windows installer and verify it, then run it over the app in
+    /// `dir`, which it replaces while the app and the daemon keep running.
+    RunInstaller { dir: PathBuf, asset: String },
     /// The app cannot be replaced from here; the user downloads `url`.
     ManualDownload { url: String },
     /// The downloaded CLI is up to date, but the release resource collector
@@ -434,6 +437,16 @@ fn action_for(installation: &Installation, latest: &str, options: &PlanOptions) 
             },
             (None, _) => PlanAction::NotifyOnly,
         },
+        InstallMethod::DesktopWindows { dir, registered } => match desktop_asset {
+            Some(asset) if *registered => PlanAction::RunInstaller {
+                dir: dir.clone(),
+                asset,
+            },
+            Some(asset) => PlanAction::ManualDownload {
+                url: release_asset_url(latest, &asset),
+            },
+            None => PlanAction::NotifyOnly,
+        },
     }
 }
 
@@ -712,6 +725,7 @@ impl UpgradePlan {
                 | PlanAction::StagedInstall { .. }
                 | PlanAction::InstallDeb { .. }
                 | PlanAction::SwapApp { .. }
+                | PlanAction::RunInstaller { .. }
                 | PlanAction::UpgradeCollector { .. }
         )
     }
@@ -899,6 +913,20 @@ impl UpgradePlan {
                 )));
                 lines.push(text(self.provenance_line()));
             }
+            (_, PlanAction::RunInstaller { dir, asset }) => {
+                lines.push(text(format!(
+                    "DOT Deck at {}. Upgrading downloads `{asset}` from release v{latest}, checks it, and runs it, which replaces the app. DOT Deck then restarts to run v{latest}.",
+                    dir.display()
+                )));
+                lines.push(text(self.provenance_line()));
+            }
+            (InstallMethod::DesktopWindows { dir, .. }, PlanAction::ManualDownload { url }) => {
+                lines.push(text(format!(
+                    "This copy of DOT Deck, in {}, was not put there by DOT Deck's installer, so it is not replaced in place.",
+                    dir.display()
+                )));
+                lines.push(text(installer_line(url)));
+            }
             (InstallMethod::DesktopDmg {
                 app,
                 parent_writable,
@@ -1011,6 +1039,11 @@ impl UpgradePlan {
             ),
         }
     }
+}
+
+/// What to do where the Windows app is not upgraded from here, or could not be.
+pub fn installer_line(url: &str) -> String {
+    format!("Download {url} and run it.")
 }
 
 /// What a staged install does, before the user confirms. The staged file's

@@ -19,6 +19,12 @@ inputs:
   version:
     description: The version the app, the installer and the bundled CLI report. Must be non-empty.
     required: true
+  test-inputs:
+    description: >-
+      "true" builds an app that also reads the DOT_AGENT_DECK_TEST_* variables, so that a test can
+      offer it releases. Never for a build anybody else gets.
+    required: false
+    default: "false"
 outputs:
   installer:
     description: The installer's path, relative to the repository root.
@@ -77,6 +83,7 @@ runs:
         # Issue #250: the version being built, not what `git describe` finds.
         DAD_VERSION: ${{ inputs.version }}
         TARGET: ${{ inputs.target }}
+        TEST_INPUTS: ${{ inputs.test-inputs }}
         # `.cargo/config.toml`'s rustc wrapper is a bash script, which Windows
         # cannot execute (issue #2669). Empty is cargo's "no wrapper".
         RUSTC_WRAPPER: ""
@@ -97,10 +104,14 @@ runs:
         # version, and one merged `--config` turns bundling on.
         jq --arg v "$DAD_VERSION" '. + {version: $v}' \
           src-tauri/tauri.bundle.conf.json > src-tauri/tauri.release.conf.json
+        features=()
+        if [ "$TEST_INPUTS" = true ]; then
+          features=(--features dot-agent-deck/e2e)
+        fi
         # `exec`, so that `pretauri` does not first build a debug daemon that
         # nothing here uses.
         pnpm exec tauri build --ci --target "$TARGET" \
-          --config src-tauri/tauri.release.conf.json --bundles nsis
+          --config src-tauri/tauri.release.conf.json --bundles nsis "${features[@]}"
     - name: Verify the injected version is baked into the bundled CLI
       shell: bash
       env:
@@ -119,6 +130,28 @@ runs:
         for exe in "$cli" "target/$TARGET/release/dot-agent-deck-desktop.exe"; do
           if grep -a -q -i -F 'vcruntime140' "$exe"; then
             echo "::error::${exe} needs VCRUNTIME140.dll, so it does not start on a machine without the Visual C++ Redistributable. The build lost +crt-static."
+            exit 1
+          fi
+        done
+    - name: Check that only a test build reads the test-only inputs
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        TEST_INPUTS: ${{ inputs.test-inputs }}
+      run: |
+        set -euo pipefail
+        app="target/$TARGET/release/dot-agent-deck-desktop.exe"
+        for exe in "$app" "desktop/src-tauri/binaries/dot-agent-deck-$TARGET.exe"; do
+          found=false
+          if grep -a -q -F DOT_AGENT_DECK_TEST_WINDOWS_BUILDS_PUBLISHED "$exe"; then
+            found=true
+          fi
+          expected=false
+          if [ "$TEST_INPUTS" = true ] && [ "$exe" = "$app" ]; then
+            expected=true
+          fi
+          if [ "$found" != "$expected" ]; then
+            echo "::error::${exe} reads the test-only inputs: ${found}, expected ${expected}."
             exit 1
           fi
         done

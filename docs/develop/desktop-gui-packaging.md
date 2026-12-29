@@ -50,7 +50,8 @@ No release publishes it yet, for the reason the CLI's Windows builds are not pub
 
 - **What it is:** one unsigned x86_64 NSIS installer that installs for the current user, without administrator rights, into `%LOCALAPPDATA%\DOT Deck`. The app, the matching `dot-agent-deck.exe` and `uninstall.exe` are in that folder. The app finds its CLI there, because it looks beside its own program before it looks on `PATH`.
 - **Its name is DOT Deck everywhere**, because `tauri.windows.conf.json` sets `productName`. Tauri merges that file over `tauri.conf.json` in every Windows build, so it needs no `--config`. macOS and Linux keep `Agent Deck`, by which the updater finds them.
-- **Its options are Tauri's:** `/S` is silent, `/P` shows progress only, `/D=<folder>` comes last and picks the folder, `/R` starts the app afterwards. A silent installer ends a running app without asking; it does not touch the daemon.
+- **Its options are Tauri's:** `/S` is silent, `/P` shows progress only, `/D=<folder>` comes last and picks the folder, `/R` starts the app afterwards. `/UPDATE` leaves the shortcuts as they are. An installer that asks nothing (`/S` or `/P`) leaves an open app open, on the old version until it is restarted; one with a window asks before it closes the app. No install touches the daemon.
+- **The app updates itself with it** ([The desktop app on Windows](self-upgrade.md#the-desktop-app-on-windows)).
 
 ### What the build downloads
 
@@ -62,18 +63,34 @@ No release publishes it yet, for the reason the CLI's Windows builds are not pub
 
 **Keep `webviewInstallMode` at `embedBootstrapper`.** With Tauri's default, `downloadBootstrapper`, the installer fetches the bootstrapper on the user's machine through NSISdl, which speaks plain HTTP, and runs it unchecked. The embedded bootstrapper downloads WebView2 itself, and only on a machine that has none.
 
-### A daemon that runs from the installed copy
+### What runs from the installed copy
 
 Windows does not overwrite the file of a running program, and ending the daemon ends the user's agents. **So the installer never ends a daemon.** `desktop/src-tauri/windows/installer-hooks.nsh` does this instead:
 
-- **Installing over a copy** renames `dot-agent-deck.exe` to `dot-agent-deck.old-<16 hex digits>.exe`, which Windows allows while it runs, and writes the new one. The daemon and its agents go on, on the old version. The app then treats that daemon as it does any older one, and the user decides when to replace it. The renamed file goes when nothing runs from it: at the next start of a daemon or TUI from that folder (`src/self_upgrade/replace_running.rs`, which uses the same name), or at the next install. When the new CLI could not be written, the old one gets its name back.
+- **Installing over a copy** renames `dot-agent-deck.exe` to `dot-agent-deck.old-<16 hex digits>.exe`, which Windows allows while it runs, and writes the new one. The daemon and its agents go on, on the old version. The app then treats that daemon as it does any older one, and the user decides when to replace it. `dot-agent-deck-desktop.exe` is renamed the same way, which is what lets the app stay open while it is updated. The renamed file goes when nothing runs from it: at the next start of the app, a daemon or a TUI from that folder (`src/self_upgrade/replace_running.rs`, which uses the same name), or at the next install. When either program could not be written, or the user cancels, both old ones and the version Windows lists are put back, and the installer exits with 3 for a file it could not replace.
 - **The renamed file stays for as long as a daemon runs from it**, because that is how the uninstaller knows of that daemon. Windows would not keep it: the daemon hard-links its program as `claude.exe`, `codex.exe` and the other [agent shims](telemetry.md), and Windows deletes one name of a running program that has another. So the hooks and `replace_running.rs` first try to open the file for writing, which Windows refuses while a program runs from it under any name.
 - **Uninstalling** says that the daemon is running and that the agents go on, and asks; **Cancel** is the default and changes nothing. A silent uninstall does not ask. The app, the shortcuts and the uninstall entry go. `dot-agent-deck.exe` stays while a daemon runs from that folder, because the agents' hooks and commands call it too, and a `RunOnce` entry deletes it with its folder at the next sign-in. That command does nothing when the app was installed again, and installing again removes the entry.
-- **A logon task is not removed.** `dot-agent-deck daemon install` may have registered one that names the bundled CLI. An uninstall leaves it, and it then points at a file that is gone.
+- **Uninstalling removes the logon task** that `dot-agent-deck daemon install` registered, when the task runs the CLI in this folder. The uninstaller calls that CLI's `daemon uninstall` with the hidden flag `--only-this-program`, which compares the program in the task's definition with itself. A task that runs another copy stays, and what a task started keeps running.
+- **Settings and sessions stay**, in `%APPDATA%\dot-agent-deck` and `%LOCALAPPDATA%\dot-agent-deck`.
 
 ### What CI checks
 
-`.github/scripts/windows-desktop-smoke.ps1` installs silently, reads the versions, the shortcuts and the uninstall entry, and starts the installed app with nothing but Windows' own programs on `PATH`. It presses **Start daemon** in the window and checks that the daemon runs from the installed CLI. Then it installs over the running copy, uninstalls with the daemon running, runs the sign-in clean-up by hand, and compares what each step leaves. It covers no dialog, no machine without WebView2, no real sign-out and no SmartScreen.
+`.github/scripts/windows-desktop-smoke.ps1` installs silently, reads the versions, the shortcuts and the uninstall entry, and starts the installed app with nothing but Windows' own programs on `PATH`. It presses **Start daemon** in the window and checks that the daemon runs from the installed CLI. Then it installs over the running copy, uninstalls with the daemon running, runs the sign-in clean-up by hand, and compares what each step leaves. Last, it uninstalls with a logon task that runs the installed CLI, and with one that runs another copy.
+
+`.github/scripts/windows-desktop-update.ps1` then installs an older version, built by the same action with `test-inputs: "true"`, and updates it to the first installer through the app's own window. `windows-release-fixture.ps1` offers that installer on `localhost` as a release would. A wrong checksum, a missing server and a program that another one holds open must each change nothing. The real update must leave the app open, a running pane and its daemon alone, the settings as they were and a separate CLI untouched; after **Relaunch**, the new app must offer to restart the older daemon.
+
+Neither covers a dialog of the installer's, a machine without WebView2, a real sign-out or SmartScreen.
+
+### Trying an update by hand
+
+`gh run download <run-id> -n ci-windows-desktop-update-test-attempt-<n>` gives the two installers, `versions.txt` and the release server, for 7 days. On a Windows machine that has no DOT Deck you want to keep:
+
+1. Run `older-setup.exe`.
+2. In PowerShell, in the folder with the files, run `powershell -ExecutionPolicy Bypass -File windows-release-fixture.ps1 -Installer newer-setup.exe -Version <the version versions.txt gives for it>`. Add `-WrongChecksum` to see the download refused.
+3. It prints the commands that start the app so that it asks this server. Close the app, and run them in a second PowerShell window.
+4. Open the update from the button in the window's rail.
+
+The newer installer is what a release would carry, so once it is installed the app offers nothing more. Run `older-setup.exe` again to repeat the test. The older app is built without optimisation, so do not judge speed by it.
 
 **To compile the installer script on Linux**, put placeholder programs at `target/x86_64-pc-windows-msvc/release/dot-agent-deck-desktop.exe` and `desktop/src-tauri/binaries/dot-agent-deck-x86_64-pc-windows-msvc.exe`, set `NSIS_PATH` to the `bin` folder of nixpkgs' `nsis`, and run `pnpm exec tauri bundle --target x86_64-pc-windows-msvc --config src-tauri/tauri.bundle.conf.json --bundles nsis` in `desktop/`. It takes seconds and finds mistakes in the hooks' syntax. Remove the placeholders afterwards.
 

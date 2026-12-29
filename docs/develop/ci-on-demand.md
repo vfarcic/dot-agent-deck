@@ -87,9 +87,9 @@ On pull requests, on `main` and on a dispatch, for x86_64. It builds, lints and 
 
 ### Where `build-windows-desktop` runs
 
-**On a dispatch only**, for the reasons `build-windows-release` has: it makes release builds of two programs, and no release publishes the result yet. Dispatch it before you merge a change to `.github/actions/windows-desktop-build`, to `desktop/src-tauri/tauri.windows.conf.json`, to the installer's hooks in `desktop/src-tauri/windows/`, or to the Tauri version. It builds the installer, then installs it, starts a daemon through the installed app, installs over the running copy and uninstalls it ([what it checks](desktop-gui-packaging.md#the-windows-installer)).
+**On a dispatch only**, for the reasons `build-windows-release` has: it makes release builds of two programs, and no release publishes the result yet. Dispatch it before you merge a change to `.github/actions/windows-desktop-build`, to `desktop/src-tauri/tauri.windows.conf.json`, to the installer's hooks in `desktop/src-tauri/windows/`, to the updater's Windows part (`run_installer` in `src/self_upgrade/execute.rs`), or to the Tauri version. It builds the installer, then installs it, starts a daemon through the installed app, installs over the running copy and uninstalls it. Then it builds an older version and has it update itself to the first one ([what it checks](desktop-gui-packaging.md#what-ci-checks)).
 
-**It keeps the installer for 7 days**, also when those checks fail: `gh run download <run-id> -n ci-windows-desktop-installer-attempt-<n>`, where `<n>` is the run attempt. It is unsigned, and the app reports `0.0.0-windows-desktop-check.<run-id>`.
+**It keeps the installer for 7 days**, also when those checks fail: `gh run download <run-id> -n ci-windows-desktop-installer-attempt-<n>`, where `<n>` is the run attempt. It is unsigned, and the app reports `0.0.0-windows-desktop-check.<run-id>`. A second artifact, `ci-windows-desktop-update-test-attempt-<n>`, holds what [trying an update by hand](desktop-gui-packaging.md#trying-an-update-by-hand) needs.
 
 ## Why `build-macos` is one job
 

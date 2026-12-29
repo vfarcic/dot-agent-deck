@@ -38,6 +38,9 @@ pub(crate) mod pane_console;
 pub mod paths;
 pub mod peercred;
 pub mod proc;
+/// PRD #2829: what the desktop app's installer recorded about itself.
+#[cfg(windows)]
+pub(crate) mod registry;
 /// PRD #164: a second local account, for Windows tests on the CI runner.
 #[cfg(all(test, windows))]
 pub(crate) mod second_account;

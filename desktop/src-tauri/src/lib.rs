@@ -5494,6 +5494,7 @@ pub fn run() {
         .setup(|app| {
             init_features();
             old_github_sign_in::delete_in_background(app.handle());
+            self_upgrade::remove_replaced_app_in_background();
             let stored = settings::load_snapshot().settings;
             // PRD #741 M7: the stored deck selection goes into force before the
             // first snapshot, so the app connects to the deck the user chose

@@ -265,6 +265,9 @@ windows-sys = { version = "0.101", features = [
     # PR #1735 review: `CreateToolhelp32Snapshot`/`Process32*W`, the parent
     # lookup behind the inbox's process-tree check (`platform::proc`).
     "Win32_System_Diagnostics_ToolHelp",
+    # PRD #2829: `RegGetValueW`, what the desktop app's installer recorded
+    # (`platform::registry`).
+    "Win32_System_Registry",
     # PRD #164: `GetSystemDirectoryW`, where `schtasks.exe` is started from.
     "Win32_System_SystemInformation",
     # Issue #2956: `SHGetKnownFolderPath` and the `CoTaskMemFree` it needs,

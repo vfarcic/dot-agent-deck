@@ -4587,7 +4587,30 @@ fn assert_windows_desktop_action(text: &str) {
         compiler_at < build_at && webview_at < build_at,
         "what the bundler runs or embeds must be checked before it builds"
     );
+    let seams_at = find("grep -a -q -F DOT_AGENT_DECK_TEST_WINDOWS_BUILDS_PUBLISHED \"$exe\"");
     assert!(build_at < baked_at && baked_at < collect_at);
+    assert!(build_at < seams_at && seams_at < collect_at);
+    assert!(
+        all_steps[seams_at].contains("if [ \"$found\" != \"$expected\" ]; then"),
+        "a build that reads the test-only inputs unasked must fail"
+    );
+    let (_, input) = text
+        .split_once("  test-inputs:\n")
+        .unwrap_or_else(|| panic!("{WINDOWS_DESKTOP_ACTION} has no input `test-inputs`"));
+    let default = input
+        .lines()
+        .take_while(|l| l.starts_with("    "))
+        .find_map(|l| l.trim().strip_prefix("default: "));
+    assert_eq!(
+        default,
+        Some("\"false\""),
+        "a build reads the test-only inputs only where its caller says so"
+    );
+    assert!(
+        all_steps[build_at].contains("if [ \"$TEST_INPUTS\" = true ]; then")
+            && all_steps[build_at].matches("e2e").count() == 1,
+        "the `e2e` feature must depend on `test-inputs`"
+    );
     assert!(
         all_steps[compiler_at].contains("echo \"NSIS_PATH="),
         "without NSIS_PATH the bundler uses whichever makensis the runner has"
@@ -4629,13 +4652,24 @@ fn assert_windows_desktop_job(ci: &str) {
         "`build-windows-desktop` has a non-fatal step"
     );
     let steps: Vec<String> = steps(block).iter().map(|s| step_code(s)).collect();
-    let build_at = step_index(&steps, USES_WINDOWS_DESKTOP, |s| {
-        step_uses(s) == Some(USES_WINDOWS_DESKTOP)
+    let builds: Vec<usize> = (0..steps.len())
+        .filter(|&i| step_uses(&steps[i]) == Some(USES_WINDOWS_DESKTOP))
+        .collect();
+    let &[build_at, older_at] = builds.as_slice() else {
+        panic!("`build-windows-desktop` must build two installers through {USES_WINDOWS_DESKTOP}");
+    };
+    // The one that is smoke tested and updated to is what a release would carry.
+    assert!(!steps[build_at].contains("test-inputs"));
+    assert!(steps[older_at].contains("test-inputs: \"true\""));
+    let update_at = step_index(&steps, "windows-desktop-update.ps1", |s| {
+        s.contains("./.github/scripts/windows-desktop-update.ps1 -From ")
     });
+    assert!(older_at < update_at);
+    assert_eq!(step_value(&steps[update_at], "if"), None);
     let smoke_at = step_index(&steps, "windows-desktop-smoke.ps1", |s| {
         s.contains("./.github/scripts/windows-desktop-smoke.ps1 -Installer")
     });
-    assert!(build_at < smoke_at);
+    assert!(build_at < smoke_at && smoke_at < older_at);
     assert_eq!(step_value(&steps[smoke_at], "if"), None);
     assert!(
         code(block)
@@ -4656,8 +4690,11 @@ fn assert_windows_desktop_job(ci: &str) {
         .collect();
     assert_eq!(
         names,
-        ["ci-windows-desktop-installer-attempt-${{ github.run_attempt }}"],
-        "the installer CI builds must have a name no release job downloads"
+        [
+            "ci-windows-desktop-installer-attempt-${{ github.run_attempt }}",
+            "ci-windows-desktop-update-test-attempt-${{ github.run_attempt }}",
+        ],
+        "the installers CI builds must have names no release job downloads"
     );
 }
 
@@ -4671,11 +4708,77 @@ fn the_windows_installer_build_checks_what_it_downloads_and_the_version() {
 }
 
 /// Scenario: Reads ci.yml and checks `build-windows-desktop` builds the
-/// installer through the shared action, tries it on the runner, and keeps it
-/// under a name no release job publishes.
+/// installer through the shared action, tries it on the runner, updates an older
+/// test build to it, and keeps both under names no release job publishes.
 #[test]
 fn ci_builds_and_tries_the_windows_installer_and_publishes_nothing() {
     assert_windows_desktop_job(&read_repo_file(".github/workflows/ci.yml"));
+}
+
+/// Every file below `dir`.
+fn files_below(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir).unwrap_or_else(|e| panic!("list {}: {e}", dir.display())) {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(files_below(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files
+}
+
+/// The name of the switch that makes a test build offer Windows builds.
+const WINDOWS_BUILDS_SEAM: &str = "\"DOT_AGENT_DECK_TEST_WINDOWS_BUILDS_PUBLISHED\"";
+
+/// Whether every use of [`WINDOWS_BUILDS_SEAM`] in `source` follows directly on a
+/// `cfg` for the `e2e` feature, and there is one.
+fn seam_is_test_only(source: &str) -> bool {
+    let lines: Vec<&str> = source.lines().map(str::trim).collect();
+    let uses: Vec<usize> = (0..lines.len())
+        .filter(|&i| lines[i].contains(WINDOWS_BUILDS_SEAM))
+        .collect();
+    !uses.is_empty()
+        && uses
+            .iter()
+            .all(|&i| i > 0 && lines[i - 1] == "#[cfg(feature = \"e2e\")]")
+}
+
+/// Scenario: Reads the updater and every workflow and action, and checks that the
+/// switch which makes a copy on Windows offer builds before any is published is
+/// compiled only with the `e2e` feature, that no other source file reads it, and
+/// that nothing but `build-windows-desktop` asks for an app with it.
+#[test]
+fn only_the_installer_test_can_make_windows_builds_look_published() {
+    let detect = read_repo_file("src/self_upgrade/detect.rs");
+    assert!(seam_is_test_only(&detect));
+    assert!(!seam_is_test_only(&replace_once(
+        &detect,
+        &format!("    #[cfg(feature = \"e2e\")]\n    if std::env::var_os({WINDOWS_BUILDS_SEAM})"),
+        &format!("    if std::env::var_os({WINDOWS_BUILDS_SEAM})"),
+    )));
+
+    let root = repo_root();
+    let mut readers = Vec::new();
+    let mut askers = Vec::new();
+    for dir in ["src", "desktop/src-tauri/src", ".github"] {
+        for path in files_below(&root.join(dir)) {
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let name = path.strip_prefix(&root).unwrap();
+            let name = name.to_string_lossy().replace('\\', "/");
+            if name.ends_with(".rs") && text.contains(WINDOWS_BUILDS_SEAM) {
+                readers.push(name);
+            } else if name.ends_with(".yml") && text.contains("test-inputs:") {
+                askers.push(name);
+            }
+        }
+    }
+    askers.sort();
+    assert_eq!(readers, ["src/self_upgrade/detect.rs"]);
+    assert_eq!(askers, [WINDOWS_DESKTOP_ACTION, ".github/workflows/ci.yml"]);
 }
 
 /// Scenario: Feeds the two guards above an action without the hash check, the
@@ -4715,6 +4818,43 @@ fn the_windows_installer_guards_reject_mutations() {
             build,
         ),
         (
+            "test-only inputs by default",
+            replace_once(&action, "default: \"false\"", "default: \"true\""),
+            build,
+        ),
+        (
+            "test-only inputs always",
+            replace_once(
+                &action,
+                "        features=()\n",
+                "        features=(--features dot-agent-deck/e2e)\n",
+            ),
+            build,
+        ),
+        (
+            "test-only inputs unchecked",
+            replace_once(
+                &action,
+                "if [ \"$found\" != \"$expected\" ]; then",
+                "if false; then",
+            ),
+            build,
+        ),
+        (
+            "update to a test build",
+            replace_once(
+                &ci,
+                "          version: ${{ env.INSTALLER_VERSION }}\n",
+                "          version: ${{ env.INSTALLER_VERSION }}\n          test-inputs: \"true\"\n",
+            ),
+            job,
+        ),
+        (
+            "update test dropped",
+            replace_once(&ci, "windows-desktop-update.ps1 -From", "other.ps1 -From"),
+            job,
+        ),
+        (
             "publishable artifact name",
             replace_once(
                 &ci,
@@ -4730,7 +4870,7 @@ fn the_windows_installer_guards_reject_mutations() {
         ),
         (
             "shared build dropped",
-            replace_once(&ci, USES_WINDOWS_DESKTOP, "./.github/actions/other"),
+            ci.replacen(USES_WINDOWS_DESKTOP, "./.github/actions/other", 1),
             job,
         ),
     ];

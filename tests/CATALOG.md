@@ -11362,6 +11362,13 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** that a copy on Windows gets this plan (`self_upgrade::detect` unit test `inspect_006`), or the plan's wording when it is up to date (`plan_037`).
 - **Platform coverage:** mac+linux+windows.
 
+##### upgrade/upgrade-dialog/018 — On Windows, the installed desktop app is offered before a downloaded CLI.
+- **Layer:** L1 (dialog state machine + `TestBackend` at 120×40, insta snapshot).
+- **Agent:** none.
+- **Asserts:** with both copies behind, every line of both plans is on screen, the app's saying that its installer is downloaded and run; the app is asked about first with Cancel selected, and choosing Upgrade starts the app's plan (PRD #2829).
+- **Does not assert:** that the two copies are found on a real Windows machine (`self_upgrade::windows_app_tests`), or that the installer runs (`.github/scripts/windows-desktop-update.ps1`).
+- **Platform coverage:** mac+linux+windows.
+
 #### upgrade/upgrade-all-dialog
 
 ##### upgrade/upgrade-all-dialog/001 — Upgrade all daemons shows the plan for every remote deck and starts on Cancel.

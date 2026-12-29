@@ -1886,14 +1886,15 @@ jobs:
   # PRD #2829 — the desktop app's Windows installer, which nothing publishes
   # yet (docs/develop/desktop-gui-packaging.md, "The Windows installer"): built
   # as a release would build it, then installed, used, reinstalled and removed
-  # on this runner.
+  # on this runner. Then an older version, built to take its releases from this
+  # runner, updates itself to it.
   #
   # On manual runs only, for the reasons `build-windows-release` gives: it is a
-  # release build of two programs, and nobody can download the result.
+  # release build of two programs, twice, and nobody can download the result.
   # `build-windows` and `desktop-web-windows` compile, lint and test the same
   # code on pull requests.
   #
-  # The artifact's name must stay outside `desktop-bundle-*` and
+  # The artifacts' names must stay outside `desktop-bundle-*` and
   # `dot-agent-deck-*`, which release.yml downloads and publishes;
   # `release_workflow_wiring.rs` checks that.
   build-windows-desktop:
@@ -1903,6 +1904,7 @@ jobs:
     timeout-minutes: 90
     env:
       INSTALLER_VERSION: 0.0.0-windows-desktop-check.${{ github.run_id }}
+      OLDER_VERSION: 0.0.0-windows-desktop-check.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -1943,6 +1945,46 @@ jobs:
         env:
           INSTALLER: ${{ steps.build.outputs.installer }}
         run: ./.github/scripts/windows-desktop-smoke.ps1 -Installer $env:INSTALLER -Version $env:INSTALLER_VERSION
+      # The next build writes its installer to the same path. The programs of this
+      # one are only updated away from, so they need not be fast, which takes
+      # minutes off compiling them.
+      - name: Put the installer aside and make the next build cheaper
+        shell: bash
+        env:
+          INSTALLER: ${{ steps.build.outputs.installer }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-desktop/update-test
+          mv "$INSTALLER" dist-desktop/update-test/newer-setup.exe
+          for package in dot-agent-deck dot-agent-deck-desktop; do
+            printf '\n[profile.release.package.%s]\nopt-level = 1\ncodegen-units = 256\n' "$package"
+          done >> "$(cygpath -u "${CARGO_HOME:-$USERPROFILE/.cargo}")/config.toml"
+      - name: Build an older version that a test can offer releases
+        id: older
+        uses: ./.github/actions/windows-desktop-build
+        with:
+          target: x86_64-pc-windows-msvc
+          version: ${{ env.OLDER_VERSION }}
+          test-inputs: "true"
+      - name: Gather what trying the update by hand needs
+        shell: bash
+        env:
+          INSTALLER: ${{ steps.older.outputs.installer }}
+        run: |
+          set -euo pipefail
+          mv "$INSTALLER" dist-desktop/update-test/older-setup.exe
+          cp .github/scripts/windows-release-fixture.ps1 dist-desktop/update-test/
+          printf '%s\n' "older-setup.exe is $OLDER_VERSION" "newer-setup.exe is $INSTALLER_VERSION" | tee dist-desktop/update-test/versions.txt
+      - name: Keep both installers for trying the update on a Windows desktop
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ci-windows-desktop-update-test-attempt-${{ github.run_attempt }}
+          path: dist-desktop/update-test
+          if-no-files-found: error
+          retention-days: 7
+      - name: Update the older version through its own window
+        shell: pwsh
+        run: ./.github/scripts/windows-desktop-update.ps1 -From dist-desktop/update-test/older-setup.exe -FromVersion $env:OLDER_VERSION -To dist-desktop/update-test/newer-setup.exe -ToVersion $env:INSTALLER_VERSION
 
   # macOS (host = aarch64-apple-darwin) compile + clippy + unit-test gate,
   # mirroring build-windows. macOS is otherwise built ONLY in the release

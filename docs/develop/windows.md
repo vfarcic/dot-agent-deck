@@ -153,7 +153,7 @@ Before publishing is turned on:
 
 One pull request, because the check above refuses a part of it. The exact workflow text is in that test file, in `WINDOWS_AMD64_LEG`, `WINDOWS_ARM64_LEG`, `WINDOWS_BUILD_STEP` and `SCOOP_STEPS`, and the functions beside them show where it goes; the checks on the Windows release already run on that text.
 
-1. `src/self_upgrade/detect.rs`: `WINDOWS_BUILDS_PUBLISHED` to `true`. Read the comments on it and on `Platform` again.
+1. `src/self_upgrade/detect.rs`: `WINDOWS_BUILDS_PUBLISHED` to `true`. Read the comments on it and on `Platform` again. The same constant makes the installed desktop app offer its own update, so the release has to carry `dot-agent-deck-desktop-windows-amd64.exe`, listed in `checksums-desktop.txt`, from its first Windows build on.
 2. `.github/workflows/release.yml`, job `build`: the two Windows legs, the Windows build step before **Package**, `shell: bash` on **Package**, and `&& runner.os != 'Windows'` on the plain **Build** step. Give the Rust cache step `if: runner.os != 'Windows'`, because `ci.yml` proves these legs without a cache. A failed Windows leg then stops the Linux and macOS release too.
 3. `.github/workflows/release-publish.yml`, job `publish`: the two Scoop steps after the Homebrew ones (they moved there from `release.yml`'s `finalize` with issue #2878). They need the `SCOOP_BUCKET_TOKEN` secret, so check that it is still registered and valid. The first release that runs them replaces the manifest in `vfarcic/scoop-bucket`, which until then names a Windows file its release does not have.
 4. `.github/workflows/ci.yml`: `build-windows-release` on pushes to `main` again.
