@@ -511,7 +511,7 @@ impl EndpointTunnels {
     ///
     /// The tests' form: a settings save's deck work calls
     /// [`Self::retain_unless`] (issue #1620).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) async fn retain(&self, live: &HashSet<EndpointIdentity>) {
         self.retain_unless(live, || false).await;
     }
@@ -560,7 +560,7 @@ impl EndpointTunnels {
 
     /// Hold the map lock, so a test can keep a [`Self::retain_unless`] waiting
     /// for it (issue #1620). Test-only.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) async fn hold(
         &self,
     ) -> tokio::sync::MutexGuard<'_, HashMap<EndpointIdentity, Arc<TunnelLease>>> {
@@ -602,7 +602,7 @@ impl EndpointTunnels {
     /// needs it because a settings document can only name remote rows beside
     /// the local deck, so the "other" deck of an All Decks fleet is remote by
     /// construction.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) async fn insert_route(
         &self,
         endpoint: &Endpoint,
