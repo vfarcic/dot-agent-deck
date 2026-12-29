@@ -143,11 +143,8 @@ impl Receiver {
         if paths {
             command.arg("--send-worktree-paths");
         }
-        // With disk enabled, --once waits for the worktrees of other live deck
-        // runs on this host, too. The measured cold walk is already 27 seconds;
-        // two collectors sharing a busy host exceeded the old 30-second deadline.
-        // Keep two samples inside nextest's 180-second test deadline while
-        // allowing these disk walks more time than the small fixture commands.
+        // Two samples stay inside nextest's 180-second test deadline, and a
+        // walk on a busy disk gets more time than the small fixture commands.
         let timeout = Duration::from_secs(if disk { 75 } else { 30 });
         let output = bounded_output_with_timeout(command, timeout);
         assert!(
@@ -249,7 +246,13 @@ pub fn collector(receiver: &Receiver) -> Command {
         .env_clear()
         .env("OTEL_EXPORTER_OTLP_ENDPOINT", &receiver.endpoint)
         .env("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json")
-        .env("OTEL_EXPORTER_OTLP_TIMEOUT", "5000");
+        .env("OTEL_EXPORTER_OTLP_TIMEOUT", "5000")
+        // Not the worktrees of the machine's other decks, whose size would
+        // decide how long a walk takes.
+        .env(
+            "DOT_AGENT_DECK_TEST_COLLECT_UNDER",
+            common::harness_temp_root().canonicalize().unwrap(),
+        );
     command
 }
 

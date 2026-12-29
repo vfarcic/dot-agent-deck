@@ -139,7 +139,7 @@ static ANSWERED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 /// Hold the gate, as a slow disk under a note does, until the answer is
 /// dropped.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn hold_the_gate() -> std::sync::mpsc::Sender<()> {
     let (held, is_held) = std::sync::mpsc::channel();
     let (release, released) = std::sync::mpsc::channel::<()>();

@@ -118,7 +118,9 @@ fn hold(f: &Fixture) -> Value {
 
 fn wait_hold(f: &Fixture, reason: &str) {
     assert!(
-        common::wait_until(WAIT, || hold(f) == reason),
+        // The schedule of `delivered`: a Codex's first look comes seconds
+        // after its mail, and the card shows a hold a look later.
+        common::wait_until(Duration::from_secs(40), || hold(f) == reason),
         "card must project {reason}, got {}; bytes {:?}",
         f.snapshot(),
         f.input()
