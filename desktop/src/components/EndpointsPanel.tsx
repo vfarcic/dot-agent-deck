@@ -80,6 +80,7 @@ import {
   endpointAddress,
   rowProblems,
   rowWithLearned,
+  sameConnection,
 } from "../lib/endpoints";
 import { useSettingsBridge } from "../lib/settingsBridge";
 import type { SettingsPanelProps } from "../lib/settingsContract";
@@ -103,7 +104,13 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
   const renameDeck = bridge?.renameDeck;
   const section = sectionOf(settings);
   const selection = section.selection;
-  const [reports, setReports] = useState<Record<string, EndpointTestReportDto>>({});
+  /**
+   * What each row's last test said, and the rows it holds for: the one that was
+   * tested, and that row with what the test learned written in. It is shown only
+   * while the row on screen is one of them ({@link sameConnection}). The local
+   * daemon has no row.
+   */
+  const [reports, setReports] = useState<Record<string, { report: EndpointTestReportDto; holdsFor: RemoteEndpointDto[] }>>({});
   const [testing, setTesting] = useState<string>();
   /**
    * A daemon being added, held until it is storable (PRD #741, Greptile P2 on
@@ -150,6 +157,8 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
   // otherwise the deck the document selects.
   const shown = draft ? draft.id : selection;
   const selected = draft ?? section.remote.find((row) => row.id === shown);
+  const lastTest = reports[shown];
+  const shownReport = lastTest && (!selected || lastTest.holdsFor.some((row) => sameConnection(row, selected))) ? lastTest.report : undefined;
   // What the chooser offers: every stored deck, plus an unsaved draft at the
   // end so a user filling one in can see the row they are typing into.
   const rows = draft ? [...section.remote, draft] : section.remote;
@@ -332,9 +341,12 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
   const runTest = async (id: string) => {
     if (!onTest) return;
     setTesting(id);
+    const tested = section.remote.find((candidate) => candidate.id === id);
+    const keep = (report: EndpointTestReportDto, ...learned: RemoteEndpointDto[]) =>
+      setReports((current) => ({ ...current, [id]: { report, holdsFor: tested ? [tested, ...learned] : [] } }));
     try {
       const report = await onTest(settings, id);
-      setReports((current) => ({ ...current, [id]: report }));
+      keep(report, ...(tested ? [rowWithLearned(tested, report)] : []));
       // What the probe learned about the host (its socket path, its platform,
       // the deck installed there) is written back HERE rather than in Rust,
       // so the document has one writer: `useDesktopSettings` already serialises
@@ -354,7 +366,9 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
       if (id !== LOCAL_ENDPOINT_SELECTION) {
         const current = sectionOf(latest.current);
         const row = current.remote.find((candidate) => candidate.id === id);
-        const learned = row && rowWithLearned(row, report);
+        // Another machine, route or socket than the one that was tested: what
+        // the test learned says nothing about it. A rename changes neither.
+        const learned = row && tested && sameConnection(row, tested) ? rowWithLearned(row, report) : undefined;
         if (learned && learned !== row) {
           // Through the shared gate (PRD #742 M8), against `latest.current`.
           //
@@ -377,21 +391,18 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
         }
       }
     } catch (cause) {
-      setReports((current) => ({
-        ...current,
-        [id]: {
-          endpointId: id,
-          deck: "",
-          state: "transport_failed",
-          ok: false,
-          message: cause instanceof Error ? cause.message : String(cause),
-          disclosureKnown: false,
-          forwards: [],
-          knownHosts: [],
-          clientProtocolVersion: 0,
-          clientBuildVersion: "",
-        },
-      }));
+      keep({
+        endpointId: id,
+        deck: "",
+        state: "transport_failed",
+        ok: false,
+        message: cause instanceof Error ? cause.message : String(cause),
+        disclosureKnown: false,
+        forwards: [],
+        knownHosts: [],
+        clientProtocolVersion: 0,
+        clientBuildVersion: "",
+      });
     } finally {
       setTesting(undefined);
     }
@@ -512,7 +523,7 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
           >
             <Plug size={13} /> {testing === shown ? "Testing…" : "Test connection"}
           </button>
-          <TestResult report={reports[shown]} mode={mode} />
+          <TestResult report={shownReport} mode={mode} />
         </div>
       )}
 

@@ -852,8 +852,8 @@ describe("EndpointsPanel", () => {
   });
 
   /**
-   * Scenario: a probe is running — ssh takes seconds — and the user edits
-   * another field of the same deck while it runs. When the probe's socket
+   * Scenario: a probe is running — ssh takes seconds — and the deck is renamed
+   * while it runs. When the probe's socket
    * write-back lands it must build on the document as it is NOW, not on the one
    * the click closed over (PRD #741, Greptile P1 on #1035): spreading the
    * captured copy silently reverted every edit made during the probe.
@@ -870,10 +870,10 @@ describe("EndpointsPanel", () => {
 
     fireEvent.click(screen.getByTestId("test-connection"));
     await waitFor(() => expect(testEndpoint).toHaveBeenCalled());
-    // The user types a port while ssh is still out there.
+    // The rename lands while ssh is still out there.
     const edited: DesktopSettingsDto = {
       ...settings,
-      endpoints: { remote: [deck({ port: 2222 })], selection: "deck0000000000aa" },
+      endpoints: { remote: [deck({ name: "renamed" })], selection: "deck0000000000aa" },
     };
     update(edited);
     settle(report({ discoveredSocket: "/run/user/1000/dot-agent-deck-attach.sock" }));
@@ -881,7 +881,57 @@ describe("EndpointsPanel", () => {
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     const saved = onSave.mock.calls[0][0] as DesktopSettingsDto;
     expect(saved.endpoints?.remote[0].socket).toBe("/run/user/1000/dot-agent-deck-attach.sock");
-    expect(saved.endpoints?.remote[0].port).toBe(2222);
+    expect(saved.endpoints?.remote[0].name).toBe("renamed");
+    expect(await screen.findByTestId("deck-result")).toBeVisible();
+  });
+
+  /**
+   * Scenario: the user points the deck at another machine, route or socket while
+   * its probe is running. What the probe learned about the old one is not written
+   * into the row, and its result is not shown as the row's.
+   */
+  it.each([
+    ["host", { host: "other-box" }],
+    ["port", { port: 2222 }],
+    ["jump host", { jump: "bastion" }],
+    ["socket", { socket: "/run/other.sock" }],
+  ])("drops a result whose row has another %s by the time it lands", async (_, change) => {
+    let settle: (value: EndpointTestReportDto) => void = () => {};
+    const testEndpoint = vi.fn(
+      () => new Promise<EndpointTestReportDto>((resolve) => { settle = resolve; }),
+    );
+    const { onSave, settings, update } = renderPanel(
+      { endpoints: { remote: [deck()], selection: "deck0000000000aa" } },
+      { testEndpoint },
+    );
+
+    fireEvent.click(screen.getByTestId("test-connection"));
+    await waitFor(() => expect(testEndpoint).toHaveBeenCalled());
+    update({ ...settings, endpoints: { remote: [deck(change)], selection: "deck0000000000aa" } });
+    settle(report({ platform: "windows-amd64", windowsBinary: "C:\\deck\\dot-agent-deck.exe", discoveredSocket: "/run/user/1000/dot-agent-deck-attach.sock" }));
+
+    await waitFor(() => expect(screen.getByTestId("test-connection")).toHaveTextContent("Test connection"));
+    expect(onSave).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("deck-result")).toBeNull();
+  });
+
+  /**
+   * Scenario: a result is on screen and the user then edits the deck's port. The
+   * result goes, because nothing was tested there. A rename leaves it.
+   */
+  it("shows a result only while the row is the one that was tested", async () => {
+    const { settings, update } = renderPanel(
+      { endpoints: { remote: [deck()], selection: "deck0000000000aa" } },
+      { testEndpoint: vi.fn(async () => report({})) },
+    );
+    fireEvent.click(screen.getByTestId("test-connection"));
+    await screen.findByTestId("deck-result");
+    const withRow = (row: ReturnType<typeof deck>) =>
+      update({ ...settings, endpoints: { remote: [row], selection: "deck0000000000aa" } });
+    withRow(deck({ name: "renamed" }));
+    expect(screen.getByTestId("deck-result")).toBeVisible();
+    withRow(deck({ name: "renamed", port: 2222 }));
+    expect(screen.queryByTestId("deck-result")).toBeNull();
   });
 
   /**

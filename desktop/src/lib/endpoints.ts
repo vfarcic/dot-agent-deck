@@ -42,7 +42,7 @@
  */
 
 import type { EndpointSettingsDto, EndpointTestReportDto, RemoteEndpointDto } from "./bridge";
-import { ALL_ENDPOINT_SELECTION, DEFAULT_SSH_PORT, LOCAL_ENDPOINT_SELECTION } from "./bridge";
+import { ALL_ENDPOINT_SELECTION, DEFAULT_SSH_PORT, LOCAL_ENDPOINT_SELECTION, REMOTE_ADDRESS_FIELDS } from "./bridge";
 import { sanitizeText } from "./displayText";
 import { type KeyPlatform, keyPlatform } from "./terminalKeys";
 
@@ -423,6 +423,15 @@ export function rowWithLearned(row: RemoteEndpointDto, report: Pick<EndpointTest
   if (report.windowsBinary && !next.windows_binary) next = { ...next, windows_binary: report.windowsBinary };
   if (report.discoveredSocket && !next.socket) next = { ...next, socket: report.discoveredSocket };
   return next;
+}
+
+/**
+ * Whether two versions of a row reach the same daemon in the same way, so that
+ * what a Test connection found for one holds for the other. The name does not
+ * count.
+ */
+export function sameConnection(left: RemoteEndpointDto, right: RemoteEndpointDto): boolean {
+  return REMOTE_ADDRESS_FIELDS.every((field) => (left[field] || undefined) === (right[field] || undefined));
 }
 
 /** A blank row, ready for the user to fill in. */
