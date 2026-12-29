@@ -33,9 +33,9 @@
 //! test that reads it.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use crate::gate_telemetry;
 
@@ -493,6 +493,7 @@ fn execute(root: &Path, plan: &[Vec<String>], trace: &mut gate_telemetry::RunTra
         eprintln!("affected-checks: running {}", shell_line(command));
         let writes_format = is_fmt_write(command);
         let started = Instant::now();
+        let started_at = SystemTime::now();
         let mut child = Command::new(&command[0]);
         child.args(&command[1..]).current_dir(root);
         // The formatting step's stdout is the list of files it rewrote, read
@@ -509,13 +510,19 @@ fn execute(root: &Path, plan: &[Vec<String>], trace: &mut gate_telemetry::RunTra
         } else {
             (child.status(), None)
         };
+        let passed = status.as_ref().is_ok_and(|s| s.success());
         trace.command(
             shell_line(command),
             started,
             gate_telemetry::CommandResult {
                 exit_code: status.as_ref().ok().and_then(|s| s.code()),
-                passed: status.as_ref().is_ok_and(|s| s.success()),
+                passed,
                 files_reformatted: reformatted.as_ref().map(Vec::len),
+                failed_tests: if passed || !runs_nextest(command) {
+                    Vec::new()
+                } else {
+                    failed_tests_since(&junit_report(root), started_at)
+                },
             },
         );
         if let Some(files) = &reformatted {
@@ -541,6 +548,59 @@ fn execute(root: &Path, plan: &[Vec<String>], trace: &mut gate_telemetry::RunTra
     }
     eprintln!("affected-checks: all {} command(s) passed", plan.len());
     ExitCode::SUCCESS
+}
+
+/// Whether a planned command runs nextest, by itself or through the
+/// `test-fast` alias, and so writes [`junit_report`].
+fn runs_nextest(command: &[String]) -> bool {
+    command.first().is_some_and(|c| c == "cargo")
+        && command
+            .get(1)
+            .is_some_and(|c| c == "test-fast" || c == "nextest")
+}
+
+/// Where nextest writes its report (`[profile.default.junit]` in
+/// `.config/nextest.toml`): the profile's directory under cargo's target.
+fn junit_report(root: &Path) -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(|| root.join("target"), |dir| root.join(dir))
+        .join("nextest/default/junit.xml")
+}
+
+/// The failed tests in the report at `path`, or none when it cannot be read or
+/// was written before `started`: a run that stopped at a compile error writes
+/// no report and leaves the previous run's in place.
+fn failed_tests_since(path: &Path, started: SystemTime) -> Vec<gate_telemetry::FailedTest> {
+    let written = std::fs::metadata(path).and_then(|m| m.modified());
+    if !written.is_ok_and(|at| at >= started) {
+        return Vec::new();
+    }
+    std::fs::read_to_string(path)
+        .map(|report| failed_tests(&report))
+        .unwrap_or_default()
+}
+
+/// The failed tests in a nextest JUnit report, in its order. The report escapes
+/// `<` in every name and output it carries, so a tag found here is a tag.
+fn failed_tests(report: &str) -> Vec<gate_telemetry::FailedTest> {
+    report
+        .split("<testcase ")
+        .skip(1)
+        .filter_map(|case| {
+            let case = case.split("</testcase>").next()?;
+            // `<flakyFailure` and `<rerunFailure` belong to other verdicts.
+            let failure = case
+                .split_once("<failure")
+                .or_else(|| case.split_once("<error"))?
+                .1;
+            let tag = failure.split('>').next()?;
+            Some(gate_telemetry::FailedTest {
+                name: case.split_once("name=\"")?.1.split('"').next()?.to_string(),
+                timed_out: tag.contains("type=\"test timeout\""),
+            })
+        })
+        .collect()
 }
 
 /// Whether a planned command is [`FMT_WRITE`].
@@ -747,7 +807,6 @@ mod tests {
     use super::*;
 
     use std::collections::BTreeMap;
-    use std::path::PathBuf;
     use std::str::FromStr;
 
     use proc_macro2::{Delimiter, TokenStream, TokenTree};
@@ -1534,6 +1593,52 @@ mod tests {
             spans[0].attr("gates.failed_command"),
             Some(&Value::Str("false".into()))
         );
+    }
+
+    /// Issue #3077: the failed tests come from the report nextest wrote during
+    /// this command. Text a test printed names none, and a report left by an
+    /// earlier run is not this run's.
+    #[test]
+    fn the_failed_tests_are_read_from_this_runs_report() {
+        let report = r#"<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="4" failures="2">
+    <testsuite name="dot-agent-deck" tests="4">
+        <testcase name="a::passes" classname="dot-agent-deck" time="0.019">
+        </testcase>
+        <testcase name="a::fails" classname="dot-agent-deck" time="0.031">
+            <failure message="it &gt; that" type="test failure with exit code 101">x</failure>
+            <system-out>&lt;testcase name="printed"&gt;&lt;failure&gt;</system-out>
+        </testcase>
+        <testcase name="b_hangs" classname="dot-agent-deck::b" time="180.012">
+            <failure type="test timeout"/>
+        </testcase>
+        <testcase name="c_flaky" classname="dot-agent-deck::c" time="0.1">
+            <flakyFailure type="test failure">x</flakyFailure>
+        </testcase>
+    </testsuite>
+</testsuites>
+"#;
+        let failed = |name: &str, timed_out| gate_telemetry::FailedTest {
+            name: name.into(),
+            timed_out,
+        };
+        let expected = [failed("a::fails", false), failed("b_hangs", true)];
+        assert_eq!(failed_tests(report), expected);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("junit.xml");
+        let minute = std::time::Duration::from_secs(60);
+        assert!(failed_tests_since(&path, SystemTime::now()).is_empty());
+        std::fs::write(&path, report).expect("write");
+        assert_eq!(
+            failed_tests_since(&path, SystemTime::now() - minute),
+            expected
+        );
+        assert!(failed_tests_since(&path, SystemTime::now() + minute).is_empty());
+
+        assert!(runs_nextest(&argv(&["cargo", "test-fast"])));
+        assert!(runs_nextest(&argv(XTASK_TESTS)));
+        assert!(!runs_nextest(&argv(&["cargo", "clippy"])));
     }
 
     /// Issue #2074: the full plan formats before it checks, and the formatting
