@@ -20471,6 +20471,15 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** a real agent or a real devbox, macOS, a start the daemon refuses (`desktop/add-deck/002`), or the agent's own output in the dialog, which it does not show.
 - **Platform coverage:** Linux WebKitGTK only.
 
+##### desktop/icons/001 — Zooming in does not thicken the strokes of the line icons.
+
+- **Test:** `desktop/driver/icons.test.ts`, `icons_001`.
+- **Layer:** native Tauri/WebKitGTK driver against a real `daemon serve`, with the page zoomed by the app's own Ctrl+= keys (issue #3065).
+- **Agent:** none; one `bash --noprofile --norc` started over the attach socket. No credential.
+- **Asserts:** with the agent's pane open, each line icon visible at both 100% and 250% (the Terminal and Brief tabs' icons among them) is two and a half times as wide at 250%, and the share of its box that is inked, measured on a screenshot, stays within a quarter of its share at 100%.
+- **Does not assert:** the levels between 100% and 250%, below 100% or at 300%, a display scale above 1, icons on other screens, the check on a pressed Brief button (`desktop/fleet-view/029`), or the icons a Brief page draws for itself.
+- **Platform coverage:** Linux WebKitGTK only.
+
 ## Desktop configuration generation scenarios
 
 These desktop Rust and Vitest tests live outside the root Rust spec scanner, as do the native desktop scenarios below.
@@ -21352,7 +21361,7 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 ##### desktop/fleet-view/029 — Item details and message work in narrow and wide browsers.
 - **Layer:** desktop Playwright (`desktop/e2e/fleet-view.spec.ts`), production bundle and existing Fleet fixture pushes.
 - **Agent:** none.
-- **Asserts:** at 375 and 1440 pixels, an Item's summary and the deck's message field are visible; details begin hidden, expand and collapse; pressing one action keeps its sibling's x and y coordinates unchanged while marking the press and disabling the sibling; the document has no horizontal overflow.
+- **Asserts:** at 375 and 1440 pixels, an Item's summary and the deck's message field are visible; details begin hidden, expand and collapse; pressing one action keeps its sibling's x and y coordinates unchanged while marking the press with a check drawn in 3-unit strokes and disabling the sibling; the document has no horizontal overflow.
 - **Does not assert:** native Tauri webviews or message delivery.
 - **Platform coverage:** Chromium and WebKit browser projects.
 
