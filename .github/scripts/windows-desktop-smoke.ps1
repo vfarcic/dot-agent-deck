@@ -76,17 +76,56 @@ Check ($LASTEXITCODE -eq 0) 'daemon stop from what is left exits 0'
 WaitFor 'the daemon is gone' { -not (Alive $daemon) }
 $arguments = $cleanUp -replace '^cmd\.exe ', ''
 Start-Process -FilePath (Join-Path $system32 'cmd.exe') -ArgumentList $arguments -WindowStyle Hidden -Wait
-WaitFor "$dir is gone" { -not (Test-Path -LiteralPath $dir) } 10
+WaitForFolderGone 10
 Remove-ItemProperty -LiteralPath $runOnce -Name $runOnceValue
 
 Step 'Install and uninstall with nothing running'
 RunSetup $Installer '/S'
 CheckInstalled
 RunSetup $uninstaller '/S'
-WaitFor "$dir is gone" { -not (Test-Path -LiteralPath $dir) }
+WaitForFolderGone
 WaitFor 'the uninstall entry is gone' { -not (Test-Path -LiteralPath "HKCU:\$uninstallKey") }
 Check (-not (RunOnceCommand)) 'nothing is left for the next sign-in'
 foreach ($link in $shortcuts) { Check (-not (Test-Path -LiteralPath $link)) "$link is gone" }
+
+Step 'Uninstall while another program holds a file for a moment'
+RunSetup $Installer '/S'
+$held = [IO.File]::Open($app, 'Open', 'Read', 'Read')
+# The uninstaller deletes the CLI after its first try at the app.
+$release = Start-ThreadJob {
+    $end = (Get-Date).AddSeconds(60)
+    while ((Test-Path -LiteralPath $using:cli) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 50 }
+    Start-Sleep -Seconds 1
+    (Test-Path -LiteralPath $using:app) -and -not (Test-Path -LiteralPath $using:cli)
+    ($using:held).Dispose()
+}
+RunSetup $uninstaller '/S'
+Check (Receive-Job $release -Wait -AutoRemoveJob) 'the app could not be deleted at the first try'
+WaitForFolderGone
+Check (-not (RunOnceCommand)) 'nothing is left for the next sign-in'
+
+Step 'Uninstall while another program keeps files open'
+RunSetup $Installer '/S'
+$held = @($app, $uninstaller | ForEach-Object { [IO.File]::Open($_, 'Open', 'Read', 'Read') })
+RunSetup $uninstaller '/S'
+foreach ($file in $app, $uninstaller) { Check (Test-Path -LiteralPath $file) "$file is still there" }
+Check (-not (Test-Path -LiteralPath $cli)) "$cli is gone"
+Check (-not (Test-Path -LiteralPath "HKCU:\$uninstallKey")) 'the uninstall entry is gone'
+Check ([bool] (RunOnceCommand)) 'the clean-up at the next sign-in is registered'
+$held | ForEach-Object { $_.Dispose() }
+CleanUpAtSignIn
+WaitForFolderGone 10
+
+Step 'Uninstall while another program works in the folder'
+RunSetup $Installer '/S'
+$shell = Start-Process -FilePath (Join-Path $system32 'ping.exe') -ArgumentList '-n', '120', '127.0.0.1' -WorkingDirectory $dir -WindowStyle Hidden -PassThru
+RunSetup $uninstaller '/S'
+Check (@(Get-ChildItem -LiteralPath $dir -Force).Count -eq 0) 'only the empty folder is left'
+Check ([bool] (RunOnceCommand)) 'the clean-up at the next sign-in is registered'
+$shell.Kill()
+$shell.WaitForExit()
+CleanUpAtSignIn
+WaitForFolderGone 10
 
 Step 'Uninstall while the daemon that the logon task started runs'
 RunSetup $Installer '/S'
@@ -100,7 +139,7 @@ Check (@($processes | Where-Object { Alive $_ }).Count -eq 2) 'both are still ru
 & $cli daemon stop | Out-Host
 WaitFor 'both have ended' { @($processes | Where-Object { Alive $_ }).Count -eq 0 }
 CleanUpAtSignIn
-WaitFor "$dir is gone" { -not (Test-Path -LiteralPath $dir) }
+WaitForFolderGone
 
 Step 'Uninstall with a logon task that runs another copy'
 RunSetup $Installer '/S'
@@ -111,7 +150,7 @@ $otherCli = Join-Path $other 'dot-agent-deck.exe'
 & $otherCli daemon install | Out-Host
 Check ((LogonTasks).Count -eq 1) 'a logon task runs the other copy'
 RunSetup $uninstaller '/S'
-WaitFor "$dir is gone" { -not (Test-Path -LiteralPath $dir) }
+WaitForFolderGone
 Check ((LogonTasks).Count -eq 1) 'the logon task is still there'
 & $otherCli daemon uninstall | Out-Host
 Check ((LogonTasks).Count -eq 0) 'the other copy removes it'

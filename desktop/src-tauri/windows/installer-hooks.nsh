@@ -19,12 +19,14 @@
 ; - A file that was set aside stays while a daemon runs from it, which is how
 ;   the uninstaller knows of that daemon. Windows itself would delete it: the
 ;   daemon links its program under other names (src/telemetry/shim/windows.rs),
-;   and of those Windows deletes one while the program runs. So every delete
-;   here asks DeckCheckInUse first.
+;   and of those Windows deletes one while the program runs. So a file a daemon
+;   may run from is deleted only after DeckCheckInUse.
 ; - Uninstalling removes the logon task `daemon install` registered, when it runs
 ;   the CLI in this folder, and does not end what the task started.
 ; - Uninstalling asks first. The daemon then keeps its program, which its agents
 ;   run too, and what is left of the folder goes at the next sign-in.
+; - Any other file that something holds open, as a virus scanner does for a
+;   moment, is tried again for a short time, and then goes the same way.
 ;
 ; Tauri's installer.nsi includes this file above its own definitions and inserts
 ; the four NSIS_HOOK_* macros into its sections, so its defines and macros are
@@ -42,13 +44,17 @@
 !define DECK_EXIT_FILE_IN_USE 3
 
 ; The file names the previous dot-agent-deck.exe and app were renamed to, each
-; empty when there was none, and the version Windows had listed.
+; empty when there was none, and the version Windows had listed under the key.
 Var DeckCliAside
 Var DeckAppAside
 Var DeckVersion
+Var DeckVersionKey
 
 ; An open handle to dot-agent-deck.exe, empty when the uninstaller holds none.
 Var DeckKept
+
+; 1 when the uninstaller found a daemon that runs from this folder.
+Var DeckRunning
 
 ; Give the program "name" back the file it was before, over whatever part of a
 ; new one is there.
@@ -66,7 +72,7 @@ Var DeckKept
   !insertmacro DeckPutBack $DeckCliAside "${DECK_CLI}"
   !insertmacro DeckPutBack $DeckAppAside "${DECK_APP}"
   ${If} $DeckVersion != ""
-    WriteRegStr HKCU "${UNINSTKEY}" "DisplayVersion" $DeckVersion
+    WriteRegStr HKCU $DeckVersionKey "DisplayVersion" $DeckVersion
   ${EndIf}
 !macroend
 
@@ -170,7 +176,9 @@ FunctionEnd
   !insertmacro DeckDeleteAsides "${DECK_APP_ASIDE}"
 
   StrCpy $DeckAppAside ""
-  ReadRegStr $DeckVersion HKCU "${UNINSTKEY}" "DisplayVersion"
+  ; Kept, because Tauri defines it below .onInstFailed, which needs it too.
+  StrCpy $DeckVersionKey "${UNINSTKEY}"
+  ReadRegStr $DeckVersion HKCU $DeckVersionKey "DisplayVersion"
   !insertmacro DeckSetAside $DeckCliAside "${DECK_CLI}" "dot-agent-deck"
   !insertmacro DeckSetAside $DeckAppAside "${DECK_APP}" "dot-agent-deck-desktop"
 !macroend
@@ -192,13 +200,22 @@ FunctionEnd
   !insertmacro DeckDeleteAsides "${DECK_APP_ASIDE}"
 !macroend
 
+; Add "name", a file name or a pattern, to ${list} when the folder has such a file.
+!macro DeckAddLeft list name
+  ${If} ${FileExists} "$INSTDIR\${name}"
+    StrCpy ${list} "${list} ${name}"
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_PREUNINSTALL
+  StrCpy $DeckRunning 0
   Push $0
   Push $1
   !insertmacro DeckDeleteAsides "${DECK_CLI_ASIDE}"
   !insertmacro DeckCheckInUse "$INSTDIR\${DECK_CLI}"
   ${If} ${Errors}
   ${OrIf} ${FileExists} "$INSTDIR\${DECK_CLI_ASIDE}"
+    StrCpy $DeckRunning 1
     ${IfNot} ${Silent}
     ${AndIf} $PassiveMode <> 1
     ${AndIf} $UpdateMode <> 1
@@ -245,21 +262,86 @@ FunctionEnd
   ${If} $DeckKept != ""
     FileClose $DeckKept
   ${EndIf}
-  ; Tauri's section has tried to delete dot-agent-deck.exe. What is still there
-  ; is in use. A user without administrator rights cannot ask Windows to delete
-  ; it at the next restart, so a command does it at the next sign-in, unless the
-  ; app was installed again by then.
-  ${If} ${FileExists} "$INSTDIR\${DECK_CLI}"
-  ${OrIf} ${FileExists} "$INSTDIR\${DECK_CLI_ASIDE}"
-    Push $0
-    Push $1
-    StrCpy $0 `cmd.exe /d /c cd /d "$INSTDIR" && if not exist uninstall.exe (del /q ${DECK_CLI} ${DECK_CLI_ASIDE} & cd .. & rmdir "$INSTDIR")`
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  ; Tauri's section has tried once to delete each file and then the folder. What
+  ; is still there was open in another program, often only for a moment, so it is
+  ; tried again for about five seconds. $0 becomes what is left of DOT Deck's
+  ; files, $1 the part of it that a daemon does not hold, and $4 is 1 while there
+  ; is something to clean up.
+  ${For} $2 1 20
+    Delete "$INSTDIR\${DECK_APP}"
+    Delete "$INSTDIR\${DECK_APP_ASIDE}"
+    Delete "$INSTDIR\uninstall.exe"
+    ; Its other names are there only while a daemon runs.
+    ${If} $DeckRunning <> 1
+      Delete "$INSTDIR\${DECK_CLI}"
+    ${EndIf}
+    RMDir "$INSTDIR"
+
+    StrCpy $1 ""
+    !insertmacro DeckAddLeft $1 "uninstall.exe"
+    !insertmacro DeckAddLeft $1 "${DECK_APP}"
+    !insertmacro DeckAddLeft $1 "${DECK_APP_ASIDE}"
+    StrCpy $0 $1
+    !insertmacro DeckAddLeft $0 "${DECK_CLI}"
+    !insertmacro DeckAddLeft $0 "${DECK_CLI_ASIDE}"
+    StrCpy $4 1
+    ${If} $0 == ""
+      ; Only the folder is left, if anything. Files in it are not DOT Deck's,
+      ; and they stay. $5 ends as the first of them.
+      FindFirst $3 $5 "$INSTDIR\*.*"
+      ${Do}
+        ${If} $5 != "."
+        ${AndIf} $5 != ".."
+          ${ExitDo}
+        ${EndIf}
+        FindNext $3 $5
+      ${Loop}
+      FindClose $3
+      ${If} $5 != ""
+      ${OrIfNot} ${FileExists} "$INSTDIR"
+        StrCpy $4 0
+        ${ExitFor}
+      ${EndIf}
+    ${ElseIf} $1 == ""
+    ${AndIf} $DeckRunning = 1
+      ${ExitFor}
+    ${EndIf}
+    Sleep 250
+  ${Next}
+
+  ; A user without administrator rights cannot ask Windows to delete the rest at
+  ; the next restart, so a command does it at the next sign-in, unless the app
+  ; was installed again by then. Installing removes the command
+  ; (NSIS_HOOK_PREINSTALL). It also looks for a file that an installed copy has
+  ; and this folder has not, when there is one.
+  ${If} $4 = 1
+    StrCpy $2 ""
+    ${IfNot} ${FileExists} "$INSTDIR\uninstall.exe"
+      StrCpy $2 "if not exist uninstall.exe "
+    ${ElseIfNot} ${FileExists} "$INSTDIR\${DECK_APP}"
+      StrCpy $2 "if not exist ${DECK_APP} "
+    ${EndIf}
+    ${If} $0 != ""
+      StrCpy $0 "del /q$0 & "
+    ${EndIf}
+    ${GetFileName} "$INSTDIR" $1
+    StrCpy $0 `cmd.exe /d /c cd /d "$INSTDIR" && $2($0cd .. & rmdir "$1")`
     StrLen $1 $0
     ; Windows runs no longer command from this key. The files then stay.
     ${If} $1 <= 260
       WriteRegStr HKCU "${DECK_RUNONCE}" "${DECK_RUNONCE_VALUE}" $0
     ${EndIf}
-    Pop $1
-    Pop $0
   ${EndIf}
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
 !macroend

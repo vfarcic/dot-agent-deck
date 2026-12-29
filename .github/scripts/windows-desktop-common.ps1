@@ -65,7 +65,68 @@ function RunSetup([string] $file, [string[]] $arguments) {
         # It goes on in a copy of itself.
         UninstallerCopies | ForEach-Object { Write-Host "   it goes on as $($_.ExecutablePath)" }
         WaitFor 'the uninstaller has ended' { @(UninstallerCopies).Count -eq 0 }
+        ShowLeft
     }
+}
+
+# Windows' Restart Manager knows which programs have a file open. It does not
+# answer for a folder.
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public static class FileHolders {
+    [StructLayout(LayoutKind.Sequential)]
+    struct UniqueProcess { public int Id; public System.Runtime.InteropServices.ComTypes.FILETIME Start; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct ProcessInfo {
+        public UniqueProcess Process;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string Name;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string Service;
+        public int Type; public uint Status; public uint Session;
+        [MarshalAs(UnmanagedType.Bool)] public bool Restartable;
+    }
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+    static extern int RmStartSession(out uint session, int flags, System.Text.StringBuilder key);
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+    static extern int RmRegisterResources(uint session, uint files, string[] names, uint processes, IntPtr process, uint services, IntPtr service);
+    [DllImport("rstrtmgr.dll")]
+    static extern int RmGetList(uint session, out uint needed, ref uint count, [In, Out] ProcessInfo[] list, out uint reasons);
+    [DllImport("rstrtmgr.dll")]
+    static extern int RmEndSession(uint session);
+
+    public static string[] Of(string file) {
+        uint session;
+        int error = RmStartSession(out session, 0, new System.Text.StringBuilder(33));
+        if (error != 0) return new[] { "unknown (error " + error + ")" };
+        try {
+            error = RmRegisterResources(session, 1, new[] { file }, 0, IntPtr.Zero, 0, IntPtr.Zero);
+            uint needed, reasons, count = 32;
+            var list = new ProcessInfo[count];
+            if (error == 0) error = RmGetList(session, out needed, ref count, list, out reasons);
+            if (error != 0) return new[] { "unknown (error " + error + ")" };
+            var found = new List<string>();
+            for (int i = 0; i < count; i++) found.Add(list[i].Name + " (pid " + list[i].Process.Id + ")");
+            return found.ToArray();
+        } finally { RmEndSession(session); }
+    }
+}
+'@
+
+# What an uninstall left in the folder, and which programs hold it.
+function ShowLeft {
+    if (-not (Test-Path -LiteralPath $dir)) { return }
+    $left = @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue)
+    if ($left.Count -eq 0) { Write-Host '   left: the folder, with nothing in it' }
+    foreach ($file in $left) {
+        $holders = @([FileHolders]::Of($file.FullName))
+        Write-Host "   left: $($file.Name), held by $(if ($holders.Count) { $holders -join ', ' } else { 'nothing now' })"
+    }
+}
+
+function WaitForFolderGone([int] $seconds = 60) {
+    WaitFor "$dir is gone" { -not (Test-Path -LiteralPath $dir) } $seconds
+    ShowLeft
 }
 
 function LogonTasks { , @(Get-ScheduledTask -TaskName 'dot-agent-deck-daemon*' -ErrorAction SilentlyContinue) }
@@ -183,7 +244,7 @@ function CleanUpAtSignIn {
     $command = RunOnceCommand
     # Without a command this would wait for a shell that nobody closes.
     if (-not $command) {
-        Get-ChildItem -LiteralPath $dir -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "   left: $($_.Name)" }
+        ShowLeft
         throw 'FAILED: the uninstaller left nothing for the next sign-in'
     }
     $arguments = $command -replace '^cmd\.exe ', ''
