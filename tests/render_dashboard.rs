@@ -2193,6 +2193,7 @@ fn status_008_card_shows_not_delivered_error_notice() {
             "agent-card-stats",
             ExitKind::Natural,
             Some(serde_json::from_value(termination.clone()).unwrap()),
+            None,
         );
         hub.post_owed_notices();
         let notices = notices.lock().unwrap();

@@ -42,7 +42,16 @@ fn commit(deck: &DeckProcess, text: &str) -> String {
 }
 
 fn deck() -> DeckProcess {
+    deck_with(None)
+}
+
+/// [`deck`], whose cluster has no room while the file `full` is in its root.
+fn deck_with(full: Option<&str>) -> DeckProcess {
     let mut deck = DeckProcess::new();
+    if let Some(full) = full {
+        let full = deck.root.join(full).display().to_string();
+        deck.with_env("DOT_AGENT_DECK_E2E_DIRECT_NO_ROOM_FILE", &full);
+    }
     deck.fixture_repository();
     deck.with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1");
     deck.spawn(false);
@@ -485,4 +494,66 @@ fn start_030_the_tui_closes_the_roles_that_did_not_start() {
         tui.send_keys(b"\r");
         assert!(wait(|| listed(socket).is_empty()), "{:?}", listed(socket));
     }
+}
+
+/// Scenario: The cluster has no room when the orchestrator of an on-demand team delegates to its coder. The orchestrator gets one message about the task: that the worker did not start and why, with Substrate's words marked as from outside the deck, that nothing of the task was done, and that it may delegate it again itself. With room again it runs the same command, with no person, and a new worker gets the task.
+#[spec("substrate/start/033")]
+#[test]
+fn start_033_an_orchestrator_starts_again_itself_a_worker_that_had_no_room() {
+    let (words, file) = ("no worker has 4 free CPU after a second", "no-room");
+    let deck = deck_with(Some(file));
+    let socket = &deck.socket;
+    let team = project_file("Write it.", "");
+    let team = team.replace("name = \"feature\"", "name = \"feature\"\non_demand = true");
+    commit(&deck, &team);
+    let team = approved(socket);
+    let lead = id(&start(socket, &from(), &team, "lead"));
+    let mut lead = Pane::of(socket, &lead);
+    lead.shows("AT:", LIMIT);
+    std::fs::write(deck.root.join(file), words).unwrap();
+    let delegate = "\"$DOT_AGENT_DECK_EXE\" delegate --to coder --task ONE-2662";
+    lead.runs(delegate, "SENT");
+    let about_it = || {
+        let mail = messages(socket, "lead").into_iter();
+        let texts = mail.map(|m| m["text"].as_str().unwrap_or_default().to_string());
+        texts
+            .filter(|text| text.contains("coder-1") && !text.contains("## Instances"))
+            .collect::<Vec<_>>()
+    };
+    assert!(wait(|| !about_it().is_empty()), "{}", deck.log());
+    let said = about_it().remove(0);
+    for part in [
+        "did not start",
+        dot_agent_deck::untrusted_text::mark_substrate_text(&format!(
+            "the cluster has no room for the agent: {words}"
+        ))
+        .as_str(),
+        "nothing of the task was done",
+        "start a new one yourself",
+        "once another agent has finished or was closed",
+        "smaller",
+    ] {
+        assert!(said.contains(part), "{part:?} in {said}");
+    }
+    let twice = || about_it().len() > 1;
+    let moment = std::time::Duration::from_millis(500);
+    assert!(!common::wait_until(moment, twice), "{:?}", about_it());
+
+    std::fs::remove_file(deck.root.join(file)).unwrap();
+    lead.runs(delegate, "AGAIN");
+    let second = || {
+        let listed = request(socket, json!({"op":"list-agents"}));
+        let all = listed["agent_records"].as_array().unwrap().clone();
+        all.into_iter().find(|r| r["display_name"] == "coder-2")
+    };
+    assert!(wait(|| second().is_some()), "{}", deck.log());
+    let pane = second().unwrap()["pane_id_env"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let has_it = || {
+        let mail = messages(socket, &pane);
+        mail.iter().any(|m| m.to_string().contains("ONE-2662"))
+    };
+    assert!(wait(has_it), "{}", deck.log());
 }

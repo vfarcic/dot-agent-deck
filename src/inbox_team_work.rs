@@ -36,6 +36,9 @@ pub(crate) const FIRST_PROMPT: &str = "first prompt";
 /// The subject of what an orchestrator is told of a worker that never ran.
 pub(crate) const NOT_STARTED: &str = "worker did not start";
 
+/// The subject of what a dispatcher is told of a unit that never ran.
+pub(crate) const UNIT_NOT_STARTED: &str = "dispatched unit did not start";
+
 /// The subject of what an orchestrator is told of a worker that waits on its
 /// provider.
 pub(crate) const BLOCKED: &str = "worker blocked by a usage limit";
@@ -45,7 +48,13 @@ pub(crate) const BLOCKED: &str = "worker blocked by a usage limit";
 pub(crate) const OUT_OF_MEMORY: &str = "agent stopped at its memory limit";
 
 /// The deck's own messages that are kept, by subject: nothing says them again.
-const KEPT: [&str; 4] = [FIRST_PROMPT, NOT_STARTED, BLOCKED, OUT_OF_MEMORY];
+const KEPT: [&str; 5] = [
+    FIRST_PROMPT,
+    NOT_STARTED,
+    UNIT_NOT_STARTED,
+    BLOCKED,
+    OUT_OF_MEMORY,
+];
 
 /// The subject of what an orchestrator is told about a task its worker had
 /// not confirmed when the deck restarted.

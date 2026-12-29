@@ -894,9 +894,9 @@ pub(crate) fn restore_work(
 ) {
     let live = |pane: &str, agent: &str| registry.agent_is_live_on_pane(agent, pane);
     let mut here: std::collections::HashSet<_> = registry.live_pane_agents().into_iter().collect();
-    // One that is known by now to have been stopped at its memory limit: its
-    // dispatcher is still to be told.
-    here.extend(registry.out_of_memory_agents());
+    // One that is known by now to have been stopped at its memory limit, or
+    // not to have started: its dispatcher is still to be told, and closes it.
+    here.extend(registry.lost_agents());
     let finished = crate::inbox_hub::finished_units(dir);
     let owing = registry.dispatched_units().keep_in(
         dir,

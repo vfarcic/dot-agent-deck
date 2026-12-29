@@ -186,7 +186,9 @@ mod claims;
 mod team_work;
 pub(crate) use team_work::{BLOCKED, FIRST_PROMPT, Told};
 #[cfg(unix)]
-pub(crate) use team_work::{NOT_STARTED, OUT_OF_MEMORY, finished_units, unread_messages};
+pub(crate) use team_work::{
+    NOT_STARTED, OUT_OF_MEMORY, UNIT_NOT_STARTED, finished_units, unread_messages,
+};
 
 #[cfg(all(test, unix))]
 pub(crate) use claims::claim_seams;
@@ -654,6 +656,9 @@ struct HubState {
     /// what the deck observed ending its pane, which that settlement's
     /// notices and broadcasts carry.
     exiting: Option<(AgentKey, crate::inbox_display::PaneTermination)>,
+    /// With [`Self::exiting`]: why that generation never ran and what to do
+    /// about it, when it did not start.
+    never_ran: Option<String>,
     /// PRD #1666 part 3, round 5-wake (plan §3.4′, §5.1 row 1): a generation
     /// whose doorbell is suspended on an attempt, with the reason its card
     /// shows at once (`uncertain_input`, or `dialog_during_ring`). Written
@@ -1096,6 +1101,7 @@ impl InboxHub {
                 wake_stalled: HashMap::new(),
                 typed_refused: HashMap::new(),
                 exiting: None,
+                never_ran: None,
                 wake_suspension: HashMap::new(),
                 wake_hold: HashMap::new(),
                 wake_hold_detail: HashMap::new(),
@@ -2854,7 +2860,7 @@ impl InboxHub {
     /// is told — the notices this exit owes are held until the caller runs
     /// [`Self::post_owed_notices`].
     pub fn agent_exited(&self, pane_id: &str, agent_id: &str) -> Vec<DelegateLedger> {
-        self.agent_exited_as(pane_id, agent_id, ExitKind::Natural, None)
+        self.agent_exited_as(pane_id, agent_id, ExitKind::Natural, None, None)
             .ledgers
     }
 
@@ -2878,8 +2884,10 @@ impl InboxHub {
         agent_id: &str,
         kind: ExitKind,
         termination: Option<crate::inbox_display::PaneTermination>,
+        never_ran: Option<String>,
     ) -> ExitSettlement {
         let mut st = self.lock();
+        st.never_ran = never_ran;
         let now = Instant::now();
         let key = (pane_id.to_string(), agent_id.to_string());
         st.exiting = Some((
@@ -2940,6 +2948,7 @@ impl InboxHub {
         }
         drain_events(&mut st);
         st.exiting = None;
+        st.never_ran = None;
         let mut ledgers = std::mem::take(&mut st.exited_ledgers);
         ledgers.append(&mut walked_debt);
         drop(st);
@@ -5721,7 +5730,8 @@ fn walk_exited_tasks(
                         TaskDelivery::Live => claim.withheld.push((
                             orchestrator,
                             UNDELIVERED_SUBJECT,
-                            compose_exited_notice(
+                            exited_notice(
+                                st,
                                 &id,
                                 &task.binding.role,
                                 exiting_termination(st, pane_id, agent_id),
@@ -5759,7 +5769,8 @@ fn walk_exited_tasks(
         };
         match task.delivery {
             TaskDelivery::Live => {
-                let body = compose_exited_notice(
+                let body = exited_notice(
+                    st,
                     &id,
                     &task.binding.role,
                     exiting_termination(st, pane_id, agent_id),
@@ -6738,7 +6749,7 @@ fn settle_delegate(st: &mut HubState, event: &InboxEvent, verdicts: &TaskVerdict
         let body = if reason == UndeliverableReason::Cancelled {
             compose_cancelled_notice(id, &watch.role, handed)
         } else if reason == UndeliverableReason::AgentExited {
-            compose_exited_notice(id, &watch.role, event_termination(st, event))
+            exited_notice(st, id, &watch.role, event_termination(st, event))
         } else {
             compose_undeliverable_notice(id, &watch.role, reason)
         };
@@ -7057,6 +7068,23 @@ pub fn compose_exited_notice(
          worker's pane before you re-delegate or reassign it, or notify the user.",
         crate::state::quote_untrusted_role(role),
     )
+}
+
+/// [`compose_exited_notice`], or for a worker that never ran, why and what to
+/// do about it: nothing of its task was done.
+fn exited_notice(
+    st: &HubState,
+    message_id: &str,
+    role: &str,
+    termination: Option<&crate::inbox_display::PaneTermination>,
+) -> String {
+    match st.never_ran.as_deref().filter(|_| termination.is_some()) {
+        Some(why) => format!(
+            "Task {message_id} to the worker in role {} is undeliverable: {why}",
+            crate::state::quote_untrusted_role(role),
+        ),
+        None => compose_exited_notice(message_id, role, termination),
+    }
 }
 
 /// The termination [`InboxHub::agent_exited_as`] is settling for generation
@@ -9248,7 +9276,7 @@ mod tests {
         // refusal reads none, one with none reads doorbell.
         let hub = fresh();
         hub.set_typed_fallback("w", "wa", Some("agent_not_supported"));
-        hub.agent_exited_as("w", "wa", ExitKind::Natural, None);
+        hub.agent_exited_as("w", "wa", ExitKind::Natural, None, None);
         hub.post_direct(Recipient::bound("w", "wb"), content("for wb"))
             .unwrap();
         assert_eq!(hub.summary("w", "wb").wake, WakePath::Doorbell);
@@ -10889,7 +10917,7 @@ mod tests {
             let (tx, mut rx) = broadcast::channel(256);
             hub.set_broadcast(tx);
             let task = delegate(&hub, "TASK-WHOSE-PANE-ENDS");
-            hub.agent_exited_as("w", "wa", ExitKind::Natural, termination.clone());
+            hub.agent_exited_as("w", "wa", ExitKind::Natural, termination.clone(), None);
             hub.post_owed_notices();
             let bodies: Vec<String> = hub
                 .list_with_bodies(Some("o"))

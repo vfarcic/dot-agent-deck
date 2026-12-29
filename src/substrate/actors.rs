@@ -513,14 +513,15 @@ pub async fn provision(
     plan: &Plan,
     actor: &str,
     attempted: &AtomicBool,
-) -> Result<(), String> {
+) -> Result<(), Refusal> {
     let r = &conn.resolved;
     let image = r.image.as_str();
     if image_digest(image).is_none() {
         return Err(format!(
             "the image {image} is not pinned by digest; {}",
             super::settings::IMAGE_DIGEST_HINT
-        ));
+        )
+        .into());
     }
     let mut control = conn.control().await?;
     let name = template_name(image, r.cpu_millicores, r.memory_bytes);
@@ -563,7 +564,34 @@ pub async fn provision(
         .await
         .map_err(|e| format!("the agent's egress policy could not be created: {e}"))?;
     place(&mut control, &r.atespace, actor).await?;
-    wait_running(&mut control, &r.atespace, actor, RUNNING_LIMIT, "start").await
+    wait_running(&mut control, &r.atespace, actor, RUNNING_LIMIT, "start").await?;
+    Ok(())
+}
+
+/// Why an actor was not made or did not start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    why: String,
+    /// Substrate had no worker with room for it.
+    no_room: bool,
+}
+
+impl From<String> for Refusal {
+    fn from(why: String) -> Self {
+        Self {
+            why,
+            no_room: false,
+        }
+    }
+}
+
+impl From<ControlError> for Refusal {
+    fn from(error: ControlError) -> Self {
+        Self {
+            no_room: matches!(error, ControlError::NoRoom(_)),
+            why: error.to_string(),
+        }
+    }
 }
 
 /// How long a start waits for the end of its template's deletion, which the
@@ -619,16 +647,14 @@ static LAST_DELETED: Mutex<Option<tokio::time::Instant>> = Mutex::new(None);
 
 /// Give the actor `actor` a worker and start it, waiting for one the deck's
 /// own last delete is about to free ([`FREEING`]).
-async fn place(control: &mut Control, atespace: &str, actor: &str) -> Result<(), String> {
+async fn place(control: &mut Control, atespace: &str, actor: &str) -> Result<(), ControlError> {
     let deleted = *LAST_DELETED.lock().unwrap_or_else(|e| e.into_inner());
     let resume = ControlStates {
         control,
         atespace,
         actor,
     };
-    place_until(resume, deleted.map(|at| at + FREEING))
-        .await
-        .map_err(|e| e.to_string())
+    place_until(resume, deleted.map(|at| at + FREEING)).await
 }
 
 /// Where [`place_until`] asks for a worker.
@@ -764,7 +790,7 @@ pub struct SubstrateTransport {
     conn: Arc<Connection>,
     actor: String,
     /// Whether the start made the actor, once it was asked to.
-    made: tokio::sync::OnceCell<Result<(), String>>,
+    made: tokio::sync::OnceCell<Result<(), Refusal>>,
     /// The router's TLS configuration for the next dial, with the deck's
     /// identity and Substrate's CA as `before_dial` read them. Used by that
     /// dial alone.
@@ -914,7 +940,8 @@ impl SubstrateTransport {
     /// outlive its pane's cleanup (review R14-1, audit A13-1).
     fn made(&self) -> Result<&Connection, String> {
         match self.made.get() {
-            Some(made) => made.clone().map(|()| &*self.conn),
+            Some(Ok(())) => Ok(&*self.conn),
+            Some(Err(refusal)) => Err(refusal.why.clone()),
             None => Err("the agent's actor is not made yet".to_string()),
         }
     }
@@ -1078,7 +1105,9 @@ impl crate::agent_link::transport::Sleeper for SubstrateTransport {
     fn resume(&self) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
             let mut control = self.made()?.control().await?;
-            place(&mut control, self.atespace(), &self.actor).await?;
+            place(&mut control, self.atespace(), &self.actor)
+                .await
+                .map_err(|e| e.to_string())?;
             wait_running(
                 &mut control,
                 self.atespace(),
@@ -1098,7 +1127,12 @@ impl LinkTransport for SubstrateTransport {
                 .get_or_init(|| provision(&self.conn, &self.plan, &self.actor, &self.attempted))
                 .await
                 .clone()
+                .map_err(|refusal| refusal.why)
         })
+    }
+
+    fn no_room(&self) -> bool {
+        matches!(self.made.get(), Some(Err(refusal)) if refusal.no_room)
     }
 
     /// Substrate's record of the actor says how it ended. An answer that does
@@ -1193,6 +1227,9 @@ mod tests {
         assert_eq!(place_until(&mut briefly, Some(now + FREEING)).await, Ok(()));
         assert_eq!(briefly.asked, 4);
         let no_room = Err(ControlError::NoRoom("no worker".into()));
+        // What a start is refused with still says which it was.
+        assert!(Refusal::from(ControlError::NoRoom("no worker".into())).no_room);
+        assert!(!Refusal::from(ControlError::Other("no room".into())).no_room);
         let mut stays = full(now + 10 * FREEING);
         assert_eq!(place_until(&mut stays, Some(now + FREEING)).await, no_room);
         assert!(now.elapsed() < 2 * FREEING);

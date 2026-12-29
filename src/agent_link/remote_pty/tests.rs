@@ -5488,7 +5488,7 @@ fn start_031_an_agent_that_ran_before_a_pane_restart_is_no_failed_start() {
         .with_session_key("ab".repeat(32));
         let failed = Arc::new(std::sync::Mutex::new(Vec::new()));
         let saved = Arc::clone(&failed);
-        next.on_start_failed(Box::new(move |why| {
+        next.on_start_failed(Box::new(move |why, _| {
             saved.lock().unwrap().push(why.to_string())
         }));
         next.keep_unless_closed(Box::new(|_| {}));
@@ -6570,6 +6570,7 @@ fn start_018_a_failed_start_survives_a_stop_between_any_two_writes() {
     let failed = |host_gone| {
         Some(FailedStart {
             why: NO_ROOM.into(),
+            no_room: false,
             host_gone,
         })
     };

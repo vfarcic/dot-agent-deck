@@ -19,6 +19,15 @@ use team::*;
 
 const FROM: &str = "--repo https://example.test/team/widgets.git --branch feature";
 
+/// While this file is in the deck's root, the cluster has no room.
+const FULL: &str = "no-room";
+
+/// What a deck says of `text`, Substrate's words for having no room.
+fn framed(text: &str) -> String {
+    let text = format!("the cluster has no room for the agent: {text}");
+    dot_agent_deck::untrusted_text::mark_substrate_text(&text)
+}
+
 fn git(deck: &DeckProcess, args: &[&str]) -> String {
     let repo = deck.root.join("fixture");
     let out = common::fixture_git(&repo, &deck.root)
@@ -38,6 +47,8 @@ fn deck_with_a_boss(project: Option<&str>) -> (DeckProcess, String) {
 /// [`deck_with_a_boss`], one started as `kind`.
 fn deck_with(project: Option<&str>, kind: Option<&str>) -> (DeckProcess, String) {
     let mut deck = DeckProcess::new();
+    let full = deck.root.join(FULL).display().to_string();
+    deck.with_env("DOT_AGENT_DECK_E2E_DIRECT_NO_ROOM_FILE", &full);
     deck.fixture_repository();
     let repo = deck.root.join("fixture");
     git(&deck, &["checkout", "-q", "feature"]);
@@ -317,4 +328,88 @@ fn dispatch_007_only_what_works_in_a_sandbox_is_offered() {
         assert!(text.contains(part), "{part:?} in {text}");
     }
     assert!(!text.contains("Ctrl+w"), "{text}");
+}
+
+/// Scenario: The cluster has no room when an agent of its deck dispatches one agent, and then a team a person approved, and says so a second later. Each time the dispatcher gets one message that the unit's agent, or the team's orchestrator, did not start, with Substrate's words marked as from outside the deck, and that it may dispatch it again itself. The deck is killed and started again, and the first message waits once more under its own id. A dispatch the cluster refuses at once is answered with the same reason. With room again, and the units closed, the dispatcher runs the same two commands, with no person: the agent and the team start.
+#[spec("substrate/dispatch/008")]
+#[test]
+fn dispatch_008_a_dispatcher_starts_again_itself_what_had_no_room() {
+    let project = project_file("Write it.", "");
+    let (mut deck, boss) = deck_with(Some(&project), Some("dispatcher"));
+    let from = json!({"url":URL,"branch":"feature"});
+    let shown = found(&deck.socket, &from);
+    let approved = prepare(&deck.socket, &from, &shown, true);
+    assert!(approved["prepared_repository"].is_object(), "{approved}");
+    let full = deck.root.join(FULL);
+    let words = "no worker has 4 free CPU after a second";
+    std::fs::write(&full, words).unwrap();
+    let single = format!("dispatch widget {FROM} --single --task 'FIX-2662'");
+    let team = format!("dispatch gadget {FROM} --task 'TEAM-2662'");
+    let failed = |deck: &DeckProcess, name: &str| {
+        let mail = messages(&deck.socket, "boss").into_iter();
+        let mut mail = mail.filter(|m| {
+            let text = m["text"].as_str().unwrap_or_default();
+            text.contains("It never ran") && text.contains(name)
+        });
+        let first = mail.next();
+        assert_eq!(mail.next(), None, "told twice of {name}");
+        first
+    };
+    for (line, name, who) in [
+        (&single, "widget", "The agent of the unit"),
+        (&team, "gadget", "The orchestrator of the unit"),
+    ] {
+        cli(&deck, &boss, line, &format!("SENT-{name}"));
+        assert!(
+            wait(|| failed(&deck, name).is_some()),
+            "{:?}\n{}",
+            messages(&deck.socket, "boss"),
+            deck.log()
+        );
+        let message = failed(&deck, name).unwrap();
+        let said = message["text"].as_str().unwrap();
+        for part in [
+            who,
+            "did not start",
+            framed(words).as_str(),
+            "You may dispatch it again yourself",
+            "once another agent has finished or was closed",
+            "smaller size",
+            "dot-agent-deck close --force",
+        ] {
+            assert!(said.contains(part), "{part:?} in {said}");
+        }
+    }
+    let first = failed(&deck, "widget").unwrap();
+    deck.replace(libc::SIGKILL, false);
+    assert!(wait(|| failed(&deck, "widget").is_some()), "it was lost");
+    assert_eq!(failed(&deck, "widget").unwrap()["id"], first["id"]);
+
+    std::fs::write(&full, "no worker at all").unwrap();
+    let at_once = single.replace("dispatch widget", "dispatch gizmo");
+    cli(&deck, &boss, &at_once, "SENT-gizmo");
+    let said = told(&deck, "boss", &framed("no worker at all"));
+    for part in ["did not start", "once another agent has finished"] {
+        assert!(said.contains(part), "{part:?} in {said}");
+    }
+
+    std::fs::remove_file(&full).unwrap();
+    for name in ["widget", "gadget"] {
+        let line = format!("close --force {name}");
+        cli(&deck, &boss, &line, &format!("CLOSED-{name}"));
+    }
+    let started = |count: usize| {
+        let all = records(&deck).into_iter();
+        let up = all.filter(|r| r["placement"]["link"] == "connected");
+        up.count() == count
+    };
+    for (line, mark, count) in [(&single, "AGAIN-ONE", 2), (&team, "AGAIN-TEAM", 4)] {
+        cli(&deck, &boss, line, mark);
+        assert!(
+            wait(|| started(count)),
+            "{:?}\n{}",
+            records(&deck),
+            deck.log()
+        );
+    }
 }

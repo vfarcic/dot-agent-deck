@@ -23697,6 +23697,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the request on a machine deck (`dashboard/config-gen/*`).
 - **Platform coverage:** Linux.
 
+##### substrate/dispatch/008 — A dispatcher hears that a unit did not start, and starts it again itself.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_dispatch.rs`), with a stand-in for a cluster that has no room.
+- **Agent:** none; shells on direct agent hosts that run the deck's real CLI, with a git shim in place of the transport.
+- **Asserts:** one message for a single agent and one for a team, with Substrate's words marked as from outside the deck and what the dispatcher may do itself; the message outlives a restart of the deck under its own id; a refusal that comes before the unit has its task is answered with the same reason; with room again the same commands start both, and nobody approves anything.
+- **Does not assert:** Substrate's own refusal (`src/substrate/actors.rs`'s unit test; `substrate/kind/037`), or a real agent acting on the message.
+- **Platform coverage:** Linux.
+
 #### substrate/start
 
 ##### substrate/start/001 — Cluster decks refuse shells and directory starts.
@@ -23908,6 +23915,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** with a full inbox the orchestrator is told once there is room, once, or by the next deck process when this one stops first; a message that could not be saved is told again after a restart, and one that was saved is not.
 - **Does not assert:** the message's words (`start/022`).
 - **Platform coverage:** Unix.
+
+##### substrate/start/033 — An orchestrator hears why a worker had no room, and starts one again itself.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, with a stand-in for a cluster that has no room.
+- **Agent:** none: shells.
+- **Asserts:** an on-demand worker that was given a task and did not start is told of once, with why, marked as from outside the deck, that nothing of the task was done, and that the orchestrator may start a new one itself; with room again the same delegate starts a worker, which gets the task.
+- **Does not assert:** a team that starts all its roles at once, whose worker is not started again alone.
+- **Platform coverage:** linux.
 
 ##### substrate/start/009 — An agent whose start failed reads Error, not working, in either client.
 - **Layer:** desktop Rust unit (`desktop/src-tauri/src/dto.rs`, `start_009_a_failed_start_maps_to_error_not_running`); Vitest (`desktop/src/components/AgentOverview.test.tsx`, `substrate/start/009: the Dashboard row of a failed start reads error, not working` and `substrate/start/009: the pane header of a failed start reads error, not working`); L2, lane 1 (`tests/e2e_substrate_failed_start.rs`, `start_009_a_failed_start_reads_error_not_working_in_the_tui`) for the TUI half, on the direct host stand-in with its start refused.

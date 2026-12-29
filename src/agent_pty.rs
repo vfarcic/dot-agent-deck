@@ -2476,8 +2476,8 @@ fn settle_in_map(
         end.sentence(&size, leads)
     }));
     let (failed, failed_key) = (Arc::clone(state), key.to_string());
-    launch.on_start_failed(Box::new(move |why| {
-        if let Err(e) = failed.start_failed(&failed_key, why) {
+    launch.on_start_failed(Box::new(move |why, no_room| {
+        if let Err(e) = failed.start_failed(&failed_key, why, no_room) {
             tracing::warn!(error = %e, "cluster state: why an agent did not start could not be kept");
         }
         again.store(may(false), Ordering::SeqCst);
@@ -2557,7 +2557,7 @@ pub(crate) fn adopt_or_remove(
         let unsettled = saved.failed.is_none() && !saved.closing && saved.not_deleted.is_none();
         // A reading of a repository runs no agent.
         if unsettled && !saved.started && saved.generation > 0 {
-            match state.start_failed(&saved.session_key, RESTARTED_BEFORE_IT_STARTED) {
+            match state.start_failed(&saved.session_key, RESTARTED_BEFORE_IT_STARTED, false) {
                 Ok(()) => {
                     saved.failed = Some(crate::substrate::cluster_state::FailedStart {
                         why: RESTARTED_BEFORE_IT_STARTED.to_string(),
@@ -5222,11 +5222,23 @@ fn pump_reader(
         } else {
             crate::inbox_hub::ExitKind::Removed
         };
+        #[cfg(unix)]
+        let never_ran = registry.placement_view_of(&agent_id).and_then(|view| {
+            let why = view.never_ran()?;
+            let again = view.worker_again();
+            Some(format!(
+                "the worker did not start: {why}. It never ran, so nothing of the task was done. \
+                 {again}"
+            ))
+        });
+        #[cfg(not(unix))]
+        let never_ran = None;
         let settled = registry.inbox().agent_exited_as(
             pane_id,
             &agent_id,
             kind,
             termination.as_ref().map(Termination::wire),
+            never_ran,
         );
         exit_walked = settled.walked;
         if settled.walked {
@@ -6029,6 +6041,10 @@ pub struct PlacementView {
     /// without the frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_error: Option<String>,
+    /// With [`Self::start_error`], that the cluster had no room for it. The
+    /// daemon's own: what it says to an agent depends on it, no client does.
+    #[serde(skip)]
+    pub no_room: bool,
     /// PRD #2662 M9h: a person may start it again
     /// ([`crate::daemon_protocol::AttachRequest::ReadStart`]), while
     /// [`LinkView::StartFailed`]. Additive: a client that does not know it
@@ -6240,6 +6256,11 @@ pub struct BlockedView {
     pub last: u64,
 }
 
+/// When what the cluster had no room for can be started again.
+#[cfg(unix)]
+const WHEN_THERE_IS_ROOM: &str = "once another agent has finished or was closed, or now with a \
+                                  smaller size (`--cpu`, `--memory`)";
+
 impl PlacementView {
     /// PRD #2662 M5a: the line both clients show on the agent's card while
     /// its network refused something: `Blocked: pypi.org` or
@@ -6326,6 +6347,33 @@ impl PlacementView {
         twice.map_or_else(String::new, |memory| {
             format!(", for example with `--memory {memory}`")
         })
+    }
+
+    /// Why an agent that never ran did not start, as an agent is told it:
+    /// marked as text from outside the deck.
+    #[cfg(unix)]
+    fn never_ran(&self) -> Option<String> {
+        use crate::untrusted_text::{mark_substrate_text, without_substrate_frame};
+        let why = self.start_error.as_deref()?;
+        Some(mark_substrate_text(&without_substrate_frame(why)))
+    }
+
+    /// What an orchestrator is told to do about a worker that never ran.
+    #[cfg(unix)]
+    fn worker_again(&self) -> String {
+        if self.no_room {
+            format!(
+                "If your team starts its workers as needed, start a new one yourself, {}: `{} \
+                 delegate` to the role again, not to this worker. Otherwise go on without it, or \
+                 tell the user, who sees why on its card.",
+                WHEN_THERE_IS_ROOM,
+                crate::platform::paths::binary_name(),
+            )
+        } else {
+            "Do not delegate to it as it is: go on without it, or tell the user, who sees why on \
+             its card."
+                .to_string()
+        }
     }
 
     fn start_failed_text(&self) -> Option<String> {
@@ -17474,7 +17522,7 @@ impl AgentPtyRegistry {
             Some(left) => left?.remove_host(),
             None => Ok(()),
         });
-        let launch = RemoteLaunch::never_started(&failed.why, cleanup)
+        let launch = RemoteLaunch::never_started(&failed.why, failed.no_room, cleanup)
             .with_session_key(saved.session_key.clone())
             .with_saved_host(saved.host.clone());
         crate::substrate::launch::resumed(launch, saved)
@@ -23333,8 +23381,8 @@ impl AgentPtyRegistry {
     }
 
     /// PRD #2662 M9i: tell each dispatcher of the units it dispatched whose
-    /// agent, or whose team's orchestrator, was stopped at its memory limit
-    /// before it reported; or of the one whose agent is `only`. Each once, as
+    /// agent, or whose team's orchestrator, did not start, or was stopped at
+    /// its memory limit before it reported; or of the one whose agent is `only`. Each once, as
     /// [`Self::tell_of_lost_workers`] does. Blocking.
     #[cfg(unix)]
     pub(crate) fn tell_of_lost_units(&self, only: Option<&str>) {
@@ -23351,7 +23399,7 @@ impl AgentPtyRegistry {
             {
                 continue;
             }
-            let Some(view) = self.placement_view_of(agent).filter(|v| v.out_of_memory) else {
+            let Some(view) = self.placement_view_of(agent) else {
                 continue;
             };
             let name = crate::state::quote_untrusted_role(&unit.name);
@@ -23370,14 +23418,39 @@ impl AgentPtyRegistry {
                         .to_string(),
                 ),
             };
-            let body = format!(
-                "The {who} of the unit {name} you dispatched was stopped: it used {}. What it had \
-                 not pushed is lost. {then}",
-                crate::agent_link::transport::more_than(&view.size),
-            );
+            let (subject, body) = if view.out_of_memory {
+                let body = format!(
+                    "The {who} of the unit {name} you dispatched was stopped: it used {}. What it \
+                     had not pushed is lost. {then}",
+                    crate::agent_link::transport::more_than(&view.size),
+                );
+                (crate::inbox_hub::OUT_OF_MEMORY, body)
+            } else if let Some(why) = view.never_ran() {
+                let program = crate::platform::paths::binary_name();
+                // It has nothing to report, which a plain close waits for.
+                let close = format!("close the unit with `{program} close --force` and its name");
+                let again = if view.no_room {
+                    format!(
+                        "You may dispatch it again yourself, {WHEN_THERE_IS_ROOM}: {close}, then \
+                         run the same `{program} dispatch` command."
+                    )
+                } else {
+                    format!(
+                        "Dispatch it again once what the reason names is fixed, or tell the user. \
+                         First {close}."
+                    )
+                };
+                let body = format!(
+                    "The {who} of the unit {name} you dispatched did not start: {why}. It never \
+                     ran, so nothing of its task is being worked on. {again}"
+                );
+                (crate::inbox_hub::UNIT_NOT_STARTED, body)
+            } else {
+                continue;
+            };
             inbox.owe_telling(
                 crate::inbox::Recipient::bound(&to.pane_id, &to.agent_id),
-                crate::inbox_hub::OUT_OF_MEMORY,
+                subject,
                 body,
                 vec![crate::inbox_hub::Told::Lost(agent.to_string())],
                 true,
@@ -23395,7 +23468,6 @@ impl AgentPtyRegistry {
     /// ([`crate::inbox_hub::InboxHub::agent_exited_as`]). Blocking.
     #[cfg(unix)]
     pub(crate) fn tell_of_lost_workers(&self, team: &str, only: Option<&str>) {
-        use crate::untrusted_text::{mark_substrate_text, without_substrate_frame};
         let Some(cluster) = self.cluster_state() else {
             return;
         };
@@ -23435,15 +23507,14 @@ impl AgentPtyRegistry {
                     view.larger_example(),
                 );
                 (crate::inbox_hub::OUT_OF_MEMORY, body)
-            } else if let Some(why) = view.start_error.filter(|_| saved.failed.is_some()) {
+            } else if let Some(why) = view.never_ran().filter(|_| saved.failed.is_some()) {
                 if !inbox.tasks_awaiting_report(&role.pane_id, id).is_empty() {
                     continue;
                 }
                 let body = format!(
-                    "The worker in role {name} did not start: {}. It never ran, so nothing it was \
-                     given is being worked on. Do not delegate to it as it is: go on without it, \
-                     or tell the user, who sees why on its card.",
-                    mark_substrate_text(&without_substrate_frame(&why)),
+                    "The worker in role {name} did not start: {why}. It never ran, so nothing it \
+                     was given is being worked on. {}",
+                    view.worker_again(),
                 );
                 (crate::inbox_hub::NOT_STARTED, body)
             } else {
@@ -23472,18 +23543,41 @@ impl AgentPtyRegistry {
         }
     }
 
-    /// PRD #2662 M9i: the agents that were stopped at their memory limit, each
-    /// after its pane.
+    /// PRD #2662 M9i: the agents that were stopped at their memory limit or did
+    /// not start, each after its pane.
     #[cfg(unix)]
-    pub(crate) fn out_of_memory_agents(&self) -> Vec<(String, String)> {
+    pub(crate) fn lost_agents(&self) -> Vec<(String, String)> {
         let inner = self.inner.lock();
         let agents = inner.agents.iter().filter(|(_, agent)| {
             let placement = agent.placement.as_ref();
-            placement.is_some_and(|placement| placement.view().out_of_memory)
+            placement
+                .map(|placement| placement.view())
+                .is_some_and(|view| view.out_of_memory || view.never_ran().is_some())
         });
         agents
             .filter_map(|(id, agent)| Some((agent.pane_id_env.clone()?, id.clone())))
             .collect()
+    }
+
+    /// PRD #2662: why agent `id` did not start, for whoever started it, and
+    /// when to start it again; `None` for one that did.
+    pub(crate) fn did_not_start(&self, id: &str) -> Option<String> {
+        #[cfg(unix)]
+        {
+            let view = self.placement_view_of(id)?;
+            let why = view.never_ran()?;
+            Some(match view.no_room {
+                true => {
+                    format!("the agent did not start: {why}. Start it again {WHEN_THERE_IS_ROOM}")
+                }
+                false => format!("the agent did not start: {why}"),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = id;
+            None
+        }
     }
 
     /// PRD #2662 M9h: how agent `id`'s placement stands, whether it runs or

@@ -112,6 +112,15 @@ pub const HOLD_FIRST_ATTACH_ENV: &str = "DOT_AGENT_DECK_E2E_DIRECT_HOLD_FIRST_AT
 /// deleted.
 pub const START_FAIL_ENV: &str = "DOT_AGENT_DECK_E2E_DIRECT_START_FAIL";
 
+/// In the daemon's environment: a file that, while it exists, has every direct
+/// host that runs an agent fail its start as [`START_FAIL_ENV`] does, for want
+/// of room in the cluster, with the file's text as Substrate's words: at once,
+/// or a second later when they have [`LATER`] in them.
+pub const NO_ROOM_FILE_ENV: &str = "DOT_AGENT_DECK_E2E_DIRECT_NO_ROOM_FILE";
+
+/// See [`NO_ROOM_FILE_ENV`].
+pub const LATER: &str = "after a second";
+
 /// In a host's directory, written by a test before it cuts the link: how the
 /// host ended, as Substrate would say it of an actor: `out of memory`,
 /// `deleted`, or the words of another failure. The process runs on until the
@@ -125,11 +134,23 @@ struct DirectHost {
     inner: DirectTransport,
     dir: PathBuf,
     refused: Option<String>,
+    /// It was refused for want of room ([`NO_ROOM_FILE_ENV`]).
+    no_room: bool,
 }
 
 impl super::transport::LinkTransport for DirectHost {
     fn prepare(&self) -> super::transport::BoxFuture<'_, Result<(), String>> {
-        Box::pin(async move { self.refused.clone().map_or(Ok(()), Err) })
+        Box::pin(async move {
+            // As long as a cluster takes to say so.
+            if self.no_room() && self.refused.as_ref().is_some_and(|w| w.contains(LATER)) {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+            self.refused.clone().map_or(Ok(()), Err)
+        })
+    }
+
+    fn no_room(&self) -> bool {
+        self.no_room && self.refused.is_some()
     }
 
     fn ended(&self) -> super::transport::BoxFuture<'_, Option<super::transport::HostEnd>> {
@@ -328,10 +349,17 @@ pub fn provision(
         // The checkout goes with its sandbox, as an actor's disk does.
         let _ = std::fs::remove_dir_all(work);
     });
-    let refused = std::env::var(START_FAIL_ENV).ok();
+    let words = std::env::var_os(NO_ROOM_FILE_ENV).and_then(|at| std::fs::read_to_string(at).ok());
+    let no_room = words.map(|words| {
+        let words = crate::untrusted_text::mark_substrate_text(words.trim());
+        format!("the cluster has no room for the agent: {words}")
+    });
+    let full = no_room.is_some();
+    let refused = no_room.or_else(|| std::env::var(START_FAIL_ENV).ok());
     let transport = DirectHost {
         inner: DirectTransport::Tcp(addr),
         dir,
+        no_room: full,
         refused: refused.filter(|why| !why.is_empty() && opts.command != Some(READER)),
     };
     let launch = RemoteLaunch::new(Arc::new(transport), true, hook_socket, cleanup)
@@ -372,6 +400,7 @@ pub fn adopt(
             inner: DirectTransport::Tcp(socket),
             dir: dir.to_path_buf(),
             refused: None,
+            no_room: false,
         }),
         true,
         hook_socket,

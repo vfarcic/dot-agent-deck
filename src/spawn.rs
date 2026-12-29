@@ -870,7 +870,7 @@ async fn spawn_with_unit(
                 return Err(seed_refused(
                     notifier,
                     &req.task_name,
-                    &error,
+                    &refused_prompt(&error),
                     &LeftRunning::default(),
                 ));
             }
@@ -1150,7 +1150,7 @@ async fn spawn_with_unit(
                 return Err(seed_refused(
                     notifier,
                     &req.task_name,
-                    &error,
+                    &refused_prompt(&error),
                     &LeftRunning::default(),
                 ));
             }
@@ -2032,7 +2032,8 @@ pub(crate) fn pane_env(pane_id: &str, pin_sh: bool) -> Vec<(String, String)> {
 
 /// PRD #1666 S5: post `prompt` as the first inbox message of the agent
 /// `agent_id` just spawned in `pane_id`, from the deck under `reason`. An empty
-/// prompt posts nothing. A refusal is logged and answered: a spawn that cannot
+/// prompt posts nothing. A refusal is logged and answered, as what it says of an
+/// agent that did not start when that is why: a spawn that cannot
 /// give its agent the task it was started for has failed (PR #1735 review).
 pub(crate) fn post_seed(
     registry: &AgentPtyRegistry,
@@ -2059,9 +2060,15 @@ pub(crate) fn post_seed(
         }
         Err(error) => {
             tracing::warn!(pane_id, agent_id, %error, "spawn: the agent's inbox refused its first prompt");
-            Err(error)
+            let error = refused_prompt(&error);
+            Err(registry.did_not_start(agent_id).unwrap_or(error))
         }
     }
+}
+
+/// What a refused first prompt is told as.
+fn refused_prompt(error: &str) -> String {
+    format!("the agent's inbox refused its first prompt: {error}")
 }
 
 /// PR #1735 review: the refusal the inbox would give `prompt` as a first
@@ -2110,15 +2117,15 @@ fn shutdown_while_starting(task: &str) -> SpawnError {
     SpawnError::ShutdownWhileStarting
 }
 
-/// The spawn error, announced as a failed spawn, for a first prompt the inbox
-/// refused, saying which agents its rollback left running.
+/// The spawn error, announced as a failed spawn, for a first prompt that did
+/// not get to its agent for `error`, saying which agents its rollback left running.
 fn seed_refused(
     notifier: &dyn Notifier,
     task: &str,
     error: &str,
     left: &LeftRunning,
 ) -> SpawnError {
-    let mut message = format!("the agent's inbox refused its first prompt: {error}");
+    let mut message = error.to_string();
     if let Some(left) = left.sentence() {
         message = format!("{}. {left}", message.trim_end_matches('.'));
     }

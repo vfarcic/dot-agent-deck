@@ -178,6 +178,9 @@ pub struct FailedStart {
     /// The reason its pane and its card gave, with nothing in it that looks
     /// like a credential.
     pub why: String,
+    /// The cluster had no room for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_room: bool,
     /// Its host is gone: nothing of it is left but this entry.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub host_gone: bool,
@@ -774,14 +777,16 @@ impl ClusterState {
         self.closing(session_key)
     }
 
-    /// `session_key`'s agent did not start, for `why`: it stays in the map,
+    /// `session_key`'s agent did not start, for `why`, `no_room` when the
+    /// cluster had none for it: it stays in the map,
     /// on disk before its host is ended, until [`Self::close`]. Nothing for
     /// one being closed, or whose reason is kept already.
-    pub fn start_failed(&self, session_key: &str, why: &str) -> std::io::Result<()> {
+    pub fn start_failed(&self, session_key: &str, why: &str, no_room: bool) -> std::io::Result<()> {
         self.update(session_key, |kept| {
             if !kept.closing && kept.failed.is_none() {
                 kept.failed = Some(FailedStart {
                     why: why.to_string(),
+                    no_room,
                     ..FailedStart::default()
                 });
             }

@@ -376,8 +376,11 @@ impl std::fmt::Debug for LostTeller {
     }
 }
 
+/// Keeps why an agent did not start, and whether the cluster had no room.
+type SaveStartFailed = Box<dyn Fn(&str, bool) + Send + Sync>;
+
 /// PRD #2662 M9h: keeps why an agent never started.
-struct StartFailedSaver(Box<dyn Fn(&str) + Send + Sync>);
+struct StartFailedSaver(SaveStartFailed);
 
 impl std::fmt::Debug for StartFailedSaver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -398,12 +401,13 @@ impl Fate {
         )
     }
 
-    /// The agent never started, for `why`: kept before its pane ends and
+    /// The agent never started, for `why`, `no_room` when the cluster had none
+    /// for it: kept before its pane ends and
     /// before its host is.
-    fn start_failed(&self, why: &Reason) {
+    fn start_failed(&self, why: &Reason, no_room: bool) {
         let saver = self.start_failed.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(StartFailedSaver(save)) = &*saver {
-            save(&why.0);
+            save(&why.0, no_room);
         }
     }
 
@@ -609,10 +613,13 @@ impl RemoteLaunch {
     /// PRD #2662 M9h: a launch that starts nothing, for an agent that did not
     /// start under an earlier daemon process, for `why`: adopted
     /// ([`Self::adopt`]), its pane says so and ends, and `cleanup` ends what
-    /// may be left of its host.
-    pub fn never_started(why: &str, cleanup: Cleanup) -> Self {
+    /// may be left of its host. `no_room` when the cluster had none for it.
+    pub fn never_started(why: &str, no_room: bool, cleanup: Cleanup) -> Self {
         let why = Reason::of(why);
-        let transport = Arc::new(NeverStarted(why.0.clone()));
+        let transport = Arc::new(NeverStarted {
+            why: why.0.clone(),
+            no_room,
+        });
         Self {
             never_started: Some(why),
             ..Self::new_checked(transport, false, None, cleanup)
@@ -631,8 +638,9 @@ impl RemoteLaunch {
         self.never_started.is_some()
     }
 
-    /// PRD #2662 M9h: told why the agent never started, once that is known.
-    pub fn on_start_failed(&self, save: Box<dyn Fn(&str) + Send + Sync>) {
+    /// PRD #2662 M9h: told why the agent never started, and whether that was
+    /// for want of room in the cluster, once that is known.
+    pub fn on_start_failed(&self, save: SaveStartFailed) {
         let mut saver = self
             .fate
             .start_failed
@@ -1461,6 +1469,7 @@ impl RemoteLaunch {
             link,
             wake_error: self.wake_error(),
             start_error: self.start_error(),
+            no_room: link == LinkView::StartFailed && self.no_room(),
             kept,
             blocked: self.blocked(),
             network_note: self.network_note(),
@@ -1468,6 +1477,12 @@ impl RemoteLaunch {
             size: self.size.clone(),
             usage: self.usage().filter(|_| link == LinkView::Connected),
         }
+    }
+
+    /// Whether its start failed for want of room in the cluster
+    /// ([`LinkTransport::no_room`]).
+    pub fn no_room(&self) -> bool {
+        self.transport.no_room()
     }
 
     /// PRD #2662 M9i: what its sandbox uses, for [`Self::view`].
@@ -1813,17 +1828,24 @@ struct Core {
 
 /// The host of [`RemoteLaunch::never_started`]: none, for this reason.
 #[derive(Debug)]
-struct NeverStarted(String);
+struct NeverStarted {
+    why: String,
+    no_room: bool,
+}
 
 impl LinkTransport for NeverStarted {
     fn prepare(&self) -> super::transport::BoxFuture<'_, Result<(), String>> {
-        Box::pin(async { Err(self.0.clone()) })
+        Box::pin(async { Err(self.why.clone()) })
+    }
+
+    fn no_room(&self) -> bool {
+        self.no_room
     }
 
     fn dial(
         &self,
     ) -> super::transport::BoxFuture<'_, std::io::Result<Box<dyn super::transport::LinkIo>>> {
-        Box::pin(async { Err(std::io::Error::other(self.0.clone())) })
+        Box::pin(async { Err(std::io::Error::other(self.why.clone())) })
     }
 
     fn describe(&self) -> String {
@@ -3277,7 +3299,7 @@ impl Core {
             }
             *self.start_failure() = Some(why.clone());
         }
-        self.fate.start_failed(why);
+        self.fate.start_failed(why, self.transport.no_room());
         self.poke_watcher();
     }
 
@@ -3334,7 +3356,7 @@ impl Core {
             *self.failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(why.clone());
         }
         if never_ran {
-            self.fate.start_failed(&why);
+            self.fate.start_failed(&why, self.transport.no_room());
             self.poke_watcher();
         } else {
             self.set_link(LinkState::Failed);

@@ -108,6 +108,11 @@ pub trait LinkTransport: Send + Sync + std::fmt::Debug {
     fn prepare(&self) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async { Ok(()) })
     }
+    /// Whether [`Self::prepare`] failed because the cluster has no room for the
+    /// host now: the same start can work once there is some.
+    fn no_room(&self) -> bool {
+        false
+    }
     /// Get what the next dial needs that may take longer than the dial's own
     /// short limit — for an agent in Substrate, the router identity
     /// and the CA from the pod's mounted files. Runs before every dial, outside the dial's limit,

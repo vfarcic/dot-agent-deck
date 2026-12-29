@@ -10361,8 +10361,8 @@ async fn handle_connection(
                         write_resp(
                             &mut stream,
                             &AttachResponse::start_failed_after_spawn(format!(
-                                "start-agent: the agent's inbox refused its first prompt: \
-                                 {error}. {}",
+                                "start-agent: {}. {}",
+                                error.trim_end_matches('.'),
                                 left.as_deref().unwrap_or("The agent was closed.")
                             )),
                         )
