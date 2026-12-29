@@ -48,12 +48,14 @@ pub(crate) const BLOCKED: &str = "worker blocked by a usage limit";
 pub(crate) const OUT_OF_MEMORY: &str = "agent stopped at its memory limit";
 
 /// The deck's own messages that are kept, by subject: nothing says them again.
-const KEPT: [&str; 5] = [
+const KEPT: [&str; 7] = [
     FIRST_PROMPT,
     NOT_STARTED,
     UNIT_NOT_STARTED,
     BLOCKED,
     OUT_OF_MEMORY,
+    super::WORKER_EXITED_SUBJECT,
+    super::UNDELIVERED_SUBJECT,
 ];
 
 /// The subject of what an orchestrator is told about a task its worker had
@@ -139,7 +141,7 @@ impl UnreadMessage {
     }
 }
 
-/// A dispatched unit that reported.
+/// A dispatched unit that reported, or that ended without a report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct FinishedUnit {
     id: String,
@@ -224,7 +226,20 @@ pub(crate) fn unread_messages(dir: &Path) -> HashSet<String> {
 /// The ids of the units whose reports the deck in `dir` took.
 pub(crate) fn finished_units(dir: &Path) -> HashSet<String> {
     let units = load(dir).unwrap_or_default().units.into_iter();
-    units.map(|unit| unit.id).collect()
+    units
+        .filter(|unit| !matches!(unit.outcome, UnitEntry::Ended { .. }))
+        .map(|unit| unit.id)
+        .collect()
+}
+
+/// The agents, each after its pane, whose units ended without a report, by
+/// the unit's id, as left in `dir`: their dispatchers were told.
+pub(crate) fn ended_units(dir: &Path) -> HashMap<String, Vec<(String, String)>> {
+    let units = load(dir).unwrap_or_default().units.into_iter();
+    units
+        .filter(|unit| matches!(unit.outcome, UnitEntry::Ended { .. }))
+        .map(|unit| (unit.id, unit.terminals))
+        .collect()
 }
 
 /// What was left in `dir`, or why it cannot be read, without its words.
@@ -358,16 +373,19 @@ impl InboxHub {
                 matches!(message.from, crate::inbox::Sender::Deck { .. })
                     && KEPT.contains(&message.subject.as_str())
             });
-            // A closed unit's outcome is not kept. One whose pane is being
-            // restarted is, and so is each while the deck itself stops, which
-            // lets go of every agent (read after the agents, as it is set
-            // before they go); the next start leaves out what was closed.
-            let units = reports.units.completed().filter_map(|(id, entry)| {
+            // A unit that ended without a report is kept as ended, or the
+            // next start would tell its dispatcher again. A closed unit's
+            // outcome is not kept. One whose pane is being restarted is, and
+            // so is each while the deck itself stops, which lets go of every
+            // agent (read after the agents, as it is set before they go); the
+            // next start leaves out what was closed.
+            let units = reports.units.reported_or_ended().filter_map(|(id, entry)| {
                 let mut terminals = reports.units.generations_of(id);
                 let live = st.live_agent.as_ref();
-                let kept = terminals
-                    .iter()
-                    .any(|(pane, agent)| live.is_none_or(|live| live(pane, agent)))
+                let kept = matches!(entry, UnitEntry::Ended { .. })
+                    || terminals
+                        .iter()
+                        .any(|(pane, agent)| live.is_none_or(|live| live(pane, agent)))
                     || reports.publications.values().any(|p| p.names_unit(id))
                     || self.stopping.load(std::sync::atomic::Ordering::SeqCst);
                 terminals.sort();
@@ -401,15 +419,19 @@ impl InboxHub {
     /// orchestrator is told of a task its worker had not
     /// confirmed. When what was left cannot be read, it is kept under another
     /// name and each of `orchestrators` is told. Only for agents that `live`
-    /// says are still here: pane, then agent. `units` is where each dispatched
-    /// unit reports from now, by its id. Blocking.
+    /// says are still here: pane, then agent. What a worker or a unit owes is
+    /// also taken back for one that `ended` says has ended since; the caller
+    /// settles its end after this. `units` is where each dispatched unit
+    /// reports from now, by its id. Blocking.
     pub(crate) fn restore_team_work(
         &self,
         dir: &Path,
         orchestrators: &[Recipient],
         live: &dyn Fn(&str, &str) -> bool,
+        ended: &dyn Fn(&str, &str) -> bool,
         units: &HashMap<String, (String, String)>,
     ) {
+        let owes = |pane: &str, agent: &str| live(pane, agent) || ended(pane, agent);
         let read = load(dir);
         let unreadable = read.is_err();
         let mut left = read.unwrap_or_else(|why| {
@@ -434,13 +456,14 @@ impl InboxHub {
             binding.orchestrator = binding.orchestrator.filter(|to| lives(to));
             let (pane, agent) = (binding.worker_pane.clone(), binding.worker_agent.clone());
             let (role, orchestrator) = (binding.role.clone(), binding.orchestrator.clone());
-            if !self.carry_over_task(&task.id, binding, &|| live(&pane, &agent)) {
+            if !self.carry_over_task(&task.id, binding, &|| owes(&pane, &agent)) {
                 continue;
             }
             if task.block_told {
                 self.note_told(&Told::Blocked(task.id.clone()));
             }
-            if task.confirmed {
+            // The end of one that ended is all its orchestrator is told.
+            if task.confirmed || ended(&pane, &agent) {
                 continue;
             }
             let mut st = self.lock();
@@ -468,7 +491,7 @@ impl InboxHub {
                 // Its pane may have been restarted since this was saved.
                 for (pane, agent) in unit.terminals.iter().chain(units.get(&unit.id)) {
                     // One registered to report again keeps that.
-                    if live(pane, agent) && reports.units.unit_of(pane, agent).is_none() {
+                    if owes(pane, agent) && reports.units.unit_of(pane, agent).is_none() {
                         reports.units.index(pane, agent, &unit.id);
                         reports.units.set(&unit.id, unit.outcome.clone());
                     }

@@ -23593,6 +23593,32 @@ impl AgentPtyRegistry {
             .collect()
     }
 
+    /// PRD #2662: the agents that ran and have ended, each after its pane.
+    #[cfg(unix)]
+    pub(crate) fn agents_that_ended(&self) -> Vec<(String, String)> {
+        let inner = self.inner.lock();
+        let ended = inner.agents.iter().filter(|(_, agent)| {
+            let view = agent.placement.as_ref().map(|placement| placement.view());
+            agent.exited.load(Ordering::SeqCst)
+                && view.is_none_or(|view| view.never_ran().is_none())
+        });
+        ended
+            .filter_map(|(id, agent)| Some((agent.pane_id_env.clone()?, id.clone())))
+            .collect()
+    }
+
+    /// PRD #2662: agent `agent_id` of `pane_id` ended before the deck took
+    /// back the task or unit it owed, so [`pump_reader`] told nobody: tell
+    /// them now. Nothing twice: each is settled once. Blocking.
+    #[cfg(unix)]
+    pub(crate) fn tell_of_an_end_before_the_restore(&self, pane_id: &str, agent_id: &str) {
+        self.inbox().agent_exited(pane_id, agent_id);
+        self.inbox().post_owed_notices();
+        self.sweep_dispatch_returns_on_exit(pane_id, agent_id);
+        self.note_unit_member_exited(agent_id, Some(pane_id));
+        self.inbox().keep_team_work();
+    }
+
     /// PRD #2662: why agent `id` did not start, for whoever started it, and
     /// when to start it again; `None` for one that did.
     pub(crate) fn did_not_start(&self, id: &str) -> Option<String> {

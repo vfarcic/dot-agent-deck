@@ -897,14 +897,23 @@ pub(crate) fn restore_work(
     // One that is known by now to have been stopped at its memory limit, or
     // not to have started: its dispatcher is still to be told, and closes it.
     here.extend(registry.lost_agents());
+    // One whose end the deck saw before this, such as one whose sandbox was
+    // deleted while the deck was away: it still owes what it did, and its end
+    // is told below, as that of one that ends later is.
+    here.extend(registry.agents_that_ended());
     let finished = crate::inbox_hub::finished_units(dir);
     let owing = registry.dispatched_units().keep_in(
         dir,
         &|pane, agent| here.contains(&(pane.to_string(), agent.to_string())),
         &|unit| finished.contains(unit),
     );
+    let told = crate::inbox_hub::ended_units(dir);
     for unit in owing {
         let (pane, agent) = unit.kind.terminal();
+        let terminal = (pane.to_string(), agent.to_string());
+        if told.get(&unit.id).is_some_and(|of| of.contains(&terminal)) {
+            continue;
+        }
         let caller = crate::dispatch_return::DispatchCaller {
             pane_id: unit.dispatcher.pane_id.clone(),
             agent_id: unit.dispatcher.agent_id.clone(),
@@ -920,9 +929,16 @@ pub(crate) fn restore_work(
         });
         terminals.collect()
     };
-    registry
-        .inbox()
-        .restore_team_work(dir, orchestrators, &live, &units);
+    registry.inbox().restore_team_work(
+        dir,
+        orchestrators,
+        &live,
+        &|pane, agent| {
+            let ended = registry.agents_that_ended();
+            ended.iter().any(|(p, a)| p == pane && a == agent)
+        },
+        &units,
+    );
     // What the daemon process before this one did not get to say.
     for (pane, agent) in registry.live_pane_agents() {
         registry.tell_of_a_block_on_carried_over_tasks(&pane, &agent);
@@ -946,6 +962,9 @@ pub(crate) fn restore_work(
         registry.tell_of_lost_workers(team, None);
     }
     registry.tell_of_lost_units(None);
+    for (pane, agent) in registry.agents_that_ended() {
+        registry.tell_of_an_end_before_the_restore(&pane, &agent);
+    }
 }
 
 mod relinking {

@@ -211,11 +211,9 @@ fn memory_012_an_orchestrator_is_told_once_of_a_worker_that_ran_out_of_memory() 
     told_once_over_restarts(&mut deck, "lead", &lead, &coder);
 }
 
-/// Scenario: An agent of a cluster deck dispatches one agent, whose sandbox is stopped for using more than its memory. The unit is not offered to be started again, as no person started it, and its dispatcher gets one message, which a restart of the deck neither loses nor sends twice.
-#[spec("substrate/memory/013")]
-#[test]
-fn memory_013_a_dispatcher_is_told_once_of_a_unit_that_ran_out_of_memory() {
-    let mut deck = deck();
+/// An agent of the deck, `boss`, dispatched one other: its own id, and the
+/// unit's pane and id.
+fn dispatched(deck: &DeckProcess) -> (String, String, String) {
     let socket = deck.socket.clone();
     let mut body = start_request(&format!("sh {ROLE}"), "boss", URL);
     body["repository"] = from();
@@ -239,8 +237,18 @@ fn memory_013_a_dispatcher_is_told_once_of_a_unit_that_ran_out_of_memory() {
     let record = unit().unwrap();
     let id = record["id"].as_str().unwrap().to_string();
     Pane::of(&socket, &id).shows("AT:", LIMIT);
-    let pane = record["pane_id_env"].as_str().unwrap();
-    ends(&host_of(&deck.root, pane), "out of memory");
+    let pane = record["pane_id_env"].as_str().unwrap().to_string();
+    (boss, pane, id)
+}
+
+/// Scenario: An agent of a cluster deck dispatches one agent, whose sandbox is stopped for using more than its memory. The unit is not offered to be started again, as no person started it, and its dispatcher gets one message, which a restart of the deck neither loses nor sends twice.
+#[spec("substrate/memory/013")]
+#[test]
+fn memory_013_a_dispatcher_is_told_once_of_a_unit_that_ran_out_of_memory() {
+    let mut deck = deck();
+    let socket = deck.socket.clone();
+    let (boss, pane, id) = dispatched(&deck);
+    ends(&host_of(&deck.root, &pane), "out of memory");
     let placement = lost(&socket, &id);
     assert!(placement["start_again"].is_null(), "{placement}");
     told_once_over_restarts(&mut deck, "boss", &boss, &id);
@@ -293,4 +301,113 @@ fn memory_014_another_end_is_told_in_substrates_words() {
     }
     let listed = request(&socket, json!({"op":"list-agents"}));
     assert_eq!(listed["agent_records"], json!([]));
+}
+
+/// When a sandbox ends that failed or was deleted from outside.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Ends {
+    WhileTheDeckRuns,
+    WhileTheDeckIsDown,
+}
+
+/// The sandbox of `pane`, whose agent is `id`, ends as `how` at `when`, and
+/// the deck knows it.
+fn ends_at(deck: &mut DeckProcess, when: Ends, pane: &str, id: &str, how: &str) {
+    let host = host_of(&deck.root, pane);
+    if when == Ends::WhileTheDeckIsDown {
+        deck.terminate(libc::SIGKILL);
+    }
+    ends(&host, how);
+    if when == Ends::WhileTheDeckIsDown {
+        deck.spawn(false);
+        deck.wait_ready();
+    }
+    lost(&deck.socket, id);
+}
+
+/// The messages in `pane` that have `part`, once there is one and a moment
+/// has passed for a second.
+fn hears(deck: &DeckProcess, pane: &str, part: &str) -> Vec<Value> {
+    let about = || {
+        let mail = messages(&deck.socket, pane).into_iter();
+        let about = mail.filter(|m| m["text"].to_string().contains(part));
+        about.collect::<Vec<_>>()
+    };
+    let heard = wait(|| !about().is_empty());
+    let all = messages(&deck.socket, pane);
+    assert!(heard, "nothing with {part:?} in {all:?}\n{}", deck.log());
+    let moment = std::time::Duration::from_millis(500);
+    common::wait_until(moment, || about().len() > 1);
+    about()
+}
+
+/// Scenario: A coder confirmed the task its orchestrator gave it, and its sandbox fails or is deleted from outside, while the deck runs or while it is down. The orchestrator gets one message, which names the task and says that the worker ended without reporting it; another restart brings no second one.
+#[spec("substrate/memory/018")]
+#[test]
+fn memory_018_an_orchestrator_hears_that_a_worker_with_an_open_task_is_gone() {
+    for (how, when) in [
+        ("the disk is gone", Ends::WhileTheDeckRuns),
+        ("deleted", Ends::WhileTheDeckRuns),
+        ("the disk is gone", Ends::WhileTheDeckIsDown),
+        ("deleted", Ends::WhileTheDeckIsDown),
+    ] {
+        let mut deck = deck();
+        let socket = deck.socket.clone();
+        let shown = found(&socket, &from());
+        let team = prepare(&socket, &from(), &shown, true)["prepared_repository"].clone();
+        let lead = started_as(&start(&socket, &from(), &team, "lead"));
+        let coder = started_as(&start(&socket, &from(), &team, "coder"));
+        let run = |agent: &str, line: &str, mark: &str| {
+            let line = format!("\"$DOT_AGENT_DECK_EXE\" {line}");
+            Pane::of(&socket, agent).runs(&line, mark);
+        };
+        run(&lead, "delegate --to coder --task 'NUMBER-ONE'", "GIVEN");
+        let task = || {
+            let mail = messages(&socket, "coder");
+            let task = mail.iter().find(|m| m.to_string().contains("NUMBER-ONE"));
+            task.map(|m| m["id"].as_str().unwrap().to_string())
+        };
+        assert!(wait(|| task().is_some()), "{}", deck.log());
+        let task = task().unwrap();
+        run(&coder, "inbox fetch", "TAKEN");
+        run(&coder, &format!("ack {task}"), "CONFIRMED");
+        let saved = deck.root.join("state/team-work.json");
+        let confirmed = || {
+            let saved = std::fs::read_to_string(&saved);
+            saved.is_ok_and(|saved| saved.contains("\"confirmed\": true"))
+        };
+        assert!(wait(confirmed), "the confirmed task is on the volume");
+
+        ends_at(&mut deck, when, "coder", &coder, how);
+        eprintln!("{how}, {when:?}");
+        let told = hears(&deck, "lead", &task);
+        assert_eq!(told.len(), 1, "{how}, {when:?}: {told:?}");
+        let said = told[0]["text"].to_string();
+        assert!(said.contains("exited without work-done"), "{said}");
+        deck.replace(libc::SIGKILL, false);
+        let again = hears(&deck, "lead", &task);
+        assert_eq!(again.len(), 1, "{how}, {when:?}: {again:?}");
+    }
+}
+
+/// Scenario: The sandbox of an agent that another agent dispatched, and that has not reported, fails or is deleted from outside, while the deck runs or while it is down. The dispatcher gets one message, which names the unit and says that it ended without reporting; another restart brings no second one.
+#[spec("substrate/memory/019")]
+#[test]
+fn memory_019_a_dispatcher_hears_that_a_unit_is_gone() {
+    for (how, when) in [
+        ("the disk is gone", Ends::WhileTheDeckRuns),
+        ("deleted", Ends::WhileTheDeckRuns),
+        ("the disk is gone", Ends::WhileTheDeckIsDown),
+        ("deleted", Ends::WhileTheDeckIsDown),
+    ] {
+        let mut deck = deck();
+        let (_boss, pane, id) = dispatched(&deck);
+        ends_at(&mut deck, when, &pane, &id, how);
+        let told = hears(&deck, "boss", "without reporting");
+        assert_eq!(told.len(), 1, "{how}, {when:?}: {told:?}");
+        assert!(told[0]["text"].to_string().contains("widget"), "{told:?}");
+        deck.replace(libc::SIGKILL, false);
+        let again = hears(&deck, "boss", "without reporting");
+        assert_eq!(again.len(), 1, "{how}, {when:?}: {again:?}");
+    }
 }

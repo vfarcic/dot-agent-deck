@@ -464,7 +464,7 @@ impl EndedHow {
     }
 }
 
-/// A unit's result. A cluster deck keeps a completed one on its volume.
+/// A unit's result. A cluster deck keeps one that reported or ended on its volume.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UnitEntry {
     /// A report from its terminal generation is being saved.
@@ -601,10 +601,17 @@ impl UnitTable {
         }
     }
 
-    /// Every unit that reported, by id.
-    pub fn completed(&self) -> impl Iterator<Item = (&String, &UnitEntry)> {
+    /// Every unit that reported, or whose agents ended without a report, by
+    /// id.
+    pub fn reported_or_ended(&self) -> impl Iterator<Item = (&String, &UnitEntry)> {
         let units = self.units.iter();
-        units.filter(|(_, entry)| matches!(entry, UnitEntry::Completed { .. }))
+        units.filter(|(_, entry)| {
+            use UnitEntry::{Completed, Ended};
+            let ended = Ended {
+                how: EndedHow::Exited,
+            };
+            matches!(entry, Completed { .. }) || **entry == ended
+        })
     }
 
     /// Every generation indexed to `unit_id`.

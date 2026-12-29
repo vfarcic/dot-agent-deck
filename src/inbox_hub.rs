@@ -187,7 +187,7 @@ mod team_work;
 pub(crate) use team_work::{BLOCKED, FIRST_PROMPT, Told};
 #[cfg(unix)]
 pub(crate) use team_work::{
-    NOT_STARTED, OUT_OF_MEMORY, UNIT_NOT_STARTED, finished_units, unread_messages,
+    NOT_STARTED, OUT_OF_MEMORY, UNIT_NOT_STARTED, ended_units, finished_units, unread_messages,
 };
 
 #[cfg(all(test, unix))]

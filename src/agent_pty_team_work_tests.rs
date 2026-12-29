@@ -23,6 +23,7 @@ fn process(dir: &Path) -> Team {
         dir,
         &orchestrators,
         &|pane, agent| registry.agent_is_live_on_pane(agent, pane),
+        &|_, _| false,
         &HashMap::new(),
     );
     team
@@ -138,7 +139,13 @@ async fn restart_072_nothing_is_kept_for_an_agent_that_is_gone() {
 
     let next = team_on(deck(), "restarted");
     let inbox = next.registry().inbox();
-    inbox.restore_team_work(dir.path(), &[], &|_, _| false, &HashMap::new());
+    inbox.restore_team_work(
+        dir.path(),
+        &[],
+        &|_, _| false,
+        &|_, _| false,
+        &HashMap::new(),
+    );
     assert!(inbox.open_tasks_of(&next.worker_pane).is_empty());
     assert_eq!(waiting(&next, &next.orch_pane), []);
     assert!(crate::inbox_hub::unread_messages(dir.path()).is_empty());
@@ -322,6 +329,48 @@ async fn restart_076_a_first_task_waits_again_until_its_agent_confirmed_it() {
         report(&last, &pane, "Done.").await.disposition,
         WorkDoneDisposition::Accepted
     );
+}
+
+/// Scenario: A worker with an open task and a dispatched agent that has not reported end while the deck is away, and the deck that comes back sees both ends before it takes back what they owed. The orchestrator gets one message, naming the task, and the dispatcher one, naming the unit; the next restart tells neither again.
+#[spec("substrate/restart/085")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_085_an_end_seen_before_the_work_is_taken_back_is_told() {
+    let dir = crate::test_temp::tempdir().unwrap();
+    let first = process(dir.path());
+    let task = first.delegate("write it");
+    first.acknowledge();
+    first.registry().inbox().keep_team_work();
+    drop(first);
+    let mut told = Vec::new();
+    for _ in 0..2 {
+        let next = team_on(deck(), "restarted");
+        let registry = next.registry();
+        registry.mark_exited_for_test(&next.worker);
+        crate::team_restore::restore_work(registry, dir.path(), &[]);
+        let bodies = registry.inbox().bodies_for_test(&next.orch_pane);
+        assert_eq!(bodies.len(), 1, "{bodies:?}");
+        assert!(bodies[0].1.contains(&task), "{bodies:?}");
+        told.push(waiting(&next, &next.orch_pane));
+    }
+    assert_eq!(told[0], told[1], "the same message");
+
+    let dir = crate::test_temp::tempdir().unwrap();
+    let (first, pane) = units(dir.path(), None).await;
+    drop(first);
+    let mut told = Vec::new();
+    for _ in 0..3 {
+        let next = deck();
+        spawn_cat(&next.registry, BOSS);
+        let unit = spawn_cat(&next.registry, &pane);
+        next.registry.mark_exited_for_test(&unit);
+        crate::team_restore::restore_work(&next.registry, dir.path(), &[]);
+        let bodies = next.registry.inbox().bodies_for_test(BOSS);
+        assert_eq!(bodies.len(), 1, "{bodies:?}");
+        assert!(bodies[0].1.contains("without reporting"), "{bodies:?}");
+        told.push(mail(&next, BOSS));
+    }
+    assert_eq!(told[0], told[1], "the same message");
+    assert_eq!(told[1], told[2], "the same message");
 }
 
 /// Scenario: A dispatched agent's report is being taken in when the deck dies: the unit was marked as finished, and the report was not saved yet. After the restart the agent runs `work-done` again, and its dispatcher gets the report, once.
@@ -626,7 +675,13 @@ async fn restart_084_an_unread_message_without_room_is_kept_and_posted_later() {
         let team = team_on(deck(), "restarted");
         fill_deck(team.registry(), &team.orch_pane, &team.orch);
         let inbox = team.registry().inbox();
-        inbox.restore_team_work(dir.path(), &[], &|_, _| true, &HashMap::new());
+        inbox.restore_team_work(
+            dir.path(),
+            &[],
+            &|_, _| true,
+            &|_, _| false,
+            &HashMap::new(),
+        );
         inbox.keep_team_work();
         let kept = crate::inbox_hub::unread_messages(dir.path());
         assert_eq!(kept.len(), 2, "{kept:?}");
@@ -694,7 +749,13 @@ async fn dispatch_008_a_unit_whose_worker_ran_is_not_closed_unasked() {
         }
         registry.set_cluster_state(state);
         let inbox = registry.inbox();
-        inbox.restore_team_work(dir.path(), &[], &|_, _| true, &HashMap::new());
+        inbox.restore_team_work(
+            dir.path(),
+            &[],
+            &|_, _| true,
+            &|_, _| false,
+            &HashMap::new(),
+        );
         let boss = spawn_cat(&registry, "boss");
         if coder_runs {
             registry
@@ -757,7 +818,7 @@ fn with_a_failed_coder(dir: &Path, lead_has_room: bool) -> (Arc<AgentPtyRegistry
     registry.set_cluster_state(state);
     let live = |pane: &str, agent: &str| registry.agent_is_live_on_pane(agent, pane);
     let inbox = registry.inbox();
-    inbox.restore_team_work(dir, &[], &live, &HashMap::new());
+    inbox.restore_team_work(dir, &[], &live, &|_, _| false, &HashMap::new());
     let lead = registry
         .spawn_agent(SpawnOptions {
             command: Some("cat"),

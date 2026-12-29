@@ -136,7 +136,9 @@ A cluster deck's agents outlive it, with their agent and pane ids. After the ado
 - A report is saved before the worker's `work-done` is answered. It is posted at least once: after a restart it is posted again, under its own id, unless the orchestrator's confirmation was saved. A deck that dies right after a confirmation can post the report again.
 - A report that cannot be saved is still taken, and the deck logs a warning. The next change saves it. It is lost if the deck restarts before that. A worker that repeats `work-done` is told that the report was already taken.
 - What the deck tells an orchestrator of a worker that did not start, or that its provider's usage limit stops, is kept until the orchestrator confirms it, like a report. Whether it was told is saved after the message: with the failed worker's entry in the actor map, or with the open task. So a deck that stops in between tells it twice, and never not at all. The check runs when the worker fails or blocks, when an orchestrator takes its seat, and when the deck takes a team over.
-- What belongs to an agent that is gone is dropped.
+- The `worker exited` and `task not delivered` notices are kept the same way, and so is that a dispatched unit ended without a report, so its dispatcher is told once.
+- An agent can end while the deck is away, or before the deck has read this file. It is still listed, so what it owed is taken back, and its end is then settled as if it had ended later (`src/team_restore.rs::restore_work`).
+- What belongs to an agent that is not listed any more is dropped.
 - A file that cannot be read is kept as `team-work.unreadable-<time>.json`, and each orchestrator gets the message `open tasks may be lost`, which tells it to ask its workers.
 
 A task carried over has no idle-worker timer.

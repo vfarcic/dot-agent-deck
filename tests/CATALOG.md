@@ -24030,6 +24030,20 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a real suspend.
 - **Platform coverage:** Unix.
 
+##### substrate/memory/018 — An orchestrator hears that a worker with an open task is gone.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_memory.rs`), on direct agent hosts told how they end, a deck for each case.
+- **Agent:** none (shell stand-ins).
+- **Asserts:** a coder that confirmed its task ends with its sandbox, failed or deleted, while the deck runs and while it is down; each time the orchestrator holds one message with the task's id that says the worker exited without `work-done`, and still only one after another restart.
+- **Does not assert:** a worker without an open task, of which the orchestrator is not told, or a real cluster.
+- **Platform coverage:** linux.
+
+##### substrate/memory/019 — A dispatcher hears that a unit is gone.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_memory.rs`), on direct agent hosts told how they end, a deck for each case.
+- **Agent:** none (shell stand-ins).
+- **Asserts:** a dispatched agent that has not reported ends with its sandbox, failed or deleted, while the deck runs and while it is down; each time the dispatcher holds one message that names the unit and says it ended without reporting, and still only one after another restart.
+- **Does not assert:** a dispatched team, or a real cluster.
+- **Platform coverage:** linux.
+
 #### substrate/removal
 
 ##### substrate/removal/001 — Another deck's sandboxes, and every template, stay.
@@ -24606,6 +24620,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** none (`cat` stand-ins that keep their ids).
 - **Asserts:** a report and a message of the deck's own that a full deck cannot take back after a restart stay in its file, over another restart too, and are posted under their ids, once, when there is room; the worker's repeated `work-done` is answered as taken.
 - **Does not assert:** a message whose recipient ended meanwhile.
+- **Platform coverage:** Unix.
+
+##### substrate/restart/085 — An end seen before the work is taken back is told.
+- **Layer:** L0 (`src/agent_pty_team_work_tests.rs`), daemon processes in turn on one state directory.
+- **Agent:** none (`cat` stand-ins, marked as ended).
+- **Asserts:** a worker with an open task, and a dispatched agent that has not reported, that ended before the deck took back what they owed: the orchestrator gets one message naming the task, the dispatcher one naming the unit, and the next restarts keep it the only one.
+- **Does not assert:** how the deck learns of the end (`substrate/memory/018`, `019`).
 - **Platform coverage:** Unix.
 
 ##### substrate/restart/073 — A team from a repository goes on after its deck is killed.
