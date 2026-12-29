@@ -742,6 +742,13 @@ const WORKED_EXAMPLE: &str = "### Worked Example";
 /// PRD #2662 M6: a role's sandbox size, which only a deck in a cluster has.
 const ROLE_SIZE: &str = "- **`size`** (optional) is how big the role's sandbox is: `size = { cpu = 4, memory = \"16Gi\" }`, with either of the two or both. Propose one only with evidence from this repository: what a build, a test suite or a service the role runs is documented or seen to need, or an earlier agent that ran out of memory. Give that reason beside the proposal; otherwise leave `size` out, and the role gets the deck's default. Never raise a size only to be safe.";
 
+/// What the request says of a project without a configuration.
+const NOTHING_THERE: &str = "- **If nothing exists at that path**";
+
+/// PRD #2662: said before [`NOTHING_THERE`] on a deck in a cluster, where a
+/// link can lead out of what is pushed.
+const LINK_OUTSIDE: &str = "- **If it is a link to a file outside this clone**, leave that file as it is, since a change there does not reach other agents, and ask the user for a file in the repository instead.";
+
 /// PRD #2662: the request to an agent of a deck in a cluster, which works in
 /// its own clone of the repository: the deck starts a team from what is
 /// pushed, each role in a sandbox of its own ([`ROLE_SIZE`]).
@@ -750,6 +757,11 @@ pub fn config_gen_prompt_in_a_clone() -> String {
     let body = body.replacen(
         WORKED_EXAMPLE,
         &format!("{ROLE_SIZE}\n\n{WORKED_EXAMPLE}"),
+        1,
+    );
+    let body = body.replacen(
+        NOTHING_THERE,
+        &format!("{LINK_OUTSIDE}\n{NOTHING_THERE}"),
         1,
     );
     let (before, step) = body.split_once(USE_IT).unwrap_or((&body, ""));
@@ -1463,9 +1475,13 @@ mod tests {
         assert!(at("Shall I commit it and push it?") < at("### Orchestration Config Format"));
         assert!(!request.contains(USE_IT));
         assert!(request.contains(&render_roles_section(role_library())));
+        // A link the agent would follow out of its clone.
+        let outside = "is a link to a file outside this clone";
+        assert_eq!(request.matches(outside).count(), 1);
         for existing in &ALL_EXISTING {
             let other = config_gen_prompt_for(SENTINEL_DIR, existing);
             assert!(!other.contains("size = {"), "{existing:?}");
+            assert!(!other.contains(outside), "{existing:?}");
         }
         let size = ROLE_SIZE
             .split('`')
