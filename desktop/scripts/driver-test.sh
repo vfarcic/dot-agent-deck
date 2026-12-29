@@ -145,11 +145,27 @@ fi
 export DAD_DRIVER_XDOTOOL=$xdotool
 
 if [ "$build" = 1 ]; then
+  # The Tauri CLI is a library that node loads, and it links the system's
+  # liblzma.so.5. A devbox (Nix) node does not look where the system keeps it, so
+  # it gets the one from the nixpkgs revision the tools above come from. Not the
+  # system's folder: that has the system's glibc in it too.
+  cli_libs=
+  if ! pnpm exec tauri --version >/dev/null 2>&1; then
+    case "$(readlink -f "$(command -v node)")" in
+      /nix/store/*)
+        rev=$(jq -r '.nodes.nixpkgs.locked.rev' "$REPO_ROOT/tauri-deps/flake.lock")
+        echo "driver-test: resolving liblzma from nixpkgs $rev for the Tauri CLI" >&2
+        cli_libs=$(nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths \
+          "github:NixOS/nixpkgs/$rev#xz.out")/lib
+        ;;
+    esac
+  fi
   (cd "$REPO_ROOT" && cargo build --locked --bin dot-agent-deck)
   # `--no-bundle`: the binary is what tauri-driver launches, and a .deb would
   # only add the bundling prerequisites desktop-gui-packaging.md says no gate uses.
   # The seam variable is what compiles `window.__dadDriver` into THIS bundle.
-  VITE_DAD_DRIVER_SEAM=1 pnpm tauri build --debug --no-bundle
+  VITE_DAD_DRIVER_SEAM=1 LD_LIBRARY_PATH=$cli_libs${LD_LIBRARY_PATH:+${cli_libs:+:}$LD_LIBRARY_PATH} \
+    pnpm tauri build --debug --no-bundle
 fi
 
 # The positional parameters hold the command, not a bash array, because the
