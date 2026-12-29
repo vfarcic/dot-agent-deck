@@ -324,6 +324,39 @@ pub(crate) struct CommandResult {
     /// The tests that failed, for a failed command whose test report could be
     /// read (issue #3077); empty for every other command.
     pub(crate) failed_tests: Vec<FailedTest>,
+    /// What the command waited for (issue #3074); `None` when nothing measured
+    /// it.
+    pub(crate) waits: Option<Waits>,
+}
+
+/// What a command waited for while it ran, in milliseconds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Waits {
+    /// For a slot to compile the main crate (`scripts/rustc-gate.sh`).
+    pub(crate) compile_slot: SlotWaits,
+    /// For a slot to link (`scripts/link-gate.sh`).
+    pub(crate) link_slot: SlotWaits,
+    /// How long some task on the machine, not just this command's, was
+    /// stalled on each resource. `None` where the kernel does not say.
+    pub(crate) stalls: Option<Stalls>,
+}
+
+/// The waits for one pool's slots.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SlotWaits {
+    /// How many processes found every slot in use.
+    pub(crate) count: usize,
+    /// Wall time during which at least one of them was waiting, so waits that
+    /// overlap count once. The gates write whole seconds.
+    pub(crate) wall_ms: u64,
+}
+
+/// Linux's `/proc/pressure` `some` totals over a command, in milliseconds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Stalls {
+    pub(crate) cpu_ms: u64,
+    pub(crate) io_ms: u64,
+    pub(crate) memory_ms: u64,
 }
 
 /// One test that failed in a gate command.
@@ -426,6 +459,34 @@ impl RunTrace {
         }
         if let Some(files) = result.files_reformatted {
             attributes.push(("gates.command.files_reformatted", Value::Int(files as i64)));
+        }
+        if let Some(waits) = result.waits {
+            let ms = |n: u64| Value::Int(n as i64);
+            attributes.extend([
+                (
+                    "gates.command.compile_slot.waits",
+                    ms(waits.compile_slot.count as u64),
+                ),
+                (
+                    "gates.command.compile_slot.wait_ms",
+                    ms(waits.compile_slot.wall_ms),
+                ),
+                (
+                    "gates.command.link_slot.waits",
+                    ms(waits.link_slot.count as u64),
+                ),
+                (
+                    "gates.command.link_slot.wait_ms",
+                    ms(waits.link_slot.wall_ms),
+                ),
+            ]);
+            if let Some(stalls) = waits.stalls {
+                attributes.extend([
+                    ("gates.command.stall.cpu_ms", ms(stalls.cpu_ms)),
+                    ("gates.command.stall.io_ms", ms(stalls.io_ms)),
+                    ("gates.command.stall.memory_ms", ms(stalls.memory_ms)),
+                ]);
+            }
         }
         self.commands.push(Span {
             trace_id: self.trace_id,
@@ -1028,12 +1089,14 @@ mod tests {
             passed: true,
             files_reformatted: None,
             failed_tests: Vec::new(),
+            waits: None,
         };
         let failed = CommandResult {
             exit_code: Some(101),
             passed: false,
             files_reformatted: None,
             failed_tests: Vec::new(),
+            waits: None,
         };
         trace.command("cargo fmt --check".into(), Instant::now(), passed);
         trace.command("cargo test-fast".into(), Instant::now(), failed);
@@ -1098,6 +1161,7 @@ mod tests {
             passed: true,
             files_reformatted: None,
             failed_tests: Vec::new(),
+            waits: None,
         };
         trace.command("true".into(), Instant::now(), result);
         let spans = trace.finish();
@@ -1217,6 +1281,7 @@ mod tests {
                     passed: false,
                     files_reformatted: None,
                     failed_tests,
+                    waits: None,
                 },
             );
             trace.finish().remove(0)
@@ -1266,6 +1331,7 @@ mod tests {
                     passed: true,
                     files_reformatted: Some(files),
                     failed_tests: Vec::new(),
+                    waits: None,
                 },
             );
         }
@@ -1291,6 +1357,7 @@ mod tests {
                 passed: false,
                 files_reformatted: None,
                 failed_tests: Vec::new(),
+                waits: None,
             },
         );
         let spans = trace.finish();

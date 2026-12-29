@@ -43,6 +43,9 @@ The spans are sent once, after the last command, in one request on a separate th
 | `gates.command.outcome` | `passed` or `failed`. |
 | `gates.command.exit_code` | The exit code, when the command exited with one; absent when it was killed by a signal or could not start. |
 | `gates.command.files_reformatted` | Only on the formatting step, `cargo fmt -- -l` (issue #2074): how many files it rewrote, `0` included. A run whose formatting step reports more than zero is one that `cargo fmt --check` would have failed before #2074. |
+| `gates.command.compile_slot.waits`, `gates.command.link_slot.waits` | How many processes found every [build slot](build-gate.md#seeing-what-a-run-waited-for) in use (issue #3074). `0` when none waited, and always `0` on a run where the gates are off. |
+| `gates.command.compile_slot.wait_ms`, `gates.command.link_slot.wait_ms` | Wall time during which at least one of them was waiting, in milliseconds, measured to the whole second. Overlapping waits count once, so this is not the sum of the waits. |
+| `gates.command.stall.cpu_ms`, `gates.command.stall.io_ms`, `gates.command.stall.memory_ms` | How long some task on the machine was stalled on that resource while the command ran: the change in the `some` total of `/proc/pressure`. It covers every process, not only the command's. Absent where the kernel has no such files, macOS included. |
 
 A failed span also carries the OTLP error status. The span's duration is the command's wall time.
 
