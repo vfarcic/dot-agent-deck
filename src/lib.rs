@@ -329,6 +329,7 @@ pub mod trust_cli;
 pub mod trust_diff;
 pub mod trust_prompt;
 pub mod trust_requests;
+pub mod trust_usage;
 pub mod typed_delivery;
 pub mod typed_delivery_daemon;
 pub mod ui;

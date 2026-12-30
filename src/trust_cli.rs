@@ -1,4 +1,6 @@
-//! PRD #1885: `dot-agent-deck trust list | approve | revoke`.
+//! PRD #1885: `dot-agent-deck trust list | approve | revoke`. Since issue
+//! #3058 an orchestration can have several approved versions, which `list` shows
+//! one by one and `revoke --version` removes one by one.
 //!
 //! The CLI half of the approval store in [`crate::project_trust`]. It reads and
 //! writes the store directly, so it works whether or not a daemon is running,
@@ -17,10 +19,11 @@ use std::path::{Path, PathBuf};
 
 use crate::platform::paths::shown;
 use crate::project_trust::{
-    self, ApprovedRole, BatchApproveOutcome, RoleChange, TrustCheck, TrustStore, TrustVerdict,
+    self, ApprovedRole, BatchApproveOutcome, MIN_VERSION_CHARS, RoleChange, TrustCheck, TrustStore,
+    TrustVerdict, UNUSED_APPROVAL_DAYS, VersionNotRevoked,
 };
 use crate::trust_diff::{ReviewChange, shown_name};
-use crate::trust_prompt::{ORDER_LABEL, REMOVED_SINCE_APPROVAL, UNCHANGED_LABEL};
+use crate::trust_prompt::{APPROVAL_EXPIRED, ORDER_LABEL, REMOVED_SINCE_APPROVAL, UNCHANGED_LABEL};
 use crate::untrusted_text::escape_control_and_bidi;
 
 /// The question `approve` asks on a terminal.
@@ -56,7 +59,8 @@ pub struct ApproveContext {
     pub interactive: bool,
 }
 
-/// `trust list`: one line per stored approval. Answers whether it succeeded.
+/// `trust list`: one line per approved version, and below it the running teams
+/// that use it or until when it counts. Answers whether it succeeded.
 pub fn list(store: &TrustStore, out: &mut dyn Write, err: &mut dyn Write) -> bool {
     let approvals = match store.load() {
         Ok(approvals) => approvals,
@@ -73,15 +77,53 @@ pub fn list(store: &TrustStore, out: &mut dyn Write, err: &mut dyn Write) -> boo
         let _ = writeln!(out, "No approved orchestrations.");
         return true;
     }
+    let now = chrono::Utc::now();
+    let in_use = crate::trust_usage::in_use();
     for approval in &approvals.approvals {
-        let state = list_state(approval);
+        let counts = approval.counts(now, &in_use);
+        let state = if counts {
+            list_state(approval)
+        } else {
+            "expired"
+        };
         let _ = writeln!(
             out,
-            "{}  {}  approved {}  {state}",
+            "{}  {}  version {}  approved {}  {state}",
             shown(&approval.project.to_string_lossy()),
             escape_control_and_bidi(&approval.orchestration),
+            approval.version(),
             escape_control_and_bidi(&approval.approved_at),
         );
+        let mut used = false;
+        for team in approval.running_teams(now) {
+            used = true;
+            let _ = writeln!(
+                out,
+                "    used by team '{}' in {}",
+                escape_control_and_bidi(&team.name),
+                shown(&team.dir.to_string_lossy()),
+            );
+        }
+        if used {
+            continue;
+        }
+        let expires = approval
+            .expires_at()
+            .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+        let _ = match expires {
+            Some(at) if counts => {
+                writeln!(
+                    out,
+                    "    used by no running team, expires {at} unless one uses it"
+                )
+            }
+            Some(at) => writeln!(
+                out,
+                "    expired {at}: no running team used it for {UNUSED_APPROVAL_DAYS} days, so a \
+                 team that starts on it needs a new approval"
+            ),
+            None => writeln!(out, "    used by no running team"),
+        };
     }
     true
 }
@@ -100,6 +142,74 @@ fn list_state(approval: &project_trust::Approval) -> &'static str {
         None => "missing",
         Some(orch) if project_trust::role_texts(orch) == approval.roles => "current",
         Some(_) => "changed",
+    }
+}
+
+/// `trust revoke --version <version> [<dir>] [--orchestration <name>]`: remove
+/// one approved version, wherever it is approved unless `dir` or
+/// `orchestration` narrows it. Answers whether it was revoked.
+pub fn revoke_version(
+    store: &TrustStore,
+    version: &str,
+    dir: Option<&Path>,
+    orchestration: Option<&str>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> bool {
+    let resolved = dir.map(|dir| (dir, project_trust::project_key_for_revoke(dir)));
+    let revoked = store.update(|approvals| {
+        let project = resolved
+            .as_ref()
+            .map(|(dir, resolved)| approvals.key_to_revoke(dir, resolved.clone()));
+        let revoked = approvals.revoke_version(version, project.as_deref(), orchestration);
+        let write = revoked.is_ok();
+        (revoked, write)
+    });
+    let version = escape_control_and_bidi(version);
+    match revoked {
+        Ok(Ok(approval)) => {
+            let _ = writeln!(
+                out,
+                "Revoked version {} of orchestration '{}' of project {}.",
+                approval.version(),
+                escape_control_and_bidi(&approval.orchestration),
+                shown(&approval.project.to_string_lossy()),
+            );
+            for team in approval.running_teams(chrono::Utc::now()) {
+                let _ = writeln!(
+                    out,
+                    "Team '{}' in {} was using it: its coordinator cannot start or message \
+                     workers until you approve that version again.",
+                    escape_control_and_bidi(&team.name),
+                    shown(&team.dir.to_string_lossy()),
+                );
+            }
+            true
+        }
+        Ok(Err(VersionNotRevoked::Unknown)) => {
+            let _ = writeln!(
+                err,
+                "Nothing to revoke: no approval there has version '{version}'. Give at least \
+                 {MIN_VERSION_CHARS} characters of one that dot-agent-deck trust list shows."
+            );
+            false
+        }
+        Ok(Err(VersionNotRevoked::Ambiguous)) => {
+            let _ = writeln!(
+                err,
+                "Nothing was revoked: more than one approval's version starts with \
+                 '{version}'. Give more of it, as dot-agent-deck trust list shows it."
+            );
+            false
+        }
+        Err(e) => {
+            let _ = writeln!(
+                err,
+                "Could not update the trust store at {}: {e}",
+                store.file_path().display()
+            );
+            false
+        }
     }
 }
 
@@ -321,6 +431,7 @@ fn print_check(check: &TrustCheck, out: &mut dyn Write) {
     let state = match &check.verdict {
         TrustVerdict::Approved => "approved, unchanged",
         TrustVerdict::NeverApproved => "not approved before",
+        TrustVerdict::Expired => APPROVAL_EXPIRED,
         TrustVerdict::Changed { .. } => "changed since you approved it",
     };
     let _ = writeln!(out, "Project: {}", shown(&check.project.to_string_lossy()));
@@ -664,19 +775,113 @@ prompt_template = "Line one.\nLine 2."
             assert!(list(&f.store, &mut out, &mut Vec::new()));
             String::from_utf8(out).unwrap()
         };
+        let state = |f: &Fixture| {
+            let listed = line(f);
+            listed
+                .lines()
+                .next()
+                .unwrap()
+                .rsplit(' ')
+                .next()
+                .unwrap()
+                .to_string()
+        };
         let listed = line(&f);
-        assert!(listed.contains("team"), "{listed}");
-        assert!(listed.trim_end().ends_with("current"), "{listed}");
+        assert!(listed.contains("team  version "), "{listed}");
+        assert!(
+            listed.contains("used by no running team, expires "),
+            "{listed}"
+        );
+        assert_eq!(state(&f), "current");
 
         std::fs::write(
             f.project.join(".dot-agent-deck.toml"),
             CONFIG.replace("Writes code", "Writes more code"),
         )
         .unwrap();
-        assert!(line(&f).trim_end().ends_with("changed"));
+        assert_eq!(state(&f), "changed");
 
         std::fs::remove_file(f.project.join(".dot-agent-deck.toml")).unwrap();
-        assert!(line(&f).trim_end().ends_with("missing"));
+        assert_eq!(state(&f), "missing");
+    }
+
+    /// Issue #3058: each approved version is listed with the teams using it,
+    /// one is revoked without touching the other, and one that no team used
+    /// for a week reads `expired`.
+    #[test]
+    fn versions_are_listed_with_their_teams_and_revoked_one_by_one() {
+        let f = fixture();
+        assert!(run_approve(&f, true, OUTSIDE_TTY, "").0);
+        std::fs::write(
+            f.project.join(".dot-agent-deck.toml"),
+            CONFIG.replace("Writes code", "Writes more code"),
+        )
+        .unwrap();
+        assert!(run_approve(&f, true, OUTSIDE_TTY, "").0);
+        let now = chrono::Utc::now();
+        f.store
+            .update(|approvals| {
+                // Newest first: [0] is the edited text.
+                let old = &mut approvals.approvals[1];
+                old.teams.push(project_trust::TeamUse {
+                    id: "t".into(),
+                    name: "Fix login".into(),
+                    dir: "/wt".into(),
+                    deck: "d".into(),
+                    seen_at: now,
+                });
+                ((), true)
+            })
+            .unwrap();
+        let listed = |f: &Fixture| {
+            let mut out = Vec::new();
+            assert!(list(&f.store, &mut out, &mut Vec::new()));
+            String::from_utf8(out).unwrap()
+        };
+        let text = listed(&f);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 4, "{text}");
+        assert!(lines[0].ends_with("current"), "{text}");
+        assert!(lines[1].contains("used by no running team"), "{text}");
+        assert!(lines[2].ends_with("changed"), "{text}");
+        assert_eq!(lines[3], "    used by team 'Fix login' in /wt");
+
+        let versions: Vec<String> = f
+            .store
+            .load()
+            .unwrap()
+            .approvals
+            .iter()
+            .map(|a| a.version())
+            .collect();
+        let revoke_one = |version: &str| {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let ok = revoke_version(&f.store, version, None, None, &mut out, &mut err);
+            (
+                ok,
+                String::from_utf8(out).unwrap() + &String::from_utf8(err).unwrap(),
+            )
+        };
+        let (ok, said) = revoke_one("abc");
+        assert!(!ok && said.contains("Nothing to revoke"), "{said}");
+        let (ok, said) = revoke_one(&versions[1]);
+        assert!(
+            ok && said.contains("Team 'Fix login' in /wt was using it"),
+            "{said}"
+        );
+        assert!(approved(&f), "the other version stays approved");
+
+        f.store
+            .update(|approvals| {
+                approvals.approvals[0].last_used_at = Some(now - chrono::Duration::days(8));
+                ((), true)
+            })
+            .unwrap();
+        assert!(listed(&f).lines().next().unwrap().ends_with("expired"));
+        assert!(!approved(&f));
+        let (_, out, _) = run_approve(&f, false, OUTSIDE_TTY, "y\n");
+        assert!(out.contains(APPROVAL_EXPIRED), "{out}");
+        assert!(approved(&f), "approving it again makes it count again");
     }
 
     #[test]

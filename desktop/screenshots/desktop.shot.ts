@@ -764,14 +764,18 @@ desktopScenario("on-demand-stopped", async (page) => {
 // at the type scale's sizes (issue #2312) the review of four roles scrolls in a
 // 1280×800 one, and the image has to show every change, the removed role included.
 async function changedReview(page: Page) {
+  return trustReview(page, "changed", "changed since you approved it");
+}
+
+async function trustReview(page: Page, trust: "changed" | "expired", state: string) {
   await page.setViewportSize({ width: 1280, height: 1240 });
-  await projectInNewAgent(page, "&trust=changed");
+  await projectInNewAgent(page, `&trust=${trust}`);
   await page.getByTestId("new-agent-mode-orch:team").click();
   await page.getByTestId("new-agent-name").fill("team");
   await page.getByTestId("new-agent-start").click();
   const dialog = page.getByTestId("project-trust-dialog");
   await expect(dialog).toBeVisible();
-  await expect(page.getByTestId("project-trust-state")).toHaveText("changed since you approved it");
+  await expect(page.getByTestId("project-trust-state")).toHaveText(state);
   await expect(page.getByTestId("project-trust-deck")).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Approve and start" })).toBeVisible();
   return dialog;
@@ -792,6 +796,12 @@ desktopScenario("project-trust-full-text", async (page) => {
   await dialog.getByRole("button", { name: "Full text" }).click();
   await expect(page.getByTestId("project-trust-role")).toHaveCount(3);
   await expect(dialog.getByRole("button", { name: "Changes only" })).toBeVisible();
+});
+
+// Issue #3058 — `team` unchanged, but its approval expired (`?trust=expired`).
+desktopScenario("project-trust-expired", async (page) => {
+  await trustReview(page, "expired", "approval expired: no running team used it for 7 days");
+  await expect(page.getByTestId("project-trust-role")).toHaveCount(3);
 });
 
 // PRD #2174 — the star reminder the TUI `star-prompt` image shows, on a launch

@@ -652,6 +652,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "project-trust-expired",
+        description: "Review project commands for the orchestration `team`, unchanged, whose approval expired because no running team used it for 7 days (issue #3058).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "star-prompt",
         description: "The star reminder at startup, on a launch it shows at, in both clients: the TUI's star prompt and the desktop app's Enjoying DOT Deck? dialog over an empty dashboard (PRD #2174).",
         clients: &[Client::Tui, Client::Desktop],

@@ -3,15 +3,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ProjectTrustDialog } from "../components/ProjectTrustDialog";
 import {
+  APPROVAL_EXPIRED,
   APPROVAL_IN_FLIGHT_NOTE,
   APPROVE_AND_START,
+  CHANGED_SINCE_APPROVAL,
   CLEAR_FALSE,
   CLEAR_TRUE,
+  NOT_APPROVED_BEFORE,
   REQUEST_KEYS_ARM_MS,
   START_FALSE,
   START_TRUE,
   TRUST_INTRO,
   TRUST_INTRO_APPROVE_ONLY,
+  trustStateWords,
   useProjectTrustReview,
   type ProjectTrust,
   type ProjectTrustRuntime,
@@ -199,6 +203,14 @@ describe("useProjectTrustReview (PRD #1885 review)", () => {
     expect(within(roles[1]).getByTestId("project-trust-clear")).toHaveTextContent(CLEAR_FALSE);
     expect(within(roles[1]).getByTestId("project-trust-role-change")).toHaveTextContent("changed");
     fireEvent.click(within(shown).getByRole("button", { name: "Cancel" }));
+  });
+});
+
+describe("an expired approval (issue #3058)", () => {
+  it("is told apart from text that was never approved", () => {
+    expect(trustStateWords({ state: "never_approved" })).toBe(NOT_APPROVED_BEFORE);
+    expect(trustStateWords({ state: "never_approved", expired: true })).toBe(APPROVAL_EXPIRED);
+    expect(trustStateWords({ state: "changed" })).toBe(CHANGED_SINCE_APPROVAL);
   });
 });
 

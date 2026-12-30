@@ -2,11 +2,11 @@
 
 DOT Deck (`dot-agent-deck`) shows you what an orchestration of AI agents would run before it runs it for the first time, and again whenever that changes: a **Review project commands** review in the desktop app or the TUI, which you approve with **Approve and start** or `a`. From a terminal outside the deck, `dot-agent-deck trust approve` does the same.
 
-A project's `.dot-agent-deck.toml` decides which commands the deck runs and which instructions it gives the agents, and a repository you clone, or a change someone pushes, can change that file. You approve an orchestration once, and the deck remembers the approval until its text changes.
+A project's `.dot-agent-deck.toml` decides which commands the deck runs and which instructions it gives the agents, and a repository you clone, or a change someone pushes, can change that file. You approve each version of an orchestration's text once, and the deck remembers it while a team uses it and for 7 days after.
 
 ## When the deck asks
 
-The deck asks before it starts an orchestration you have never approved, or whose text changed since you approved it:
+The deck asks before it starts an orchestration you have never approved, whose text is not one you approved, or whose approval [expired](#several-approved-versions):
 
 - **Desktop app:** when you press **Activate orchestration** in [New agent](desktop/new-agent.md).
 - **TUI:** when you pick an orchestration in the New Agent form (`Ctrl+n`) and press `Enter`, and when it recreates an orchestration tab from your saved workspace ([Restoring a saved workspace](#restoring-a-saved-workspace)).
@@ -16,7 +16,7 @@ Nothing starts while the review is open. The deck also opens the review when som
 ## What the review shows
 
 - **Project:** the project's directory. For a linked git worktree, the main checkout's directory, with a **Config in:** line naming the worktree whose file is read.
-- **Orchestration** and **State:** `not approved before` or `changed since you approved it`.
+- **Orchestration** and **State:** `not approved before`, `changed since you approved it`, or `approval expired: no running team used it for 7 days`.
 - **Changes**, when the text changed since you approved it: one line such as `2 prompts changed, no commands changed`, and below it only what is different ([Review what changed](#review-what-changed)).
 - For an orchestration you never approved, each role's `command`, `agent`, `start`, `clear`, `description` and `prompt` (its `prompt_template`) in full.
 - **Daemon** (desktop app): the daemon the orchestration starts on and the approval is recorded on. Switching daemons closes the review.
@@ -25,7 +25,7 @@ Read them as commands that will run as you and instructions your agents will fol
 
 ### Review what changed
 
-When an orchestration changed since you approved it, the **Review project commands** review opens on the difference:
+When an orchestration changed since you approved it, the **Review project commands** review opens on the difference from the version the team in that directory was using, or else from the one you approved last:
 
 - **Each changed role** shows the fields that differ: lines you approved that are gone start with `-`, new lines with `+`, and a long prompt shows only the lines around each change. A changed `command` or `agent` says `this is what runs as you`.
 - **New and removed roles** show everything they run.
@@ -55,9 +55,19 @@ You can also click the footer's `a approve and start` or `Esc cancel`. In both c
 
 An approval covers one orchestration of one project and exactly the text shown: every role's `name`, `command`, `agent`, `start`, `clear`, `description` and `prompt_template`, after any [`extends`](orchestration-config.md#sharing-a-workflow-with-extends). Changing any of them by one character, or adding, removing or reordering roles, brings the review back. Comments, keys outside the roles and other orchestrations do not.
 
-The project is the directory holding `.dot-agent-deck.toml`; every git worktree of a repository counts as its main checkout. So a [dispatched unit](dispatcher-mode.md) starts without asking when its worktree's file matches what you approved. An orchestration without a `name` is remembered under the main checkout's name, which is the name to give `--orchestration`.
+The project is the directory holding `.dot-agent-deck.toml`; every git worktree of a repository counts as its main checkout. So a [dispatched unit](dispatcher-mode.md) starts without asking when its worktree's file matches a version you approved. An orchestration without a `name` is remembered under the main checkout's name, which is the name to give `--orchestration`.
 
 Approvals are kept per user on the machine the daemon runs on (for a [remote](remote-environments.md) daemon, the remote host), in `project-trust/approvals.json` in the deck's state directory, `~/.local/state/dot-agent-deck/` unless `XDG_STATE_HOME` or `DOT_AGENT_DECK_STATE_DIR` moves it ([Environment variables](configuration-environment.md#paths-and-endpoints)).
+
+### Several approved versions
+
+Approving a new version of an orchestration's text does not take back the ones you approved before. When two git worktrees of a project have different text for the same orchestration, approve each once, and the teams in both keep working.
+
+An approved version counts while a running team uses it, and for 7 days after the last team using it stops, or after you approved it if no team used it. Then it expires: the next team that starts on it opens the review again, and unattended work is refused until you approve. This applies to an orchestration's only version too, so one that a schedule opens less than once a week asks each time, unless its team keeps running or you start it in between.
+
+A team uses the version its directory's file reads now. While that file holds a change you have not approved, the version the team used before keeps counting, so you can go back to it.
+
+See the versions and the teams using them, or take one back, with [`trust list` and `trust revoke --version`](#manage-approvals-from-the-command-line).
 
 ## Work that starts an orchestration on its own
 
@@ -105,9 +115,21 @@ Run these from a terminal **outside** the deck, on the machine the daemon runs o
 
 | Command | What it does |
 |---|---|
-| `dot-agent-deck trust list` | One line per approval with project, orchestration, date and `current`, `changed` or `missing`. |
+| `dot-agent-deck trust list` | One line per [approved version](#several-approved-versions) with project, orchestration, version, date and state. Below it, the running teams that use it, or when it expires. A team that started or stopped shows within about 10 seconds. |
 | `dot-agent-deck trust approve [<dir>] [--orchestration <name>] [--yes]` | Prints every role's text and then what changed since you approved it, and asks `Approve these commands and prompts? [y/N]`. `<dir>` defaults to the current directory; without `--orchestration` it covers every orchestration in the file. `--yes` approves without asking, for scripts. |
 | `dot-agent-deck trust revoke [<dir>] [--orchestration <name>]` | Removes the approvals of that project or orchestration. The next start asks again, and unattended work is refused. |
+| `dot-agent-deck trust revoke --version <version>` | Removes one approved version, named as `trust list` shows it; the first 6 characters are enough when they are unique. Other versions stay approved. A team using it cannot start or message its workers until you approve that text again. |
+
+`trust list` prints, for example:
+
+```text
+/home/you/code/demo  team  version 3f9a1c0b7d42  approved 2026-12-29T09:12:44Z  current
+    used by team 'Fix login' in /home/you/code/demo
+/home/you/code/demo  team  version b81e55d2a9f0  approved 2026-12-27T15:03:10Z  changed
+    used by no running team, expires 2027-01-04T18:20:05Z unless one uses it
+```
+
+The state compares the version with the file in the project's main checkout: `current` when it reads exactly that, `changed` when it reads something else (a worktree's version, or an older one), `missing` when the file or the orchestration is gone. `expired` means the version no longer counts.
 
 `trust approve` refuses to run in a pane the deck started (`run it from a terminal outside the deck`), so an agent does not approve its own commands; without a terminal and without `--yes` it approves nothing. `list` and `revoke` work anywhere.
 
@@ -138,8 +160,9 @@ The desktop app does not edit a role's command. Edit the project's `.dot-agent-d
 
 | What you see | What to do |
 |---|---|
-| The review comes back every time you open an orchestration from a worktree | The worktree's file differs from what you approved in the main checkout. Approve the difference, or bring the file in line. |
+| The review opens for an orchestration in a worktree though you approved it in the main checkout | The worktree's file has other text. Approve it once; both versions then stay approved. |
 | A schedule's status is `refused`, or `schedule list` says `last fire refused` | Approve in the review the deck opened, or with the command in the message, then run `dot-agent-deck schedule run-now --name <name>`. |
+| The review says `approval expired`, or a refusal says `that approval expired` | No running team used that version for 7 days. Approve it again. |
 | An orchestrator says `delegate` or `pane restart` was refused as not approved | The file changed after you started it. Approve the change, or revert the file. |
 | The deck refused work but no review appeared | Attach a client, select **All daemons** or that daemon in the desktop app, or approve with the command in the refusal. A text you denied is not asked about again until the daemon restarts. |
 | A refusal says `the user declined it in the deck` | Approve it from the New Agent form or with `trust approve` if you meant to allow it. |
