@@ -42,6 +42,8 @@ PRD #2662. `release.yml`'s `images` job publishes three packages for each releas
 
 **The tools are pinned by digest**: BuildKit and Syft as images in `scripts/release-images.sh`, the Dockerfile's frontend on its first line. Renovate moves all three.
 
+**The coding agents are pinned by lockfile.** The agent image installs Claude Code, Codex, OpenCode and Pi with `npm ci` from `images/agents/`. Renovate opens a pull request for each agent, three days after its release, and does not merge it: run that agent's real-agent test first, because no CI job does. Its Debian packages are whatever Debian serves on the day of the build: a snapshot would pin them, but Renovate has no source to move one. Antigravity is not in the published image, because we found no permission from Google to pass it on; `images/Dockerfile.antigravity` adds it for the KinD tests, pinned by checksum, and says how to move it in.
+
 **The gate** reads the three back with no credential, renders the chart, checks it installs exactly those two digests, and looks for each one's attestation. That comes last in the job, so a digest that has it was also signed and has its SBOM. `leave_out` does not cover the images or the chart. `publish` also waits for the `images` job to succeed, because the gate cannot tell what an earlier run pushed from what this one did.
 
 **A rerun** builds and pushes the version again while the release is a draft. Once it is published the job skips every step that pushes, signs or attests.

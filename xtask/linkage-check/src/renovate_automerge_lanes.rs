@@ -260,6 +260,7 @@ const WORKFLOW: &str = ".github/workflows/ci.yml";
 const FIND_TARGETS: &str = ".claude/skills/code-cleanup/find-targets.sh";
 const BOOTSTRAP: &str = "scripts/box/bootstrap.sh";
 const DESKTOP: &str = "desktop/package.json";
+const AGENT_IMAGE: &str = "images/agents/package.json";
 
 /// Each update, with the outcome `renovate.json` must give it and why. Kept
 /// one case per line, so the table reads as a table.
@@ -295,6 +296,10 @@ fn cases() -> Vec<(&'static str, Update<'static>, Outcome)> {
         ("OpenCode 2.x major", update("npm", "@opencode/cli", deps, "scripts/opencode-pins/v2/package.json", "major", "2.4.5"), Held),
         ("OpenCode 1.x patch, npm half", update("npm", "opencode-ai", deps, "scripts/opencode-pins/v1/package.json", "patch", "1.19.6"), Held),
         ("OpenCode 1.x patch, bootstrap half", update("custom.regex", "opencode-ai", None, BOOTSTRAP, "patch", "1.19.6"), Held),
+        // PRD #2662: what the agent image holds, each a person's decision.
+        ("the image's OpenCode 2.x patch", update("npm", "@opencode/cli", deps, AGENT_IMAGE, "patch", "2.6.7"), Held),
+        ("the image's Codex minor", update("npm", "@openai/codex", deps, AGENT_IMAGE, "minor", "1.180.0"), Held),
+        ("Antigravity's patch", update("custom.regex", "google-antigravity/antigravity-cli", None, "images/Dockerfile.antigravity", "patch", "1.6.5"), Held),
         ("Tauri's npm api", update("npm", "@tauri-apps/api", deps, DESKTOP, "minor", "2.13.0"), Held),
         ("Tauri's npm cli", update("npm", "@tauri-apps/cli", dev, DESKTOP, "patch", "2.13.0"), Held),
         ("a Tauri crate", update("cargo", "tauri", Some("dependencies"), "desktop/src-tauri/Cargo.toml", "patch", "2.12.0"), Held),

@@ -1,0 +1,11 @@
+{
+  "name": "dot-agent-deck-agent-image",
+  "private": true,
+  "description": "The coding agents in the image a deck's agents run in (images/Dockerfile, PRD #2662). Each is pinned to one version; Renovate proposes the next and a person merges it.",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.358",
+    "@earendil-works/pi-coding-agent": "1.12.0",
+    "@openai/codex": "0.180.0",
+    "@opencode/cli": "2.6.7"
+  }
+}

@@ -125,7 +125,7 @@ cmd_push() {
   mkdir -p "$out"
   work="$(cd "$out" && pwd)/work"
   rm -rf "$work" "$out/chart"
-  mkdir -p "$work/empty"
+  mkdir -p "$work"
   : >"$out/subjects.txt"
   : >"$out/platforms.txt"
 
@@ -149,7 +149,7 @@ cmd_push() {
         --label "org.opencontainers.image.source=https://github.com/vfarcic/dot-agent-deck" \
         --label "org.opencontainers.image.version=$VERSION" \
         --provenance=false --output "type=image,name=$repo,push-by-digest=true,push=true" \
-        --metadata-file "$work/$target-$arch.json" -f "$ROOT/images/Dockerfile" "$work/empty"
+        --metadata-file "$work/$target-$arch.json" -f "$ROOT/images/Dockerfile" "$ROOT"
       digest="$(jq -r '."containerimage.digest"' "$work/$target-$arch.json")"
       echo "$target $arch $repo@$digest" >>"$out/platforms.txt"
       sources+=("$repo@$digest")

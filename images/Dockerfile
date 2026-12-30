@@ -5,8 +5,9 @@
 #
 # - target `agent` (M2): the image a deck's agent runs in when it runs in
 #   Substrate. It holds the deck's own binary, whose hidden `agent-host`
-#   subcommand is the actor's entrypoint, and Claude Code, the one agent CLI
-#   M2 supports there (other agents arrive in M7).
+#   subcommand is the actor's entrypoint, the coding agents of
+#   images/agents/package.json and the tools they work with.
+#   images/Dockerfile.antigravity adds Antigravity to it.
 # - target `deck` (M9b): the deck's daemon, as its pod in the cluster runs it
 #   (charts/dot-agent-deck): the binary alone on a minimal glibc base, as a
 #   non-root user, with no shell.
@@ -60,13 +61,31 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 FROM node:22-trixie-slim@sha256:45721e27b64d8e502e2f73c1662ecc4ec1e21da6c750402cbff7b508b4e42298 AS agent
 # setpriv (util-linux) drops the agent to its own user; procps for the
-# process listing; git and curl for the agent's own work.
+# process listing; the rest is what agents work with (the PRD's decision of
+# 2026-12-09), and Pi would download fd and ripgrep itself without them.
+# Debian calls fd `fdfind`. These come from Debian as it is on the day of the
+# build: its snapshots would fix them, but Renovate has no source to move one.
+# Git LFS leaves its files as pointers until someone runs `git lfs pull`: they
+# may be on a host the sandbox does not reach, and a checkout would then fail.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates git procps util-linux bash curl \
+    && apt-get install -y --no-install-recommends \
+      ca-certificates git procps util-linux bash curl \
+      fd-find gh git-lfs jq less make python3 ripgrep tzdata unzip zip \
+    && ln -s fdfind /usr/bin/fd \
+    && git lfs install --system --skip-smudge \
     && rm -rf /var/lib/apt/lists/*
-# The agent CLI, pinned so an image built later runs the same one.
-ARG CLAUDE_CODE_VERSION=2.1.337
-RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" && npm cache clean --force
+# The coding agents, each at the version its lockfile holds with its checksum.
+# They belong to root, so an agent cannot replace its own program. The install
+# scripts of Claude Code and OpenCode put the binary for this machine in
+# place, as a hard link; the packages it came from, OpenCode's for other
+# machines among them, go in the same layer, or they would double its size.
+COPY images/agents/package.json images/agents/package-lock.json /usr/local/lib/agents/
+RUN cd /usr/local/lib/agents \
+    && npm ci --no-fund --no-audit && npm cache clean --force \
+    && rm -rf node_modules/@anthropic-ai/claude-code-linux-* node_modules/@opencode/cli-linux-* \
+    && for agent in claude codex opencode pi; do \
+      ln -s "../lib/agents/node_modules/.bin/$agent" "/usr/local/bin/$agent" || exit 1; \
+    done
 # The agent runs as this user, never as root: Claude Code refuses some flags
 # as root, and the host's socket and state stay out of the agent's reach.
 # node's image already has uid 1000 as `node`; the agent takes that uid
@@ -74,6 +93,10 @@ RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" && npm cac
 RUN usermod -l agent -d /home/agent -m node && groupmod -n agent node
 COPY --from=build /usr/local/bin/dot-agent-deck /usr/local/bin/dot-agent-deck
 RUN ["/usr/local/bin/dot-agent-deck", "--version"]
+# Everything the image promises starts, for this architecture, as the agent.
+RUN --mount=type=tmpfs,target=/tmp for program in claude codex opencode pi fd gh git git-lfs jq less make python3 rg; do \
+      HOME=/tmp/version setpriv --reuid=1000 --regid=1000 --clear-groups "$program" --version || exit 1; \
+    done && zip -v >/dev/null && unzip -v >/dev/null
 ENTRYPOINT ["/usr/local/bin/dot-agent-deck", "agent-host"]
 
 # The deck's daemon. distroless's `nonroot` user is uid and gid 65532, which

@@ -110,6 +110,14 @@
       "matchStrings": ["SYFT_IMAGE=ghcr\\.io/anchore/syft:(?<currentValue>v\\d+\\.\\d+\\.\\d+)@(?<currentDigest>sha256:[0-9a-f]{64})"],
       "datasourceTemplate": "docker",
       "depNameTemplate": "ghcr.io/anchore/syft"
+    },
+    {
+      "customType": "regex",
+      "description": "PRD #2662: Antigravity's release, which images/Dockerfile.antigravity adds to the agent image, once per architecture. `github-release-attachments` finds the new release's asset of the same name and its SHA-256.",
+      "managerFilePatterns": ["/^images/Dockerfile\\.antigravity$/"],
+      "matchStrings": ["--checksum=sha256:(?<currentDigest>[0-9a-f]{64}) https://github\\.com/(?<depName>google-antigravity/antigravity-cli)/releases/download/(?<currentValue>\\d+\\.\\d+\\.\\d+)/"],
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "semver"
     }
   ],
   "packageRules": [
@@ -363,6 +371,16 @@
       "platformAutomerge": false,
       "labels": ["dependencies"],
       "description": "Issues #2790 and #2948: OpenCode 2.x PATCH AND MINOR releases automerge, both halves of the `OpenCode 2.x (lane-1 pin and box bootstrap)` group together (scripts/opencode-pins/v2 and bootstrap.sh's `OPENCODE_2_VERSION`). Its majors stay with the OpenCode 2.x rule above, which this rule overrides for patches and minors only, and OpenCode 1.x (`opencode-ai`) stays held by its own rule. So it MUST STAY AFTER the OpenCode 2.x rule, because later packageRules override earlier ones, and before the release.yml artifact-actions hold, which the release-workflow wiring guard requires to stay the last rule. The three-day `minimumReleaseAge` that the OpenCode 2.x rule sets on both halves still applies, so they become eligible together (#2566). What green means here: the `e2e-deterministic` shards install the v2 pin and run tests/e2e_opencode_real_binary.rs against it, and pin_lockstep fails a PR that moves one half alone. What green does not cover: no test in CI runs OpenCode against a model, so a minor that changes how a real OpenCode agent behaves is found by the next lane-2 run on a developer's machine, after it is on `main`. The maintainer accepted that for minors on 2026-12-21 (#2948); #2790 had held them. `platformAutomerge: false` for the reason the npm automerge rule gives, and `labels` drops the `manual-review` label the OpenCode 2.x rule sets."
+    },
+    {
+      "matchManagers": ["npm", "custom.regex"],
+      "matchFileNames": ["images/agents/package.json", "images/Dockerfile.antigravity"],
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "groupName": null,
+      "minimumReleaseAge": "3 days",
+      "automerge": false,
+      "labels": ["dependencies", "manual-review"],
+      "description": "PRD #2662: the coding agents a deck's agents run in the cluster, one PR each. A person runs the agent's real-agent test before merging, because lane 2 runs in no CI job. This rule MUST STAY AFTER the npm, custom.regex and OpenCode 2.x automerge rules, which it overrides; `groupName: null` keeps the image's OpenCode out of the lane-1 pin's group. The three days are the npm lane's, here for Antigravity too. Lock file maintenance is not held: it moves only what the agents depend on, never an agent, whose version package.json pins exactly."
     },
     {
       "matchManagers": ["custom.regex"],
