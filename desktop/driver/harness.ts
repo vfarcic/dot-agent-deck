@@ -204,7 +204,8 @@ function run(file: string, args: string[], env: NodeJS.ProcessEnv): Promise<{ co
   return new Promise((settle) => {
     execFile(file, args, { env, timeout: WAIT_MS }, (error, stdout, stderr) => {
       const code = error ? (typeof error.code === "number" ? error.code : 1) : 0;
-      settle({ code, stdout, stderr });
+      // A command that did not exit by itself (a timeout, too much output) says nothing.
+      settle({ code, stdout, stderr: stderr || (error && typeof error.code !== "number" ? error.message : "") });
     });
   });
 }
@@ -236,6 +237,18 @@ function assertRunning(child: ChildProcess | undefined, name: string): void {
 function exited(child: ChildProcess): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   return new Promise((settle) => child.once("exit", () => settle()));
+}
+
+/**
+ * Run every teardown step, also after one failed, and then throw the first
+ * failure. A child left running keeps the test runner from ending.
+ */
+async function everyStep(steps: (() => Promise<unknown>)[]): Promise<void> {
+  const failures: unknown[] = [];
+  for (const step of steps) {
+    try { await step(); } catch (error) { failures.push(error); }
+  }
+  if (failures.length > 0) throw failures[0];
 }
 
 /** Stop a child this harness spawned, by its own pid and nothing broader. */
@@ -428,6 +441,10 @@ export class Deck {
       // the window CLAUDE.md rule 12 names: its 30s idle shutdown would let a
       // slow runner time out a daemon the window was about to connect to.
       DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS: "0",
+      // Keep the window off the desktop session's accessibility bus, which every
+      // program on the machine shares. While that bus does not answer, the window
+      // does not come up, and GTK's bridge to it has crashed the app.
+      NO_AT_BRIDGE: "1",
       // A backstop, not a timing assumption: a daemon this harness failed to
       // stop still exits on its own.
       DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS: "900",
@@ -954,18 +971,15 @@ export class Deck {
       this.closing ??= this.closePrivate(failure, name, captureWindow);
       return this.closing;
     }
-    if (failure !== undefined) await this.preserve(name, failure);
-    try {
-      await this.session?.close();
-    } catch {
-      // The window may already be gone; the driver stop below still runs.
-    }
-    await stopChild(this.driver);
-    if (this.daemon) {
-      await stopChild(this.daemon);
-    }
-    await this.far?.close();
-    await this.reapSandboxProcesses();
+    await everyStep([
+      async () => { if (failure !== undefined) await this.preserve(name, failure); },
+      // The window may already be gone.
+      async () => { await this.session?.close().catch(() => {}); },
+      () => stopChild(this.driver),
+      () => stopChild(this.daemon),
+      async () => this.far?.close(),
+      () => this.reapSandboxProcesses(),
+    ]);
     if (failure === undefined) rmSync(this.sandbox, { recursive: true, force: true });
   }
 
@@ -1470,13 +1484,13 @@ export class FarDeck {
     );
   }
 
-  /** Kill this window's SSH clients after reading back their sandbox-scoped argv. */
+  /**
+   * Kill this window's SSH clients: the processes whose argv, just read, names
+   * this sandbox's key. Not from a listing of the machine's processes, whose
+   * command lines together can be more than `execFile` accepts.
+   */
   async killSshConnections(): Promise<void> {
-    const listing = await run("ps", ["-eo", "pid,args"], this.deckEnv);
-    if (listing.code !== 0) throw new Error(`cannot read back ssh processes: ${listing.stderr}`);
     for (const { pid } of this.sshProcesses()) {
-      const line = listing.stdout.split("\n").find((line) => Number(line.trim().split(/\s+/, 1)[0]) === pid);
-      if (!line?.includes(join(this.ssh, "clientkey"))) continue;
       try { process.kill(pid, "SIGKILL"); } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
       }
@@ -1519,9 +1533,7 @@ export class FarDeck {
   }
 
   async close(): Promise<void> {
-    await this.killSshConnections();
-    await this.stopDaemon();
-    await this.stopSshd();
+    await everyStep([() => this.killSshConnections(), () => this.stopDaemon(), () => this.stopSshd()]);
   }
 }
 
