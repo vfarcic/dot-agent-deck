@@ -381,8 +381,6 @@ mod tests {
         s
     }
 
-    /// Scenario: the deck's network is changed from one list to another, with the curated registries on or off in each. What is left of the older list names nothing the newer one does not allow, keeps a site a newer wildcard covers, keeps the registries only while the newer list has them, and is the same settings when nothing was taken out. Cut to a number of rules, a list keeps as many of its sites as fit, the registries as a whole first.
-    #[spec("substrate/net/014")]
     #[test]
     fn a_site_an_agent_s_work_may_need_is_no_background_host() {
         use AgentType::*;
@@ -399,6 +397,8 @@ mod tests {
         }
     }
 
+    /// Scenario: the deck's network is changed from one list to another, with the curated registries on or off in each. What is left of the older list names nothing the newer one does not allow, keeps a site a newer wildcard covers, keeps the registries only while the newer list has them, and is the same settings when nothing was taken out. Cut to a number of rules, a list keeps as many of its sites as fit, the registries as a whole first.
+    #[spec("substrate/net/014")]
     #[test]
     fn net_014_an_older_list_is_narrowed_to_a_newer_one() {
         let network = |allow: &str, defaults: Option<&str>| NetworkSettings {
