@@ -1,6 +1,7 @@
 //! WKWebView. What is private API here is used only where the object answers to
-//! it; where it does not, the page is not opened. The app is not distributed
-//! through the App Store, whose review is what refuses private API.
+//! it; where it does not, the page is not opened or goes without, as the table in
+//! `docs/develop/agent-page.md` says. The app is not distributed through the App
+//! Store, whose review is what refuses private API.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, c_char};
@@ -137,8 +138,8 @@ impl View {
                 let () = msg_send![&*preferences, _setDNSPrefetchingEnabled: false];
             }
             if protections.hold(Boundary::WebRtc) {
-                // Private, and WebKit has neither a public switch nor a policy
-                // directive for WebRTC, whose UDP does not go through a proxy.
+                // Private. The policy has nothing against WebRTC, whose UDP does not
+                // go through a proxy.
                 let () = msg_send![&*preferences, _setPeerConnectionEnabled: false];
             }
             if protections.hold(Boundary::OwnDrawing) {
@@ -202,10 +203,9 @@ impl View {
         Ok(view)
     }
 
-    /// Drops every request by [`FILTER`](crate::policy::FILTER), then calls
-    /// `ready` with whether that is in place. Public, and the one thing that
-    /// stops `<link rel=dns-prefetch>` looking a name up past the policy and the
-    /// proxy on current systems.
+    /// Drops the requests [`FILTER`](crate::policy::FILTER) names, then calls
+    /// `ready` with whether that is in place. Public, and on macOS 26 what stops
+    /// `<link rel=dns-prefetch>` looking a name up past the policy and the proxy.
     pub(crate) fn filter(&self, ready: impl Fn(bool) + 'static) {
         // SAFETY: plain calls on the main thread; the block is copied by WebKit,
         // and is given a rule list or null.
@@ -590,8 +590,7 @@ impl Meter {
         self.process()?.0.try_into().ok()
     }
 
-    /// What Activity Monitor calls the process's memory: its own, compressed or
-    /// not, and nothing it shares.
+    /// What Activity Monitor calls the process's memory: its own, compressed or not.
     pub(crate) fn bytes(&self) -> Option<u64> {
         self.process().map(|(_, usage)| usage.ri_phys_footprint)
     }
@@ -604,7 +603,7 @@ impl Meter {
         }
     }
 
-    /// Whether the page has no process any more.
+    /// Whether the page's process is over. One that is not known counts as over.
     pub(crate) fn gone(&self) -> bool {
         self.process().is_none()
     }
@@ -671,7 +670,7 @@ fn store_without_preconnect(mtm: MainThreadMarker) -> Option<Retained<WKWebsiteD
     }
 }
 
-/// A proxy where nothing listens. Looked up while running rather than through
+/// A proxy where normally nothing listens. Looked up while running rather than through
 /// Wry's `mac-proxy`, which links the function: macOS 13 does not have it, and
 /// the whole app would then not start there.
 fn dead_proxy() -> Option<Retained<NSObject>> {

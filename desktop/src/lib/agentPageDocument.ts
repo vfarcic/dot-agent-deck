@@ -4,8 +4,8 @@
  * them. The same bridge as the script-free frame's (`fleetPage.ts`), so a
  * declared button, a link, a badge and a merge work the same in both.
  *
- * None of this protects anything. The page's scripts can undo all of it, and
- * can then do no more than send the app the same messages (`agentPage.ts`).
+ * None of this is a protection: a page's scripts can work around it and send
+ * the app messages of their own, which the app checks (`agentPage.ts`).
  */
 
 import { AGENT_PAGE_HALF_DECISION, pageElements } from "./agentPage";

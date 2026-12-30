@@ -45,7 +45,7 @@ pub const PAGE_LIBRARIES: &[PageLibrary] = &[
 impl PageLibrary {
     /// The version the app bundles, exactly.
     pub fn version(&self) -> &'static str {
-        // One entry on a line of its own, as every package manager writes it.
+        // One entry on a line of its own, as pnpm writes it.
         let manifest = include_str!("../desktop/package.json");
         let entry = format!("\"{}\": \"", self.package);
         let version = manifest

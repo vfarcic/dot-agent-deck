@@ -5,10 +5,11 @@ edition = "2024"
 publish = false
 rust-version.workspace = true
 
-# A page an agent wrote, with scripts, in a native webview that can reach
-# nothing: `docs/develop/agent-page.md`. Its own crate so that it cannot come to
-# depend on Tauri, whose webviews carry a route to the app's commands, and so
-# that `tests/engine` drives the same code the app does without building the app.
+# A page an agent wrote, with scripts, in a native webview kept off the network
+# and out of the app: `docs/develop/agent-page.md`. Its own crate so that it
+# cannot come to depend on Tauri, whose webviews carry a route to the app's
+# commands, and so that `tests/engine` drives the same code the app does without
+# building the app.
 #
 # Every native crate below is one `wry` already builds on, at the version Tauri
 # resolves; renovate.json holds them, so they move by hand with Tauri.

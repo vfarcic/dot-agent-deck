@@ -1,7 +1,7 @@
 // WebKit only. Runs before the page's scripts in a script world of the deck's,
 // which shares the document with the page and nothing else: no script of the page
-// sees the app's handler, or can change what this uses. So nothing larger than the
-// app takes ever leaves the page's process, however the page asks.
+// sees the app's handler, or can change what this uses. So a message larger than the
+// app takes stays in the page's process.
 ((longest, most) => {
   const { ipc } = window.webkit.messageHandlers;
   const encoder = new TextEncoder();

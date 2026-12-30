@@ -10,7 +10,7 @@ A frame shares the app's web process. On WebKitGTK a page looping forever froze 
 
 Run its scripts and styles, draw, read `data:` pictures and fonts, load one of [the libraries the app bundles](#the-libraries), and send the deck messages. It has [one documented call](#what-a-page-and-the-deck-say-to-each-other) for that, `deck.send`.
 
-**A text from a page is the page's word, not the user's.** A script can relabel a button to "Cancel" and swap what it sends, and the user's real press on it is then a real press. So the deck shows every text from such a page in full, outside the page, and sends it only when the user confirms it there.
+**A text from a page is the page's word, not the user's.** A script can relabel a button to "Cancel" and swap what it sends, and the user's real press on it is then a real press. So the deck shows such a text in full, outside the page, before it sends it, and sends it only when the user confirms it there.
 
 ## Who does what
 
@@ -38,11 +38,11 @@ The pages end when the app's document is reloaded or goes elsewhere, its window 
 
 ### When a process does not end
 
-Closing a view asks the system to end its process, and the crate then watches until that process is gone. Until then the page counts towards the pages that may be open, and after three seconds the crate says `Event::StillRunning` and tries again every three seconds. The app shows a notice for as long as that goes on (`desktop/src/lib/agentPageLeft.ts`), also when the page's own place or the document that opened it is gone. A new page waits up to four seconds for one that was closed just now.
+Closing a view asks the system to end its process, and the crate then watches until that process is gone. Until then the page counts towards the pages that may be open, and after three seconds the crate says `Event::StillRunning` and tries again every three seconds. The app shows a notice until the process is gone or the user closes the notice (`desktop/src/lib/agentPageLeft.ts`), also when the page's own place or the document that opened it is gone. A page whose process the crate never learned of counts as gone. A new page waits up to four seconds for one that was closed just now.
 
 For that, and for measuring, the crate has to know which process is a page's, and that it is still the same one when its number was given again:
 
-- **Linux** does not say, so pages start one at a time: the process that is new while one page loads is that page's. Two new ones at once are taken for neither, and a page without a process to measure is ended after twenty seconds.
+- **Linux** does not say, so pages start one at a time: the process that is new while one page loads is taken for that page's. Two new ones at once are taken for neither, and a page without a process to measure is ended after twenty seconds.
 - **macOS** says, by a private getter. It and Linux remember the time the process started beside its number.
 - **Windows** gives a handle, which stays that process's.
 
@@ -70,7 +70,7 @@ A text or decision with half of a surrogate pair is refused in both places too (
 
 After a send the deck could not confirm, the page's `reason` is a short one (`told` in `AgentPageSendResult`). The deck's own sentence is about its line under the page.
 
-What the deck tells a page is data: the crate's `tell` puts it in the page as one string, which the deck's script parses. That script runs ahead of the page's own and keeps the built-ins it needs, so `deck.send` goes on working in a page that replaces them. On Windows that is less sure: there the text leaves through WebView2's own `chrome.webview.postMessage`, and a page that had replaced `call`, `apply`, `Object.defineProperty` and more got no message out any more. **The bridge for buttons, badges and new versions does not have that**: a page that breaks `Function.prototype.call` loses those, and only those.
+What the deck tells a page is data: the crate's `tell` puts it in the page as one string, which the deck's script parses. That script runs ahead of the page's own and keeps the built-ins it needs, so `deck.send` goes on working in a page that replaces them. On Windows that is less sure: there the text leaves through WebView2's own `chrome.webview.postMessage`, and a page that had replaced `call`, `apply`, `Object.defineProperty` and more got no message out any more. **The bridge for buttons, badges and new versions does not have that**: a page that breaks `Function.prototype.call` loses those, while `deck.send` goes on on WebKit.
 
 A page can read all it is told, so nothing goes there that the agent may not see.
 
@@ -80,7 +80,7 @@ The deck opens nothing because a page says so. It shows the whole address in its
 
 ### New versions
 
-A new version of the page is merged into the open one by section `id`, as in a page without scripts. What the user typed, what a script drew and what it set on the root element stay, and the scripts do not run again. After each merge, and each change of theme, the document gets the event `deck-update`. **A script that writes into the agent's own elements should do so in one with an `id`**, or a merge that changes something beside it can put the agent's text back.
+A new version of the page is merged into the open one by section `id`, as in a page without scripts. In a part the version does not change, what the user typed and what a script drew stay, and so does what a script set on the root element. The scripts do not run again. After each merge, and each change of theme, the document gets the event `deck-update`. **A script that writes into the agent's own elements should do so in one with an `id`**, or a merge that changes something beside it can put the agent's text back.
 
 A version with other scripts cannot be merged, as the old ones have run. It is opened anew, and what was typed is gone.
 
@@ -96,11 +96,11 @@ A page gets one only by asking for it. They come from the app and not from the n
 
 **The versions are in `desktop/package.json`**, exact, where Renovate raises them. `src/page_libraries.rs` is the one list, and reads each version from there at compile time, so text in the Rust part can print it with `PageLibrary::version`. A test fails when a version is not exact or the lockfile has another one, and the build refuses to embed a file whose installed package has another one.
 
-`desktop/src-tauri/build.rs` embeds the files from `desktop/node_modules`. `tauri build` fails without them; a plain `cargo build` or test, which needs no Node, embeds none and warns only when the installed ones do not match. To add a library, add the npm package, list it there, add it to `ignoreDependencies` in `desktop/knip.jsonc`, and add a scenario that draws with it. It has to be one file that needs nothing else and no `eval`, which the policy refuses.
+`desktop/src-tauri/build.rs` embeds the files from `desktop/node_modules`. `tauri build` fails without them; a plain `cargo build` or test, which needs no Node, embeds those that are installed at the right version and warns of one that does not match. To add a library, add the npm package, list it there, add it to `ignoreDependencies` in `desktop/knip.jsonc`, and add a scenario that draws with it. It has to be one file that needs nothing else and no `eval`, which the policy refuses.
 
 They add 4.2 MB to the app, of which Mermaid is 3.7 MB; compressed, as in a download, about 1.2 MB.
 
-**Licences.** Mermaid and Chart.js are MIT, D3 is ISC, and what they are built from is under MIT, ISC, BSD, Apache 2.0, the Unlicense, or, for DOMPurify, Apache 2.0 or MPL 2.0 at one's choice. All allow this, and ask for their notices to come along. The repository has no file of third-party notices, so `build.rs` puts the licence texts of a library and of all its dependencies in a comment at the top of the file it serves.
+**Licences.** Mermaid and Chart.js are MIT, D3 is ISC, and what they are built from is under MIT, ISC, BSD, Apache 2.0, the Unlicense, or, for DOMPurify, Apache 2.0 or MPL 2.0 at one's choice. These allow it, and all but the Unlicense ask for their notices to come along. The repository has no file of third-party notices, so `build.rs` puts the licence texts of a library and of the packages under its `dependencies`, type packages left out, in a comment at the top of the file it serves. Where a package has no licence file, the comment names its licence and author.
 
 ## In the Brief tab
 
@@ -124,11 +124,11 @@ The daemon says whether an `HtmlPage` has scripts with `has_scripts` in `src/fle
 | --- | --- |
 | Content security policy, served with the page | Requests, frames, workers, forms |
 | Its `sandbox` directive | An origin of the page's own, so no storage, and no popups |
-| A proxy where nothing listens | `<link rel=preconnect>` and links pressed in the page, which connect whatever the policy says |
+| A proxy at `127.0.0.1` port 1, where normally nothing listens | `<link rel=preconnect>` and links pressed in the page, which connect whatever the policy says |
 | Content rules that drop every `http` and `ws` address (WebKit) | `<link rel=dns-prefetch>`, whose lookup goes past the policy and the proxy; the name itself can carry data out |
 | Connecting ahead of a request off (macOS) | The same preconnect, which macOS makes past the proxy |
-| Every navigation after the first refused | The page going elsewhere |
-| WebRTC off, on Windows by a script of the deck's | Its UDP does not go through a proxy, and no engine has a policy directive for it |
+| Every navigation after the first refused, but for a place inside the page | The page going elsewhere |
+| WebRTC off, on Windows by a script of the deck's | Its UDP does not go through a proxy, and nothing in the policy above stops it |
 | Fullscreen off | A page covering the deck's own question about what it sends |
 | New windows and permissions refused | Popups, the user's place, the camera |
 | A heartbeat, and the process ended after five unanswered seconds | A script that never yields |
@@ -139,25 +139,25 @@ The daemon says whether an `HtmlPage` has scripts with `has_scripts` in `src/fle
 | Drawing in the page's own process (macOS) | A page's canvases taking memory in the process all views share, where nothing measures it |
 | A script of the deck's, ahead of the page's in every frame | A page filling the clipboard |
 
-A system that lacks one of them does not get the page: `open` returns `OpenError::Unprotected`, or the page ends with `End::Unprotected` before it loads where that shows only later. Both carry a text for the app to show.
+Where the crate finds that it cannot put one of them in place, `open` returns `OpenError::Unprotected`, or the page ends with `End::Unprotected` before it loads where that shows only later. Both carry a text for the app to show. What a system goes without and still gets the page is under [Per platform](#per-platform).
 
 ### Memory
 
-A thread of its own measures each page's process ten times a second and ends it past `MAX_PAGE_MEMORY`, so that happens too while the app's main thread is busy. Between two measurements a page can go past the limit. What is measured is the page's own process: on macOS and Linux that is what its script holds, and on Windows all of the page's browser: the browser process and those it started. One of these that has ended counts as nothing, and one that runs and cannot be read fails the whole measurement, so that the sum is never too low unnoticed (`src/shares.rs`). **On macOS WebKit has a process that draws for all of the app's views, and what a page takes there is not counted.** So the crate turns off drawing canvases there, which is a private switch and may go; WebGL and the page's own elements are drawn there whatever an app asks for. The scenario `a_page_hoarding_drawings_is_ended` prints how far a page got that process with each kind. On GitHub's macOS 26 runner, which has a virtual graphics card, on 2026-12-27: both kinds counted towards the page and ended it at the limit, with 1574 MiB of canvases and 1620 MiB of WebGL, while the shared process took 10 MiB at most. A Mac with a graphics card of its own was not measured. A page whose memory cannot be measured for twenty seconds is ended as well.
+A thread of its own measures each page's process ten times a second and ends it past `MAX_PAGE_MEMORY`, so that happens too while the app's main thread is busy. Between two measurements a page can go past the limit. What is measured is the page's own process: on macOS and Linux that is what its script holds, and on Windows the page's browser process and its direct children. There, a listed child that runs and cannot be read fails the whole measurement, and one that has ended counts as nothing (`src/shares.rs`). Not in the sum are a process that starts after the list was taken, one that is not a direct child of the browser process, and those missing where Windows stops giving the list midway. **On macOS WebKit has a process that draws for all of the app's views, and what a page takes there is not counted.** So the crate turns off drawing canvases there, which is a private switch and may go; the crate has no such switch for WebGL and the page's own elements. The scenario `a_page_hoarding_drawings_is_ended` prints how far a page got that process with each kind. On GitHub's macOS 26 runner, which has a virtual graphics card, on 2026-12-27: both kinds counted towards the page and ended it at the limit, with 1574 MiB of canvases and 1620 MiB of WebGL, while the shared process took 10 MiB at most. A Mac with a graphics card of its own was not measured. A page whose memory cannot be measured for twenty seconds is ended as well.
 
 The limit is 1.5 GiB a page, and four pages may be open at once. That is where pages are ended and not the most they can take: see above for what is not counted, and a page can pass the limit between two measurements. Measured on 2026-12-27: Mermaid, D3 and Chart.js in one page, drawing a flowchart of 400 steps, 2000 linked points and a chart of 50,000 values, peaked at 730 MiB on WebKitGTK from nixpkgs and at 865 MiB on Ubuntu 26.04's, and at 269 MiB on macOS, where the drawing itself is not counted. On Ubuntu that took turning off the drawing of a canvas through OpenGL, which without a graphics card made it 1730 MiB, past the limit. Measured on nixpkgs' on 2026-12-26: 20,000 shapes and a 4K canvas took 419 MiB, and an empty page 142 MiB.
 
 ### Messages
 
-Every message counts, an object as much as a text, and one that is too long ends the page.
+Every message counts, an object as much as a text, and a text that is too long ends the page.
 
-The app can refuse a message only once the engine has copied it into the app's process. **On Linux and macOS nothing longer than the limit gets that far.** The engine's way into the app, `webkit.messageHandlers.ipc`, exists only in a script world of the deck's own, which shares the document with the page but none of its objects or functions. The page's `window.ipc` sends its text as an event of the window; `src/courier.js`, in the other world, hears it, looks at its kind, its length and how many there were, and passes on the text or a number that says what was wrong. A page can send such events itself, and gets no further with that. The limits in the app stay, for the day that something gets past the courier. Measured on WebKitGTK on 2026-12-27: with a text of 128 MiB, an array as large, 2000 texts of 1 MiB and 20,000 of 64 KiB sent past `window.ipc`, the app's process grew by 16 MiB at most; without the courier's limits the text alone made it grow by 510 MiB.
+The app can refuse a message only once the engine has copied it into the app's process. **On Linux and macOS no message longer than the limit gets that far.** The engine's way into the app, `webkit.messageHandlers.ipc`, exists only in a script world of the deck's own, which shares the document with the page but none of its objects or functions. The page's `window.ipc` sends its text as an event of the window; `src/courier.js`, in the other world, hears it, looks at its kind, its length and how many there were, and passes on the text or a number that says what was wrong. A page can send such events itself, and gets no further with that. The limits in the app stay, for the day that something gets past the courier. Measured on WebKitGTK on 2026-12-27: with a text of 128 MiB, an array as large, 2000 texts of 1 MiB and 20,000 of 64 KiB sent past `window.ipc`, the app's process grew by 16 MiB at most; without the courier's limits the text alone made it grow by 510 MiB.
 
-**On Windows a page reaches the engine's way in**, `chrome.webview.postMessage`, as WebView2 gives it to every script and has no worlds for an app's. So there a page can still make the app hold a message as large as the page can build within its memory limit. Measured on 2026-12-27: a text of 128 MiB made the app's process grow by 511 MiB, and then the page was ended. An array as large made it grow by 644 MiB, and the page was not ended, as an object is only counted, so it can send the next one.
+**On Windows a page reaches the engine's way in**, `chrome.webview.postMessage`, as WebView2 gives it to the page's scripts and the crate has no script world of its own there. So there a page can still make the app hold a message as large as the page can build within its memory limit. Measured on 2026-12-27: a text of 128 MiB made the app's process grow by 511 MiB, and then the page was ended. An array as large made it grow by 644 MiB, and the page was not ended, as an object is only counted, so it can send the next one.
 
 ### The clipboard, and WebRTC on Windows, are held by a script
 
-WebKit and Chromium let a script copy while the user presses something, and have no setting an app can reach that says otherwise. So `src/guard.js` runs first in every frame of a page, and takes away `document.execCommand`, `navigator.clipboard`, and keeps the page from hearing `copy` and `cut`. It also takes away `document.open`, `write` and `writeln`: called once the page has loaded, they take every listener off the window, the guard's too. What the guard calls it keeps from before the page's first script, so a page that replaces the built-ins changes nothing for it. **It is a weaker kind of protection than the others**: it holds as long as no engine gives a script another way, where the rest are the engine's or the system's own.
+WebKit and Chromium let a script copy while the user presses something, and we found no setting an app can reach that stops it. So `src/guard.js` runs first in every frame of a page, and takes away `document.execCommand`, `navigator.clipboard`, and keeps the page from hearing `copy` and `cut`. It also takes away `document.open`, `write` and `writeln`: called once the page has loaded, they take every listener off the window, the guard's too. What the guard calls it keeps from before the page's first script, so a page that replaces the built-ins changes nothing for it. **It is a weaker kind of protection than the others**: it holds as long as no engine gives a script another way. Most of the others are the engine's or the system's own.
 
 On Linux what is selected is on a clipboard at once, the one a middle click pastes, and a script can select without any press. So there `src/selection.js` also takes away the ways a script selects text, and gives each text field a caret before a script can focus it, as WebKit otherwise selects all of the field. It hears of a shadow tree only when a script makes it, so the crate renames the attribute that declares one in the page's HTML (`shadowrootmode`), and such a tree is not made. It takes each `<template` in the HTML for a tag, also in a script or a comment (`without_declared_shadows` in `policy.rs` says why), so a script that writes `"<template shadowrootmode=open>"` finds the word renamed in its own text.
 
@@ -173,7 +173,7 @@ The app calls `close_all` before it exits, for the reason a close ends the proce
 
 **Linux (WebKitGTK).** Each page has a web process of its own, and `terminate_web_process` ends a looping one. The content rules are compiled into `dot-agent-deck/page-filter` in the user's cache folder. The engine's own setting against name prefetching does nothing since WebKitGTK 2.48.
 
-**macOS (WKWebView).** Each page has a web process of its own. Measured on GitHub's macOS 26 runner: while a page looped, the app's main thread stood still for 90 ms at most. What WebKit offers no public call for goes through private API, each looked for before it is used, and the page is refused where one is missing:
+**macOS (WKWebView).** Each page has a web process of its own. Measured on GitHub's macOS 26 runner: while a page looped, the app's main thread stood still for 90 ms at most. What WebKit offers no public call for goes through private API, each looked for before it is used. The table says what happens where one is missing:
 
 | Private API | What for | Where it is missing |
 | --- | --- | --- |
@@ -192,7 +192,7 @@ The proxy is public but starts at macOS 14, so pages with scripts are refused on
 
 ## The tests
 
-`desktop/agent-page/tests/engine` opens the crate's own view on the real engine and looks for ways out. Each scenario runs again as `<name>::opened` with its protections switched off, and there it must see every route it names, or it fails: a route that is not seen getting out when it may has not been tried at all. After a full run the routes without such a control are printed, with the reason. The switch is `open_without`, which exists only under the crate's `test-openings` feature; the crate's own dev-dependency turns that on, so a build of the app has no such function. `agent_page.rs` in the app fails to compile when an app is built for use with it on.
+`desktop/agent-page/tests/engine` opens the crate's own view on the real engine and looks for ways out. A scenario that lists protections to switch off runs again as `<name>::opened` without them, and there it must see every route it names, or it fails: a route that is not seen getting out when it may has not been tried at all. After a full run the routes without such a control are printed, with the reason. The switch is `open_without`, which exists only under the crate's `test-openings` feature; the crate's own dev-dependency turns that on, so a build of the app has no such function. `agent_page.rs` in the app fails to compile when an app is built for use with it on.
 
 ### What they showed
 

@@ -16,8 +16,8 @@ import { SendReview } from "./SendReview";
 const READ_FOR = 500;
 
 /**
- * One question: what the page asks, in full, with Cancel and the button that
- * does it. That button never takes the keyboard, and does it once.
+ * One question: what the page asks for, with Cancel and the button that does
+ * it. That button never takes the keyboard, and does it once.
  */
 function AgentPageQuestion({ label, asks, text, problem, action, onAccept, onCancel }: {
   label: string;

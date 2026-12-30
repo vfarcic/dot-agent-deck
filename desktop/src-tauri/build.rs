@@ -134,7 +134,8 @@ fn read(library: &PageLibrary, package: &Path) -> Result<String, String> {
     Ok(format!("/*!\n{}*/\n{script}", all.replace("*/", "* /")))
 }
 
-/// Collects the licence texts of a package and of all it depends on.
+/// Collects the licence texts of a package and of those under its `dependencies`,
+/// type packages left out. One without a licence file is named with its licence.
 fn notice(package: &Path, found: &mut BTreeMap<String, String>) -> Result<(), String> {
     let folder = package
         .canonicalize()

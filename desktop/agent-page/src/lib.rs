@@ -1,16 +1,17 @@
 //! A page an agent wrote, scripts and all, in a native webview of its own.
 //!
-//! The page runs in its own process and reaches nothing: no network, no storage,
-//! no command of the app, no other page. All it can do is send the deck short
-//! texts, which arrive as [`Event::Message`] under the id of the view they came
-//! from. **What a page sends is the page's word, not the user's**: a script can
+//! The page runs in its own process and is kept from the network, from storage, from
+//! the app's commands and from other pages. It is given the deck's libraries, and
+//! sends the deck texts, which arrive as [`Event::Message`] under the id of the view
+//! they came from. **What a page sends is the page's word, not the user's**: a script can
 //! relabel a button before the user presses it, so the deck shows the text and
 //! asks before it goes anywhere.
 //!
 //! Every function here belongs on the app's main thread.
 //!
-//! `docs/develop/agent-page.md` has the reason for each protection and what was
-//! measured on which platform; `tests/engine` checks them on the real engine.
+//! `docs/develop/agent-page.md` has the reason for each protection, what was measured
+//! on which platform and what is known to be weaker there; `tests/engine`
+//! checks them on the real engine.
 
 mod keys;
 mod limits;
@@ -56,7 +57,7 @@ pub use policy::Libraries;
 pub use protections::Boundary;
 
 /// Whether this build can open a page with protections off. The app refuses to be
-/// built with one that can.
+/// built for use with one that can.
 pub const TEST_OPENINGS: bool = cfg!(feature = "test-openings");
 
 /// Runs a job on the app's main thread, later. Never at once, even when called
@@ -104,8 +105,8 @@ pub enum Event {
     Message(String),
     /// The user pressed one of the app's keys in the page, which did not get it.
     Shortcut(Shortcut),
-    /// The page had the keyboard and is not on the screen any more, so nothing
-    /// has it until the app gives it to something.
+    /// The page had the keyboard and is not on the screen any more, so the app has
+    /// to give it to something.
     LostKeyboard,
     /// The page is over and its view is gone. Open it again to start it again.
     Ended(End),
@@ -121,7 +122,7 @@ pub enum Event {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
-    /// Its script never yielded.
+    /// It left too many of the deck's beats unanswered.
     Unresponsive,
     /// It sent more than [`MAX_MESSAGES_A_SECOND`].
     Flooded,

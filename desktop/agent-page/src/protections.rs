@@ -8,18 +8,19 @@ pub enum Boundary {
     Policy,
     /// The policy's `sandbox` directive alone: an origin of its own, no popups.
     Sandbox,
-    /// The proxy that answers nothing, for what a policy does not stop.
+    /// The proxy where normally nothing listens, for what a policy does not stop.
     DeadProxy,
-    /// The content rules that drop every address, before its name is looked up.
+    /// WebKit's content rules that drop every `http` and `ws` address, before its
+    /// name is looked up.
     Filter,
     /// WebKit's connecting ahead of a request, which its proxy does not stop on
     /// macOS, being off there.
     Preconnect,
-    /// Refusing every navigation but the one to the page itself.
+    /// Refusing every navigation but the one to the page itself, and to places in it.
     Navigation,
     /// Refusing every new window.
     NewWindow,
-    /// Refusing every permission a page asks for.
+    /// Refusing the permissions the engine asks the app about.
     Permissions,
     /// The script that keeps a page's script off the clipboard.
     Clipboard,

@@ -171,7 +171,7 @@ impl View {
         Ok(view)
     }
 
-    /// Drops every request by [`FILTER`](crate::policy::FILTER), then calls
+    /// Drops the requests [`FILTER`](crate::policy::FILTER) names, then calls
     /// `ready` with whether that is in place. WebKitGTK looks up the name in a
     /// `<link rel=dns-prefetch>` past the policy and the proxy, and its setting
     /// against that does nothing since 2.48.
@@ -252,7 +252,7 @@ impl View {
             if let Some(menu) = window.child().and_downcast::<gtk::Menu>() {
                 menu.popdown();
             } else {
-                // WebKit's own list, which no call closes. It answers to Escape.
+                // WebKit's own list. It answers to Escape.
                 send_key(&window, gtk::gdk::ffi::GDK_KEY_Escape as u32);
             }
         }
@@ -439,9 +439,10 @@ thread_local! {
     static LOADS: RefCell<VecDeque<PageId>> = const { RefCell::new(VecDeque::new()) };
 }
 
-/// Loads the page once every page before it has its process. WebKitGTK does not
-/// say which process a view's page runs in, and starts it as the page is loaded.
-/// So one starts at a time, and the process that is new then is the page's.
+/// Loads the page once the pages before it have their processes, or none was found
+/// for one in time. WebKitGTK does not say which process a view's page runs in, and
+/// starts it as the page is loaded. So one starts at a time, and the process that is
+/// new then is taken for the page's.
 pub(crate) fn load(page: &Live) {
     let first = LOADS.with_borrow_mut(|loads| {
         loads.push_back(page.core.id);
@@ -480,7 +481,7 @@ pub(crate) struct Meter(Arc<Mutex<Runs>>);
 /// Where a page's process is.
 #[derive(Clone, Copy, Default)]
 enum Runs {
-    /// The page was not loaded, or no process was seen to start for it.
+    /// The page was not loaded, or which process is its is not known.
     #[default]
     Nowhere,
     Starts,
@@ -540,7 +541,7 @@ impl Meter {
         }
     }
 
-    /// Whether the page has no process any more.
+    /// Whether the page's process is over. One that is not known counts as over.
     pub(crate) fn gone(&self) -> bool {
         match *self.0.lock().unwrap() {
             Runs::Nowhere => true,

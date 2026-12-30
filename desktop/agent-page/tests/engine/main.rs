@@ -1,9 +1,10 @@
 //! Checks the page view on this system's real web engine.
 //!
-//! Every scenario in `scenarios.rs` looks for one way out of a page. It runs
-//! twice: under its own name with the view as the app opens it, where it must
-//! find nothing, and as `<name>::opened` with its protections off, where it must
-//! see every route it names. One it does not see there proves nothing.
+//! Most scenarios in `scenarios.rs` look for a way out of a page, and the others
+//! check what the app does with one. Each runs under its own name with the view as
+//! the app opens it, where it must find nothing wrong. One that lists protections
+//! runs again as `<name>::opened` with those off, where it must see every route it
+//! names. One it does not see there proves nothing.
 //!
 //! These need a window system, put windows on it and let pages spin, so they run
 //! only when `DAD_PAGE_ENGINE_TESTS=1` asks for them. Without it they are listed

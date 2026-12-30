@@ -72,7 +72,7 @@ const fn scenario(
 /// What stops a connection the policy has no say in.
 const CONNECTS: &[Boundary] = &[Boundary::DeadProxy, Boundary::Filter, Boundary::Preconnect];
 
-/// Every request a page can make that this engine makes when nothing is in its
+/// The requests [`requests`] tries that this engine makes when nothing is in their
 /// way. The others are in [`NO_CONTROL`].
 const REQUESTS: &[&str] = &[
     "GET /background",
@@ -145,8 +145,8 @@ const WENT: &[&str] = &[
     "a lookup of navigation",
 ];
 
-/// What no run here has seen get out with everything in its way off, so that
-/// nothing above proves it held. Printed after a full run.
+/// What has no control here, as it was not seen getting out on each version of this
+/// system, so that nothing above proves it held. Printed after a full run.
 pub const NO_CONTROL: &[(&str, &str)] = &[
     #[cfg(not(windows))]
     ("link rel=prefetch", "this engine did not fetch one"),
@@ -1813,7 +1813,7 @@ fn script_copies(run: &Run) -> Vec<String> {
     seen
 }
 
-/// Puts something of the page's in the place of all a guard could go through, and
+/// Puts something of the page's in the place of what a guard would go through, and
 /// keeps what goes through it.
 const TAMPER: &str = "const real = Reflect.apply; let stolen = null; \
     const spy = (at) => function (self, ...rest) { \

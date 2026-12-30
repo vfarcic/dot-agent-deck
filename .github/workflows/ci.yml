@@ -1994,8 +1994,8 @@ jobs:
           version: 12.9.0
       - run: pnpm install --frozen-lockfile --prod --ignore-scripts
         working-directory: desktop
-      # PRD #3038: as the Linux `test` job's step of this name, and the only run of
-      # WKWebView anywhere in CI. Ahead of the tests, which take most of this job's
+      # PRD #3038: as the Linux `test` job's step of this name, and this workflow's
+      # run of WKWebView. Ahead of the tests, which take most of this job's
       # time, so a hole shows first; what it compiles they then need too.
       - name: The page view keeps a page in (WKWebView)
         if: ${{ !cancelled() && steps.clippy.outcome != 'skipped' }}

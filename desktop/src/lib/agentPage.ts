@@ -4,8 +4,8 @@
  *
  * **Everything a page says is the page's word.** Its scripts can relabel a
  * button before the user presses it, press it themselves, or send any message
- * the deck's own bridge in the page could. So nothing here acts on a message:
- * it becomes a question in the app's own document, which the page can neither
+ * the deck's own bridge in the page could. So what it asks to send or
+ * open becomes a question in the app's own document, which the page can neither
  * draw over nor press (`components/AgentPageHost.tsx`).
  *
  * `docs/develop/agent-page.md` has the whole design.
@@ -51,7 +51,7 @@ export interface AgentPageMarks {
 
 export type AgentPageAnswer = { status: "sent" } | { status: "cancelled" } | { status: "refused"; reason: string };
 
-/** What the deck tells a page. Data only: the page's bridge reads it, and nothing of it is run. */
+/** What the deck tells a page. Data only: the page's bridge parses it, and no script element in it runs. */
 export type AgentPageTold = ({ type: "answer"; id: number } & AgentPageAnswer) | ({ type: "marks" } & AgentPageMarks)
   /** The page's next version, or the same one in another theme, and the version the view has. */
   | { type: "page"; before: string; html: string };
@@ -187,7 +187,7 @@ export interface AgentPagePress { key: string; text: string; decision?: string }
  * The press a page's request stands for, from the app's own copy of the page
  * and not from what the page says. Where a declared button
  * (`data-fleet-prompt`) sends exactly this text, the press is that button's,
- * decision included: a script cannot send an answer under another decision's
+ * decision included: a script cannot send that text under another decision's
  * name, or under none, to get past a decision that is held. A text no button
  * declares is the script's own, and only there is its word for the decision
  * taken.

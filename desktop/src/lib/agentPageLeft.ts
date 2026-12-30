@@ -1,7 +1,7 @@
 /*
  * PRD #3038 — a page with scripts that is over or closed while its process runs
- * on. The app keeps trying to end it, and says so for as long as it runs, also
- * once the place the page was shown in is gone.
+ * on. The app keeps trying to end it, and says so until it is gone or the user
+ * closes the notice, also once the place the page was shown in is gone.
  */
 
 import { useCallback, useEffect, useState } from "react";

@@ -70,13 +70,13 @@ A page in Brief can have parts that work as you use them: a form you fill in, a 
 
 For diagrams and charts, the app brings the Mermaid, Chart.js and D3 libraries, so the page needs no network and you install nothing.
 
-**The page is kept apart from everything else.** It runs in a sandbox with no network, no access to the app, your files or other agents, and it keeps nothing after it closes.
+**The page is kept apart from everything else.** It runs in a sandbox with no network and no access to the app or other agents. It can read a file of yours only if you choose that file in the page, and it keeps nothing after it closes.
 
 **Nothing is sent until you press Send.** When you submit a form, or press any button that sends on such a page, the page makes way for the deck's own question, **The page asks to send this text**, with the exact text. **Send** sends it to the agent, and **Cancel** or `Escape` sends nothing. A link asks first too, with its address and **Open**. A page that has only buttons and text, with nothing of its own running, still sends with one click ([Act on the page](#act-on-the-page)).
 
 **With the keyboard**, press **Move the keyboard into the page** above it, and `F6` to come back.
 
-**When the agent updates the page**, what you typed stays. It is lost when the agent changes how the page works, because the page then opens anew, and when you close the agent's pane.
+**When the agent updates the page**, what you typed stays in the parts it did not change. It is lost when the agent changes the form you typed in or how the page works, and when you close the agent's pane.
 
 ### When such a page is hidden or closed
 
@@ -86,7 +86,7 @@ For diagrams and charts, the app brings the Mermaid, Chart.js and D3 libraries, 
 | A smaller page beside a notice | The page makes room for the notice. | Nothing, or dismiss the notice. |
 | **A notice of the app takes this page's place** | Too little room is left to show the page. | Dismiss the notice, or make the window larger. |
 | **There is too little room to show this page** | The window is too small for the page at this zoom. | Make the window larger, or zoom out. |
-| **This page stopped responding**, **used too much memory** (more than 1.5 GB), **sent too many messages at once** or **crashed** | The deck closed the page, so it cannot slow down the app or your machine. The agent keeps running. | Press **Reload**. If it happens again, tell the agent in its terminal. What you typed is gone. |
+| **This page stopped responding**, **used too much memory** (more than 1.5 GB), **sent too many messages at once** or **crashed** | The deck closed the page, so that it does not slow down the app or your machine. The agent keeps running. | Press **Reload**. If it happens again, tell the agent in its terminal. What you typed is gone. |
 | **Too many pages with scripts are open** | At most four can be open at once, and a page being closed counts until it has ended. | Wait a moment, then press **Reload**. |
 | A notice that a closed page **may still be running** | The deck could not stop it yet, and keeps trying. | Nothing; if the notice stays, quit the app and open it again. |
 | **DOT Deck shows pages with scripts on macOS 14 or later** | This Mac's system cannot keep the page off the network. | Ask the agent for a page without scripts, or update macOS. |
@@ -131,7 +131,7 @@ A page can also be built from the deck's own parts, with choices, checkboxes and
 
 A text box takes at most 4000 characters. Invisible characters, and ones that change the order text reads in, are refused, and the box names the character. A text that would start with `/`, `!` or `#` cannot be sent, because the agent would read it as a command; start with a word.
 
-A page the agent designed itself can have a form of its own, and the deck shows you the finished text before it is sent ([Forms, filters, diagrams and charts](#forms-filters-diagrams-and-charts)). The same limits apply to that text. What you typed stays while you go to **Terminal** and back, as long as you stay on the same agent. To write to the agent in your own words, you can always use its terminal.
+A page the agent designed itself can have a form of its own, and the deck shows you the finished text before it is sent ([Forms, filters, diagrams and charts](#forms-filters-diagrams-and-charts)). The same limits apply to that text. What you typed stays while you go to **Terminal** and back, as long as you stay on the same agent and it does not change the form. To write to the agent in your own words, you can always use its terminal.
 
 A part your app cannot draw reads "This part needs a newer version of the app."; upgrade the app to see it.
 

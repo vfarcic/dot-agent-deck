@@ -56,7 +56,7 @@ pub type Host<'a> = &'a dyn HasWindowHandle;
 /// is not told of otherwise. Its pages are over it still.
 pub fn watch_app(app: &ICoreWebView2Controller, ended: impl Fn() + 'static) {
     let failed = ProcessFailedEventHandler::create(Box::new(move |_, event| {
-        // WebView2 starts any other process again, and the document stays.
+        // Only these two are taken for the end of the document.
         let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
         if let Some(event) = event {
             // SAFETY: a getter of the event the handler is given.
@@ -115,7 +115,7 @@ impl View {
         }
         let mut base = WebViewBuilder::new_with_web_context(&mut context);
         if core.protections.hold(Boundary::WebRtc) {
-            // Chromium has no policy directive against WebRTC, and its switch
+            // The policy has nothing against WebRTC, and Chromium's switch
             // `--force-webrtc-ip-handling-policy` did not stop WebView2 (runtime of
             // 2026-12-27). So a script takes it away, in every frame.
             base = base.with_initialization_script_for_main_only(NO_WEBRTC, false);
@@ -374,7 +374,10 @@ impl Meter {
         Some(self.0.pid)
     }
 
-    /// What the browser process and those it started have committed.
+    /// What the browser process and its direct children have committed, or `None`
+    /// when one that is listed may run and cannot be read. Not in it are a process
+    /// that starts after the list was taken, one further down, and those missing
+    /// where `Process32NextW` fails midway.
     pub(crate) fn bytes(&self) -> Option<u64> {
         let mut children = Vec::new();
         // SAFETY: plain calls, on a snapshot that is closed below and an entry
@@ -453,8 +456,8 @@ fn read(process: HANDLE) -> Read {
     }
 }
 
-/// The browser's data folder, which holds nothing of a private view's page and
-/// goes with it.
+/// The browser's data folder, removed after the page where Windows allows that in
+/// time.
 struct Folder(PathBuf);
 
 impl Folder {
@@ -478,8 +481,8 @@ impl Drop for Folder {
                 std::thread::sleep(Duration::from_millis(250));
             }
         };
-        // Windows starts no thread in a process that is exiting; the folder then
-        // stays with the system's other temporary files.
+        // A process that is exiting may not get a thread; the folder then stays with
+        // the system's other temporary files.
         let _ = std::thread::Builder::new().spawn(remove);
     }
 }

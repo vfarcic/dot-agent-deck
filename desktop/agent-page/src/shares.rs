@@ -35,7 +35,8 @@ pub(crate) fn share(opened: Result<Read, Option<u32>>) -> Share {
 }
 
 /// What a page takes: the process it has as long as it runs, and those that come
-/// and go. `None` when that would leave out something that is not known.
+/// and go. `None` when one of those given may run and was not read. One that is not
+/// given is not noticed here.
 pub(crate) fn total(own: Share, others: impl IntoIterator<Item = Share>) -> Option<u64> {
     let Share::Bytes(own) = own else { return None };
     others.into_iter().try_fold(own, |sum, other| match other {

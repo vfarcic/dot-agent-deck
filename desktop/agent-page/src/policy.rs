@@ -11,16 +11,16 @@ use crate::protections::{Boundary, Protections};
 /// The scheme only a page's own view answers.
 pub(crate) const SCHEME: &str = "deckpage";
 
-/// WebKit's content rules, in place before the page: they drop every request
-/// that could leave the machine. The page's own address and `data:` match none.
+/// WebKit's content rules, in place before the page: they drop the requests to
+/// `http` and `ws` addresses. The page's own address and `data:` match none.
 #[cfg(not(windows))]
 pub(crate) const FILTER: &str = r#"[
   {"trigger": {"url-filter": "^http"}, "action": {"type": "block"}},
   {"trigger": {"url-filter": "^ws"}, "action": {"type": "block"}}
 ]"#;
 
-/// The page's address: WebView2 has no custom schemes, so Wry serves one there as
-/// a host of an `https` address. It turns one into the other only for a view that
+/// The page's address: on WebView2 Wry serves a custom scheme as a host of an
+/// `https` address. It turns one into the other only for a view that
 /// is built with its address, and a page's is given one later.
 pub(crate) const DOCUMENT: &str = if cfg!(windows) {
     "https://deckpage.page/"
@@ -31,10 +31,11 @@ pub(crate) const DOCUMENT: &str = if cfg!(windows) {
 /// The scripts a page may load by name, from `lib/<name>`.
 pub type Libraries = Arc<dyn Fn(&str) -> Option<Cow<'static, [u8]>> + Send + Sync>;
 
-/// No request leaves a page: its own scripts and styles run inline, pictures and
-/// fonts come as `data:`, and scripts load only from the deck's libraries.
+/// It allows a page no request off the machine: its own scripts and styles run
+/// inline, pictures and fonts come as `data:`, and scripts load only from the
+/// deck's libraries.
 /// `sandbox` gives it an origin of its own, so no storage, and no popups.
-/// No engine has a directive that stops WebRTC.
+/// Nothing here stops WebRTC, or a connection made ahead of a request.
 fn policy(protections: &Protections) -> Option<String> {
     if !protections.hold(Boundary::Policy) {
         return None;
