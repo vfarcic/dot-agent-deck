@@ -2445,6 +2445,29 @@ async fn prepare_loop(
         .expect("a PreparedOrchestration")
 }
 
+/// PRD #2662: a role's `image` and `size` are for a deck in a cluster. A deck
+/// on a machine starts the role all the same, as it does one without them.
+#[tokio::test]
+async fn a_machine_deck_starts_a_role_that_names_an_image_and_a_size() {
+    let server = start_server().await;
+    let named = format!(
+        "{}image = \"registry.example.com/tools@sha256:{}\"\nsize = {{ cpu = 4 }}\n",
+        configured_role_project(false),
+        "1a2b3c4d".repeat(8)
+    );
+    let (_dir, project) = mint_project(&named);
+    let prepared = prepare_loop(&server, &project, "").await;
+    let start =
+        configured_role_payload(&prepared.token, &prepared.path, "builder", false, "imaged");
+    let resp = issue_json_request(&server, serde_json::Value::Object(start)).await;
+    assert!(resp.ok, "{:?}", resp.error);
+    let id = resp.id.expect("the role started");
+    let records = server.registry.agent_records();
+    let record = records.iter().find(|record| record.id == id).unwrap();
+    assert!(record.placement.is_none(), "{:?}", record.placement);
+    close_confirmed(&server.registry, &id);
+}
+
 /// PRD #1223 M6: an opted-in prepared start takes its command, agent type and
 /// seed from the role's config, so a request that ALSO supplies any one of them
 /// is refused in the ordinary shape and starts nothing — rather than being

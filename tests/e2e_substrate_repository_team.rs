@@ -513,6 +513,53 @@ fn sizes_010_a_delegate_names_only_an_image_a_person_approved() {
     assert_eq!(of["value"], image("tools"), "{coder}");
 }
 
+/// Scenario: A team's coder has an image of its own and falls asleep. The deck is killed while it sleeps and started again: the deck still says which image the coder runs and that the project file named it.
+#[spec("substrate/restart/088")]
+#[test]
+fn restart_088_a_sleeping_agent_keeps_its_image() {
+    let mut deck = DeckProcess::new();
+    deck.fixture_repository();
+    for (key, value) in [
+        ("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1"),
+        ("DOT_AGENT_DECK_E2E_SUBSTRATE_SLEEP", "1"),
+        ("DOT_AGENT_DECK_E2E_SLEEP_AFTER_MS", "1500"),
+        ("DOT_AGENT_DECK_E2E_SLEEP_TICK_MS", "200"),
+    ] {
+        deck.with_env(key, value);
+    }
+    deck.spawn(false);
+    deck.wait_ready();
+    let socket = deck.socket.clone();
+    let named = format!("image = \"{}\"\n", image("tools"));
+    commit(&deck, &project_file("Write it.", &named));
+    let team = approved(&socket);
+    let coder = id(&start(&socket, &from(), &team, "coder"));
+    let mut pane = Pane::of(&socket, &coder);
+    pane.shows("AT:", LIMIT);
+    pane.runs(
+        "\"$DOT_AGENT_DECK_EXE\" agent-event --type finished",
+        "IDLE-NOW",
+    );
+    drop(pane);
+    let placement = || {
+        let listed = request(&socket, json!({"op":"list-agents"}));
+        let all = listed["agent_records"].as_array().unwrap();
+        let one = all.iter().find(|a| a["id"] == coder.as_str());
+        one.map(|a| a["placement"].clone()).unwrap_or_default()
+    };
+    let asleep = || wait(|| placement()["link"] == "asleep");
+    assert!(asleep(), "{}", placement());
+    let image = json!({"value":image("tools"),"by":"project"});
+    assert_eq!(placement()["size"]["image"], image);
+    deck.replace(libc::SIGKILL, false);
+    // The stand-in cannot tell a new deck that it is asleep, so not its link.
+    assert!(wait(|| placement()["link"].is_string()), "{}", placement());
+    assert_eq!(placement()["size"]["image"], image);
+    // A sleeping host is stopped and would outlive the test.
+    let closed = request(&socket, json!({"op":"stop-agent","id":coder}));
+    assert_eq!(closed["ok"], true, "{closed}");
+}
+
 /// Scenario: A person starts a team with an image of their own for its agents. A branch of the repository is in the way, so its orchestrator does not start. Start again is offered with that image and no size, which the person did not give.
 #[spec("substrate/start/036")]
 #[test]

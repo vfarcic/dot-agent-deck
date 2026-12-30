@@ -23882,6 +23882,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the desktop's form (`substrate/sizes/013`).
 - **Platform coverage:** mac+linux+windows.
 
+##### substrate/sizes/014 — The closest to the start names the image.
+- **Layer:** fast unit (`src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** with a different image from each, a person's goes over an orchestrator's, that over the agent's that started the team, that over the project file's, and that over the deck's, each with who named it; an orchestrator's is for the one worker it asks for.
+- **Does not assert:** the two numbers (`substrate/sizes/003`).
+- **Platform coverage:** mac+linux.
+
 ##### substrate/sizes/015 — An image has a name that a registry can have.
 - **Layer:** fast unit (`src/substrate/sizes.rs`).
 - **Agent:** none.
@@ -24328,6 +24335,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** none (shell stand-ins).
 - **Asserts:** the role is not offered to be started again; the one message names the worker, what is lost and twice the memory, outlives a killed deck under its id, and is not sent again once confirmed.
 - **Does not assert:** a full inbox (`substrate/start/032`).
+- **Platform coverage:** linux.
+
+##### substrate/memory/020 — Start again larger keeps the image.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_memory.rs`), on direct agent hosts told how they end.
+- **Agent:** none (shell stand-ins).
+- **Asserts:** an agent a person gave an image is offered again with it and twice the memory, and the one started so has both and the same CPU.
+- **Does not assert:** which image a sandbox runs (`substrate/kind/067`).
 - **Platform coverage:** linux.
 
 ##### substrate/memory/013 — A dispatcher is told once of a unit that ran out of memory.
@@ -24977,6 +24991,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** a message of a kind the deck does not keep by its subject, owed to a full inbox, is posted by the next deck, is still there in the one after it although other work was written in between, and is gone once its reader confirmed it.
 - **Does not assert:** a message of such a kind that was never owed over a save.
 - **Platform coverage:** Unix.
+
+##### substrate/restart/088 — A sleeping agent keeps its image over a restart.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in with its suspend switched on.
+- **Agent:** none; a shell that runs the deck's real CLI.
+- **Asserts:** the deck is killed while a coder with an image of its own sleeps; its record names the image and who gave it, before and after.
+- **Does not assert:** that it still sleeps under the next deck, which the stand-in cannot tell it; which image a sandbox runs (`substrate/kind/067`).
+- **Platform coverage:** Linux.
 
 ##### substrate/restart/073 — A team from a repository goes on after its deck is killed.
 - **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, with the real CLI in each role's sandbox.

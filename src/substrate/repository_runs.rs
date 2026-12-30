@@ -2274,6 +2274,65 @@ mod tests {
         assert_eq!(granted.into_iter().collect::<Vec<_>>(), [image("tools")]);
     }
 
+    /// Scenario: A deck has an image, and a person approved a team that names one for its coder and others for two more roles. An agent, an orchestrator and a person name an image for the coder. It gets the one of whoever is closest to its start: the person, then the orchestrator, then the agent that started the team, then the project file, then the deck. What an orchestrator names for one worker does not stay with the team.
+    #[spec("substrate/sizes/014")]
+    #[test]
+    // Only admitted, never run. linkage-check:allow-unpinned-emitter
+    fn sizes_014_the_closest_to_the_start_names_the_image() {
+        use GivenBy::*;
+        let dir = crate::test_temp::tempdir().unwrap();
+        let deck = crate::agent_pty::cluster_registry_for_test(dir.path());
+        deck.set_cluster_state(ClusterState::open(&dir.path().join("state")).unwrap());
+        let settings = format!("image = \"{}\"\n", image("deck"));
+        std::fs::write(deck.deck_network().settings_path(), settings).unwrap();
+        let more = ["starter", "asked"].map(|name| {
+            format!(
+                "[[orchestrations.roles]]\nname = \"{name}\"\ncommand = \"pi\"\nimage = \"{}\"\n",
+                image(name)
+            )
+        });
+        let docs = "        [[orchestrations]]\n        name = \"docs\"";
+        let config = coder_runs("tools").replace(docs, &format!("{}{docs}", more.concat()));
+        let known = read("order", 'a', &feature(), &config, &[]);
+        let shown = view(&deck, &known, &feature());
+        prepared(&deck, ask("order", &known, &feature(), &shown, true));
+
+        let run = |name: Option<&str>, agent| {
+            let mut ask = ask("order", &known, &feature(), &shown, false);
+            (ask.size, ask.agent) = (name.and_then(an_image), agent);
+            prepared(&deck, ask)
+        };
+        let of = |run: &PreparedRepositoryStart, (at, role, command), asked: Option<&str>| {
+            let mut opts = SpawnOptions {
+                command: Some(command),
+                tab_membership: Some(seat_of(run, at, role)),
+                size: asked.and_then(an_image),
+                ..SpawnOptions::default()
+            };
+            let size = admit(&deck, &mut opts).unwrap().unwrap().1;
+            let one = size.image.unwrap();
+            (one.value, one.by)
+        };
+        let (lead, coder) = ((0, "lead", "claude"), (1, "coder", "codex"));
+        let is = |name: &str, by| (image(name), by);
+
+        let plain = run(None, None);
+        assert_eq!(of(&plain, lead, None), is("deck", Deck));
+        assert_eq!(of(&plain, coder, None), is("tools", Project));
+        assert_eq!(of(&plain, coder, Some("asked")), is("asked", Orchestrator));
+        let dispatched = run(Some("starter"), planner());
+        assert_eq!(of(&dispatched, lead, None), is("starter", Starter));
+        assert_eq!(of(&dispatched, coder, None), is("starter", Starter));
+        assert_eq!(
+            of(&dispatched, coder, Some("asked")),
+            is("asked", Orchestrator)
+        );
+        assert_eq!(of(&dispatched, coder, None), is("starter", Starter));
+        let persons = run(Some("mine"), None);
+        assert_eq!(of(&persons, coder, None), is("mine", Person));
+        assert_eq!(of(&persons, coder, Some("asked")), is("mine", Person));
+    }
+
     /// Scenario: An agent prepares one more agent with an image that a person approved with a team of the repository. Before it starts, the person approves the team with another image in place of that one: the start is refused with the images an agent may name now. The same image named by a person starts, and so does the coder of the team that runs, whose own image it is; an orchestrator may not name it for that coder any more.
     #[spec("substrate/dispatch/011")]
     #[test]

@@ -186,6 +186,41 @@ fn told_once_over_restarts(deck: &mut DeckProcess, pane: &str, reader: &str, id:
     assert_eq!(unread.collect::<Vec<_>>(), Vec::<Value>::new());
 }
 
+/// Scenario: A person starts one agent with an image of their own, and it is stopped for using more than its memory. Start again has that image and twice the memory; started so, the new agent runs that image with 8Gi, and its CPU is what it was.
+#[spec("substrate/memory/020")]
+#[test]
+fn memory_020_start_again_larger_keeps_the_image() {
+    let deck = deck();
+    let socket = &deck.socket;
+    let image = format!(
+        "registry.example.com/acme/mine@sha256:{}",
+        "1a2b3c4d".repeat(8)
+    );
+    let start = |pane: &str, size: &Value| {
+        let mut body = start_request(&format!("sh {ROLE}"), pane, URL);
+        let repository = body["repository"].as_object_mut().unwrap();
+        repository.remove("subdirectory");
+        body["size"] = size.clone();
+        let id = started_as(&approve_and_start(socket, body));
+        Pane::of(socket, &id).shows("AT:", LIMIT);
+        let listed = request(socket, json!({"op":"list-agents"}));
+        let all = listed["agent_records"].as_array().unwrap();
+        let one = all.iter().find(|a| a["id"] == id.as_str()).unwrap();
+        (id, one["placement"]["size"].clone())
+    };
+    let (first, had) = start("first", &json!({"image":image}));
+    ends(&host_of(&deck.root, "first"), "out of memory");
+    assert_eq!(lost(socket, &first)["out_of_memory"], true);
+    let was = request(socket, json!({"op":"read-start","agent_id":first}));
+    let larger = &was["start_again"]["size"];
+    assert_eq!(larger, &json!({"image":image,"memory":"8Gi"}), "{was}");
+    let (_, has) = start("second", larger);
+    assert_eq!(has["image"], had["image"], "{has}");
+    assert_eq!(has["image"]["value"], image.as_str(), "{has}");
+    assert_eq!(has["memory"]["value"], "8Gi", "{has}");
+    assert_eq!(has["cpu"], had["cpu"], "{has}");
+}
+
 /// Scenario: A team's coder is stopped for using more than its memory. Its role says so and is not offered to be started again, and the orchestrator gets one message that says what is lost and names twice the memory. The deck is killed and started again before the orchestrator read it, and the role and the same message are there again; once it is confirmed, another restart brings no second one.
 #[spec("substrate/memory/012")]
 #[test]

@@ -8441,6 +8441,67 @@ mod tests {
         }
     }
 
+    /// PRD #2662: a start that names an image is sent to a deck that says it
+    /// starts from repositories, which knows images, and to no other, which
+    /// would leave the image out and start the agent all the same.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_with_an_image_is_withheld_from_a_deck_that_does_not_know_them() {
+        use crate::daemon_protocol::{CAP_HELLO_FOLLOW_ON, CAP_REPOSITORY_ORCHESTRATION};
+        use crate::substrate::repository::{RepositorySource, RepositoryStart};
+        use crate::substrate::settings::SizeSettings;
+        let image = format!("registry.example.com/tools@sha256:{}", "1a2b3c4d".repeat(8));
+        for knows in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("image.sock");
+            let listener = bind_attach_listener(&path).expect("bind fake daemon");
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let asked = seen.clone();
+            let server = tokio::spawn(async move {
+                while let Ok(mut stream) = listener.accept().await {
+                    while let Ok(Some((KIND_REQ, request))) = read_frame(&mut stream).await {
+                        let request: serde_json::Value = serde_json::from_slice(&request).unwrap();
+                        let answer = if request["op"] == "hello" {
+                            let mut can = vec![CAP_HELLO_FOLLOW_ON.to_string()];
+                            can.extend(knows.then(|| CAP_REPOSITORY_ORCHESTRATION.to_string()));
+                            AttachResponse {
+                                capabilities: Some(can),
+                                ..AttachResponse::hello(PROTOCOL_VERSION)
+                            }
+                        } else {
+                            asked.lock().unwrap().push(request["size"].clone());
+                            AttachResponse::err("no")
+                        };
+                        let sent = crate::daemon_protocol::write_resp(&mut stream, &answer);
+                        if sent.await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            });
+            let start = RepositoryStart {
+                size: Some(SizeSettings {
+                    image: Some(image.clone()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let source = RepositorySource::default();
+            let answer = DaemonClient::new(path)
+                .prepare_repository_start(source, "c".into(), &start, None, None, true, None, None)
+                .await;
+            server.abort();
+            let seen = seen.lock().unwrap().clone();
+            if knows {
+                assert!(answer.is_err(), "{answer:?}");
+                assert_eq!(seen, [serde_json::json!({"image": image})]);
+            } else {
+                assert!(matches!(answer, Ok(GatedQuery::Unsupported)), "{answer:?}");
+                assert_eq!(seen, Vec::<serde_json::Value>::new(), "nothing was sent");
+            }
+        }
+    }
+
     /// Issue #1958 (U2): a stop or close that asks to keep its worktree is a
     /// HARD error against a daemon that does not advertise `keep-worktree`
     /// (or cannot serve the request on the checked connection), and nothing

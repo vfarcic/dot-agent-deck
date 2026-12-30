@@ -3211,9 +3211,9 @@ mod tests {
     }
 
     /// PRD #2662 M9g: a deck on a machine starts nothing for a dispatch that
-    /// names a repository or a size.
+    /// names a repository, a size or an image.
     #[tokio::test]
-    async fn a_machine_deck_refuses_a_repository_and_a_size() {
+    async fn a_machine_deck_refuses_a_repository_a_size_and_an_image() {
         let (event_tx, _) = tokio::sync::broadcast::channel(4);
         let ctx = DispatchContext {
             caller_work: None,
@@ -3245,7 +3245,12 @@ mod tests {
             timestamp: chrono::Utc::now(),
         };
         let url = "https://github.com/acme/widgets";
-        for asks in [signal(Some(url), None), signal(None, Some("4"))] {
+        let mut image = signal(None, None);
+        image.size = Some(crate::substrate::settings::SizeSettings {
+            image: Some(format!("tools@sha256:{}", "1a2b3c4d".repeat(8))),
+            ..Default::default()
+        });
+        for asks in [signal(Some(url), None), signal(None, Some("4")), image] {
             let answer = handle_signal(&ctx, &asks).await;
             assert!(!answer.success);
             let why = crate::substrate::repository::ONLY_ON_A_CLUSTER_DECK;
