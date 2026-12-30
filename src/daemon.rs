@@ -6872,6 +6872,21 @@ fn mask_secrets(text: &str) -> Option<String> {
     mask_capability_runs(&hidden).or_else(|| (hidden != text).then_some(hidden))
 }
 
+/// A free text of an event for the log: hidden as [`mask_secrets`] does,
+/// after dropping the last word of one its producer cut (it ends in `…`),
+/// since half a credential is no longer known as one.
+fn event_text_for_log(text: &str) -> String {
+    let shown = match text.strip_suffix('…') {
+        Some(cut) => {
+            let mut whole = cut.as_bytes().to_vec();
+            crate::deck_list::drop_cut_word(&mut whole);
+            format!("{}…", String::from_utf8_lossy(&whole))
+        }
+        None => text.to_string(),
+    };
+    mask_secrets(&shown).unwrap_or(shown)
+}
+
 /// `text` with every run of [`crate::hook_provenance::TOKEN_LEN`] or more hex
 /// digits replaced by `<redacted>`, or `None` when it holds no such run.
 fn mask_capability_runs(text: &str) -> Option<String> {
@@ -10641,13 +10656,14 @@ async fn run_hook_loop_with_limits(
                             // 120 chars by `hook::extract_tool_detail`, which bounds the
                             // added log volume; the untruncated command remains in
                             // `metadata["bash_command"]` for anyone who needs it.
+                            let shown = |text: &Option<String>| text.as_deref().map(event_text_for_log);
                             info!(
-                                session_id = %escape_id_for_log(&event.session_id),
+                                session_id = %escape_id_for_log(&event_text_for_log(&event.session_id)),
                                 event_type = ?event.event_type,
-                                pane_id = ?event.pane_id,
+                                pane_id = ?shown(&event.pane_id),
                                 agent_type = ?event.agent_type,
-                                tool_name = ?event.tool_name,
-                                tool_detail = ?event.tool_detail,
+                                tool_name = ?shown(&event.tool_name),
+                                tool_detail = ?shown(&event.tool_detail),
                                 "Received event"
                             );
                             // Issue #318: the provenance gate, for raw events.
@@ -14395,6 +14411,25 @@ mod hook_ingestion_tests {
         }
     }
 
+    /// PRD #2662: the line for a received event hides a credential in each of
+    /// its free texts as the raw-line diagnostics do, one a hook had already
+    /// cut included, and keeps the command around it.
+    #[test]
+    fn the_received_event_line_never_logs_a_credential() {
+        for (prefix, len) in crate::substrate::settings::CREDENTIAL_TOKENS {
+            let secret = format!("{prefix}{}", "Zq7".repeat(len));
+            let secret = &secret[..len];
+            for keep in [len, len - 1, prefix.len() + 8] {
+                let cut = if keep == len { "" } else { "…" };
+                let got = event_text_for_log(&format!("curl -H 'X-Key: {}{cut}", &secret[..keep]));
+                assert!(!got.contains(&secret[..prefix.len() + 6]), "{got}");
+                assert!(got.starts_with("curl -H 'X-Key: "), "{got}");
+            }
+        }
+        assert_eq!(event_text_for_log("cargo build"), "cargo build");
+        assert_eq!(event_text_for_log("cat a/b c/d…"), "cat a/b …");
+    }
+
     /// Issue #318 (Greptile, PR #1559): a capability nested anywhere in a line
     /// that parses — a `token` member below the top level, or a token-shaped
     /// string under any key, including inside a metadata map of an event type
@@ -14627,6 +14662,7 @@ mod hook_ingestion_tests {
         // first line below is the other half, a malformed token, which is
         // REFUSED and logged by the provenance gate itself.
         let ts = "2026-09-08T12:00:00Z";
+        const KEY: &str = "ghp_FakeFakeFakeFakeFakeFakeFakeFakeFake";
         let lines = vec![
             // Refused by the provenance gate → `claimed_pane` on the refusal.
             serde_json::json!({
@@ -14666,6 +14702,13 @@ mod hook_ingestion_tests {
                 "session_id": FORGING_ID, "agent_type": "claude_code",
                 "event_type": "session_start", "timestamp": ts,
                 "pane_id": FORGING_ID, "metadata": {},
+            }),
+            // PRD #2662: a credential in each free text of an event.
+            serde_json::json!({
+                "session_id": format!("s {KEY}"), "agent_type": "claude_code",
+                "event_type": "tool_start", "timestamp": ts,
+                "pane_id": format!("p {KEY}"), "tool_name": format!("t {KEY}"),
+                "tool_detail": format!("curl -H 'X-Key: {KEY}'"), "metadata": {},
             }),
             // An unrecognized `event_type` → the warning that logs the WHOLE
             // raw line back.
@@ -14712,6 +14755,12 @@ mod hook_ingestion_tests {
         assert!(
             !log_lines.is_empty(),
             "the subscriber captured nothing, so this test would pass vacuously"
+        );
+
+        let command: Vec<&&str> = log_lines.iter().filter(|l| l.contains("X-Key")).collect();
+        assert!(
+            matches!(command[..], [line] if line.contains("Received event") && !line.contains("ghp_")),
+            "the line names the command and none of its credential: {command:?}"
         );
 
         // The property, stated over the REAL output rather than over the helper:

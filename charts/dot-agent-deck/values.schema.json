@@ -108,17 +108,17 @@
           {"not": {"not": {"pattern": "^((git|custom):)?.{1,253}$"}}},
           {"not": {"pattern": "^(git|custom):[0-9.]+$"}},
           {"not": {"pattern": "^git:(api\\.github\\.com|api\\.anthropic\\.com|api\\.openai\\.com)$"}},
-          {"not": {"pattern": "(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,}|sk-svcacct-[A-Za-z0-9_-]{39,}|sk-admin-[A-Za-z0-9_-]{41,}|ghp_[A-Za-z0-9_-]{36,}|gho_[A-Za-z0-9_-]{36,}|ghs_[A-Za-z0-9_-]{36,}|ghu_[A-Za-z0-9_-]{36,}|ghr_[A-Za-z0-9_-]{36,}|github_pat_[A-Za-z0-9_-]{69,}|glpat-[A-Za-z0-9_-]{20,})($|[/.])"}}
+          {"not": {"pattern": "(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,}|sk-svcacct-[A-Za-z0-9_-]{39,}|sk-admin-[A-Za-z0-9_-]{41,}|ghp_[A-Za-z0-9_-]{36,}|gho_[A-Za-z0-9_-]{36,}|ghs_[A-Za-z0-9_-]{36,}|ghu_[A-Za-z0-9_-]{36,}|ghr_[A-Za-z0-9_-]{36,}|github_pat_[A-Za-z0-9_-]{69,}|glpat-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{35,})($|[/.])"}}
           ]
         },
-        "secret": { "type": "string", "allOf": [{"not": {"pattern": "(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,}|sk-svcacct-[A-Za-z0-9_-]{39,}|sk-admin-[A-Za-z0-9_-]{41,}|ghp_[A-Za-z0-9_-]{36,}|gho_[A-Za-z0-9_-]{36,}|ghs_[A-Za-z0-9_-]{36,}|ghu_[A-Za-z0-9_-]{36,}|ghr_[A-Za-z0-9_-]{36,}|github_pat_[A-Za-z0-9_-]{69,}|glpat-[A-Za-z0-9_-]{20,})($|[/.])"}}] },
+        "secret": { "type": "string", "allOf": [{"not": {"pattern": "(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,}|sk-svcacct-[A-Za-z0-9_-]{39,}|sk-admin-[A-Za-z0-9_-]{41,}|ghp_[A-Za-z0-9_-]{36,}|gho_[A-Za-z0-9_-]{36,}|ghs_[A-Za-z0-9_-]{36,}|ghu_[A-Za-z0-9_-]{36,}|ghr_[A-Za-z0-9_-]{36,}|github_pat_[A-Za-z0-9_-]{69,}|glpat-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{35,})($|[/.])"}}] },
         "env": {
           "description": "The variable the agent reads the key from; it holds a placeholder. Not one the deck itself sets, nor one starting with LD_, which change how programs start.",
           "type": "string",
           "allOf": [
           {"not": {"not": {"pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"}}},
           {"not": {"pattern": "^(DOT_AGENT_DECK_.*|GIT_CONFIG_.*|LD_.*|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|GIT_SSL_CAINFO|HOME|PATH|SHELL|TERM|CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION|AGY_CLI_OSC7501)$"}},
-          {"not": {"pattern": "(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,}|sk-svcacct-[A-Za-z0-9_-]{39,}|sk-admin-[A-Za-z0-9_-]{41,}|ghp_[A-Za-z0-9_-]{36,}|gho_[A-Za-z0-9_-]{36,}|ghs_[A-Za-z0-9_-]{36,}|ghu_[A-Za-z0-9_-]{36,}|ghr_[A-Za-z0-9_-]{36,}|github_pat_[A-Za-z0-9_-]{69,}|glpat-[A-Za-z0-9_-]{20,})($|[/.])"}}
+          {"not": {"pattern": "(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,}|sk-svcacct-[A-Za-z0-9_-]{39,}|sk-admin-[A-Za-z0-9_-]{41,}|ghp_[A-Za-z0-9_-]{36,}|gho_[A-Za-z0-9_-]{36,}|ghs_[A-Za-z0-9_-]{36,}|ghu_[A-Za-z0-9_-]{36,}|ghr_[A-Za-z0-9_-]{36,}|github_pat_[A-Za-z0-9_-]{69,}|glpat-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{35,})($|[/.])"}}
           ]
         },
         "header": {
@@ -127,7 +127,7 @@
           "allOf": [
           {"not": {"not": {"pattern": "^[A-Za-z0-9_-]{1,128}$"}}},
           {"not": {"pattern": "^(?i)(host|connection|content-encoding|content-length|content-type|expect|keep-alive|proxy-authenticate|proxy-authorization|proxy-connection|te|trailer|transfer-encoding|upgrade|via)$"}},
-          {"not": {"pattern": "(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,}|sk-svcacct-[A-Za-z0-9_-]{39,}|sk-admin-[A-Za-z0-9_-]{41,}|ghp_[A-Za-z0-9_-]{36,}|gho_[A-Za-z0-9_-]{36,}|ghs_[A-Za-z0-9_-]{36,}|ghu_[A-Za-z0-9_-]{36,}|ghr_[A-Za-z0-9_-]{36,}|github_pat_[A-Za-z0-9_-]{69,}|glpat-[A-Za-z0-9_-]{20,})($|[/.])"}}
+          {"not": {"pattern": "(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,}|sk-svcacct-[A-Za-z0-9_-]{39,}|sk-admin-[A-Za-z0-9_-]{41,}|ghp_[A-Za-z0-9_-]{36,}|gho_[A-Za-z0-9_-]{36,}|ghs_[A-Za-z0-9_-]{36,}|ghu_[A-Za-z0-9_-]{36,}|ghr_[A-Za-z0-9_-]{36,}|github_pat_[A-Za-z0-9_-]{69,}|glpat-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{35,})($|[/.])"}}
           ]
         },
         "prefix": {
@@ -135,7 +135,7 @@
           "type": "string",
           "allOf": [
           {"not": {"not": {"pattern": "^([A-Za-z0-9._=:/-][A-Za-z0-9 ._=:/-]{0,63})?$"}}},
-          {"not": {"pattern": "(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,}|sk-svcacct-[A-Za-z0-9_-]{39,}|sk-admin-[A-Za-z0-9_-]{41,}|ghp_[A-Za-z0-9_-]{36,}|gho_[A-Za-z0-9_-]{36,}|ghs_[A-Za-z0-9_-]{36,}|ghu_[A-Za-z0-9_-]{36,}|ghr_[A-Za-z0-9_-]{36,}|github_pat_[A-Za-z0-9_-]{69,}|glpat-[A-Za-z0-9_-]{20,})($|[^A-Za-z0-9_-])"}}
+          {"not": {"pattern": "(^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{73,}|sk-proj-[A-Za-z0-9_-]{42,}|sk-svcacct-[A-Za-z0-9_-]{39,}|sk-admin-[A-Za-z0-9_-]{41,}|ghp_[A-Za-z0-9_-]{36,}|gho_[A-Za-z0-9_-]{36,}|ghs_[A-Za-z0-9_-]{36,}|ghu_[A-Za-z0-9_-]{36,}|ghr_[A-Za-z0-9_-]{36,}|github_pat_[A-Za-z0-9_-]{69,}|glpat-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{35,})($|[^A-Za-z0-9_-])"}}
           ]
         }
       },

@@ -250,9 +250,9 @@ pub fn withholds(key: &str, value: &str) -> bool {
 /// token's length and below it for some kinds: Anthropic's keys and Claude's
 /// subscription token (108 characters in real use, 80 here), OpenAI's
 /// project, service-account and admin keys, GitHub's classic tokens (40) and
-/// fine-grained tokens (93 in real use, 80 here), and GitLab's personal token
-/// (26). A bare `sk-` is not on it: it begins ordinary names.
-pub const CREDENTIAL_TOKENS: [(&str, usize); 11] = [
+/// fine-grained tokens (93 in real use, 80 here), GitLab's personal token (26)
+/// and Google's API keys (39). A bare `sk-` is not on it: it begins ordinary names.
+pub const CREDENTIAL_TOKENS: [(&str, usize); 12] = [
     ("sk-ant-", 80),
     ("sk-proj-", 50),
     ("sk-svcacct-", 50),
@@ -264,6 +264,7 @@ pub const CREDENTIAL_TOKENS: [(&str, usize); 11] = [
     ("ghr_", 40),
     ("github_pat_", 80),
     ("glpat-", 26),
+    ("AIza", 39),
 ];
 
 /// The longest prefix in [`CREDENTIAL_TOKENS`]: as much of a text's start as
@@ -1594,6 +1595,14 @@ mod credential_settings_tests {
     #[test]
     fn creds_016_the_token_check_finds_known_tokens_beside_any_punctuation() {
         use super::super::repository::holds_credential;
+        let google = format!("AIza{}", "FAKE_".repeat(7));
+        assert_eq!(google.len(), 39);
+        let said = format!("curl 'https://a.example.com/v1?key={google}&alt=sse'");
+        assert_eq!(
+            crate::deck_list::hide_credentials(&said),
+            said.replace(&google, crate::deck_list::HIDDEN_CREDENTIAL)
+        );
+        assert!(holds_credential(&google) && !holds_credential(&google[..38]));
         let digest = "0".repeat(64);
         for (prefix, min) in CREDENTIAL_TOKENS {
             let token = format!(

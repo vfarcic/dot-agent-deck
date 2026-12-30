@@ -119,7 +119,7 @@ impl Custom {
     fn given(env: Option<&str>, header: Option<&str>, prefix: Option<&str>) -> Self {
         Self {
             env: env.unwrap_or_default().into(),
-            header: header.unwrap_or(DEFAULT_HEADER).to_ascii_lowercase(),
+            header: lowercase(header.unwrap_or(DEFAULT_HEADER)),
             prefix: prefix.unwrap_or(DEFAULT_PREFIX).into(),
         }
     }
@@ -238,6 +238,15 @@ pub(super) fn git_host(host: &str) -> Result<String, String> {
         return Err("that host is a model provider's, not a git host".into());
     }
     Ok(host)
+}
+
+/// `text` in lowercase, unless it holds a credential, which would no longer be
+/// known as one and is refused as it is.
+fn lowercase(text: &str) -> String {
+    match holds_credential(text) {
+        true => text.to_string(),
+        false => text.to_ascii_lowercase(),
+    }
 }
 
 /// One row of the list.
@@ -424,7 +433,7 @@ impl CredentialList {
             .enumerate()
             .map(|(i, flag)| {
                 let row = flag.split_once('=');
-                let row = row.map(|(purpose, secret)| (purpose.to_ascii_lowercase(), secret));
+                let row = row.map(|(purpose, secret)| (lowercase(purpose), secret));
                 row.ok_or_else(|| {
                     format!(
                         "credential {}: give it as FOR=REF, such as {ANTHROPIC}=deck-secrets/anthropic/api-key or {GIT_PREFIX}{GITHUB_HOST}=deck-secrets/github",
