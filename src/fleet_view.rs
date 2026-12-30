@@ -39,15 +39,33 @@ pub const CATALOG_VERSION_FIRST: u32 = 1;
 
 /// Issue #2616: the newest catalog version this build knows. Version 2 is
 /// version 1 plus `Item`; version 3 (PRD #2737) is version 2 plus
-/// `HtmlPage`, a page the dispatcher designs in HTML. A view is validated
-/// against the version the deck asked its dispatcher for; the `catalogId` a
-/// view names is the same for every version.
-pub const CATALOG_VERSION_LATEST: u32 = 3;
+/// `HtmlPage`, a page the dispatcher designs in HTML; version 4 (PRD #3038) is
+/// version 3 plus `ScriptPage`, such a page with scripts of its own. A view is
+/// validated against the version the deck asked its dispatcher for; the
+/// `catalogId` a view names is the same for every version.
+pub const CATALOG_VERSION_LATEST: u32 = 4;
 
 /// PRD #2737: the first catalog version with `HtmlPage`.
 pub const CATALOG_VERSION_HTML: u32 = 3;
 
-/// PRD #2737: the largest `HtmlPage`'s `html`, in bytes of UTF-8.
+/// PRD #3038: the first catalog version with `ScriptPage`, and the first that
+/// refuses an `HtmlPage` with scripts, which no version runs.
+pub const CATALOG_VERSION_SCRIPTS: u32 = 4;
+
+/// The component of a page without scripts.
+pub const HTML_PAGE: &str = "HtmlPage";
+
+/// PRD #3038: the component of a page that runs scripts of its own. A
+/// component and not a property of [`HTML_PAGE`], so an app from before it says
+/// that it needs a newer version instead of drawing a form that does nothing.
+pub const SCRIPT_PAGE: &str = "ScriptPage";
+
+/// Whether component type `name` is a page the agent designs in HTML.
+pub fn is_page(name: &str) -> bool {
+    matches!(name, HTML_PAGE | SCRIPT_PAGE)
+}
+
+/// PRD #2737: the largest page's `html`, in bytes of UTF-8.
 pub const MAX_HTML_BYTES: usize = 128 * 1024;
 
 /// PRD #2737: the longest `id` and `data-fleet-decision` a page's prompt button
@@ -353,7 +371,18 @@ impl ComponentDef {
 /// `DeckRef` of kind `main-ci`.
 pub const COMPONENTS: &[ComponentDef] = &[
     ComponentDef {
-        name: "HtmlPage",
+        name: SCRIPT_PAGE,
+        section: Section::Page,
+        since: CATALOG_VERSION_SCRIPTS,
+        props: &[required(
+            "html",
+            PropType::Html(MAX_HTML_BYTES),
+            "a whole document you design in HTML, CSS and JavaScript",
+        )],
+        draws: "A page you design that runs its own scripts, offline and sandboxed, in the place your Brief tab has left. Send it alone under `root`: anything beside it takes room from it.",
+    },
+    ComponentDef {
+        name: HTML_PAGE,
         section: Section::Page,
         since: CATALOG_VERSION_HTML,
         props: &[required(
@@ -722,11 +751,11 @@ pub fn catalog_command(version: u32) -> String {
 /// What version 2 adds, said once under the composing guidance.
 const ITEM_GUIDANCE: &str = "This is catalog version 2: version 1 plus `Item`. Prefer one `Item` for each thing that needs the user: it holds the reference, why it is here, your recommendation, its buttons and its details together.\n\nEach `Item`'s `actions` are one decision: once the user presses one of them, the others are held until your next view. A `PromptButton` placed directly in `details` is a decision of its own, and the buttons of a `Card` or `Item` inside `details` belong to that one. Put independent choices in their own `Item` or `Card`, not side by side in one `Item`'s `actions`.\n\n";
 
-/// PRD #2737: what version 3 adds, said once under the composing guidance:
-/// the page the agent designs, how it keeps it current, its buttons and
-/// the theme it can use. Spent as tokens on every compose, so kept tight.
-pub const PAGE_GUIDANCE: &str = "This is catalog version 3: version 2 plus `HtmlPage`. Design the page freely in HTML by default: one `HtmlPage` under `root`, laid out for what is happening now and what the user needs from it. The deck decides no layout. A release day, three bugs in flight and a long PRD each deserve a different page: lead with what matters most, set apart the decisions that wait on the user, and put each action next to the thing it acts on. Do not fall back to a table of everything. The structured components below stay valid, beside the page or instead of it, when they fit better.\n\n\
-## Keeping the page current\n\n\
+/// The parts of the page guidance every version with pages prints: how the
+/// agent keeps the page current, and its buttons.
+macro_rules! page_updates_and_buttons {
+    () => {
+        "## Keeping the page current\n\n\
 Give each part of the page a stable `id` (`<section id=\"release-train\">`). The app updates the page in place: a section whose `id` and content are unchanged keeps what the user opened or scrolled in it, while a section you change is drawn anew. When you send a page again, keep the `HtmlPage` component's `id` and each button's `id`: by them the app knows which button was pressed and shows its press there.\n\n\
 - Update by section, not by rebuilding: run `dot-agent-deck brief get` to read the page the deck holds, then send only what changed with `dot-agent-deck brief send --sections <path>`, a file of the HTML of one or more elements, each replacing the page's element with the same `id`. The deck keeps the rest and refuses an `id` the page does not have. Send a whole page with `brief send --file` only when the deck asks for one or the layout itself changes.\n\
 - Send only in answer to the deck, its request or a press, or when the user asks you to. Never send unprompted, not even for something urgent: nobody may be looking, and the deck asks when the user opens the page. Say what is urgent in your conversation.\n\
@@ -739,10 +768,102 @@ Each button has a stable `id` of its own, of at most 256 characters, and one of 
   - Give every button that answers a question `data-fleet-decision=\"<name>\"`, the same name on all buttons of that question, even if there is only one: once one is pressed, the others are held until the next view or section you send, whatever it changes. Name the question, not its subject (`merge-pr-41`, not `pr-41`), in at most 256 characters. Keep the name while the question stays the same and never reuse it for another one: a press that lands while your page changes is sent only if the new page has a button with the same text and name. Say in the text what it is about (`Merge PR #41 …`, not `Yes`). Buttons without a name are independent.\n\
 - `data-fleet-open=\"<target>\"`: pressing it opens the target. An `http` or `https` address opens in the user's browser; a deck target is one the deck checks: `pr:<number>` or `issue:<number>` of your repository opens in the user's browser, and `agent:<agent id>` shows that agent's pane. Example: `<button id=\"open-41\" data-fleet-open=\"pr:41\">Open #41</button>`.\n\n\
 `data-fleet-ref=\"<deck target>\"` on an empty element (`<span data-fleet-ref=\"pr:41\"></span>`) makes the app fill it with a badge the deck checks and keeps current: a PR's or issue's state and CI, an agent's status. Do not write those facts yourself.\n\n\
-An ordinary link with an `http` or `https` `href` also opens in the browser, and a `#section` link scrolls the page; the page does nothing else. Form fields cannot fill in a `data-fleet-prompt`, because scripts do not run: offer one button per choice, and leave free text to your terminal, where the user writes to you.\n\n\
+"
+    };
+}
+
+/// The other shared part: the theme a page can use.
+macro_rules! page_theme {
+    () => {
+        "The deck sets `class=\"deck-light\"` or `class=\"deck-dark\"` on `<html>` and defines these CSS variables, so the page can follow the app's theme: `--deck-bg`, `--deck-surface`, `--deck-sunken`, `--deck-text`, `--deck-muted`, `--deck-line`, `--deck-accent`, `--deck-accent-soft`, `--deck-ok`, `--deck-ok-soft`, `--deck-attention`, `--deck-attention-soft`, `--deck-danger`, `--deck-danger-soft`, `--deck-font`, `--deck-mono` and `--deck-radius`. Use them rather than fixed colours (`color: var(--deck-text)`). The page fills the view's width and grows to its own height; do not add a header with your name, which the deck draws, or a message box. Do not size `html` or `body` to the frame with `100vh`, `min-height: 100vh` or `height: 100%`: the frame takes the page's height, so a page sized to the frame makes it grow.\n\n"
+    };
+}
+
+/// PRD #2737: what version 3 adds, said once under the composing guidance:
+/// the page the agent designs, how it keeps it current, its buttons and
+/// the theme it can use. Spent as tokens on every compose, so kept tight.
+pub const PAGE_GUIDANCE: &str = concat!(
+    "This is catalog version 3: version 2 plus `HtmlPage`. Design the page freely in HTML by default: one `HtmlPage` under `root`, laid out for what is happening now and what the user needs from it. The deck decides no layout. A release day, three bugs in flight and a long PRD each deserve a different page: lead with what matters most, set apart the decisions that wait on the user, and put each action next to the thing it acts on. Do not fall back to a table of everything. The structured components below stay valid, beside the page or instead of it, when they fit better.\n\n\
+",
+    page_updates_and_buttons!(),
+    "An ordinary link with an `http` or `https` `href` also opens in the browser, and a `#section` link scrolls the page; the page does nothing else. Form fields cannot fill in a `data-fleet-prompt`, because scripts do not run: offer one button per choice, and leave free text to your terminal, where the user writes to you.\n\n\
 ## What the page can use\n\n\
 Your own CSS in `<style>`, inline SVG and `data:` images. Scripts of your own do not run in the app, and nothing loads from the network: no external stylesheets, fonts, images or requests. `<details>`/`<summary>` give collapsible sections without a script.\n\n\
-The deck sets `class=\"deck-light\"` or `class=\"deck-dark\"` on `<html>` and defines these CSS variables, so the page can follow the app's theme: `--deck-bg`, `--deck-surface`, `--deck-sunken`, `--deck-text`, `--deck-muted`, `--deck-line`, `--deck-accent`, `--deck-accent-soft`, `--deck-ok`, `--deck-ok-soft`, `--deck-attention`, `--deck-attention-soft`, `--deck-danger`, `--deck-danger-soft`, `--deck-font`, `--deck-mono` and `--deck-radius`. Use them rather than fixed colours (`color: var(--deck-text)`). The page fills the view's width and grows to its own height; do not add a header with your name, which the deck draws, or a message box. Do not size `html` or `body` to the frame with `100vh`, `min-height: 100vh` or `height: 100%`: the frame takes the page's height, so a page sized to the frame makes it grow.\n\n";
+",
+    page_theme!()
+);
+
+/// PRD #3038: what version 4 says in its place: a page may run scripts.
+/// [`script_page_guidance`] fills in `{libraries}` and the examples.
+const SCRIPT_PAGE_GUIDANCE: &str = concat!(
+    "This is catalog version 4: version 3 plus `ScriptPage`, a page that runs its own scripts. Design the page freely in HTML by default: one page under `root`, laid out for what is happening now and what the user needs from it. The deck decides no layout. Lead with what matters most, set apart the decisions that wait on the user, and put each action next to the thing it acts on. Do not fall back to a table of everything.\n\n\
+Use `HtmlPage` for a page without scripts, and `ScriptPage` when a script helps the user: a form when you need a typed answer or several at once, a chart when they compare numbers, a diagram when they follow how things connect, a filter or a sort for a long list. An `HtmlPage` with a script, an `onclick` or a `javascript:` address is refused. Send a `ScriptPage` alone: components beside it take room from it. What is said of `HtmlPage` and its buttons below holds for both, except where `ScriptPage` is named.\n\n\
+## Writing the file\n\n\
+Never write a page's HTML into the JSON by hand: one wrong escape breaks the page. Write the HTML, unescaped, in a file of its own, `page.html`, and let a program make `brief.json` from it. With `jq`:\n\n\
+```sh\n{view-jq}```\n\n\
+Without `jq`:\n\n\
+```sh\n{view-python}```\n\n\
+Then run `dot-agent-deck brief send --file brief.json`. `brief send --sections` is the exception: it takes the HTML itself.\n\n\
+## Scripts, in a `ScriptPage`\n\n\
+The page is offline and sandboxed: HTML, CSS, SVG and JavaScript of your own run, inline in the page. There is no network, no storage, no popup and no way into the app, so put the data it shows in the page.\n\n\
+**Sending an answer.** `await deck.send(text, { decision })` asks the user to send you `text`, as a button's `data-fleet-prompt` would be sent. The deck shows the whole text outside the page and sends it only when the user presses Send there, so `data-fleet-review` adds nothing. It never throws, and resolves to `{ status, reason }`: `sent`, `cancelled` (the user said no) or `refused` (`reason` says why, so show it). One question at a time. The text follows the rules of a `data-fleet-prompt`: up to 4000 characters, not starting with `/`, `!` or `#`. `decision` is optional and means what `data-fleet-decision` does. Call it when the user submits, never on load. Example, a form beside a diagram:\n\n\
+```html\n{form-and-diagram}```\n\n\
+Keep that order: your handlers in the first script, and each drawing in a script of its own after them. A drawing that fails then leaves the form working.\n\n\
+**Libraries.** This release ships these, and a page loads one only by asking for it: {libraries}. The user's app may be of another release. An example of each:\n\n\
+```html\n{mermaid}```\n\n```html\n{chart}```\n\n```html\n{d3}```\n\n\
+Mermaid cannot read the CSS variables below: give a colour in a diagram, as in `style Build fill:#cde`, in hex. Put a label with punctuation in double quotes: `Build -->|\"10% (canary)\"| Test`.\n\n\
+**Updates.** Your next version is merged into the open page as below, and its scripts do not run again. After each merge, and each change of theme, `document` gets the event `deck-update`: listen for it to draw again from what the page now holds. A section you change is a new element, so do as the examples do: keep the data in the page and not in a script, look elements up when you need them, and listen on `document`. Have a script write only into elements with an `id`, and never into a `data-fleet-ref`. A version whose scripts differ opens the page anew and loses what the user typed, so keep the scripts as they are and change the sections.\n\n",
+    page_updates_and_buttons!(),
+    "An ordinary link with an `http` or `https` `href` also opens in the browser, and a `#section` link scrolls the page. From a `ScriptPage` the deck shows the address and asks the user first.\n\n\
+## What the page can use\n\n\
+Your own CSS in `<style>`, inline SVG and `data:` images, and in a `ScriptPage` scripts and the libraries above. Nothing loads from the network: no external stylesheets, fonts, images or requests. `<details>`/`<summary>` give collapsible sections without a script.\n\n",
+    page_theme!(),
+    "That is about `HtmlPage`. A `ScriptPage` has a fixed height, the place left in the tab, and scrolls inside it, so there `100vh` is that place.\n\n"
+);
+
+/// PRD #3038: the examples in [`SCRIPT_PAGE_GUIDANCE`], by the name it has
+/// each under. Files of their own, so `desktop/e2e/catalog-examples.spec.ts`
+/// runs exactly what an agent is shown against the libraries the app bundles.
+const SCRIPT_PAGE_EXAMPLES: &[(&str, &str)] = &[
+    (
+        "form-and-diagram",
+        include_str!("catalog_examples/form-and-diagram.html"),
+    ),
+    ("mermaid", include_str!("catalog_examples/mermaid.html")),
+    ("chart", include_str!("catalog_examples/chart.html")),
+    ("d3", include_str!("catalog_examples/d3.html")),
+];
+
+/// PRD #3038: the commands in [`SCRIPT_PAGE_GUIDANCE`] that make a view from a
+/// page's HTML file. Agents that escaped the HTML by hand broke their pages.
+const VIEW_COMMANDS: &[(&str, &str)] = &[
+    ("view-jq", include_str!("catalog_examples/view-jq.sh")),
+    (
+        "view-python",
+        include_str!("catalog_examples/view-python.sh"),
+    ),
+];
+
+/// PRD #3038: version 4's page guidance, with the libraries this release
+/// ships and their versions.
+pub fn script_page_guidance() -> String {
+    let libraries: Vec<String> = crate::page_libraries::PAGE_LIBRARIES
+        .iter()
+        .map(|library| {
+            format!(
+                "`<script src=\"lib/{}\"></script>` ({} {}, as `{}`)",
+                library.file,
+                library.package,
+                library.version(),
+                library.global
+            )
+        })
+        .collect();
+    SCRIPT_PAGE_EXAMPLES.iter().chain(VIEW_COMMANDS).fold(
+        SCRIPT_PAGE_GUIDANCE.replace("{libraries}", &libraries.join(", ")),
+        |text, (name, html)| text.replace(&format!("{{{name}}}"), html),
+    )
+}
 
 /// PRD #2737: a small version-3 view, printed as that version's example.
 pub const EXAMPLE_PAGE_VIEW: &str = r#"[
@@ -753,6 +874,28 @@ pub const EXAMPLE_PAGE_VIEW: &str = r#"[
   ]}},
   {"version": "1.0", "updateDataModel": {"surfaceId": "fleet", "path": "/composedAt", "value": "2026-11-28T10:00:00Z"}}
 ]"#;
+
+/// PRD #3038: a small version-4 view, printed as that version's example: a
+/// form that sends several answers at once. The same spec runs its page.
+pub const EXAMPLE_SCRIPT_VIEW: &str = include_str!("catalog_examples/view.json");
+
+/// What version `version` says of pages; `None` before the first with one.
+fn page_guidance(version: u32) -> Option<std::borrow::Cow<'static, str>> {
+    match version {
+        CATALOG_VERSION_SCRIPTS.. => Some(script_page_guidance().into()),
+        CATALOG_VERSION_HTML => Some(PAGE_GUIDANCE.into()),
+        _ => None,
+    }
+}
+
+/// The view version `version` prints as its example.
+fn example(version: u32) -> &'static str {
+    match version {
+        CATALOG_VERSION_SCRIPTS.. => EXAMPLE_SCRIPT_VIEW,
+        CATALOG_VERSION_HTML => EXAMPLE_PAGE_VIEW,
+        _ => EXAMPLE_VIEW,
+    }
+}
 
 /// Catalog version `version` as `dot-agent-deck brief catalog
 /// --catalog-version <version>` prints it: what a view is, each component
@@ -770,8 +913,8 @@ pub fn catalog_text_at(version: u32) -> String {
     if version >= 2 {
         out.push_str(ITEM_GUIDANCE);
     }
-    if version >= CATALOG_VERSION_HTML {
-        out.push_str(PAGE_GUIDANCE);
+    if let Some(guidance) = page_guidance(version) {
+        out.push_str(&guidance);
     }
     out.push_str("## Format: A2UI v1.0\n\n");
     out.push_str(&format!(
@@ -808,7 +951,12 @@ pub fn catalog_text_at(version: u32) -> String {
         }
     }
     if version >= CATALOG_VERSION_HTML {
-        out.push_str(&format!("\n## Not here\n\nOutside an `HtmlPage`: no colours, fonts or sizes, no HTML, no images, no links other than through DeckRef. Nowhere: no home-directory paths. A component type or property outside this catalog is refused. An `HtmlPage`'s `html` holds more than whitespace and at most {MAX_HTML_BYTES} bytes ({} KiB), and the `id` and the `data-fleet-decision` of a button in it have at most {MAX_BUTTON_NAME_CHARS} characters each.\n\n", MAX_HTML_BYTES / 1024));
+        let (outside, pages) = if version >= CATALOG_VERSION_SCRIPTS {
+            ("a page", "A page's")
+        } else {
+            ("an `HtmlPage`", "An `HtmlPage`'s")
+        };
+        out.push_str(&format!("\n## Not here\n\nOutside {outside}: no colours, fonts or sizes, no HTML, no images, no links other than through DeckRef. Nowhere: no home-directory paths. A component type or property outside this catalog is refused. {pages} `html` holds more than whitespace and at most {MAX_HTML_BYTES} bytes ({} KiB), and the `id` and the `data-fleet-decision` of a button in it have at most {MAX_BUTTON_NAME_CHARS} characters each.\n\n", MAX_HTML_BYTES / 1024));
     } else {
         out.push_str("\n## Not here\n\nNo colours, fonts or sizes, no HTML, no images, no links other than through DeckRef, no home-directory paths. A component type or property outside this catalog is refused.\n\n");
     }
@@ -827,11 +975,7 @@ pub fn catalog_text_at(version: u32) -> String {
         }
     ));
     out.push_str("## Example\n\n```json\n");
-    out.push_str(if version >= CATALOG_VERSION_HTML {
-        EXAMPLE_PAGE_VIEW
-    } else {
-        EXAMPLE_VIEW
-    });
+    out.push_str(example(version).trim_end());
     out.push_str("\n```\n");
     out
 }
@@ -894,13 +1038,12 @@ pub fn catalog_json_at(version: u32) -> Value {
             "max_depth": MAX_DEPTH,
             "max_sent_text_chars": MAX_SENT_TEXT_CHARS,
         },
-        "example": serde_json::from_str::<Value>(EXAMPLE_VIEW).unwrap_or(Value::Null),
+        "example": serde_json::from_str::<Value>(example(version)).unwrap_or(Value::Null),
     });
     if version >= CATALOG_VERSION_HTML {
         out["limits"]["max_html_bytes"] = serde_json::json!(MAX_HTML_BYTES);
         out["limits"]["max_button_name_chars"] = serde_json::json!(MAX_BUTTON_NAME_CHARS);
-        out["guidance"] = serde_json::json!(PAGE_GUIDANCE);
-        out["example"] = serde_json::from_str::<Value>(EXAMPLE_PAGE_VIEW).unwrap_or(Value::Null);
+        out["guidance"] = serde_json::json!(page_guidance(version));
     }
     out
 }
@@ -1065,8 +1208,9 @@ pub struct ValidatedView {
     /// The ids of the view's `TextField`s. A control naming one sends what
     /// the user typed in it, as it is (PRD #2557: the TextField reply path).
     pub text_fields: Vec<String>,
-    /// PRD #2737: the ids of the view's `HtmlPage`s. A control naming one
-    /// sends the prompt a button of that page declares, as it is.
+    /// PRD #2737: the ids of the view's pages ([`is_page`]). A control naming
+    /// one sends the prompt a button of that page declares, or the text a
+    /// script of it asked to send and the user confirmed (PRD #3038), as it is.
     pub html_pages: Vec<String>,
     /// PRD #2737: the id of the first element of the view's pages a section
     /// update could replace
@@ -1203,7 +1347,7 @@ impl ValidatedView {
             };
         }
         Err(format!(
-            "this view has no PromptButton, TextField or HtmlPage `{}`",
+            "this view has no PromptButton, TextField or page `{}`",
             shown_value(component_id)
         ))
     }
@@ -1825,7 +1969,14 @@ pub fn validate_view_at(bytes: &[u8], version: u32) -> Result<ValidatedView, Vec
     let messages: Value = match serde_json::from_slice(bytes) {
         Ok(v) => v,
         Err(e) => {
-            problems.view(format!("the view is not JSON: {e}"));
+            let html =
+                version >= CATALOG_VERSION_HTML && bytes.trim_ascii_start().starts_with(b"<");
+            let hint = if html {
+                ". It starts like HTML: keep the page in a file of its own, and let a program write the JSON with it as a page's `html`, such as `jq -n --rawfile html page.html '…'`, not by hand"
+            } else {
+                ""
+            };
+            problems.view(format!("the view is not JSON: {e}{hint}"));
             return Err(problems.0);
         }
     };
@@ -2125,10 +2276,23 @@ fn check_messages(
                     });
                 }
             }
-            "HtmlPage" => {
+            HTML_PAGE | SCRIPT_PAGE => {
                 html_pages.push(id.to_string());
                 let html = text("html").filter(|html| html.len() <= MAX_HTML_BYTES);
                 page_htmls.extend(html);
+                // PRD #3038: refused rather than drawn with its scripts dead.
+                if def.name == HTML_PAGE
+                    && version >= CATALOG_VERSION_SCRIPTS
+                    && html.is_some_and(crate::fleet_page_html::has_scripts)
+                {
+                    problems.component(
+                        id,
+                        format!(
+                            "an `{HTML_PAGE}` runs no scripts, and this one has a `<script>`, an event attribute such as `onclick` or a `javascript:` address; send the whole view with a `{SCRIPT_PAGE}` in its place (`brief send --file`), or take the scripts out. \"{}\" describes it",
+                            catalog_command(version)
+                        ),
+                    );
+                }
                 for (attribute, advice) in [
                     (
                         crate::fleet_page_html::DECISION_ATTRIBUTE,
@@ -2810,6 +2974,125 @@ mod tests {
         );
     }
 
+    /// PRD #3038: a `ScriptPage` is held to a page's limits, its buttons and
+    /// ids are read as a page's, and a press of it may send any text the deck
+    /// can type, as its script makes it up. Version 4's own example passes.
+    #[test]
+    fn a_script_page_has_the_limits_and_presses_of_a_page() {
+        let page = |html: &str| {
+            view_of(&format!(
+                r#"{{"id": "root", "component": "Column", "children": ["page"]}},
+                   {{"id": "page", "component": "ScriptPage", "html": {}}}"#,
+                serde_json::to_string(html).unwrap()
+            ))
+        };
+        let view = validate_view(
+            page("<section id=\"ask\"><input></section><script>1</script>").as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(view.html_pages, ["page"]);
+        assert_eq!(view.page_section.as_deref(), Some("ask"));
+        let none = BTreeMap::new();
+        assert!(view.check_control("page", "Roll out to 10%", &none).is_ok());
+        assert!(view.check_control("page", " ", &none).is_err());
+        assert!(view.typed_control_refusal("page", "/clear").is_some());
+        assert_refused_naming(&page(" \n "), "page", "empty");
+        assert_refused_naming(&page(&"a".repeat(MAX_HTML_BYTES + 1)), "page", "bytes");
+        assert_refused_naming(
+            &page("<button id=\"go\" data-fleet-prompt=\"/clear\">Go</button>"),
+            "page",
+            "starts with `/`",
+        );
+        let example = validate_view(EXAMPLE_SCRIPT_VIEW.as_bytes()).expect("the example passes");
+        assert_eq!(example.html_pages, ["page"]);
+    }
+
+    /// PRD #3038: each command version 4's text gives for making a view from
+    /// `page.html` is printed whole and, run as printed, carries HTML with
+    /// everything JSON escapes to the deck unchanged. Modules in the folder it
+    /// runs in, named like the ones it uses, are not run.
+    #[cfg(unix)]
+    #[test]
+    fn the_script_catalogs_commands_make_a_view_from_an_html_file() {
+        let text = catalog_text_at(CATALOG_VERSION_SCRIPTS);
+        let html = "<pre class=\"mermaid\">flowchart LR; A[\"Canary<br/>10%\"] --> B</pre>\n<p title='it’s $HOME'>🟢 \\n `tick`</p>\n<script>const t = `Roll out to ${1}%`;\n</script>\n";
+        for (name, command) in VIEW_COMMANDS {
+            assert!(text.contains(command), "{name}");
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("page.html"), html).unwrap();
+            // An agent runs this in the repository it works on, whose files
+            // must not become part of the command.
+            let trace = dir.path().join("ran");
+            for module in ["json.py", "datetime.py"] {
+                let code = format!("open({:?}, 'w').close()\n", trace.to_str().unwrap());
+                std::fs::write(dir.path().join(module), code).unwrap();
+            }
+            let run = std::process::Command::new("sh")
+                .args(["-c", command])
+                .env("PYTHONPATH", dir.path())
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert!(!trace.exists(), "{name} ran the repository's own code");
+            assert!(run.status.success(), "{name}: {run:?}");
+            let made = std::fs::read(dir.path().join("brief.json")).unwrap();
+            assert!(validate_view(&made).is_ok(), "{name}");
+            let made: Value = serde_json::from_slice(&made).unwrap();
+            assert_eq!(
+                made[1]["updateComponents"]["components"][0]["html"], html,
+                "{name}"
+            );
+        }
+    }
+
+    /// PRD #3038: bare HTML sent as a view is refused with how to make the
+    /// JSON, where the asked catalog has a page to put it in.
+    #[test]
+    fn html_sent_as_a_view_is_told_how_to_become_one() {
+        let why = |bytes: &[u8], version| {
+            validate_view_at(bytes, version).unwrap_err()[0]
+                .reason
+                .clone()
+        };
+        for version in [CATALOG_VERSION_HTML, CATALOG_VERSION_SCRIPTS] {
+            let said = why(b"\n<!doctype html><p>Hi</p>", version);
+            assert!(said.starts_with("the view is not JSON"), "{said}");
+            assert!(said.contains("--rawfile html page.html"), "{said}");
+        }
+        assert!(!why(b"<p>Hi</p>", CATALOG_VERSION_FIRST).contains("--rawfile"));
+        assert!(!why(b"{", CATALOG_VERSION_SCRIPTS).contains("--rawfile"));
+    }
+
+    /// PRD #3038: version 4's text prints every example file whole, and each
+    /// passes the deck's own checks as a page. That they run is checked in a
+    /// browser, by `desktop/e2e/catalog-examples.spec.ts`.
+    #[test]
+    fn the_script_catalog_prints_its_examples_whole() {
+        let text = catalog_text_at(CATALOG_VERSION_SCRIPTS);
+        for (name, html) in SCRIPT_PAGE_EXAMPLES {
+            assert!(text.contains(html), "{name}");
+            assert!(!text.contains(&format!("{{{name}}}")), "{name}");
+            let view = view_of(&format!(
+                r#"{{"id": "root", "component": "Column", "children": ["page"]}},
+                   {{"id": "page", "component": "ScriptPage", "html": {}}}"#,
+                serde_json::to_string(html).unwrap()
+            ));
+            assert!(validate_view(view.as_bytes()).is_ok(), "{name}");
+        }
+        assert!(text.contains(EXAMPLE_SCRIPT_VIEW.trim_end()));
+        // One file for each library, so none ships without an example that runs.
+        for library in crate::page_libraries::PAGE_LIBRARIES {
+            let loads = format!("src=\"lib/{}\"", library.file);
+            assert!(
+                SCRIPT_PAGE_EXAMPLES
+                    .iter()
+                    .any(|(_, html)| html.contains(&loads)),
+                "{}",
+                library.package
+            );
+        }
+    }
+
     /// Issue #2616: the catalog tells a dispatcher how to compose a view the
     /// user can act on, before the format, how to treat a message from the
     /// user in Fleet, and to send an updated view after acting. Issue #2620:
@@ -2960,9 +3243,15 @@ mod tests {
         let third = catalog_text_at(3);
         assert!(third.contains("- `HtmlPage`:") && third.contains("- `Item`:"));
         assert!(third.contains(PAGE_GUIDANCE) && third.contains(EXAMPLE_PAGE_VIEW));
-        assert_eq!(catalog_text_at(99), third);
-        assert!(known_catalog_version(1) && known_catalog_version(2) && known_catalog_version(3));
-        assert!(!known_catalog_version(0) && !known_catalog_version(4));
+        assert!(!third.contains("ScriptPage"));
+        // PRD #3038: version 4 adds `ScriptPage`, and says scripts run in it.
+        let fourth = catalog_text_at(4);
+        assert!(fourth.contains("- `ScriptPage`:") && fourth.contains("- `HtmlPage`:"));
+        assert!(fourth.contains(&script_page_guidance()) && fourth.contains(EXAMPLE_SCRIPT_VIEW));
+        assert!(!fourth.contains(PAGE_GUIDANCE) && !fourth.contains("{libraries}"));
+        assert_eq!(catalog_text_at(99), fourth);
+        assert!((1..=4).all(known_catalog_version));
+        assert!(!known_catalog_version(0) && !known_catalog_version(5));
         let names = |v: Value| -> Vec<String> {
             v["components"]
                 .as_array()
@@ -3055,7 +3344,9 @@ mod tests {
         assert_eq!(added(2), ["Item"]);
         // PRD #2737: version 3 adds only `HtmlPage`.
         assert_eq!(added(3), ["HtmlPage"]);
-        assert!(COMPONENTS.iter().all(|c| matches!(c.since, 1..=3)));
+        // PRD #3038: version 4 adds only `ScriptPage`.
+        assert_eq!(added(4), ["ScriptPage"]);
+        assert!(COMPONENTS.iter().all(|c| matches!(c.since, 1..=4)));
         let names: Vec<&str> = COMPONENTS
             .iter()
             .filter(|c| c.since == 1)

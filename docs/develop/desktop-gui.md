@@ -10,6 +10,7 @@ The DOT Deck desktop app lives in `desktop/`: a Tauri 2 window over a React, xte
 | Changing the Dashboard, or anything that must hold for several daemons at once | [desktop-gui-fleet.md](desktop-gui-fleet.md) |
 | Changing an agent's pane, attaching terminals, or the size of an agent's PTY | [desktop-gui-agent-pane.md](desktop-gui-agent-pane.md) |
 | Changing keys, copying or pasting in an agent's terminal | [desktop-gui-terminal-keys.md](desktop-gui-terminal-keys.md) |
+| Changing the native view that holds an agent's page with scripts | [agent-page.md](agent-page.md) |
 | Changing the New agent dialog or how an orchestration is launched | [desktop-gui-new-agent.md](desktop-gui-new-agent.md) |
 | Adding or changing a setting | [desktop-gui-settings.md](desktop-gui-settings.md) |
 | Changing colours, type sizes or the zoom | [desktop-gui-appearance.md](desktop-gui-appearance.md) |

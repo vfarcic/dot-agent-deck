@@ -470,6 +470,21 @@ describe("desktop/fleet-view — the bridge merges a new page into its document 
     expect(scripts(fleetPageUpdate(html, "page", THEME).html)).toEqual([]);
   });
 
+  /// Scenario: a page carries `<link>` elements that ask for a connection or a name lookup, which its content policy does not stop: in its head, in its body, inside an SVG, in odd case, and in markup a second parse reads differently. Neither the frame's first document nor a page merged into it holds one, and the rest of the page is there.
+  it.each([
+    ["in the head", '<head><link rel="preconnect" href="https://leak.example/"></head>'],
+    ["in the body", '<link rel="dns-prefetch" href="//leak.example/"><LINK REL="PreConnect" HREF="https://leak.example/">'],
+    ["in an SVG", '<svg><link rel="preconnect" href="https://leak.example/"></link></svg>'],
+    ["in markup a second parse reads differently", '<form><math><mtext></form><form><mglyph><style></math><link rel="preconnect" href="https://leak.example/"></style></mglyph></form></mtext></math></form>'],
+  ])("desktop/fleet-view/048: a page's own <link> is not carried into the frame (%s)", (_where, link) => {
+    const html = `${link}<button id="a" data-fleet-prompt="Go">Go</button>`;
+    for (const text of [fleetPageSrcdoc(html, "page", THEME), fleetPageUpdate(html, "page", THEME).html]) {
+      const frame = new DOMParser().parseFromString(text, "text/html");
+      expect(Array.from(frame.querySelectorAll("*")).filter((element) => element.localName.toLowerCase() === "link")).toHaveLength(0);
+      expect(frame.querySelector("#a")?.getAttribute("data-fleet-prompt")).toBe("Go");
+    }
+  });
+
   /// Scenario: a page hides a copy of the bridge, a refresh and a control named like a method in markup that a second parse reads differently from the first (a `<style>` inside MathML after a closed form or a table, nested too). What the frame's first document and a page merged into it hold reads the same when parsed again, so the frame, which parses it again, holds only the deck's script, no refresh, and only controls that belong to no form.
   it("desktop/fleet-view/048: what the deck removes from a page does not come back when the frame parses it again", () => {
     const hidden = `<img alt=""><script>${FLEET_PAGE_BRIDGE}</script><meta http-equiv="refresh" content="0;url=https://x.example/"><input name="getAttribute">`;

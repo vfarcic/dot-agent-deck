@@ -36,7 +36,7 @@ function styled(run: NoticeRun, key: number): ReactNode {
  * the text scrolls, so the buttons stay in view. A link opens in the browser
  * and leaves the notice up.
  */
-function StartupNoticeDialog({ blocks, onClose, onOpenLink }: { blocks: NoticeBlock[]; onClose: (hide: boolean) => void; onOpenLink: (href: string) => void }) {
+export function StartupNoticeDialog({ blocks, onClose, onOpenLink }: { blocks: NoticeBlock[]; onClose: (hide: boolean) => void; onOpenLink: (href: string) => void }) {
   const ref = useInertBackground<HTMLElement>(true, OVERLAY_LAYER.dialog);
   const keys = useReminderKeys(ref, KEYS, STARTUP_NOTICE_KEYS_ARM_MS, onClose);
   const text = useMoreBelow(blocks);

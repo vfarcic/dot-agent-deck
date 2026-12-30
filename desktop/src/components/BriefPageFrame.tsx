@@ -27,8 +27,8 @@ export interface FleetPagesHeld {
   before: string | undefined;
 }
 
-/** The Brief tab's own scroll region, which the page and the dock under it are drawn in (`AgentTile`). */
-export const BRIEF_SCROLL_REGION = ".agent-brief";
+/** The scroll region a page and the dock under it are drawn in: the Brief tab's own (`AgentTile`), or, beside a page with scripts, the part of it that scrolls (`FleetView.tsx`). */
+export const BRIEF_SCROLL_REGION = ".fleet-beside, .agent-brief";
 
 /*
  * PRD #2737 — the app's theme as a page is drawn in it: dark or light, and its
@@ -70,6 +70,7 @@ function scrollFrameTo(frame: HTMLElement, top: number) {
  * PRD #2737 — a page an agent designed, drawn in a sandboxed frame whose own
  * content security policy lets the deck's bridge run and no script of the
  * agent's, and loads nothing from the network or the app (`lib/fleetPage.ts`).
+ * A page whose scripts run is `AgentPageHost`'s (PRD #3038).
  * The frame is as tall as its page says it is. A page over the catalog's size
  * is not parsed at all: a sentence says so instead.
  *

@@ -1,3 +1,4 @@
+mod agent_page;
 mod agent_permission;
 mod agent_view;
 // PRD #211: the Antigravity experimental notice, the TUI's in the desktop's dialog.
@@ -1684,7 +1685,8 @@ const BRIEF_UNSUPPORTED: &str = "this deck does not support Brief; update the de
 /// on deck `deck_id`, as the user's press of control `source_component_id`
 /// in the view `view_id` (revision `revision`), with what the user chose or
 /// typed at each of its placeholders' paths (`values`: a text, or a list of
-/// a multiple picker's options). Answers the inbox message's id; a repeat of
+/// a multiple picker's options), and the decision it answers, if any
+/// (PRD #3038). Answers the inbox message's id; a repeat of
 /// `request_id` sends nothing again. A refusal is the daemon's reason.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -1699,6 +1701,7 @@ async fn fleet_view_control(
     text: String,
     values: std::collections::BTreeMap<String, dot_agent_deck::fleet_view_store::ControlValue>,
     request_id: String,
+    decision: Option<String>,
 ) -> Result<String, String> {
     ensure_main_webview(&webview)?;
     let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
@@ -1726,12 +1729,11 @@ async fn fleet_view_control(
         text,
         values,
         request_id,
+        decision,
     };
     let client = &daemon.client;
-    fleet_control_answer(typed_or_inbox(client.typed_press(&typed), || {
-        client.fleet_control(&request)
-    }))
-    .await
+    let typed = client.typed_press_deciding(&typed, request.decision.as_deref());
+    fleet_control_answer(typed_or_inbox(typed, || client.fleet_control(&request))).await
 }
 
 /// Issue #2620: a Fleet press or message sent with the typed verb, as the
@@ -4713,6 +4715,7 @@ async fn desktop_set_zoom(webview: Webview, level: f64) -> Result<f64, String> {
     ensure_main_webview(&webview)?;
     let snapped = settings::ZoomLevel::snap(level);
     apply_zoom(&webview, snapped);
+    agent_page::zoomed(webview.app_handle(), snapped.as_f64());
     Ok(snapped.as_f64())
 }
 
@@ -5319,6 +5322,24 @@ fn window_focus(event: &tauri::WindowEvent) -> Option<bool> {
     }
 }
 
+/// Whether a window event means the app's document is gone for good
+/// ([`main_document_ended`]).
+///
+/// `Destroyed` only: a close the app vetoes leaves the document, and the page
+/// it shows, on screen.
+fn window_ends_document(event: &tauri::WindowEvent) -> bool {
+    matches!(event, tauri::WindowEvent::Destroyed)
+}
+
+/// PRD #3038: the app's document is gone: its window destroyed, a reload or
+/// navigation started, or (on Apple's platforms) its web content process
+/// terminated. The views of agents' pages go with it. They are drawn over the
+/// window and would stay there, over a document that never opened them, as the
+/// React cleanup that closes them does not run then.
+fn main_document_ended() {
+    agent_page::document_ended();
+}
+
 /// The app's compiled context. One expansion of `generate_context!` only: on
 /// macOS each one embeds an `_EMBED_INFO_PLIST` symbol, so a second one in a
 /// test build fails to link.
@@ -5401,6 +5422,7 @@ pub fn run() {
             deck_list_watch::spawn(app.handle().clone(), deck_list_watch::rows_of(&stored));
             if let Some(window) = app.get_webview_window("main") {
                 apply_zoom(window.as_ref(), stored.zoom.level);
+                agent_page::prepare(&window, stored.zoom.level.as_f64());
                 // PRD #1105 M11: seed the focus state, in case the window came up
                 // focused before a `Focused` event could be delivered. Nothing is
                 // attached yet, so there is nothing to claim — this only decides
@@ -5422,7 +5444,25 @@ pub fn run() {
             if let Some(focused) = window_focus(event) {
                 let _ = terminal::window_focus_changed(&window.state::<DesktopState>(), focused);
             }
+            if window.label() == "main" && window_ends_document(event) {
+                main_document_ended();
+            }
+        })
+        .on_page_load(|webview, payload| {
+            // A reload or navigation replaces the document that opened the pages.
+            if webview.label() == "main"
+                && payload.event() == tauri::webview::PageLoadEvent::Started
+            {
+                main_document_ended();
+            }
         });
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    let app = app.on_web_content_process_terminate(|webview| {
+        // Linux and Windows say so to `agent_page::prepare`'s `watch_app`.
+        if webview.label() == "main" {
+            main_document_ended();
+        }
+    });
     let app = app
         .invoke_handler(tauri::generate_handler![
             desktop_worktree_close_preview,
@@ -5432,6 +5472,12 @@ pub fn run() {
             trust_review::desktop_approve_project_trust,
             trust_review::desktop_deny_trust_request,
             agent_permission::desktop_answer_agent_permission,
+            agent_page::desktop_agent_page_open,
+            agent_page::desktop_agent_page_set_bounds,
+            agent_page::desktop_agent_page_set_visible,
+            agent_page::desktop_agent_page_focus,
+            agent_page::desktop_agent_page_tell,
+            agent_page::desktop_agent_page_close,
             star_prompt::desktop_star_prompt_launch,
             star_prompt::desktop_star_prompt_choose,
             whats_new::desktop_whats_new_launch,
@@ -5502,6 +5548,8 @@ pub fn run() {
             // PRD #1487 M5: a restart question still open is answered Keep
             // current daemon — nothing is stopped by the app going away.
             app_handle.state::<upgrade::UpgradeState>().abandon_all();
+            // PRD #3038: a page's process can outlive the view it was in.
+            agent_page::document_ended();
             tauri::async_runtime::block_on(release_on_exit(&state));
         }
     });
@@ -5591,6 +5639,15 @@ mod tests {
         assert!(*signal.borrow_and_update());
         state.want_brief_doorbells();
         assert!(!signal.has_changed().unwrap());
+    }
+
+    /// PRD #3038: only `Destroyed` among window events ends the app's document,
+    /// so neither a focus change nor a close the app vetoes ends agents' pages.
+    #[test]
+    fn only_a_destroyed_window_ends_the_document() {
+        assert!(window_ends_document(&tauri::WindowEvent::Destroyed));
+        assert!(!window_ends_document(&tauri::WindowEvent::Focused(true)));
+        assert!(!window_ends_document(&tauri::WindowEvent::Focused(false)));
     }
 
     /// PRD #1105 M11 step 4: only a window's `Focused` event carries its focus
