@@ -476,6 +476,16 @@ struct DirPickerState {
     drawn_rows: Option<(PathBuf, String, std::ops::Range<usize>)>,
 }
 
+/// What the folder picker calls `entry`, a folder or another drive. A drive's
+/// root has no file name, so it goes by its path (PRD #2829).
+fn dir_entry_name(entry: &Path) -> String {
+    entry
+        .file_name()
+        .unwrap_or(entry.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
 impl DirPickerState {
     fn new(start: PathBuf) -> Self {
         let mut state = Self {
@@ -498,6 +508,13 @@ impl DirPickerState {
         if self.current_dir.parent().is_some() {
             self.entries.push(PathBuf::from(".."));
         }
+        // PRD #2829: the root of a Windows drive has no parent, so its other
+        // drives stand there, as in the desktop app's New agent dialog.
+        self.entries.extend(
+            crate::platform::paths::other_drives(&self.current_dir)
+                .into_iter()
+                .map(PathBuf::from),
+        );
         if let Ok(read_dir) = std::fs::read_dir(&self.current_dir) {
             let mut dirs: Vec<PathBuf> = read_dir
                 .filter_map(|e| e.ok())
@@ -507,6 +524,7 @@ impl DirPickerState {
                         .to_str()
                         .map(|n| n.starts_with('.'))
                         .unwrap_or(false)
+                        && !crate::platform::paths::is_marked_hidden(e)
                 })
                 .map(|e| e.path())
                 .collect();
@@ -545,11 +563,7 @@ impl DirPickerState {
                 self.filtered_indices.push(idx);
                 continue;
             }
-            let name = entry
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let name_lower = name.to_lowercase();
+            let name_lower = dir_entry_name(entry).to_lowercase();
             if query.is_empty() || name_lower.contains(&query) {
                 self.filtered_indices.push(idx);
             }
@@ -31079,10 +31093,7 @@ fn render_dir_picker(
             let name = if is_parent {
                 "..".to_string()
             } else {
-                entry
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default()
+                dir_entry_name(entry)
             };
             let prefix = if i == picker.selected { "> " } else { "  " };
             let style = if i == picker.selected {
@@ -31092,7 +31103,8 @@ fn render_dir_picker(
             } else {
                 text_primary()
             };
-            let suffix = if is_parent { "" } else { "/" };
+            // `..` takes no slash, and a drive's root ends in its own.
+            let suffix = if entry.file_name().is_none() { "" } else { "/" };
             let line_idx = lines.len();
             let text = format!("{prefix}{name}{suffix}");
             if i == picker.selected {
@@ -44619,6 +44631,28 @@ mod tests {
         assert_eq!(picker.filtered_indices.len(), 2);
         assert_eq!(picker.filtered_indices[0], 0); // parent entry
         assert_eq!(picker.filtered_indices[1], 1); // Alpha matches regardless of case
+    }
+
+    /// PRD #2829: another drive stands in the list under its path, since a root
+    /// has no file name, and the filter finds it by that. `/` is the root this
+    /// test can name on every platform.
+    #[test]
+    fn dir_picker_names_a_root_by_its_path() {
+        assert_eq!(dir_entry_name(Path::new("/")), "/");
+        #[cfg(windows)]
+        assert_eq!(dir_entry_name(Path::new(r"D:\")), r"D:\");
+        assert_eq!(dir_entry_name(Path::new("/srv/api")), "api");
+
+        let mut picker = make_dir_picker(&["/", "/srv/api"]);
+        picker.filter_text = "/".into();
+        picker.refilter();
+        let found: Vec<_> = picker
+            .filtered_indices
+            .iter()
+            .map(|index| picker.entries[*index].as_path())
+            .collect();
+        assert!(found.contains(&Path::new("/")), "{found:?}");
+        assert!(!found.contains(&Path::new("/srv/api")), "{found:?}");
     }
 
     #[test]

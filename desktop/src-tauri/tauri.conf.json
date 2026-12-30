@@ -18,6 +18,9 @@
         "height": 920,
         "minWidth": 1024,
         "minHeight": 680,
+        "center": true,
+        "preventOverflow": true,
+        "browserAcceleratorKeys": false,
         "resizable": true,
         "fullscreen": false
       }

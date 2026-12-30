@@ -9490,6 +9490,7 @@ async fn handle_connection(
             // from the answer.
         } => match registry.resize_for_viewer(&id, rows, cols, viewer.as_deref()) {
             Ok((applied_rows, applied_cols)) => {
+                registry.repeat_early_resize(&id);
                 let mut resp = AttachResponse::ok();
                 resp.applied_rows = Some(applied_rows);
                 resp.applied_cols = Some(applied_cols);
@@ -11379,6 +11380,7 @@ async fn handle_attach_stream(
             return Ok(());
         }
     };
+    registry.repeat_early_resize(&id);
 
     // PRD #882: release this viewer's constraint however this task ends —
     // clean detach, client crash, write timeout, or a panic. A leaked

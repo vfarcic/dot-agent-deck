@@ -2315,9 +2315,9 @@ mod tests {
     /// PRD #1105 — a resize reaches the deck the SESSION was attached over,
     /// not whichever deck is selected when it lands.
     ///
-    /// Observed through the refusal, which names the address it refused: the
+    /// Observed through the error, which names the machine it was about: the
     /// session is on a local socket that does not exist, while the selected
-    /// deck is a remote row. Under `trusted_daemon` the refusal named the
+    /// deck is a remote row, whose error would name its host. Under `trusted_daemon` the refusal named the
     /// remote deck, which is the whole defect — this client's measured grid
     /// went to another machine's same-id agent, and under the daemon's
     /// viewer size policy that reflows its PTY and every other client
@@ -2353,9 +2353,9 @@ mod tests {
         let error = resize(&state, "terminal-probe", 80, 24)
             .await
             .expect_err("that socket does not exist, so the resize cannot land");
-        assert!(
-            error.contains(session_socket),
-            "the resize went to the session's own deck: {error}"
+        assert_eq!(
+            error, "No daemon is running on this machine.",
+            "the resize went to the session's own deck"
         );
         assert!(
             !error.contains("build-box"),

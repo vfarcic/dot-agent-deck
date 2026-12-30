@@ -583,6 +583,8 @@ export type DeckDirectoryListing =
     displayPath: string;
     /** The parent as the DECK computed it, which is what "up" sends. Absent at the root. */
     parent?: string;
+    /** The other drives of a Windows deck, listed at the top of one: the way from `C:\\` to `D:\\`. Absent anywhere else. */
+    drives?: readonly string[];
     entries: DeckDirectoryEntry[];
     /** The deck's entry cap or time budget cut the listing short. */
     truncated: boolean;
@@ -1935,6 +1937,8 @@ export interface DeckRuntimeState {
    * no webview to scale.
    */
   setZoom: (level: number) => Promise<number>;
+  /** PRD #2829 — draw the window's title bar in the appearance the user chose. Absent from a runtime that owns no window. */
+  setWindowTheme?: (mode: import("./lib/bridge").AppearanceMode) => Promise<void>;
 }
 
 /**

@@ -33,6 +33,7 @@ const { bridge } = vi.hoisted(() => ({
     resizeTerminal: vi.fn(async () => {}),
     onTerminalGeometry: vi.fn(() => () => {}),
     setZoom: vi.fn(async (level: number) => level),
+    setWindowTheme: vi.fn(async () => undefined),
     // The real document, because `useZoom` reads `settings.zoom.level` on
     // the first render of `DeckShell` and an empty one throws there.
     getSettings: vi.fn(async () => ({ settings: { ...DEFAULT_SETTINGS } })),

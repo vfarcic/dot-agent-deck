@@ -2092,7 +2092,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
           // PRD #1790 review R10: a refusal stays in the dialog, as the TUI's
           // Stop shows it. The runtime files any other failure under its
           // global error.
-          return stopRefusalFrom(cause);
+          return stopRefusalFrom(cause, deckId);
         }
       },
     });
@@ -2540,7 +2540,10 @@ function DeckGroup({ deck, now, columns, filtering, fleetSize, overrideError, st
    * exactly the branch that puts a message in `error`. So a naive "hide when
    * connected" is what this deliberately is not.
    */
-  const messageSaysSomethingNew = !deck.connected || connection.buildStampMismatchOnly === true;
+  const messageSaysSomethingNew = deck.connected
+    ? connection.buildStampMismatchOnly === true
+    // PRD #2829: with no daemon running, the note below already says it.
+    : connection.message === undefined || connection.message !== connection.disconnectedReason?.message;
   /**
    * Issue #801. Since the crate stopped refusing a daemon that names the same
    * release, the ordinary case is two builds from different commits connecting

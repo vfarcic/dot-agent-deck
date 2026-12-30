@@ -1669,6 +1669,13 @@ pub(crate) fn desktop_client_id() -> &'static str {
     CLIENT_ID.get_or_init(dot_agent_deck::daemon_client::generate_client_id)
 }
 
+/// What a connection attempt says when no daemon runs for `endpoint`: the
+/// sentence of [`DisconnectedReason::NotRunning`], which the deck's card shows
+/// beside **Start daemon**, so the card says it once.
+fn no_daemon_runs(endpoint: &Endpoint) -> String {
+    DisconnectedReason::NotRunning.summary(&dot_agent_deck::daemon_start::host_label(endpoint))
+}
+
 /// Take one handshake against `endpoint` and build the link behind it.
 ///
 /// PRD #741 M4(a): this is the **establishment** path, reached once per
@@ -1697,11 +1704,18 @@ async fn establish(
         // and sleeps for up to two seconds while the pipe is busy.
         let path = local.path().to_path_buf();
         tokio::task::spawn_blocking(move || {
-            dot_agent_deck::platform::fsperm::verify_endpoint_trusted(&path)
+            use dot_agent_deck::platform::fsperm;
+            fsperm::verify_endpoint_trusted(&path)
+                .map_err(|reason| (reason, fsperm::endpoint_is_absent(&path)))
         })
         .await
-        .unwrap_or_else(|error| Err(error.to_string()))
-        .map_err(|reason| {
+        .unwrap_or_else(|error| Err((error.to_string(), false)))
+        .map_err(|(reason, absent)| {
+            // PRD #2829: no daemon is an ordinary state, not a refusal, so it
+            // is said as one and without the operating system's words.
+            if absent {
+                return no_daemon_runs(endpoint);
+            }
             safe_message(format!(
                 "refusing to connect to the daemon at {}: {reason}",
                 local.path().to_string_lossy()
@@ -1720,7 +1734,20 @@ async fn establish(
     // The handshake goes through the lease's client rather than an address,
     // because a deck reached through `daemon proxy-stdio` has none (PRD #2829).
     let client = transport.client().map_err(safe_message)?;
-    let (info, response) = hello(&client).await?;
+    let (info, response) = match hello(&client).await {
+        Ok(answer) => answer,
+        Err(error) => {
+            // A socket file that a daemon left behind: it is there, and nothing
+            // listens at it, so no daemon runs here either.
+            if let Endpoint::Local(local) = endpoint
+                && dot_agent_deck::daemon_start::probe_local(local).await
+                    == DisconnectedReason::NotRunning
+            {
+                return Err(no_daemon_runs(endpoint));
+            }
+            return Err(error);
+        }
+    };
     let connection = connection_from_handshake(endpoint, info);
     // Built from the TRANSPORT rather than the address, so the client carries
     // what a `stat` of that address is allowed to mean. `DaemonClient::new`
@@ -2135,7 +2162,7 @@ fn mark_instances(mut snapshot: DesktopSnapshot, instances: &[String]) -> Deskto
     snapshot
 }
 
-fn is_executable_file(path: &Path) -> bool {
+pub(crate) fn is_executable_file(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -2156,7 +2183,7 @@ fn daemon_binary_name() -> &'static str {
     }
 }
 
-fn resolve_daemon_executable() -> Result<PathBuf, String> {
+pub(crate) fn resolve_daemon_executable() -> Result<PathBuf, String> {
     resolve_daemon_executable_from(
         std::env::var_os("DOT_AGENT_DECK_BINARY").map(PathBuf::from),
         std::env::current_exe().ok(),
@@ -4398,14 +4425,47 @@ mod tests {
             .trusted(&endpoint)
             .await
             .expect_err("a deck that is not there must not establish");
-        assert!(err.contains("refusing to connect"), "{err}");
+        assert_eq!(err, "No daemon is running on this machine.");
 
         // And the next call must still try rather than serve a stale verdict.
         let err = links
             .trusted(&endpoint)
             .await
             .expect_err("nothing may be held after a failed establishment");
-        assert!(err.contains("refusing to connect"), "{err}");
+        assert_eq!(err, "No daemon is running on this machine.");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// PRD #2829: with no daemon, whether nothing is at the endpoint or a
+    /// daemon left its socket file behind, the connection says so in the
+    /// sentence the card's note shows, with no path and no system error in it.
+    /// An endpoint that is there and must not be trusted keeps its reason.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn no_daemon_is_said_plainly_and_a_refusal_keeps_its_reason() {
+        let (dir, socket) = scratch_socket("no-daemon");
+        let endpoint = Endpoint::Local(LocalEndpoint::at(&socket));
+        let links = DaemonLinks::default();
+        let absent = links.trusted(&endpoint).await.expect_err("nothing there");
+        assert_eq!(absent, "No daemon is running on this machine.");
+        assert_eq!(
+            absent,
+            links
+                .disconnected_reason(&endpoint)
+                .await
+                .summary("this machine")
+        );
+
+        drop(bind_trusted(&socket));
+        assert!(socket.exists(), "a stopped listener leaves its file");
+        let stale = links.trusted(&endpoint).await.expect_err("nobody listens");
+        assert_eq!(stale, "No daemon is running on this machine.");
+
+        std::fs::remove_file(&socket).expect("remove the socket file");
+        std::fs::write(&socket, "").expect("plant a file");
+        let refused = links.trusted(&endpoint).await.expect_err("not a socket");
+        assert!(refused.contains("refusing to connect"), "{refused}");
+        assert!(refused.contains("not a Unix domain socket"), "{refused}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

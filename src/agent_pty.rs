@@ -4900,6 +4900,14 @@ pub const PTY_WRITE_STALL_BOUND: Duration = Duration::from_secs(10);
 /// 3 (design §7.7).
 pub const REPAINT_NUDGE_GAP: Duration = Duration::from_millis(300);
 
+/// PRD #2829: how long after its start an agent may still miss a new size, and
+/// so what [`AgentPtyRegistry::repeat_early_resize`] covers.
+const EARLY_RESIZE_WINDOW: Duration = Duration::from_secs(10);
+
+/// PRD #2829: when an early size is told again, after it was applied. Twice,
+/// because how long an agent takes to listen depends on the machine.
+const EARLY_RESIZE_REPEATS: [Duration; 2] = [Duration::from_secs(3), Duration::from_secs(8)];
+
 /// Overrides [`REPAINT_NUDGE_GAP`], in milliseconds.
 pub const ENV_REPAINT_NUDGE_GAP_MS: &str = "DOT_AGENT_DECK_REPAINT_NUDGE_GAP_MS";
 
@@ -9368,6 +9376,13 @@ pub struct AgentPtyRegistry {
     /// narrower, in milliseconds ([`REPAINT_NUDGE_GAP`], or
     /// [`ENV_REPAINT_NUDGE_GAP_MS`]).
     repaint_nudge_gap_ms: AtomicU64,
+    /// PRD #2829: when [`Self::repeat_early_resize`] tells an agent its size
+    /// again. Empty where a program hears of a size it was given before it
+    /// listened: on Unix the size is the terminal's, and a program reads it
+    /// when it starts to draw.
+    early_resize_repeats: Mutex<Vec<Duration>>,
+    /// The agents whose early size is still to be told again.
+    early_resizes: Mutex<std::collections::HashSet<String>>,
     /// The hook-ingestion socket this registry's daemon is bound to, injected
     /// into spawned children as [`DOT_AGENT_DECK_SOCKET`]. `None` for a
     /// registry with no owning daemon (in-process unit tests), in which case
@@ -12137,6 +12152,12 @@ impl AgentPtyRegistry {
                     .and_then(|v| v.trim().parse().ok())
                     .unwrap_or(REPAINT_NUDGE_GAP.as_millis() as u64),
             ),
+            early_resize_repeats: Mutex::new(if cfg!(windows) {
+                EARLY_RESIZE_REPEATS.to_vec()
+            } else {
+                Vec::new()
+            }),
+            early_resizes: Mutex::new(std::collections::HashSet::new()),
             hook_socket: Mutex::new(None),
             ended_role_broadcast: Mutex::new(None),
             attach_endpoint: Mutex::new(AttachEndpoint::NotConfigured),
@@ -19923,6 +19944,61 @@ impl AgentPtyRegistry {
                 // The follow-up waits a gap too: a shrink right after the
                 // restore would merge into one resize for the program.
                 tokio::time::sleep(gap).await;
+            }
+        });
+    }
+
+    /// PRD #2829: tell an agent its size again when it got a new one while it
+    /// was starting.
+    ///
+    /// The desktop app starts every agent at 80 columns and gives it the size
+    /// of its pane when that pane attaches, moments later. On Windows a console
+    /// program hears of a new size through an event, which one that is not
+    /// reading its console yet never sees: Claude Code then drew 80 columns in
+    /// a pane of 220 until the window was resized (1 start in 7 on a real
+    /// machine). So a size applied in an agent's first
+    /// [`EARLY_RESIZE_WINDOW`] is repeated by a [`Self::nudge_repaint`] after
+    /// each of [`EARLY_RESIZE_REPEATS`]; an agent that heard it the first time
+    /// draws the same thing again. Once per agent, however many sizes its pane
+    /// went through, since a repeat tells the size of that moment.
+    pub fn repeat_early_resize(self: &Arc<Self>, agent_id: &str) {
+        let repeats = self.early_resize_repeats.lock().unwrap().clone();
+        if repeats.is_empty() || tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let early = {
+            let inner = self.inner.lock();
+            inner.agents.get(agent_id).is_some_and(|agent| {
+                agent.geometry_changes > 0
+                    && agent.spawned_at.is_some_and(|at| {
+                        (chrono::Utc::now() - at)
+                            .to_std()
+                            .is_ok_and(|age| age < EARLY_RESIZE_WINDOW)
+                    })
+            })
+        };
+        if !early
+            || !self
+                .early_resizes
+                .lock()
+                .unwrap()
+                .insert(agent_id.to_string())
+        {
+            return;
+        }
+        let registry = Arc::downgrade(self);
+        let agent_id = agent_id.to_string();
+        tokio::spawn(async move {
+            let applied = tokio::time::Instant::now();
+            for after in repeats {
+                tokio::time::sleep_until(applied + after).await;
+                let Some(registry) = registry.upgrade() else {
+                    return;
+                };
+                registry.nudge_repaint(&agent_id);
+            }
+            if let Some(registry) = registry.upgrade() {
+                registry.early_resizes.lock().unwrap().remove(&agent_id);
             }
         });
     }
@@ -36960,6 +37036,62 @@ mod spawn_tests {
         }
         assert_eq!(kernel_size(&registry, &id), (24, 80));
         assert_eq!(registry.geometry_changes_of(&id), Some(changes));
+        registry.shutdown_all();
+    }
+
+    /// PRD #2829: an agent whose pane gave it its size while it was starting
+    /// is told that size again, twice, and keeps it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_size_given_while_an_agent_starts_is_told_again() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        registry.repaint_nudge_gap_ms.store(60, Ordering::Relaxed);
+        *registry.early_resize_repeats.lock().unwrap() =
+            vec![Duration::from_millis(100), Duration::from_millis(500)];
+        let id = spawn_focus_agent(&registry);
+        registry.repeat_early_resize(&id);
+        assert!(
+            registry.early_resizes.lock().unwrap().is_empty(),
+            "the size it started with needs no repeating"
+        );
+        let _viewer = attach_for(&registry, &id, Some((40, 200)), None);
+        registry.repeat_early_resize(&id);
+        registry.repeat_early_resize(&id);
+
+        // Each repeat is one narrowing by a column, which the program hears of,
+        // and the way back.
+        let (mut narrowed, mut was) = (0, (40, 200));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !registry.early_resizes.lock().unwrap().is_empty()
+            || registry.repaint_nudge_in_flight(&id)
+        {
+            assert!(Instant::now() < deadline, "the repeats must end");
+            let now = kernel_size(&registry, &id);
+            narrowed += usize::from(now == (40, 199) && was != now);
+            was = now;
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert_eq!(narrowed, 2);
+        assert_eq!(kernel_size(&registry, &id), (40, 200));
+        registry.shutdown_all();
+    }
+
+    /// PRD #2829: an agent that has been up for a while hears of a new size
+    /// itself, so nothing is repeated for it.
+    #[tokio::test]
+    async fn a_size_given_to_a_running_agent_is_not_told_again() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        *registry.early_resize_repeats.lock().unwrap() = vec![Duration::from_millis(1)];
+        let id = spawn_focus_agent(&registry);
+        registry
+            .inner
+            .lock()
+            .agents
+            .get_mut(&id)
+            .unwrap()
+            .spawned_at = Some(chrono::Utc::now() - chrono::Duration::minutes(1));
+        let _viewer = attach_for(&registry, &id, Some((40, 200)), None);
+        registry.repeat_early_resize(&id);
+        assert!(registry.early_resizes.lock().unwrap().is_empty());
         registry.shutdown_all();
     }
 

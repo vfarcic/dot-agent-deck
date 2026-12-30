@@ -220,6 +220,67 @@ pub fn under_its_drive_letter(
     None
 }
 
+/// Whether Windows marks `entry` hidden, as it does `AppData` and the old
+/// names it keeps for compatibility (`Application Data`, `Cookies`). Elsewhere
+/// a leading dot is the only mark, and that is the name's.
+#[cfg(windows)]
+pub fn is_marked_hidden(entry: &std::fs::DirEntry) -> bool {
+    use std::os::windows::fs::MetadataExt as _;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
+    // Of the entry itself: Windows returned it with the name.
+    entry
+        .metadata()
+        .is_ok_and(|meta| meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0)
+}
+
+/// Only Windows has the mark.
+#[cfg(not(windows))]
+pub fn is_marked_hidden(_entry: &std::fs::DirEntry) -> bool {
+    false
+}
+
+/// The roots of this machine's other drives, when `dir` is the root of a drive
+/// or a share: a folder list has no parent to offer there, so without these
+/// nothing leads from `C:\` to `D:\`. Empty for any other folder. A drive with
+/// nothing in it is named too: Windows lists it, and asking each one could wait
+/// for a disk to start.
+#[cfg(windows)]
+pub fn other_drives(dir: &std::path::Path) -> Vec<String> {
+    if dir.parent().is_some() {
+        return Vec::new();
+    }
+    // SAFETY: takes nothing and returns a bit mask.
+    let present = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
+    drives_besides(present, &dir.to_string_lossy())
+}
+
+/// Only Windows has drives.
+#[cfg(not(windows))]
+pub fn other_drives(_dir: &std::path::Path) -> Vec<String> {
+    Vec::new()
+}
+
+/// The roots of the drives in `present`, whose lowest bit is `A:`, without the
+/// one `root` is the root of. Text only, so it is tested on every host.
+#[cfg(any(windows, test))]
+fn drives_besides(present: u32, root: &str) -> Vec<String> {
+    let root = without_verbatim_prefix(root);
+    let own = match root.as_bytes() {
+        [letter, b':', ..] => Some(letter.to_ascii_uppercase()),
+        _ => None,
+    };
+    (b'A'..=b'Z')
+        .filter(|letter| present & (1 << (letter - b'A')) != 0 && Some(*letter) != own)
+        .map(|letter| format!("{}:\\", char::from(letter)))
+        .collect()
+}
+
+/// `path` as the program of a command a person pastes into a terminal of this
+/// machine: bare where that works, and quoted for the shell where it needs it.
+pub fn pasted_program(path: &str) -> String {
+    crate::hook_binary::shell_program(path)
+}
+
 /// `path` for a message to a person: without the `\\?\` prefix
 /// ([`without_verbatim_prefix`]), and with what a terminal would obey escaped.
 pub fn shown(path: &str) -> String {
@@ -6070,6 +6131,23 @@ mod tests {
             (r"\\server\share", None),
         ] {
             assert_eq!(base_name(path), name, "{path}");
+        }
+    }
+
+    /// PRD #2829: the drives offered at the root of one are the others, in any
+    /// spelling of that root, and all of them at the root of a share.
+    #[test]
+    fn the_other_drives_leave_out_the_one_the_list_is_of() {
+        let present = 0b1000_0000_0000_0000_0000_1101; // A:, C:, D: and X:
+        for root in [r"C:\", r"c:\", r"\\?\C:\"] {
+            assert_eq!(
+                drives_besides(present, root),
+                [r"A:\", r"D:\", r"X:\"],
+                "{root}"
+            );
+        }
+        for share in [r"\\server\files\", r"\\?\UNC\server\files\"] {
+            assert_eq!(drives_besides(present, share).len(), 4, "{share}");
         }
     }
 

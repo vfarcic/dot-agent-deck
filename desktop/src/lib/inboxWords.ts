@@ -1,3 +1,4 @@
+import { commandsOnDeck } from "./cliProgram";
 import type { AgentInbox, AgentSession, HoldDetail, InboxAttentionItem, InputHeldCause } from "../types";
 import { agentTitle } from "./agentNames";
 
@@ -440,9 +441,15 @@ export function inboxBadge(inbox: AgentInbox | undefined): string | undefined {
  * out of attempts means, when every uncertain one has: its row offers no
  * Retry), what a message the agent may not have received means, held_long
  * attention, why the deck holds the doorbell (part 3, round 5-wake), failed
- * receipt storage. The TUI's card prints the same row.
+ * receipt storage. The TUI's card prints the same row, except that a command
+ * of `deckId`'s own machine is spelled so that it runs there (`cliProgram.ts`).
  */
-export function inboxNotice(inbox: AgentInbox | undefined): string | undefined {
+export function inboxNotice(inbox: AgentInbox | undefined, deckId?: string): string | undefined {
+  const notice = inboxNoticeText(inbox);
+  return notice === undefined ? undefined : commandsOnDeck(notice, deckId);
+}
+
+function inboxNoticeText(inbox: AgentInbox | undefined): string | undefined {
   if (!inbox) return undefined;
   // PRD #2050: first, because it explains everything below it and says what
   // to do; daemon text, so both clients show the same sentence.

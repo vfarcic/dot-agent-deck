@@ -1,3 +1,4 @@
+import { commandsHere } from "./cliProgram";
 import { createFixtureFleet, briefScene, fixtureBrief, FIXTURE_BRIEF_AGENT, DOCS_TRUST_CHANGE, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_CANNOT_RESUME, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, nextFixtureAgentId, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
 import { crowdedNewAgentDirectory, crowdedNewAgentOrchestrations } from "../data/fixtureCrowded";
 import { actionErrorFrom, LaunchCleanupError, startDaemonErrorFrom } from "./actionError";
@@ -1259,6 +1260,8 @@ export interface DeckBridge {
    * mistake.
    */
   setZoom(level: number): Promise<number>;
+  /** PRD #2829 — draw the window's title bar light, dark or as the system is. It stores nothing. */
+  setWindowTheme(mode: AppearanceMode): Promise<void>;
   /** The desktop app's own settings document, and where it lives (PRD #803). Never rejects. */
   getSettings(): Promise<DesktopSettingsSnapshotDto>;
   /**
@@ -2932,6 +2935,9 @@ class FixtureDeckBridge implements DeckBridge {
     await Promise.resolve();
     return clampZoom(level);
   }
+
+  /** Fixture mode owns no window. */
+  async setWindowTheme(): Promise<void> {}
 
   /**
    * Settings for the browser preview. This class never imports
@@ -5141,6 +5147,11 @@ export class TauriDeckBridge implements DeckBridge {
     return clampZoom(await invoke<number>("desktop_set_zoom", { level: clampZoom(level) }));
   }
 
+  async setWindowTheme(mode: AppearanceMode): Promise<void> {
+    const invoke = await this.getInvoke();
+    await invoke("desktop_set_window_theme", { mode });
+  }
+
   async resizeTerminal(target: AgentTarget, cols: number, rows: number): Promise<void> {
     if (cols < 1 || rows < 1) return;
     /* Keyed by the target's incarnation, so a stale card's size is flushed
@@ -5332,7 +5343,9 @@ export class TauriDeckBridge implements DeckBridge {
         throw refused.reason;
       }
       try {
-        const outcome = await invoke<UpgradeOutcome>("desktop_upgrade_daemon", { deckId, attemptId });
+        const outcome = await invoke<UpgradeOutcome>("desktop_upgrade_daemon", { deckId, attemptId })
+          // A deck that is not in the deck list names two commands of this machine's.
+          .catch((cause: unknown) => { throw typeof cause === "string" ? commandsHere(cause) : cause; });
         // When the old daemon may be gone the crate ended this deck's terminal
         // sessions with it; the bridge forgets them too, so the next declaration
         // re-attaches against whatever answers now.

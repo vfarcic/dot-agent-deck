@@ -486,8 +486,17 @@ export function TerminalViewport({
     // focused something — so without this the chord after a drag would land
     // on whatever held focus before, never on this pane. The wrapper takes it
     // instead, which is all the chord needs.
-    const onPress = () => {
+    const onPress = (event: MouseEvent) => {
       if (readOnlyRef.current) wrapper?.focus({ preventScroll: true });
+      // PRD #2829 — a right click offers the editing menu (Copy, Paste),
+      // because xterm puts its text field under the pointer. It does so when
+      // the menu opens, which is too late for WebView2: that chose the menu of
+      // the canvas, "Save image as". So on Windows the field is there from the
+      // press on; xterm's own handler then puts the selection in it.
+      const field = terminal.textarea;
+      const screenBox = field?.closest(".xterm-screen")?.getBoundingClientRect();
+      if (platform !== "windows" || event.button !== 2 || !field || !screenBox) return;
+      Object.assign(field.style, { width: "20px", height: "20px", left: `${event.clientX - screenBox.left - 10}px`, top: `${event.clientY - screenBox.top - 10}px`, zIndex: "1000" });
     };
     // Issue #1964 — on macOS, inside the app, a paste reads the operating
     // system's clipboard itself rather than the text WKWebView's paste event

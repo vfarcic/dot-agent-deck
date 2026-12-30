@@ -3,6 +3,7 @@ mod agent_view;
 // PRD #211: the Antigravity experimental notice, the TUI's in the desktop's dialog.
 mod antigravity_notice;
 mod appearance;
+mod cli_program;
 mod daemon_bridge;
 mod deck_list_watch;
 mod decks;
@@ -2574,6 +2575,7 @@ async fn list_directories_on(
             .map(|entry| (entry.name, entry.path, entry.is_project, entry.is_symlink)),
         listing.truncated,
         listing.in_git_repo,
+        listing.drives,
     ))
 }
 
@@ -4714,6 +4716,19 @@ async fn desktop_set_zoom(webview: Webview, level: f64) -> Result<f64, String> {
     Ok(snapped.as_f64())
 }
 
+/// PRD #2829: draw the window's title bar in the appearance the user chose. A
+/// command rather than the webview's own `setTheme` for the reason
+/// [`desktop_set_zoom`] gives: that needs a permission `core:default` leaves out.
+#[tauri::command]
+async fn desktop_set_window_theme(
+    webview: Webview,
+    mode: settings::AppearanceMode,
+) -> Result<(), String> {
+    ensure_main_webview(&webview)?;
+    appearance::apply_window_theme(&webview.window(), mode);
+    Ok(())
+}
+
 /// Push a level at a webview, logging rather than propagating a failure.
 ///
 /// Shared by the command above and the launch-time apply, so there is one call
@@ -5338,6 +5353,8 @@ pub fn run() {
         // already the one the user chose. Registered before `build()`, which is
         // what puts it in the plugin store ahead of the config-declared window.
         .plugin(appearance::init())
+        // PRD #2829: which command a sentence names, on the same terms.
+        .plugin(cli_program::init())
         // Issue #1403: the terminal copy chord's clipboard write, and (issue
         // #1964) the terminal's paste on macOS. The page may only write and
         // read text through it (`capabilities/default.json`).
@@ -5385,6 +5402,7 @@ pub fn run() {
             deck_list_watch::spawn(app.handle().clone(), deck_list_watch::rows_of(&stored));
             if let Some(window) = app.get_webview_window("main") {
                 apply_zoom(window.as_ref(), stored.zoom.level);
+                appearance::apply_window_theme(&window.as_ref().window(), stored.appearance.mode);
                 // PRD #1105 M11: seed the focus state, in case the window came up
                 // focused before a `Focused` event could be delivered. Nothing is
                 // attached yet, so there is nothing to claim — this only decides
@@ -5460,6 +5478,7 @@ pub fn run() {
             desktop_check_deck_name,
             desktop_test_endpoint,
             desktop_set_zoom,
+            desktop_set_window_theme,
             desktop_run_action,
             desktop_upgrade_daemon,
             desktop_upgrade_decide,

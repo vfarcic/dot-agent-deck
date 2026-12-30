@@ -1865,6 +1865,14 @@ fn display_only(identity: &str) -> String {
     safe_message(identity)
 }
 
+/// [`display_only`] for a path: without the `\\?\` a Windows daemon's canonical
+/// paths start with.
+fn display_path(path: &str) -> String {
+    display_only(&dot_agent_deck::platform::paths::without_verbatim_prefix(
+        path,
+    ))
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopResolvedProject {
@@ -1944,7 +1952,7 @@ pub(crate) fn map_resolved_project(project: ResolvedProject) -> DesktopResolvedP
     let basename =
         dot_agent_deck::platform::paths::base_name(&project.path).unwrap_or(project.path.as_str());
     DesktopResolvedProject {
-        display_path: display_only(&project.path),
+        display_path: display_path(&project.path),
         display_name: display_only(basename),
         path: project.path,
         orchestrations: project
@@ -1986,6 +1994,10 @@ pub enum DesktopDirectoryListing {
         /// what "up" sends. The webview never derives one by trimming `path`.
         #[serde(skip_serializing_if = "Option::is_none")]
         parent: Option<String>,
+        /// The roots of a Windows deck's other drives, at the root of one, which
+        /// the dialog offers where it has no parent to offer.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        drives: Vec<String>,
         entries: Vec<DesktopDirectoryEntry>,
         /// The daemon's entry cap or time budget cut the listing short.
         truncated: bool,
@@ -2043,11 +2055,15 @@ impl DesktopDirectoryListing {
         entries: impl IntoIterator<Item = (String, String, bool, bool)>,
         truncated: bool,
         in_git_repo: bool,
+        drives: Vec<String>,
     ) -> Self {
         Self::Listing {
-            display_path: display_only(&path),
+            // As a person knows it: a Windows daemon's canonical path starts
+            // with `\\?\`, which stays on `path` (PRD #2829).
+            display_path: display_path(&path),
             path,
             parent,
+            drives,
             entries: entries
                 .into_iter()
                 .map(
@@ -6071,6 +6087,33 @@ mod tests {
 
     fn control_bearing_path() -> String {
         format!("/srv/pro{CONTROL}jects/api")
+    }
+
+    /// Scenario: a Windows daemon lists the root of a drive. The path is shown
+    /// as a person knows it, what goes back to the daemon is its own spelling,
+    /// and the other drives reach the dialog. A Unix daemon's listing has
+    /// neither the prefix nor the drives.
+    #[test]
+    fn a_windows_listing_is_shown_without_its_prefix_and_carries_the_drives() {
+        let listing = |path: &str, drives: &[&str]| {
+            let drives = drives.iter().map(ToString::to_string).collect();
+            serde_json::to_value(DesktopDirectoryListing::listing(
+                path.into(),
+                None,
+                [],
+                false,
+                false,
+                drives,
+            ))
+            .expect("serialize")
+        };
+        let windows = listing(r"\\?\C:\", &[r"D:\"]);
+        assert_eq!(windows["path"], r"\\?\C:\");
+        assert_eq!(windows["displayPath"], r"C:\");
+        assert_eq!(windows["drives"], serde_json::json!([r"D:\"]));
+        let unix = listing("/", &[]);
+        assert_eq!(unix["displayPath"], "/");
+        assert!(unix.get("drives").is_none());
     }
 
     /// Scenario: the daemon resolves a project whose canonical path carries a

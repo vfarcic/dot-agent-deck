@@ -277,7 +277,7 @@ export function AgentTile({
   /* Issue #2387: the deck holds a message for this agent — the header names
      exactly the agents this marks (`heldAgents`). */
   const holdWords = inboxAttentionWords(agent.inbox);
-  const inboxNoticeRow = inboxNotice(agent.inbox);
+  const inboxNoticeRow = inboxNotice(agent.inbox, agent.daemonId);
   const inputHeldRow = inputHeldText(agent.inputHeld, agent.inputDiscarded === true);
   // PRD #1790 PR C: the TUI card's restore-warning row, in its words.
   const restoreWarningRow = restoreWarningText(agent.restoreWarning);

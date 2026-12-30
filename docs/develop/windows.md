@@ -131,6 +131,7 @@ Before publishing is turned on:
 
 - **The fixes since `c441bf445`**, listed above, once each. The refusal of a team on a FAT disk and on a mapped drive was seen on the machine on 2026-12-25, in the form and from `schedule run-now`, and so was the refusal to restore a team's agent on FAT; no automated test uses a real FAT disk. What is left there is Interrupted work's row for such an agent, which has said since that it cannot come back. For the old console it means a paste with line feeds only, the same over ssh into a Windows deck, short and long, and Ctrl-Break in `connect`.
 - **What nobody tried**: typing AltGr characters (they were only pasted), the filter field in the old console, stopping and starting the machine with agents running, a share on another machine, hooks that reach a deck that runs as administrator through Git Bash (each passed, but not together), and of the telemetry: tokens of agents that an agent started, Codex's own telemetry, and the launch mark (`src/launch_mark.rs`).
+- **The fixes of the pass over the installed app** (PRD [#2829](https://github.com/vfarcic/dot-agent-deck/issues/2829)) that only a person at the machine can see: a Claude Code that starts at the full width of its pane every time, the menu of a right click in a terminal, the title bar in each theme, and a first window that fits above the taskbar.
 
 **With a signed-in agent:**
 
@@ -257,12 +258,19 @@ The desktop app for Windows is one installer for x86_64, `dot-agent-deck-desktop
      --signer-workflow vfarcic/dot-agent-deck/.github/workflows/release.yml
    ```
 
-3. Run it and follow it to the end. If you pick another folder, take one on a drive with a letter, without a `%` in its path and with a path of fewer than about 90 characters: the installer refuses the others and changes nothing. The app shows its window with Microsoft's WebView2. When the computer has none, the installer downloads it, so stay online.
-4. Open **DOT Deck** from the Start menu. When no daemon runs, press **Start daemon** on the Dashboard and confirm.
+3. Run it. Because it is not signed, Windows may show **Windows protected your PC** and say that it "prevented an unrecognized app from starting". When the check in step 2 passed, click **More info**, make sure that the app named there is `dot-agent-deck-desktop-windows-amd64.exe`, and click **Run anyway**. The publisher reads **Unknown publisher**.
+4. Follow the installer:
+   1. **Welcome to DOT Deck Setup**: click **Next**.
+   2. **Choose Install Location**: keep `%LOCALAPPDATA%\DOT Deck`, or click **Browse** and choose another folder, on a drive with a letter, without a `%` in its path and with a path of fewer than about 90 characters. **Next** installs at once. Setup refuses a folder that does not fit and installs nothing: click through to the end, start Setup again and choose another one.
+   3. **Installation Complete**: click **Next**.
+   4. **Completing DOT Deck Setup**: choose whether to run DOT Deck now and whether to create a desktop shortcut, and click **Finish**.
+
+   The app shows its window with Microsoft's WebView2. When the computer has none, the installer downloads it, so stay online. The bar stands still while it does.
+5. Open **DOT Deck** from the Start menu, unless Setup already did. When no daemon runs, the Dashboard says **No daemon is running on this machine.** Press **Start daemon** and confirm.
 
 **Check it worked:** the Dashboard's **Local daemon** section lists your agents, or says **No agents are running yet**.
 
-The app is in `%LOCALAPPDATA%\DOT Deck`, with a `dot-agent-deck.exe` of the same version beside it, which the app uses for the daemon. That folder is not on your `Path`. To run a command with that copy, name it in full, for example in PowerShell:
+The app is in `%LOCALAPPDATA%\DOT Deck`, with a `dot-agent-deck.exe` of the same version beside it, which the app uses for the daemon. That folder is not on your `Path`. Where the app tells you to run a command and there is no `dot-agent-deck` on your `Path`, it shows the command with that copy's full path, ready to paste into PowerShell or the Command Prompt. To run another command with it, name it in full, for example in PowerShell:
 
 ```powershell
 & "$env:LOCALAPPDATA\DOT Deck\dot-agent-deck.exe" daemon status
@@ -282,13 +290,11 @@ Upgrade from the app, as on macOS and Linux: press the upgrade button at the bot
 #### Uninstall the desktop app on Windows
 
 1. Stop the daemon if you want your agents to end now: uninstalling does not stop it. Press **Stop daemon** in the Dashboard's **Local daemon** section.
-2. If you will not use DOT Deck on this computer any more, remove its hooks from your agents' settings while the program is still there, once for each of `claude-code`, `opencode`, `codex` and `antigravity`:
+2. Close DOT Deck.
+3. Open Windows' **Settings**, then **Apps** → **Installed apps**, find **DOT Deck**, open its **…** menu, choose **Uninstall** and confirm.
+4. The uninstaller names the folder it removes DOT Deck from. Click **Uninstall**.
 
-   ```powershell
-   & "$env:LOCALAPPDATA\DOT Deck\dot-agent-deck.exe" hooks uninstall --agent claude-code
-   ```
-
-3. Open Windows' **Settings**, then **Apps** → **Installed apps**, find **DOT Deck** and choose **Uninstall**.
+**Your agents' settings are cleaned up too**: the uninstaller removes the hooks this copy added for Claude Code, OpenCode, Codex and Antigravity. The hooks of another copy, such as Scoop's, stay. An upgrade keeps all of them. If you left the daemon running and an agent starts in it before you sign out, that agent's hooks can come back.
 
 **With the daemon still running, the uninstaller asks first**: `DOT Deck's daemon is still running, and your agents run in it.` **OK** uninstalls the app and leaves the agents running until you sign out of Windows; the files they use go the next time you sign in. **Cancel** changes nothing. If you renamed or moved DOT Deck's folder after installing, the uninstaller may instead tell you that some files stay: delete the folder it names yourself after you sign in the next time.
 
@@ -353,7 +359,7 @@ When the deck restarts, after an upgrade or a crash for example, it brings your 
 
 ### What native Windows does not do yet
 
-- **The load average**: the **Host of this deck** overlay shows the disks and the memory, and **Load per core** reads `unknown`, because Windows has no load average.
+- **The load average**: the TUI's **Host of this deck** overlay and the desktop app's **Host** pane show the disks and the memory, and **Load per core** reads `unknown`, because Windows has no load average.
 - **Background commands** an agent leaves running are not counted, so its card does not read **Waiting** for them.
 - **Text you typed into an agent's box and did not send** holds the deck's messages back until you send a prompt, as on macOS.
 - **The desktop app on ARM64.** Its installer is for x86_64 only, and nobody has tried it on an ARM64 computer. The terminal UI and the CLI have an ARM64 build.

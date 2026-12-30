@@ -8946,6 +8946,7 @@ mod tests {
                                 truncated: false,
                                 options_applied: false,
                                 in_git_repo: false,
+                                drives: Vec::new(),
                             });
                             resp
                         }
