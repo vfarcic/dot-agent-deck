@@ -17,8 +17,9 @@
 //! - **Once per change.** A request is keyed by project, orchestration and the
 //!   digest of the text ([`RequestKey`]) — the key an approval covers. Raising
 //!   a key that is already pending changes nothing, so a retry opens no second
-//!   dialog. A new text for the same project and orchestration replaces the
-//!   pending request for the old one, which approving could no longer record.
+//!   dialog. A new text in the same config file replaces the pending request
+//!   for the old one, which approving could no longer record. Another
+//!   worktree's request for its own text stays beside it (issue #3058).
 //! - **Deny is remembered** for that exact key until the daemon restarts, so a
 //!   schedule firing every few minutes does not re-open the dialog each time.
 //!   The New Agent form and `trust approve` can still approve it; an approval
@@ -393,13 +394,17 @@ impl TrustRequestHub {
             self.changed();
             return (Raised::Pending, true);
         }
-        // A pending request for an older text of the same orchestration can no
+        // A pending request for an older text of the same config file can no
         // longer be approved as shown; this one takes its place, and so do the
         // callers waiting on it, since their retry reads the config as it now
-        // is (issue #2348).
+        // is (issue #2348). A linked worktree shares the project but reads its
+        // own file, and each approved version counts on its own (issue #3058),
+        // so another worktree's request stays.
         let (replaced_requests, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
             .into_iter()
-            .partition(|r| RequestKey::of_request(r).same_orchestration(&key));
+            .partition(|r| {
+                r.config_dir == config_dir && RequestKey::of_request(r).same_orchestration(&key)
+            });
         self.pending = kept;
         let replaced = !replaced_requests.is_empty();
         if self.pending.len() >= MAX_PENDING_REQUESTS {
@@ -413,16 +418,12 @@ impl TrustRequestHub {
             }
             return (Raised::Full, replaced);
         }
-        // Carried over only from a request raised for the same config file: a
-        // linked worktree shares the project's key but reads its own file, so
-        // another worktree's callers would retry their own text, which this
-        // request's answer says nothing about. They are told the request
-        // closed unanswered instead (PR #2351 review), and so are those of an
-        // older version of a start from a repository, which an approval of
-        // this one does not cover.
+        // The callers of an older version of a start from a repository are not
+        // carried over: an approval of this one does not cover theirs. They are
+        // told that the request closed unanswered instead.
         let mut carried: Vec<RefusedCaller> = Vec::new();
         for old in &replaced_requests {
-            if old.config_dir == config_dir && repository.is_none() {
+            if repository.is_none() {
                 carried.extend(self.waiting.remove(&old.id).unwrap_or_default());
             } else {
                 self.told(old, Answer::Withdrawn, caller);
@@ -1756,26 +1757,26 @@ mod tests {
         assert!(!notices[0].body.contains("pane restart"));
     }
 
-    /// PR #2351 review: a linked worktree shares the project's key but reads
-    /// its own file, so its callers are not handed another worktree's answer:
-    /// they are told the request closed unanswered.
+    /// Issue #3058: a linked worktree shares the project but reads its own
+    /// file, so its request is open beside another worktree's, and each caller
+    /// hears the answer to its own text.
     #[test]
-    fn another_worktrees_text_closes_the_old_callers_unanswered() {
+    fn two_worktrees_texts_are_asked_about_side_by_side() {
         let mut hub = TrustRequestHub::default();
         let a = check("/p", "team", "claude");
         let mut b = check("/p", "team", "claude --model haiku");
         b.config_dir = PathBuf::from("/p-worktree");
         hub.raise_for(&a, "dispatch", Some(&caller("1", "agent-a", "dispatch")));
         hub.raise_for(&b, "dispatch", Some(&caller("2", "agent-b", "dispatch")));
-        let notices = hub.take_notices();
-        assert_eq!(notices.len(), 1, "{notices:?}");
-        assert_eq!(notices[0].pane_id, "1");
-        assert_eq!(notices[0].answer, Answer::Withdrawn);
-        assert!(notices[0].body.contains("another worktree"));
-        let id = hub.list().requests[0].id;
-        hub.deny(id, &b.digest());
+        assert!(hub.take_notices().is_empty(), "neither closed the other");
+        assert_eq!(hub.list().requests.len(), 2);
+
+        hub.settle_approved("/p", "team", &b.digest());
         let told: Vec<String> = hub.take_notices().into_iter().map(|n| n.pane_id).collect();
         assert_eq!(told, ["2"], "only B's caller hears B's answer");
+        let left = hub.list().requests;
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].digest, a.digest());
     }
 
     #[test]

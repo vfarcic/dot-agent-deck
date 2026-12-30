@@ -30,6 +30,7 @@ impl RemitPanes {
                 config_dir: String::new(),
                 orchestration: config.name.clone(),
                 state: "approved".to_string(),
+                expired: false,
                 roles: config
                     .roles
                     .iter()
