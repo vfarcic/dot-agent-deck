@@ -23127,7 +23127,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/creds/001 — Each agent in Substrate is started with placeholders for exactly the credentials it reads.
 - **Layer:** fast unit (`src/substrate/credentials.rs`, `src/agent_host/home.rs`).
 - **Agent:** none (the agent types as data).
-- **Asserts:** Codex's home gets a `~/.codex/auth.json` (mode 0600) that signs it in with its placeholder, replaced on a restart with a new one, while a login made in the sandbox stays and a value that is not the deck's placeholder is never written; with `CODEX_HOME` set, absolute or relative to the work directory, that file is written there and not in `~/.codex`, and a symlink at that directory is refused; with `anthropic` and `openai` rows listed, Claude Code gets a placeholder `ANTHROPIC_API_KEY` only, Codex a placeholder `CODEX_API_KEY` only, OpenCode both `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`, and Pi, Antigravity and a shell no model key; with a `git:github.com` row every agent, a shell included, gets a placeholder `GH_TOKEN` and one `GIT_CONFIG_*` extra-header entry per git row, numbered after the entries its environment already holds, with the count replaced in place; a git row for another host gives no `GH_TOKEN`; nothing is added for a credential that is not listed; each placeholder is fresh and carries its kind's prefix; each grant's host, header, prefix and Secret key are the design's (`x-api-key` on `api.anthropic.com`, `Bearer` on `api.openai.com`, `Basic` from the `basic` of the row's Secret on its host, `token` from the `git:github.com` Secret's `token` on `api.github.com`). A placement's environment joins a respawned pane's own `GIT_CONFIG_*` entries after them, with the count replaced in place.
+- **Asserts:** Codex's home gets a `~/.codex/auth.json` (mode 0600) that signs it in with its placeholder, replaced on a restart with a new one, while a login made in the sandbox stays and a value that is not the deck's placeholder is never written; with `anthropic` and `openai` rows listed, Claude Code gets a placeholder `ANTHROPIC_API_KEY` only, Codex a placeholder `CODEX_API_KEY` only, OpenCode both `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`, and Pi, Antigravity and a shell no model key; with a `git:github.com` row every agent, a shell included, gets a placeholder `GH_TOKEN` and one `GIT_CONFIG_*` extra-header entry per git row, numbered after the entries its environment already holds, with the count replaced in place; a git row for another host gives no `GH_TOKEN`; nothing is added for a credential that is not listed; each placeholder is fresh and carries its kind's prefix; each grant's host, header, prefix and Secret key are the design's (`x-api-key` on `api.anthropic.com`, `Bearer` on `api.openai.com`, `Basic` from the `basic` of the row's Secret on its host, `token` from the `git:github.com` Secret's `token` on `api.github.com`). A placement's environment joins a respawned pane's own `GIT_CONFIG_*` entries after them, with the count replaced in place.
 - **Does not assert:** Codex itself reading that file (measured by hand with codex-cli 0.177.1, not with a real key), the gateway replacing a header (`substrate/kind/004`), the subscription token (`substrate/creds/008`), or the daemon's placement adding them to a real start (`substrate/kind/004`).
 - **Platform coverage:** mac+linux+windows.
 
@@ -23284,6 +23284,36 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** for Claude Code, OpenCode, Pi and a shell, each custom row's variable holds a placeholder and is the only thing about it sent to the sandbox; the egress policy lets the agent reach each row's host and carries its header, prefix and Secret; a restart removes the placeholders and keeps a person's own value.
 - **Does not assert:** a real gateway (`substrate/kind/045`).
 - **Platform coverage:** mac+linux+windows.
+
+#### substrate/codex
+
+##### substrate/codex/001 — A fresh sandbox home needs no answer from a person for Codex.
+- **Layer:** fast unit (`src/agent_host/home.rs`).
+- **Agent:** none (Codex's answer about its hooks is a stand-in).
+- **Asserts:** with no key, `~/.codex/config.toml` trusts the folder Codex starts in and turns off the update check, plugins, apps, analytics and the background server; `hooks.json` holds the deck's hooks for the sandbox's deck; Codex is asked to trust them for that home and folder; no `auth.json` is written; and a second start rewrites neither file, a setting changed in between included.
+- **Does not assert:** that Codex reads those settings that way (measured by hand with Codex 0.180.0, no network).
+- **Platform coverage:** mac+linux.
+
+##### substrate/codex/002 — A Codex setup that fails refuses the start and says why.
+- **Layer:** fast unit (`src/agent_host/home.rs`).
+- **Agent:** none.
+- **Asserts:** Codex listing none of the deck's hooks, not answering, or missing from the image each fail the setup with their own reason, while a stand-in only typed as Codex starts without its program; a symlink, a file over the size limit and text that is not TOML at `config.toml`, and the first two at `hooks.json`, are refused naming the file, with nothing written through the link.
+- **Does not assert:** where the reason is shown (`substrate/codex/004`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/codex/003 — A fresh Codex in a sandbox takes its first and second task.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_inbox_codex_doorbell.rs`), real daemon and agent host on the direct transport.
+- **Agent:** the scripted Codex screen, started unwrapped as the sandbox's `codex`; it writes Codex's `idle` as it starts, answers `hooks/list`, and runs the deck's prompt hook only when its home's `config.toml` trusts one.
+- **Asserts:** with no hook before the first prompt and nobody answering anything, the deck rings for each of two queued tasks and Codex's prompt hook hands each over.
+- **Does not assert:** a real Codex, a model turn, or a cluster.
+- **Platform coverage:** linux.
+
+##### substrate/codex/004 — A Codex without the deck's hooks is a start that failed.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_inbox_codex_doorbell.rs`), real daemon and agent host on the direct transport.
+- **Agent:** a `codex` stand-in that lists no hooks.
+- **Asserts:** the deck lists the agent with its start failed and the reason that Codex did not list the deck's hooks, and the agent's command never ran.
+- **Does not assert:** how the clients draw it (`substrate/start/007`).
+- **Platform coverage:** linux.
 
 #### substrate/net
 

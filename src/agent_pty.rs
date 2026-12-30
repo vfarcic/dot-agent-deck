@@ -3705,6 +3705,25 @@ impl AgentBus {
         bus
     }
 
+    /// PRD #2662: the generation runs on an agent host, without the deck's
+    /// wrapper. An agent whose first hook comes with its first prompt then says
+    /// itself, on its terminal, that its prompt is up
+    /// ([`crate::status_osc::Osc7501Scanner::announcing_ready`]).
+    pub fn on_agent_host(mut self, remote: bool) -> Self {
+        let state = self.state.get_mut().unwrap();
+        if remote && let Some((agent, reader)) = state.status_osc.take() {
+            let silent = crate::agent_registry::spec(&agent).first_hook
+                == crate::agent_registry::FirstHook::WithFirstPrompt;
+            let reader = if silent {
+                reader.announcing_ready()
+            } else {
+                reader
+            };
+            state.status_osc = Some((agent, reader));
+        }
+        self
+    }
+
     /// PRD #211 (second review, findings 3 and 4): a hook of `agent`'s own,
     /// for its session `session_id`, attested to this generation — spawned as
     /// no agent, a shell — named its pane (`ends`: the hook ends that
@@ -18872,6 +18891,7 @@ impl AgentPtyRegistry {
         let bus = Arc::new(
             AgentBus::for_generation(&preallocated_id, profile, captured_rows, captured_cols)
                 .spawned_as(spawn_agent_type.clone())
+                .on_agent_host(remote_terminal.is_some())
                 .marking_last_line(reads_last_line),
         );
         let bus_for_thread = bus.clone();
@@ -18944,14 +18964,16 @@ impl AgentPtyRegistry {
 
         let pane_retired = Arc::new(AtomicBool::new(false));
         let child_role = match spawn_command.as_deref() {
+            // PRD #2662: an agent host runs the command as it is, unwrapped.
             Some(command)
-                if crate::wrap::launches_wrapper(
-                    command,
-                    &spawn_agent_type
-                        .clone()
-                        .or_else(|| AgentType::from_command(Some(command)))
-                        .unwrap_or(AgentType::None),
-                ) =>
+                if remote_terminal.is_none()
+                    && crate::wrap::launches_wrapper(
+                        command,
+                        &spawn_agent_type
+                            .clone()
+                            .or_else(|| AgentType::from_command(Some(command)))
+                            .unwrap_or(AgentType::None),
+                    ) =>
             {
                 ChildRole::Wrapper
             }

@@ -7,10 +7,16 @@
 //! what a deck agent on this machine already has, for Claude Code and Codex
 //! (other agents arrive in a later milestone; for them it writes nothing).
 //!
-//! For Codex, a sign-in holding the placeholder key in its environment
-//! ([`codex_auth`]): interactive Codex reads its key from
-//! `~/.codex/auth.json`, not from `CODEX_API_KEY`, which only `codex exec`
-//! takes (measured with Codex 0.177.1, Qodo 4896924932).
+//! For Codex, which runs there without the deck's `wrap`, in `~/.codex`:
+//!
+//! - in `auth.json`, a sign-in holding the placeholder key in its environment
+//!   ([`codex_auth`]): interactive Codex reads its key from there, not from
+//!   `CODEX_API_KEY`, which only `codex exec` takes (measured with Codex
+//!   0.177.1, Qodo 4896924932);
+//! - in `config.toml`, what a first start would ask or fetch
+//!   ([`codex_config`]);
+//! - the deck's hooks in `hooks.json` and Codex's trust in them, by the
+//!   installer every Codex pane uses ([`crate::codex_hooks_manage`]).
 //!
 //! For Claude Code:
 //!
@@ -28,7 +34,8 @@
 //! home. On top of that, each file is read once through a descriptor that is
 //! checked to be a regular file and read no further than [`MAX_SEED_READ`]
 //! bytes, and written through a fresh temporary file renamed over its name
-//! ([`seed_here`]).
+//! ([`seed_here`]). Codex's `hooks.json` and `config.toml` pass that check
+//! first, and the installer then reads them again by path.
 
 use std::path::Path;
 use std::time::Duration;
@@ -36,6 +43,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::agent_link::frame::StartSpec;
+use crate::codex_hooks_manage::{TrustOutcome, trust_deck_hooks_for_within};
 use crate::event::AgentType;
 
 /// The most the seed reads of a file in the home: Claude Code's are small,
@@ -45,6 +53,10 @@ pub const MAX_SEED_READ: u64 = 1 << 20;
 /// How long the seeding child may run before it is killed and the start
 /// fails.
 pub const SEED_LIMIT: Duration = Duration::from_secs(30);
+
+/// How long Codex may take to list its hooks, which the deck's trust in them
+/// is written from. Inside [`SEED_LIMIT`], so the start's error names Codex.
+const CODEX_HOOKS_WAIT: Duration = Duration::from_secs(20);
 
 /// The agent type `spec` starts: the one it names, or the one its command
 /// runs.
@@ -126,13 +138,59 @@ pub struct SeedRequest {
     pub home: std::path::PathBuf,
     pub cwd: String,
     pub exe: std::path::PathBuf,
-    /// The `ANTHROPIC_API_KEY` the agent starts with: in Substrate a
-    /// placeholder the egress gateway replaces.
+    /// Claude Code when the request names none.
+    #[serde(default = "claude_code")]
+    pub agent: AgentType,
+    /// The model key the agent starts with (`ANTHROPIC_API_KEY`, or Codex's
+    /// `CODEX_API_KEY`): in Substrate a placeholder the egress gateway
+    /// replaces.
     pub api_key: Option<String>,
-    /// For Codex, the placeholder `CODEX_API_KEY` it starts with: its home
-    /// is signed in with it, and nothing of Claude Code's is written.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub codex_key: Option<String>,
+    /// Whether the start's command itself runs the agent, so that its program
+    /// has to be there; otherwise only the start's type names the agent.
+    #[serde(default)]
+    pub runs_agent: bool,
+}
+
+fn claude_code() -> AgentType {
+    AgentType::ClaudeCode
+}
+
+/// `~/.codex/config.toml` (`current`, empty when it is not there) with what a
+/// first start in `cwd` needs, or `None` when nothing is missing: the folder
+/// trusted, since a person approved the repository in it; no update check and
+/// no plugins, apps or analytics, whose hosts a sandbox does not reach; and no
+/// background server, which would run the deck's hooks outside the pane's
+/// processes (locally [`crate::wrap`]'s arguments stop it). A value that is
+/// there stays. Pure.
+pub fn codex_config(current: &str, cwd: &str) -> Result<Option<String>, String> {
+    use toml_edit::{DocumentMut, Item, Table, value};
+    let mut doc = current
+        .parse::<DocumentMut>()
+        .map_err(|e| format!("is not valid TOML: {e}"))?;
+    let mut set = |tables: &[&str], key: &str, to: Item| -> Result<bool, String> {
+        let mut table: &mut dyn toml_edit::TableLike = doc.as_table_mut();
+        for (depth, name) in tables.iter().enumerate() {
+            let mut new = Table::new();
+            new.set_implicit(depth + 1 < tables.len());
+            table = table
+                .entry(name)
+                .or_insert(Item::Table(new))
+                .as_table_like_mut()
+                .ok_or_else(|| format!("`{}` is not a table", tables[..=depth].join(".")))?;
+        }
+        if table.contains_key(key) {
+            return Ok(false);
+        }
+        table.insert(key, to);
+        Ok(true)
+    };
+    let mut changed = set(&[], "check_for_update_on_startup", value(false))?;
+    changed |= set(&["analytics"], "enabled", value(false))?;
+    for feature in ["plugins", "apps", "daemon_auto_start", "daemon_updates"] {
+        changed |= set(&["features"], feature, value(false))?;
+    }
+    changed |= set(&["projects", cwd], "trust_level", value("trusted"))?;
+    Ok(changed.then(|| doc.to_string()))
 }
 
 /// Make `home` ready for the agent `spec` starts in `cwd`. Only Claude Code,
@@ -143,9 +201,10 @@ pub struct SeedRequest {
 /// seed runs with the agent's rights, in a child that `setpriv` drops to that
 /// uid ([`seed_as`]), within [`SEED_LIMIT`]; otherwise it runs here, as the
 /// host's own user. Either way [`seed_here`] refuses a symlink at the home,
-/// at `~/.claude` or `~/.codex` and at each file it reads, reads each file once through
-/// [`read_regular`], and writes through [`replace_file`]. The directories
-/// above those names are resolved by path, so these checks narrow what a
+/// at `~/.claude` or `~/.codex` and at each file it reads, reads each file
+/// through [`read_regular`], and writes through [`replace_file`]. The
+/// directories above those names are resolved by path, and Codex's hook
+/// installer reads its files again by path, so these checks narrow what a
 /// planted path can do; the agent's rights are what bound it.
 pub fn seed(
     home: &Path,
@@ -158,24 +217,18 @@ pub fn seed(
         let found = spec.env.iter().rev().find(|(k, _)| k == name);
         found.map(|(_, v)| v.clone())
     };
-    let codex_key = match agent_type(spec) {
-        Some(AgentType::ClaudeCode) => None,
-        Some(AgentType::Codex) => {
-            let key = env("CODEX_API_KEY")
-                .filter(|key| crate::substrate::credentials::is_placeholder(key));
-            if key.is_none() {
-                return Ok(());
-            }
-            key
-        }
+    let (agent, key) = match agent_type(spec) {
+        Some(agent @ AgentType::ClaudeCode) => (agent, "ANTHROPIC_API_KEY"),
+        Some(agent @ AgentType::Codex) => (agent, "CODEX_API_KEY"),
         _ => return Ok(()),
     };
     let request = SeedRequest {
         home: home.to_path_buf(),
         cwd: cwd.to_string(),
         exe: exe.to_path_buf(),
-        api_key: env("ANTHROPIC_API_KEY").filter(|_| codex_key.is_none()),
-        codex_key,
+        runs_agent: AgentType::from_command(spec.command.as_deref()).as_ref() == Some(&agent),
+        agent,
+        api_key: env(key),
     };
     // SAFETY: `geteuid(2)` has no preconditions.
     match uid {
@@ -512,31 +565,76 @@ fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Write what `request`'s agent needs, as the user running this: Codex's
-/// login when it names a `codex_key`, and otherwise Claude Code's files in
-/// `request.home`. Each file is read once, through [`read_regular`], and
-/// written with [`replace_file`].
+/// `home`'s folder `name`, made when it is not there and refused when it is a
+/// symlink.
+fn own_dir(home: &Path, name: &str) -> Result<std::path::PathBuf, String> {
+    let dir = home.join(name);
+    refuse_symlink(&dir)?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    refuse_symlink(&dir)?;
+    Ok(dir)
+}
+
+/// Write what `request`'s agent needs, as the user running this. Each file is
+/// read through [`read_regular`] before anything is written, and what the seed
+/// writes itself goes through [`replace_file`].
 pub fn seed_here(request: &SeedRequest) -> Result<(), String> {
-    let home = request.home.as_path();
-    refuse_symlink(home)?;
-    if let Some(key) = &request.codex_key {
-        let dir = home.join(".codex");
-        refuse_symlink(&dir)?;
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        refuse_symlink(&dir)?;
-        let path = dir.join("auth.json");
-        if let Some(auth) = codex_auth(read_regular(&path)?.as_deref(), key) {
-            let bytes = serde_json::to_vec_pretty(&auth).map_err(|e| e.to_string())?;
-            replace_file(&path, &bytes)?;
-        }
-        return Ok(());
+    refuse_symlink(&request.home)?;
+    match request.agent {
+        AgentType::ClaudeCode => seed_claude(request),
+        AgentType::Codex => seed_codex(request, |dir, cwd, exe| {
+            trust_deck_hooks_for_within(dir, cwd, &[exe.to_string()], CODEX_HOOKS_WAIT)
+        }),
+        _ => Ok(()),
     }
-    let settings_dir = home.join(".claude");
-    let settings = settings_dir.join("settings.json");
-    refuse_symlink(&settings_dir)?;
-    std::fs::create_dir_all(&settings_dir)
-        .map_err(|e| format!("{}: {e}", settings_dir.display()))?;
-    refuse_symlink(&settings_dir)?;
+}
+
+/// Codex's sign-in, settings, hooks and the trust in them ([`self`]). `trust`
+/// asks Codex itself, which runs its program: the start fails when it cannot
+/// say it trusts them, because without its hooks Codex would sit there and
+/// never take a task.
+fn seed_codex(
+    request: &SeedRequest,
+    trust: impl FnOnce(&Path, &Path, &str) -> std::io::Result<TrustOutcome>,
+) -> Result<(), String> {
+    let dir = own_dir(&request.home, ".codex")?;
+    let [auth, config, hooks] = ["auth.json", "config.toml", "hooks.json"].map(|f| dir.join(f));
+    // The installer reads and replaces these two by path: checked here first.
+    read_regular(&hooks)?;
+    let settings = read_regular(&config)?.unwrap_or_default();
+    if let Some(key) = &request.api_key
+        && let Some(auth_json) = codex_auth(read_regular(&auth)?.as_deref(), key)
+    {
+        let bytes = serde_json::to_vec_pretty(&auth_json).map_err(|e| e.to_string())?;
+        replace_file(&auth, &bytes)?;
+    }
+    let wrong = |e: String| format!("{}: {e}", config.display());
+    let settings = String::from_utf8(settings).map_err(|e| wrong(e.to_string()))?;
+    if let Some(settings) = codex_config(&settings, &request.cwd).map_err(wrong)? {
+        replace_file(&config, settings.as_bytes())?;
+    }
+    let exe = request.exe.to_string_lossy();
+    crate::codex_hooks_manage::install_to(&dir, &exe)
+        .map_err(|e| format!("installing the deck's hooks for Codex: {e}"))?;
+    match trust(&dir, Path::new(&request.cwd), &exe) {
+        Ok(outcome) if outcome.trusted() > 0 => Ok(()),
+        Ok(_) => Err(
+            "Codex did not list the deck's hooks, so it would report nothing and take no task \
+             from the deck. Are hooks turned off in its config.toml?"
+                .into(),
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !request.runs_agent => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err("there is no codex on the PATH of the sandbox's image".into())
+        }
+        Err(e) => Err(format!("asking Codex to trust the deck's hooks: {e}")),
+    }
+}
+
+/// Claude Code's hooks and the answers to its first-run screens ([`self`]).
+fn seed_claude(request: &SeedRequest) -> Result<(), String> {
+    let home = request.home.as_path();
+    let settings = own_dir(home, ".claude")?.join("settings.json");
     let current = read_regular(&settings)?;
     if let Some(bytes) =
         crate::hooks_manage::install_into(current.as_deref(), &request.exe.to_string_lossy())
@@ -561,6 +659,7 @@ pub fn seed_here(request: &SeedRequest) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spec::spec;
 
     fn spec(agent_type: Option<&str>, command: Option<&str>) -> StartSpec {
         StartSpec {
@@ -692,8 +791,9 @@ mod tests {
             home: home.path().to_path_buf(),
             cwd: "/w".into(),
             exe: "/x".into(),
+            agent: AgentType::ClaudeCode,
             api_key: None,
-            codex_key: None,
+            runs_agent: true,
         };
         let back: SeedRequest =
             serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
@@ -793,8 +893,9 @@ mod tests {
             home: home.to_path_buf(),
             cwd: "/w".into(),
             exe: "/x".into(),
+            agent: AgentType::ClaudeCode,
             api_key: None,
-            codex_key: None,
+            runs_agent: true,
         }
     }
 
@@ -912,21 +1013,34 @@ mod tests {
         assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
     }
 
-    fn codex_spec(key: &str) -> StartSpec {
-        let mut spec = spec(None, Some("codex"));
-        spec.env.push(("CODEX_API_KEY".into(), key.into()));
-        spec
+    fn codex_request(home: &Path, key: Option<&str>) -> SeedRequest {
+        SeedRequest {
+            home: home.to_path_buf(),
+            cwd: "/deck/work/repo".into(),
+            exe: "/usr/local/bin/dot-agent-deck".into(),
+            agent: AgentType::Codex,
+            api_key: key.map(str::to_string),
+            runs_agent: true,
+        }
+    }
+
+    /// Codex saying it trusts the deck's hooks.
+    fn trusts(_: &Path, _: &Path, _: &str) -> std::io::Result<TrustOutcome> {
+        Ok(TrustOutcome::Trusted {
+            count: 1,
+            reports_prompts: true,
+            turned_off: Vec::new(),
+        })
     }
 
     /// Scenario: Codex is started in a fresh sandbox with the deck's placeholder in `CODEX_API_KEY`, which interactive Codex does not sign in from (Qodo 4896924932). Its home gets a `~/.codex/auth.json` that signs it in with that placeholder; a restart with a new placeholder replaces it; a login the agent's user made there is left alone; and a value that is not the deck's placeholder is never written to a file.
-    #[spec::spec("substrate/creds/001")]
+    #[spec("substrate/creds/001")]
     #[test]
     fn creds_001_codex_is_signed_in_with_the_placeholder() {
-        let home = tempfile::tempdir().unwrap();
-        let exe = Path::new("/usr/local/bin/dot-agent-deck");
+        let home = crate::test_temp::tempdir().unwrap();
         let auth = home.path().join(".codex/auth.json");
         let read = || -> Value { serde_json::from_slice(&std::fs::read(&auth).unwrap()).unwrap() };
-        let start = |key: &str| seed(home.path(), "/deck/work", exe, None, &codex_spec(key));
+        let start = |key: &str| seed_codex(&codex_request(home.path(), Some(key)), trusts);
 
         start("sk-dad-placeholder-1").unwrap();
         assert_eq!(
@@ -947,5 +1061,99 @@ mod tests {
         std::fs::remove_file(&auth).unwrap();
         start("sk-a-real-looking-key").unwrap();
         assert!(!auth.exists(), "only a placeholder is ever written");
+    }
+
+    /// Scenario: Codex is started in a fresh sandbox home, with no key. Its settings trust the folder its clone is in and turn off the update check, plugins, apps, analytics and the background server; the deck's hooks name the sandbox's deck; and Codex is asked to trust them there. Started again, nothing is rewritten, and a setting changed in the sandbox stays.
+    #[spec("substrate/codex/001")]
+    #[test]
+    fn codex_001_a_fresh_home_needs_no_answer_from_a_person() {
+        let home = crate::test_temp::tempdir().unwrap();
+        let file = |name: &str| home.path().join(".codex").join(name);
+        let request = codex_request(home.path(), None);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let start = || {
+            seed_codex(&request, |dir, cwd, exe| {
+                asked
+                    .borrow_mut()
+                    .push((dir.to_path_buf(), cwd.to_path_buf(), exe.to_string()));
+                trusts(dir, cwd, exe)
+            })
+        };
+        start().unwrap();
+        let config: toml_edit::DocumentMut = std::fs::read_to_string(file("config.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let off = |table: &str, key: &str| config[table][key].as_bool() == Some(false);
+        assert_eq!(config["check_for_update_on_startup"].as_bool(), Some(false));
+        assert!(off("analytics", "enabled"), "{config}");
+        for feature in ["plugins", "apps", "daemon_auto_start", "daemon_updates"] {
+            assert!(off("features", feature), "{feature}: {config}");
+        }
+        assert_eq!(
+            config["projects"]["/deck/work/repo"]["trust_level"].as_str(),
+            Some("trusted")
+        );
+        let hooks = std::fs::read_to_string(file("hooks.json")).unwrap();
+        assert!(hooks.contains("/usr/local/bin/dot-agent-deck"), "{hooks}");
+        assert!(hooks.contains("UserPromptSubmit"), "{hooks}");
+        assert!(!file("auth.json").exists(), "no key, no sign-in");
+        assert_eq!(
+            asked.borrow()[0],
+            (
+                home.path().join(".codex"),
+                "/deck/work/repo".into(),
+                "/usr/local/bin/dot-agent-deck".into()
+            )
+        );
+
+        let own = config
+            .to_string()
+            .replace("plugins = false", "plugins = true # mine");
+        std::fs::write(file("config.toml"), &own).unwrap();
+        start().unwrap();
+        assert_eq!(std::fs::read_to_string(file("config.toml")).unwrap(), own);
+        assert_eq!(std::fs::read_to_string(file("hooks.json")).unwrap(), hooks);
+    }
+
+    /// Scenario: Codex's setup in a sandbox fails: Codex lists none of the deck's hooks, does not answer, or is not in the image; or a file of its settings is a link, too large or not TOML. Each start is refused with a reason naming it and nothing is written through the link. A stand-in that only says it is Codex starts without Codex's program.
+    #[spec("substrate/codex/002")]
+    #[test]
+    fn codex_002_a_setup_that_fails_refuses_the_start_and_says_why() {
+        use std::io::{Error, ErrorKind};
+        type Said = std::io::Result<TrustOutcome>;
+        let home = crate::test_temp::tempdir().unwrap();
+        let mut request = codex_request(home.path(), None);
+        let refused = |request: &SeedRequest, said: Said| {
+            seed_codex(request, |_, _, _| said).expect_err("refused")
+        };
+        let why = refused(&request, Ok(TrustOutcome::NothingListed));
+        assert!(why.contains("Codex did not list the deck's hooks"), "{why}");
+        let why = refused(&request, Err(Error::new(ErrorKind::TimedOut, "no answer")));
+        assert!(why.contains("trust the deck's hooks: no answer"), "{why}");
+        let missing = || Err(Error::from(ErrorKind::NotFound));
+        let why = refused(&request, missing());
+        assert!(why.contains("no codex on the PATH"), "{why}");
+        request.runs_agent = false;
+        seed_codex(&request, |_, _, _| missing()).unwrap();
+
+        let target = home.path().join("target");
+        for name in ["config.toml", "hooks.json"] {
+            let file = home.path().join(".codex").join(name);
+            std::fs::remove_file(&file).unwrap();
+            std::fs::write(&target, "").unwrap();
+            std::os::unix::fs::symlink(&target, &file).unwrap();
+            let why = refused(&request, trusts(&target, &target, ""));
+            assert!(why.contains(name) && why.contains("symlink"), "{why}");
+            assert_eq!(std::fs::read(&target).unwrap(), b"");
+            std::fs::remove_file(&file).unwrap();
+            std::fs::write(&file, vec![b' '; MAX_SEED_READ as usize + 1]).unwrap();
+            let why = refused(&request, trusts(&target, &target, ""));
+            assert!(why.contains(name) && why.contains("larger"), "{why}");
+            std::fs::remove_file(&file).unwrap();
+        }
+        std::fs::write(home.path().join(".codex/config.toml"), "not toml").unwrap();
+        let why = refused(&request, trusts(&target, &target, ""));
+        assert!(why.contains("config.toml: is not valid TOML"), "{why}");
     }
 }

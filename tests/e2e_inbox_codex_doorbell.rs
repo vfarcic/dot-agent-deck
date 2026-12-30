@@ -20,6 +20,8 @@
 //! Codex's shipped facts, `head_echo` included, as production does: nothing
 //! assumes a measurement here.
 dot_agent_deck_test_harness::link!();
+#[path = "support/directory_repository.rs"]
+mod directory;
 #[path = "support/inbox_doorbell.rs"]
 mod inbox;
 
@@ -2058,4 +2060,101 @@ fn probe_091_a_writable_editor_directory_is_held_with_its_path_and_chmod() {
         "nothing typed into the held box"
     );
     state(&deck.daemon, &codex.pane, &id, "queued");
+}
+
+/// The scripted Codex screen as the `codex` of a sandbox on the direct host:
+/// `codex app-server` answers `hooks/list` with `listed`, and the screen runs
+/// the deck's prompt hook only when its home's `config.toml` trusts a hook, as
+/// Codex does. It reports `idle` on its terminal as it starts, as Codex 0.180.0
+/// did in a sandbox's home with no network. Started in pane `name` as a person's `codex`; answers the deck
+/// and the agent.
+fn sandboxed_codex(name: &str, listed: &str) -> (Deck, Codex) {
+    let bin = common::harness_tempdir().unwrap();
+    let path = directory::path(Some(bin.path()));
+    let deck = Deck::with(&[
+        ("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1"),
+        ("PATH", &path),
+    ]);
+    let base = deck.daemon.home.join(name);
+    let quote = |text: &str| shlex::try_quote(text).unwrap().into_owned();
+    let quoted = |path: &Path| quote(&path.to_string_lossy());
+    let stand_in =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex-synthetic/codex");
+    let codex = bin.path().join("codex");
+    std::fs::write(
+        &codex,
+        format!(
+            "#!/bin/sh\nif [ \"${{1:-}}\" = app-server ]; then\n  export CODEX_HOOK_LIST_RESPONSE={}\n  exec sh {} app-server\nfi\n\
+             grep -q trusted_hash \"$HOME/.codex/config.toml\" || : > {}\nprintf '\\033]7501;state=idle:app=codex\\007'\nexec python3 {} {} {} {MEASURED}\n",
+            quote(listed),
+            quoted(&stand_in),
+            quoted(&base.with_extension("nohook")),
+            quoted(&deck.script),
+            quoted(&base),
+            quoted(Path::new(env!("CARGO_BIN_EXE_dot-agent-deck"))),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let folder = deck.daemon.home.join("project");
+    std::fs::create_dir(&folder).unwrap();
+    let reply = directory::start(
+        &deck.daemon.attach_socket,
+        json!({"op":"start-agent","command":"codex","agent_type":"codex","cwd":folder,"rows":40,"cols":140,
+            "env":[["DOT_AGENT_DECK_PANE_ID",name]],"display_name":name}),
+    );
+    assert_eq!(reply["ok"], true, "start the sandboxed Codex: {reply}");
+    let pane = Pane {
+        id: name.into(),
+        agent: reply["id"].as_str().unwrap().into(),
+        token: String::new(),
+        pid: 0,
+        capture: base.with_extension("bytes"),
+        attach_socket: deck.daemon.attach_socket.clone(),
+    };
+    // Its programs are read as long as the agent runs.
+    let _kept = bin.keep();
+    (deck, Codex { pane, base })
+}
+
+/// Scenario: On a deck whose agents run in Substrate (the direct host stand-in), start `codex` in a fresh sandbox, a scripted Codex that reports nothing before its first prompt and runs the deck's hooks only when its own settings trust them. Queue a task, then a second one: the deck rings for each and Codex's prompt hook hands each over, with nobody having answered a question or trusted a hook.
+#[cfg(target_os = "linux")]
+#[spec("substrate/codex/003")]
+#[test]
+fn codex_003_a_fresh_sandboxed_codex_takes_its_tasks() {
+    let (deck, codex) = sandboxed_codex("sandboxed-codex", &hook_list_response());
+    for body in ["The first task.", "The second task."] {
+        let id = enqueue(&deck.daemon, &codex.pane, body);
+        let handed = || {
+            std::fs::read_to_string(codex.base.with_extension("hooks"))
+                .unwrap_or_default()
+                .contains(body)
+        };
+        assert!(
+            common::wait_until(RING_WAIT, handed),
+            "Codex's prompt hook hands over {body:?}; typed: {:?}; {}\n{}",
+            codex.typed(),
+            deck.record(&codex),
+            deck.log()
+        );
+        assert!(codex.rung(&id).is_some(), "rung: {:?}", codex.typed());
+    }
+}
+
+/// Scenario: On a deck whose agents run in Substrate (the direct host stand-in), start a `codex` that lists none of the deck's hooks. Codex is not started: the deck lists the agent with its start failed and says that Codex did not list the deck's hooks, instead of leaving an agent that never takes its task.
+#[cfg(target_os = "linux")]
+#[spec("substrate/codex/004")]
+#[test]
+fn codex_004_a_codex_without_the_decks_hooks_is_a_start_that_failed() {
+    let none =
+        r#"{"id":2,"result":{"data":[{"cwd":"/work","hooks":[],"warnings":[],"errors":[]}]}}"#;
+    let (deck, codex) = sandboxed_codex("unhooked-codex", none);
+    let why = || deck.record(&codex)["placement"]["start_error"].to_string();
+    assert!(
+        common::wait_until(RING_WAIT, || why()
+            .contains("Codex did not list the deck's hooks")),
+        "{}",
+        deck.record(&codex)
+    );
+    assert!(!codex.base.with_extension("pid").exists(), "never started");
 }

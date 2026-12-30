@@ -4837,6 +4837,7 @@ async fn report_status_update(
     use crate::event::EventType;
     use crate::status_osc::StatusUpdate;
     let moves_on = matches!(update, StatusUpdate::Working | StatusUpdate::Idle);
+    let ready = update == StatusUpdate::Ready;
     let prompts = matches!(
         update,
         StatusUpdate::NeedsInput(_) | StatusUpdate::Permission(_)
@@ -4844,6 +4845,7 @@ async fn report_status_update(
     let (event_type, reason, permission) = match update {
         StatusUpdate::Working => (EventType::Thinking, None, false),
         StatusUpdate::Idle => (EventType::Idle, None, false),
+        StatusUpdate::Ready => (EventType::SessionStart, None, false),
         StatusUpdate::Error(message) => (EventType::Error, message, false),
         StatusUpdate::NeedsInput(message) => (EventType::PermissionRequest, message, false),
         StatusUpdate::Permission(message) => (EventType::PermissionRequest, message, true),
@@ -4874,7 +4876,7 @@ async fn report_status_update(
         };
         (session_id, question, prompting)
     };
-    let event = status_signal_event(
+    let mut event = status_signal_event(
         session_id,
         agent_type,
         event_type,
@@ -4883,6 +4885,14 @@ async fn report_status_update(
         agent_id,
         question.as_ref(),
     );
+    if ready {
+        // PRD #2662: what `dot-agent-deck wrap` says of an agent it runs: its
+        // interface is up, and nothing of its session.
+        event.metadata = std::collections::HashMap::from([(
+            crate::event::SESSION_START_ORIGIN_METADATA_KEY.to_string(),
+            crate::event::WRAPPER_INTERFACE_READY_SESSION_START_ORIGIN.to_string(),
+        )]);
+    }
     let startup = event.is_startup_question();
     let superseded = std::sync::atomic::AtomicBool::new(false);
     let ingested = ingest_event_in_lifecycle(
