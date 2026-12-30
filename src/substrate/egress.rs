@@ -48,32 +48,24 @@ pub const DEFAULT_REGISTRIES: &[&str] = &[
     "deb.debian.org",
 ];
 
-/// The hosts `agent` looks up by itself, for its updates, usage reports and
-/// its maker's services, whatever it is asked to do: blocked like any other
-/// host, but its card does not say so ([`crate::agent_pty::BlockedView`]).
-/// Only hosts of the agent's maker, or named for the agent: one its work may
-/// need, such as `api.github.com`, is not here even where the agent also
-/// looks it up by itself.
+/// The hosts `agent` looks up by itself, whatever it is asked to do, and uses
+/// for nothing but usage reports, update checks or a look-up as it starts:
+/// blocked like any other host, but its card does not say so
+/// ([`crate::agent_pty::BlockedView`]). One its work may need is not here even
+/// where the agent also looks it up by itself: its maker's site, a sign-in, a
+/// model or an MCP server's.
 pub fn background_hosts(agent: Option<&AgentType>) -> &'static [&'static str] {
     match agent {
         Some(AgentType::ClaudeCode) => &[
             "http-intake.logs.us5.datadoghq.com",
             "browser-intake-us5-datadoghq.com",
             "downloads.claude.ai",
-            "mcp-proxy.anthropic.com",
-            "claude.ai",
         ],
-        Some(AgentType::Codex) => &["ab.chatgpt.com", "chatgpt.com"],
-        Some(AgentType::OpenCode) => &["models.opencode.ai", "opencode.ai"],
-        Some(AgentType::Pi) => &["pi.dev"],
-        Some(AgentType::Antigravity) => &[
-            "antigravity-cli-auto-updater-974169037036.us-central1.run.app",
-            "antigravity.google",
-            "cloudcode-pa.googleapis.com",
-            "daily-cloudcode-pa.googleapis.com",
-            "aicode.googleapis.com",
-            "businessaicode.googleapis.com",
-        ],
+        Some(AgentType::Codex) => &["ab.chatgpt.com"],
+        Some(AgentType::OpenCode) => &["models.opencode.ai"],
+        Some(AgentType::Antigravity) => {
+            &["antigravity-cli-auto-updater-974169037036.us-central1.run.app"]
+        }
         _ => &[],
     }
 }
@@ -391,6 +383,22 @@ mod tests {
 
     /// Scenario: the deck's network is changed from one list to another, with the curated registries on or off in each. What is left of the older list names nothing the newer one does not allow, keeps a site a newer wildcard covers, keeps the registries only while the newer list has them, and is the same settings when nothing was taken out. Cut to a number of rules, a list keeps as many of its sites as fit, the registries as a whole first.
     #[spec("substrate/net/014")]
+    #[test]
+    fn a_site_an_agent_s_work_may_need_is_no_background_host() {
+        use AgentType::*;
+        for (agent, host) in [
+            (ClaudeCode, "claude.ai"),
+            (ClaudeCode, "mcp-proxy.anthropic.com"),
+            (Codex, "chatgpt.com"),
+            (OpenCode, "opencode.ai"),
+            (Pi, "pi.dev"),
+            (Antigravity, "antigravity.google"),
+            (Antigravity, "cloudcode-pa.googleapis.com"),
+        ] {
+            assert!(!background_hosts(Some(&agent)).contains(&host), "{host}");
+        }
+    }
+
     #[test]
     fn net_014_an_older_list_is_narrowed_to_a_newer_one() {
         let network = |allow: &str, defaults: Option<&str>| NetworkSettings {

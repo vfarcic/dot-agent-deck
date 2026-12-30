@@ -134,7 +134,7 @@ An agent's list holds at most 256 entries. An agent whose list would be longer d
 
 When an agent looks up a site it may not reach, its card or row says so: `Blocked: pypi.org`, or `Blocked: pypi.org (+1 more)` for several, and its badge reads `Substrate · blocked`. `dot-agent-deck daemon status` names the site in its `BLOCKED` column. The deck notices most blocked sites, not all: a program that connects to an address directly, or looks names up its own way, is blocked without the card saying so.
 
-Each agent also looks up a few sites of its maker by itself, for updates and usage reports, such as `pi.dev` for Pi. They are blocked too, but only the **Blocked hosts** list names them; the card, the row and the `BLOCKED` column do not.
+Some agents also look up a site by themselves, only for updates or usage reports, such as `downloads.claude.ai` for Claude Code. Those are blocked too, but only the **Blocked hosts** list names them; the card, the row and the `BLOCKED` column do not.
 
 Allow a site in either client or from the CLI:
 

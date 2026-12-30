@@ -42,7 +42,7 @@ fn start(deck: &common::TuiDeck, pane: &str, script: &Path) -> String {
     let reply = directory::start(
         deck.attach_socket_path(),
         serde_json::json!({"op":"start-agent","command":command,"cwd":deck.workdir(),
-            "agent_type":"pi","rows":24,"cols":80,"env":[["DOT_AGENT_DECK_PANE_ID",pane]]}),
+            "agent_type":"open_code","rows":24,"cols":80,"env":[["DOT_AGENT_DECK_PANE_ID",pane]]}),
     );
     assert_eq!(reply["ok"], true, "start the direct-host agent: {reply}");
     reply["id"].as_str().unwrap().into()
@@ -162,7 +162,7 @@ fn net_004_the_tui_shows_a_blocked_host_and_allows_it_on_the_deck() {
     rt.block_on(client.stop_agent(&agent)).unwrap();
 }
 
-/// Scenario: Start the TUI with an agent of Pi's kind placed in Substrate (the direct host stand-in), and have its network refuse pi.dev, which Pi looks up by itself. The card and `daemon status` stay as they were, and `b` lists the site. Once pypi.org is refused too, the card names that one alone and the badge says `Substrate · blocked`.
+/// Scenario: Start the TUI with an agent of OpenCode's kind placed in Substrate (the direct host stand-in), and have its network refuse models.opencode.ai, which OpenCode looks up by itself. The card and `daemon status` stay as they were, and `b` lists the site. Once pypi.org is refused too, the card names that one alone and the badge says `Substrate · blocked`.
 #[spec("substrate/net/016")]
 #[test]
 fn net_016_a_site_the_agent_looks_up_by_itself_leaves_its_card_alone() {
@@ -185,7 +185,7 @@ fn net_016_a_site_the_agent_looks_up_by_itself_leaves_its_card_alone() {
         grid.contains("Substrate")
     });
 
-    std::fs::write(host.join(E2E_NET_BLOCKED_FILE), "pi.dev\n").unwrap();
+    std::fs::write(host.join(E2E_NET_BLOCKED_FILE), "models.opencode.ai\n").unwrap();
     let listed = || {
         let agents = rt.block_on(client.list_agents()).expect("list");
         let placement = agents.into_iter().find(|a| a.id == agent)?.placement?;
@@ -198,7 +198,7 @@ fn net_016_a_site_the_agent_looks_up_by_itself_leaves_its_card_alone() {
     );
     deck.send_keys(b"b");
     deck.wait_until_grid("b lists the site", |grid| {
-        grid.contains("Blocked hosts") && grid.contains("pi.dev  1 time")
+        grid.contains("Blocked hosts") && grid.contains("models.opencode.ai  1 time")
     });
     deck.send_keys(b"\x1b");
     deck.wait_until_grid("the card is as it was", |grid| {
@@ -207,11 +207,15 @@ fn net_016_a_site_the_agent_looks_up_by_itself_leaves_its_card_alone() {
     let status = deck.run_deck_cli(deck.workdir(), &["daemon", "status"]);
     let table = String::from_utf8_lossy(&status.stdout);
     assert!(
-        table.contains("BLOCKED") && !table.contains("pi.dev"),
+        table.contains("BLOCKED") && !table.contains("models.opencode.ai"),
         "{table}"
     );
 
-    std::fs::write(host.join(E2E_NET_BLOCKED_FILE), "pi.dev\npypi.org\n").unwrap();
+    std::fs::write(
+        host.join(E2E_NET_BLOCKED_FILE),
+        "models.opencode.ai\npypi.org\n",
+    )
+    .unwrap();
     deck.wait_until_grid("another site marks the card, alone", |grid| {
         grid.contains("Blocked: pypi.org")
             && !grid.contains("more)")

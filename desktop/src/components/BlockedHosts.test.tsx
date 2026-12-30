@@ -93,14 +93,14 @@ describe("substrate/net/005: blocked hosts in the desktop", () => {
 
   /** Scenario: the only site a Substrate agent's network refused is one the agent looks up by itself, so the deck sends no Blocked line. The row shows none, and clicking where the agent runs opens the list with that site. */
   it("opens the list from the placement when no line marks the row", async () => {
-    const deck = deckOf([{ host: "pi.dev", count: 2, last: now - 40 }]);
+    const deck = deckOf([{ host: "models.opencode.ai", count: 2, last: now - 40 }]);
     const { blockedLine: _line, ...agent } = deck.agents[0];
     render(<AgentOverview runtime={runtimeOf({ ...deck, agents: [{ ...agent, placement: "Substrate" }] }, vi.fn())} onNavigate={vi.fn()} />);
     const badge = await screen.findByTestId("overview-placement-badge");
     expect(badge).toHaveTextContent("Substrate");
     expect(screen.queryByTestId("overview-blocked-line")).toBeNull();
     await act(async () => { fireEvent.click(badge); });
-    expect(screen.getByTestId("blocked-hosts-dialog")).toHaveTextContent("pi.dev 2 times, last 40s ago");
+    expect(screen.getByTestId("blocked-hosts-dialog")).toHaveTextContent("models.opencode.ai 2 times, last 40s ago");
   });
 
   /** Scenario: Allow for this agent is refused because the agent's list is full, then answered that the host is still being allowed (PRD #2662 M5a). The list says the host was not allowed and why, then shows the deck's own sentence about the host as it is, as the TUI's list does. */

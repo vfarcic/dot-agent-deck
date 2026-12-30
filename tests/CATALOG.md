@@ -23542,8 +23542,8 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 
 ##### substrate/net/016 — A site an agent looks up by itself is listed but leaves its card alone.
 - **Layer:** L2 synthetic, lane 1 (`tests/e2e_substrate_net.rs`), real daemon, agent host and TUI on the direct transport; the row and its badge in `desktop/src/components/BlockedHosts.test.tsx`.
-- **Agent:** a shell stand-in started as Pi; the blocked names come from the e2e file in place of the actor's DNS watch.
-- **Asserts:** with `pi.dev` refused, the card and its badge do not say blocked and `daemon status` names no site, while `b` lists it; once `pypi.org` is refused too, the card and the badge say so and name that site alone. In the desktop app the row shows no Blocked line and its placement badge opens the list.
+- **Agent:** a shell stand-in started as OpenCode; the blocked names come from the e2e file in place of the actor's DNS watch.
+- **Asserts:** with `models.opencode.ai` refused, the card and its badge do not say blocked and `daemon status` names no site, while `b` lists it; once `pypi.org` is refused too, the card and the badge say so and name that site alone. In the desktop app the row shows no Blocked line and its placement badge opens the list.
 - **Does not assert:** which hosts a real agent looks up (`substrate/kind/062`–`066` print them), or Substrate refusing them.
 - **Platform coverage:** linux; the desktop half wherever vitest runs.
 
