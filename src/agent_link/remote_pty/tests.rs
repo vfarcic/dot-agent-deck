@@ -6864,6 +6864,7 @@ fn watched_launch(socket: std::path::PathBuf) -> (RemoteLaunch, Arc<CountingDial
     let named = crate::substrate::settings::SizeSettings {
         cpu: Some("2".into()),
         memory: Some("8Gi".into()),
+        image: None,
     };
     size.over(&named, crate::substrate::sizes::GivenBy::Person);
     let launch = RemoteLaunch::new(

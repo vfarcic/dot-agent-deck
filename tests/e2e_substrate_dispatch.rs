@@ -306,6 +306,42 @@ fn dispatch_004_a_unit_still_reports_after_the_deck_restarts() {
     assert_eq!(left["left_branches"]["branches"], json!([own]), "{left}");
 }
 
+fn image(name: &str) -> String {
+    let digest = "1a2b3c4d".repeat(8);
+    format!("registry.example.com/acme/{name}@sha256:{digest}")
+}
+
+/// Scenario: A person approved a repository's team, whose coder has an image of its own. An agent of the cluster deck dispatches one agent there with an image nobody chose: the answer names the image it may use, and nothing starts. With that image the agent starts, and the answer says so.
+#[spec("substrate/dispatch/010")]
+#[test]
+fn dispatch_010_an_agent_dispatches_with_an_approved_image_alone() {
+    let tools = format!("image = \"{}\"\n", image("tools"));
+    let (deck, boss) = deck_with_a_boss(Some(&project_file("Write it.", &tools)));
+    let from = json!({"url":URL,"branch":"feature"});
+    let shown = found(&deck.socket, &from);
+    let approved = prepare(&deck.socket, &from, &shown, true);
+    assert!(approved["prepared_repository"].is_object(), "{approved}");
+
+    let line = |name| {
+        let image = image(name);
+        format!("dispatch widget {FROM} --single --task 'FIX-2662' --image {image}")
+    };
+    cli(&deck, &boss, &line("mine"), "FIRST");
+    let refused = told(&deck, "boss", "only an image that a person already chose");
+    assert!(
+        refused.contains(&format!("`{}`", image("tools"))),
+        "{refused}"
+    );
+    assert!(refused.contains("Nothing was started."), "{refused}");
+    assert_eq!(records(&deck).len(), 1, "nothing was started");
+
+    cli(&deck, &boss, &line("tools"), "SECOND");
+    let said = told(&deck, "boss", "dispatch: spawned isolated");
+    let short = "the image tools@sha256:1a2b3c4d1a2b…";
+    assert!(said.contains(short), "{said}");
+    unit(&deck, &boss);
+}
+
 /// Scenario: A client asks a cluster deck what it can start, and is offered the dispatcher and no other mode. A person then asks an agent there for a project file: the request is about the agent's own clone, and says to push the file, as the deck starts a team from what is pushed.
 #[spec("substrate/dispatch/007")]
 #[test]

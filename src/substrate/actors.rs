@@ -866,6 +866,7 @@ impl std::fmt::Debug for SubstrateTransport {
         f.debug_struct("SubstrateTransport")
             .field("actor", &self.actor)
             .field("size", &self.plan.settings.size)
+            .field("image", &self.conn.resolved.image)
             .finish_non_exhaustive()
     }
 }

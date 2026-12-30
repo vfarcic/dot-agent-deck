@@ -965,8 +965,8 @@ pub(super) async fn start_on_demand_instances(
         let shown = escape_id_for_log(name);
         Some(match runs {
             true => format!(
-                "`{shown}` already runs, and a delegate does not change its size. Send it again \
-                 without `--cpu` and `--memory`. {NOTHING_SENT}"
+                "`{shown}` already runs, and a delegate does not change its size or its \
+                 image. Send it again without `--cpu`, `--memory` and `--image`. {NOTHING_SENT}"
             ),
             false => format!("this team has no worker called `{shown}`. {NOTHING_SENT}"),
         })
@@ -1078,6 +1078,12 @@ pub(super) async fn start_on_demand_instances(
             error: Some(refusal),
             ..Default::default()
         }));
+    }
+
+    if let Some(size) = &size
+        && let Some(why) = registry.not_a_workers_image(&cwd, size).await
+    {
+        return refused(format!("{why} {NOTHING_SENT}"));
     }
 
     let seat = InstanceSeat {
@@ -1278,7 +1284,7 @@ async fn start_instance(
     #[cfg(unix)]
     let size = registry
         .remote_launch_of(&agent_id)
-        .map(|launch| launch.size().words());
+        .map(|launch| launch.size().words_and_image());
     #[cfg(not(unix))]
     let size = None;
     let name = register_started_instance(

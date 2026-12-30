@@ -50612,6 +50612,7 @@ mod tests {
         let given = crate::substrate::settings::SizeSettings {
             cpu: Some("2".into()),
             memory: Some("8Gi".into()),
+            image: None,
         };
         size.over(&given, crate::substrate::sizes::GivenBy::Deck);
         let using = |tenths: u64| PlacementView {

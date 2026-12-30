@@ -297,6 +297,7 @@ async fn reviewed(
     let size = SizeSettings {
         cpu: Some("500m".into()),
         memory: Some("1Gi".into()),
+        image: None,
     };
     let found = dot_agent_deck::substrate::repository_review::all_with_size(found, &size)?;
     let agent = command.map(|command| (command, None));

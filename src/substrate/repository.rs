@@ -358,9 +358,10 @@ pub(crate) const NEEDS_A_NEWER_CLIENT: &str = "this start is from a repository, 
 pub(crate) const ANSWERED: &str = "that start no longer waits: it was answered in another \
      client, or another request took its place. Your answer changed nothing.";
 
-/// Why a deck on a machine refuses a start that names a repository or a size.
+/// Why a deck on a machine refuses a start that names a repository, a size or
+/// an image.
 pub const ONLY_ON_A_CLUSTER_DECK: &str = "only a deck in a cluster starts agents from a \
-     repository or takes a size: this deck starts them in a directory of its own machine. \
+     repository or takes a size or an image: this deck starts them in a directory of its own machine. \
      Nothing was started.";
 
 /// It never repeats the value, which may hold a token.

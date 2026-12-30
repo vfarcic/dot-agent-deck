@@ -527,6 +527,7 @@ pub struct OrchestrationRoleConfig {
     /// PRD #2662 M9g: the size of its sandbox on a deck in a cluster, each
     /// number over the deck's default ([`crate::substrate::sizes`]). A deck
     /// on a machine has none and ignores it.
+    /// Its image too, which the file has as the role's own key.
     pub size: Option<SizeSettings>,
 }
 
@@ -649,6 +650,9 @@ struct RawRole {
     /// PRD #2662 M9g: [`OrchestrationRoleConfig::size`].
     #[serde(default)]
     size: Option<RawSize>,
+    /// PRD #2662: the image of its sandbox on a deck in a cluster.
+    #[serde(default)]
+    image: Option<String>,
     /// PRD #1666: topics this role receives, beyond its orchestration's.
     #[serde(default)]
     subscribe: Option<Vec<String>>,
@@ -682,6 +686,17 @@ impl RawSize {
         }
         Some(size)
     }
+}
+
+/// `size` with the image a role names, over the one it inherits.
+fn with_image(size: Option<SizeSettings>, image: Option<&String>) -> Option<SizeSettings> {
+    let Some(image) = image else {
+        return size;
+    };
+    Some(SizeSettings {
+        image: Some(image.clone()),
+        ..size.unwrap_or_default()
+    })
 }
 
 impl TryFrom<RawProjectConfig> for ProjectConfig {
@@ -933,6 +948,7 @@ fn apply_role_patches(
                 if let Some(size) = &patch.size {
                     role.size = size.over(role.size.take());
                 }
+                role.size = with_image(role.size.take(), patch.image.as_ref());
             }
             None => {
                 // Nothing to inherit, so `command` is not optional here. Caught
@@ -956,7 +972,10 @@ fn apply_role_patches(
                     description: patch.description.clone(),
                     prompt_template: patch.prompt_template.clone(),
                     clear: patch.clear.unwrap_or_else(default_clear),
-                    size: patch.size.as_ref().and_then(|size| size.over(None)),
+                    size: with_image(
+                        patch.size.as_ref().and_then(|size| size.over(None)),
+                        patch.image.as_ref(),
+                    ),
                 });
             }
         }
@@ -1315,6 +1334,7 @@ mod tests {
     }
 
     use super::*;
+    use spec::spec;
 
     // --- Issue #704: which orchestration a run opens when none was named ---
 
@@ -1600,6 +1620,36 @@ agent = \"claude\"
             variant.roles[1].declared_agent_type(),
             plain.orchestrations[0].roles[1].declared_agent_type(),
             "an inherited declaration must resolve identically to the one it came from"
+        );
+    }
+
+    /// Scenario: A project file gives one role an image and a size, and a second team extends it with another image for that role and one for a role that had none. Each role has the image of its own team beside the size it inherits, and a file without images has none.
+    #[spec("substrate/sizes/012")]
+    #[test]
+    fn sizes_012_a_role_names_its_image_and_a_patch_another() {
+        let cfg = parse(
+            "[[orchestrations]]\nname = \"a\"\n[[orchestrations.roles]]\nname = \"lead\"\n\
+             command = \"claude\"\nstart = true\n[[orchestrations.roles]]\nname = \"coder\"\n\
+             command = \"codex\"\nimage = \"one@sha256:1\"\nsize = { cpu = 2 }\n\
+             [[orchestrations]]\nname = \"b\"\nextends = \"a\"\n[[orchestrations.roles]]\n\
+             name = \"coder\"\nimage = \"two@sha256:2\"\n[[orchestrations.roles]]\n\
+             name = \"lead\"\nimage = \"three@sha256:3\"\n",
+        );
+        let of = |team: usize, role: usize| {
+            let size = cfg.orchestrations[team].roles[role].size.clone();
+            size.map(|size| (size.image.unwrap_or_default(), size.cpu.unwrap_or_default()))
+        };
+        let pair = |image: &str, cpu: &str| Some((image.to_string(), cpu.to_string()));
+        assert_eq!(of(0, 0), None);
+        assert_eq!(of(0, 1), pair("one@sha256:1", "2"));
+        assert_eq!(of(1, 0), pair("three@sha256:3", ""));
+        assert_eq!(of(1, 1), pair("two@sha256:2", "2"));
+        let said = crate::config_validation::validate_config(&cfg);
+        assert!(
+            said.iter().any(|issue| issue
+                .message
+                .contains("'coder' has an image that is not one")),
+            "{said:?}"
         );
     }
 

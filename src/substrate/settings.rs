@@ -99,7 +99,7 @@ pub struct SubstrateSettings {
     pub sleep_after: Option<String>,
 }
 
-/// The `[size]` table, and the size one start asks for
+/// The `[size]` table, and what one start asks for its sandboxes
 /// ([`crate::agent_pty::SpawnOptions::size`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SizeSettings {
@@ -107,6 +107,11 @@ pub struct SizeSettings {
     pub cpu: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<String>,
+    /// The image a start asks for, pinned by digest. Never the deck's own,
+    /// which is [`SubstrateSettings::image`]: [`parse`] drops one in the
+    /// table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
 }
 
 /// PRD #2662 M5a: the `[network]` table.
@@ -126,7 +131,7 @@ impl NetworkSettings {
 
 impl SizeSettings {
     fn is_empty(&self) -> bool {
-        self.cpu.is_none() && self.memory.is_none()
+        self.cpu.is_none() && self.memory.is_none() && self.image.is_none()
     }
 }
 
@@ -468,6 +473,9 @@ const NETWORK_ALLOW_RULE: &str = "an item is not a host name: give names such as
 pub const IMAGE_DIGEST_HINT: &str =
     "find its digest with `docker buildx imagetools inspect <image>` or `crane digest <image>`";
 
+/// The longest image reference Substrate v1.0.1 takes for an actor.
+const MAX_IMAGE_CHARS: usize = 512;
+
 /// An image reference pinned by digest, the form Substrate requires of an
 /// actor's image: `name@sha256:` and 64 lowercase hex digits (a tag before
 /// the `@` is allowed and ignored by the digest). A tag alone is refused,
@@ -475,6 +483,9 @@ pub const IMAGE_DIGEST_HINT: &str =
 pub fn validate_image(value: &str) -> Result<(), String> {
     if value.chars().any(char::is_whitespace) {
         return Err("an image reference has no spaces".into());
+    }
+    if value.len() > MAX_IMAGE_CHARS {
+        return Err(format!("it is longer than {MAX_IMAGE_CHARS} characters"));
     }
     let Some((name, digest)) = value.rsplit_once('@') else {
         return Err(format!(
@@ -809,6 +820,7 @@ pub fn parse(text: &str) -> Result<SubstrateSettings, String> {
     // credential, whatever the setting. It is left unset, so no reader can
     // use or repeat it, and only its key and why are remembered.
     let mut withheld = Vec::new();
+    settings.size.image = None;
     for key in KEYS {
         let Some(slot) = settings.slot(key) else {
             continue;

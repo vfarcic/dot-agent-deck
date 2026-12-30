@@ -3240,7 +3240,7 @@ mod tests {
             }),
             size: cpu.map(|cpu| crate::substrate::settings::SizeSettings {
                 cpu: Some(cpu.into()),
-                memory: None,
+                ..Default::default()
             }),
             timestamp: chrono::Utc::now(),
         };

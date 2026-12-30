@@ -21410,6 +21410,29 @@ impl AgentPtyRegistry {
         }
     }
 
+    /// PRD #2662: why an agent may not name the image in `size` for a worker of
+    /// the team in `project`, on a deck in a cluster.
+    pub(crate) async fn not_a_workers_image(
+        self: &Arc<Self>,
+        project: &str,
+        size: &crate::substrate::settings::SizeSettings,
+    ) -> Option<String> {
+        #[cfg(unix)]
+        {
+            use crate::substrate::repository_runs::not_a_workers_image;
+            let (registry, project) = (Arc::clone(self), PathBuf::from(project));
+            let size = size.clone();
+            tokio::task::spawn_blocking(move || not_a_workers_image(&registry, &project, &size))
+                .await
+                .unwrap_or_else(|e| Some(e.to_string()))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (project, size);
+            None
+        }
+    }
+
     /// PRD #2662 M9f: the branches of the worker `role`, whose team's folder is
     /// `project`; `None` unless the team was started from a repository.
     pub(crate) async fn worker_branches(

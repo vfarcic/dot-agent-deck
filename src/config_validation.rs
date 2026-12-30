@@ -459,15 +459,20 @@ pub fn validate_config(config: &ProjectConfig) -> Vec<ValidationIssue> {
             }
             // PRD #2662 M9g: only a deck in a cluster reads it.
             if let Some(size) = &role.size
-                && let Err(why) = crate::substrate::sizes::checked(size)
+                && let Some((what, why)) = crate::substrate::sizes::refused(size)
             {
                 issues.push(ValidationIssue {
                     severity: Severity::Warning,
                     scope: orch.name.clone(),
                     message: format!(
-                        "role '{}' has a size that is not one: {why}. A deck in a cluster \
+                        "role '{}' has {} that is not one: {why}. A deck in a cluster \
                          refuses to start this team",
-                        role.name
+                        role.name,
+                        if what == "image" {
+                            "an image"
+                        } else {
+                            "a size"
+                        }
                     ),
                 });
             }

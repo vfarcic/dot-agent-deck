@@ -418,7 +418,9 @@ fn sandboxes_section(branches: &TeamBranches, on_demand: bool) -> String {
         true => format!(
             "A worker's sandbox has the size the project file gives its role, or the deck's. When \
              a task needs more, name it as you start the worker: `{} delegate … --cpu 4 --memory \
-             16Gi`. A running worker keeps its size.\n\n",
+             16Gi`. `--image` names another image for it, only the deck's or one that the approved \
+             project file gives a role; leave it out unless the task needs that image's tools. A \
+             running worker keeps its size and its image.\n\n",
             crate::platform::paths::binary_name()
         ),
         false => String::new(),

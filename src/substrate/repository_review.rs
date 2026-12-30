@@ -297,6 +297,9 @@ fn role(role: &RepositoryRole) -> Role {
     if !size.is_empty() {
         facts.push(fact("Size", &size));
     }
+    if let Some(image) = role.size.image_words() {
+        facts.push(fact("Image", &image));
+    }
     if let Some(description) = &role.description {
         facts.push(fact("Description", description));
     }

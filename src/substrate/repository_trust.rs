@@ -380,6 +380,10 @@ pub struct RolePermissions {
     /// the command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tree: Option<String>,
+    /// The image the project file names for its sandbox, which holds the
+    /// programs it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
 }
 
 /// What a role is told, which never asks.
@@ -459,6 +463,10 @@ impl Permissions {
                     credentials,
                     files,
                     tree: named.is_none().then(|| contents.tree.clone()),
+                    image: role
+                        .size
+                        .as_ref()
+                        .and_then(|size| Some(size.image.as_deref()?.trim().to_string())),
                 },
             );
             all.told.insert(
@@ -468,7 +476,7 @@ impl Permissions {
                     prompt: role.prompt_template.clone(),
                     start: role.start,
                     clear: role.clear,
-                    size: role.size.clone(),
+                    size: super::sizes::numbers_of(role.size.as_ref()),
                 },
             );
         }
@@ -488,6 +496,9 @@ impl Permissions {
             }
             if was.command != is.command {
                 said.push(format!("{of} command changed"));
+            }
+            if was.image != is.image {
+                said.push(format!("{of} image changed"));
             }
             if was.credentials != is.credentials {
                 said.push(format!("{of} credentials changed"));
@@ -856,6 +867,16 @@ pub(crate) fn approved(dir: &Path, repository: &str, started: &Started) -> Resul
     let store = load(dir)?;
     let starts = store.repositories.get(repository);
     Ok(starts.is_some_and(|starts| starts.contains_key(&started.key())))
+}
+
+/// The images a person approved for the roles of what is started from
+/// `repository`: those of the approvals the deck holds, whatever the project
+/// file says now.
+pub(crate) fn approved_images(dir: &Path, repository: &str) -> Result<BTreeSet<String>, String> {
+    let store = load(dir)?;
+    let starts = store.repositories.get(repository).into_iter().flatten();
+    let roles = starts.flat_map(|(_, approved)| approved.roles.values());
+    Ok(roles.filter_map(|role| role.image.clone()).collect())
 }
 
 /// Take back the trust in `repository`, whatever was started from it.

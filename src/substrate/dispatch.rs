@@ -110,6 +110,14 @@ async fn start_unit(
     // Before the repository is read.
     let nothing = |why: String| format!("{why}. Nothing was started.");
     let size = from.size.map(sizes::checked).transpose().map_err(nothing)?;
+    if let (Some(size), Some(url)) = (size.clone(), source.canonical()) {
+        let registry = std::sync::Arc::clone(registry);
+        let refused =
+            tokio::task::spawn_blocking(move || runs::not_an_agents_image(&registry, &url, &size));
+        if let Some(why) = refused.await.map_err(|e| e.to_string())? {
+            return Err(format!("{why} Nothing was started."));
+        }
+    }
     let chosen = dispatch::resolve_chosen_launch(launch).map_err(nothing)?;
     let shape = dispatch::shape_for_chosen_launch(chosen.is_some(), shape).map_err(nothing)?;
 
@@ -324,12 +332,12 @@ fn said(of: Said<'_>) -> String {
         Some(_) => format!(
             " Its orchestrator brings the work together on the branch {}, and has {}.",
             of.branch,
-            of.size.words()
+            of.size.words_and_image()
         ),
         None => format!(
             " It was told to push its work to the branch {}, and has {}.",
             of.branch,
-            of.size.words()
+            of.size.words_and_image()
         ),
     });
     said.push_str(" Closing it deletes its sandboxes with everything in them that was not pushed.");

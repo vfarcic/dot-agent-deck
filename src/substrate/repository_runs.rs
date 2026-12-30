@@ -141,7 +141,7 @@ pub(crate) struct Ask {
     pub branches: Option<BranchPatterns>,
     /// Whether a person watches the team's orchestrator.
     pub attended: Attendance,
-    /// The size of each agent's sandbox, over what else names one.
+    /// The size and image of each agent's sandbox, over what else names one.
     pub size: Option<SizeSettings>,
     /// A person approves what they were shown at this revision
     /// ([`RepositoryStart::revision`]).
@@ -353,6 +353,11 @@ fn prepare_blocking(
         Ok::<_, String>(Given { size, by })
     });
     let given = given.transpose()?;
+    if let Some(given) = given.as_ref().filter(|_| ask.agent.is_some())
+        && let Some(why) = not_an_agents_image(registry, &url, &given.size)
+    {
+        return Err(format!("{why} Nothing was started."));
+    }
     let permissions = start.permissions(registry, &known);
     let branch = known.contents.branch.as_ref();
     let size = AgentSize::of_the_deck(registry);
@@ -537,6 +542,68 @@ pub(crate) fn team_waits(
     Some(ask_a_person(&verdict, waiting, agent))
 }
 
+/// How many images a refusal lists.
+const MAX_IMAGES: usize = 10;
+
+/// Why an agent may not name the image in `size` for a sandbox that works on
+/// the repository at `url`; `None` when it may, or names none. The cluster's
+/// nodes fetch an image from outside what an agent's own network reaches, so
+/// an agent uses only one that a person put in force: the deck's, or one that
+/// a person approved with this repository. What the project file says now is
+/// no such image, since an agent can push that file. Blocking.
+pub(crate) fn not_an_agents_image(
+    registry: &AgentPtyRegistry,
+    url: &str,
+    size: &SizeSettings,
+) -> Option<String> {
+    let named = size.image.as_deref()?.trim();
+    let approved = state_dir(registry).and_then(|dir| trust::approved_images(&dir, url));
+    let approved = match approved {
+        Ok(approved) => approved,
+        Err(why) => return Some(format!("{why}.")),
+    };
+    let deck = AgentSize::of_the_deck(registry).image.map(|i| i.value);
+    let mut may: Vec<String> = deck.into_iter().collect();
+    for image in approved {
+        if !may.contains(&image) {
+            may.push(image);
+        }
+    }
+    if may.iter().any(|image| image == named) {
+        return None;
+    }
+    let more = may.len().saturating_sub(MAX_IMAGES);
+    let mut listed: Vec<String> = may
+        .iter()
+        .take(MAX_IMAGES)
+        .map(|image| format!("`{}`", shown(image)))
+        .collect();
+    if more > 0 {
+        listed.push(format!("and {more} more"));
+    }
+    Some(format!(
+        "an agent may name only an image that a person already chose, which here is {}. Leave \
+         `--image` out, or ask the user to set another image for the deck or to approve one in \
+         the repository's project file.",
+        listed.join(", ")
+    ))
+}
+
+/// [`not_an_agents_image`], for a worker of the team whose run's folder is
+/// `project`. Blocking.
+pub(crate) fn not_a_workers_image(
+    registry: &AgentPtyRegistry,
+    project: &Path,
+    size: &SizeSettings,
+) -> Option<String> {
+    size.image.as_ref()?;
+    let run = state_dir(registry).and_then(|dir| load(&dir, run_of(project).ok_or(UNKNOWN_RUN)?));
+    match run {
+        Ok(run) => not_an_agents_image(registry, &run.url, size),
+        Err(why) => Some(why),
+    }
+}
+
 /// Take back the trust in the repository at `url`. What runs goes on; nothing
 /// more is started from it until a person starts it again.
 pub(crate) fn revoke(registry: &Arc<AgentPtyRegistry>, url: &str) -> Result<bool, String> {
@@ -628,9 +695,9 @@ fn starts(
                     ));
                 }
             }
-            if let Some(Err(why)) = role.size.as_ref().map(sizes::checked) {
+            if let Some((what, why)) = role.size.as_ref().and_then(sizes::refused) {
                 return Err(format!(
-                    "the size of role {} in the repository's project file is not one: {why}. \
+                    "the {what} of role {} in the repository's project file is not one: {why}. \
                      Nothing was started.",
                     role.name
                 ));
@@ -734,7 +801,7 @@ impl Start {
     }
 }
 
-/// The size of `role` as its project file has it, over the deck's default.
+/// The size and image of `role` as its project file has them, over the deck's.
 fn role_size(deck: &AgentSize, role: &OrchestrationRoleConfig) -> AgentSize {
     let mut size = deck.clone();
     // Checked when the file was read ([`starts`]).
@@ -1599,7 +1666,7 @@ mod tests {
             ask.agent = planner();
             ask.size = Some(SizeSettings {
                 cpu: Some(cpu.into()),
-                memory: None,
+                ..SizeSettings::default()
             });
             prepare_blocking(&deck, ask)
         };
@@ -1799,6 +1866,7 @@ mod tests {
             Some(SizeSettings {
                 cpu: cpu.map(Into::into),
                 memory: memory.map(Into::into),
+                image: None,
             })
         };
         let run = |size, agent| {
@@ -2069,9 +2137,168 @@ mod tests {
         let asked = SizeSettings {
             cpu: Some("3".into()),
             memory: Some("2Gi".into()),
+            image: None,
         };
         let transport = format!("{:?}", launch.transport_for_test());
         assert!(transport.contains(&format!("{asked:?}")), "{transport}");
+    }
+
+    fn image(name: &str) -> String {
+        format!(
+            "registry.example.com/{name}@sha256:{}",
+            "1a2b3c4d".repeat(8)
+        )
+    }
+
+    fn an_image(name: &str) -> Option<SizeSettings> {
+        Some(SizeSettings {
+            image: Some(image(name)),
+            ..SizeSettings::default()
+        })
+    }
+
+    /// [`CONFIG`], whose coder runs the image `name`.
+    fn coder_runs(name: &str) -> String {
+        let image = format!("command = \"codex\"\nimage = \"{}\"", image(name));
+        CONFIG.replace("command = \"codex\"", &image)
+    }
+
+    /// Scenario: A person approved a team whose project file names no image. The file then names one for the coder: the deck asks again and says that the coder's image changed, an agent cannot start the team, and the review names the image and that the project file gave it. Approved, it starts; with another image it asks once more. An approval kept before there were images still counts for a team without one.
+    #[spec("substrate/trust/021")]
+    #[test]
+    fn trust_021_a_changed_image_asks_again() {
+        use crate::substrate::{repository::ResolvedRepository, repository_review};
+        let (dir, deck) = deck();
+        let known = read("imaged", 'a', &feature(), CONFIG, &[]);
+        let shown = view(&deck, &known, &feature());
+        prepared(&deck, ask("imaged", &known, &feature(), &shown, true));
+        let kept = std::fs::read_to_string(dir.path().join("state").join("repository-trust.json"))
+            .unwrap();
+        assert!(!kept.contains("image\""), "nothing new is kept: {kept}");
+        let shown = view(&deck, &known, &feature());
+        assert!(matches!(shown.trust, RepositoryTrust::Trusted { .. }));
+
+        for (commit, name) in [('b', "tools"), ('c', "other")] {
+            let known = read("imaged", commit, &feature(), &coder_runs(name), &[]);
+            let shown = view(&deck, &known, &feature());
+            let changes = vec!["role coder's image changed".to_string()];
+            assert_eq!(shown.trust, RepositoryTrust::Changed { changes });
+            let mut by_agent = ask("imaged", &known, &feature(), &shown, false);
+            by_agent.agent = planner();
+            let refused = prepare_blocking(&deck, by_agent).unwrap_err();
+            assert!(refused.contains("role coder's image changed"), "{refused}");
+
+            let of = ResolvedRepository {
+                url: known.url.clone(),
+                branch: None,
+                commit: known.contents.commit.clone(),
+                starts: Vec::new(),
+            };
+            let coder = &repository_review::review(&of, &shown).roles[1];
+            let said = coder.facts.iter().find(|fact| fact.label == "Image");
+            let full = format!("{} (from the project file)", image(name));
+            assert_eq!(said.unwrap().value, full);
+            prepared(&deck, ask("imaged", &known, &feature(), &shown, true));
+        }
+
+        let bad = CONFIG.replace(
+            "command = \"codex\"",
+            "command = \"codex\"\nimage = \"a:1\"",
+        );
+        let known = read("imaged", 'd', &feature(), &bad, &[]);
+        let refused = starts(known.config.as_ref(), None, &feature())
+            .err()
+            .unwrap();
+        assert!(refused.contains("the image of role coder"), "{refused}");
+        assert!(refused.contains("not pinned by digest"), "{refused}");
+    }
+
+    /// Scenario: A deck has an image, and a person approved a team whose coder has another. An agent starts one more agent there with an image of its own, and is refused with the two it may name; so is one that names the image a changed project file has, which nobody approved. The deck's and the approved one are taken, and so is any image a person types. A repository nobody approved offers an agent the deck's image alone.
+    #[spec("substrate/dispatch/009")]
+    #[test]
+    // The launch is built, never started. linkage-check:allow-unpinned-emitter
+    fn dispatch_009_an_agent_names_only_an_image_a_person_chose() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let deck = crate::agent_pty::cluster_registry_for_test(dir.path());
+        deck.set_cluster_state(ClusterState::open(&dir.path().join("state")).unwrap());
+        let settings = format!("image = \"{}\"\n", image("deck"));
+        std::fs::write(deck.deck_network().settings_path(), settings).unwrap();
+        let known = read("named", 'a', &feature(), &coder_runs("tools"), &[]);
+        let shown = view(&deck, &known, &feature());
+        prepared(&deck, ask("named", &known, &feature(), &shown, true));
+        // An agent can push this one.
+        let pushed = read("named", 'b', &feature(), &coder_runs("pushed"), &[]);
+
+        let alone = What::Agent("claude".into(), None);
+        let of = |known: &Known| {
+            let (known, commit) = (known.contents.clone(), known.contents.commit.clone());
+            let first = commit.chars().next().unwrap();
+            let known = read(
+                "named",
+                first,
+                &alone,
+                known.config.as_deref().unwrap(),
+                &[],
+            );
+            let shown = view(&deck, &known, &alone);
+            (known, shown)
+        };
+        let (one, seen) = of(&known);
+        prepared(&deck, ask("named", &one, &alone, &seen, true));
+        let with = |known: &Known, shown: &RepositoryStart, name: &str, agent| {
+            let mut ask = ask("named", known, &alone, shown, false);
+            (ask.size, ask.agent) = (an_image(name), agent);
+            prepare_blocking(&deck, ask)
+        };
+        let (moved, now) = of(&pushed);
+        for (known, shown, name) in [(&one, &seen, "mine"), (&moved, &now, "pushed")] {
+            let why = with(known, shown, name, planner()).unwrap_err();
+            for may in ["deck", "tools"] {
+                assert!(why.contains(&format!("`{}`", image(may))), "{why}");
+            }
+            assert!(!why.contains(&image(name)), "{why}");
+            assert!(why.ends_with("Nothing was started."), "{why}");
+        }
+        for (name, agent) in [("deck", planner()), ("tools", planner()), ("mine", None)] {
+            let RepositoryAnswer::Prepared(run) = with(&one, &seen, name, agent).unwrap() else {
+                panic!("it asks");
+            };
+            let mut opts = SpawnOptions {
+                command: Some("claude"),
+                repository: naming("named", &run),
+                ..SpawnOptions::default()
+            };
+            let launch = crate::substrate::launch::build(&deck, &mut opts).unwrap();
+            let transport = format!("{:?}", launch.transport_for_test());
+            assert!(transport.contains(&image(name)), "{transport}");
+        }
+        let elsewhere = "https://github.com/acme/elsewhere";
+        let named = an_image("tools").unwrap();
+        let why = not_an_agents_image(&deck, elsewhere, &named).unwrap();
+        assert!(
+            why.contains(&image("deck")) && !why.contains(&image("tools")),
+            "{why}"
+        );
+        assert_eq!(
+            not_an_agents_image(&deck, elsewhere, &SizeSettings::default()),
+            None
+        );
+        // A coder of the team runs its role's image, whatever the deck's is.
+        let run = prepared(&deck, ask("named", &known, &feature(), &shown, false));
+        let mut opts = SpawnOptions {
+            command: Some("codex"),
+            tab_membership: Some(seat_of(&run, 1, "coder")),
+            ..SpawnOptions::default()
+        };
+        let launch = crate::substrate::launch::build(&deck, &mut opts).unwrap();
+        let transport = format!("{:?}", launch.transport_for_test());
+        assert!(transport.contains(&image("tools")), "{transport}");
+        assert_eq!(
+            not_a_workers_image(&deck, Path::new(&run.project_dir), &named),
+            None
+        );
+        let mine = an_image("mine").unwrap();
+        assert!(not_a_workers_image(&deck, Path::new(&run.project_dir), &mine).is_some());
     }
 
     const TEAM: &str = r#"

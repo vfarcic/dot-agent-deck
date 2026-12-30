@@ -2003,6 +2003,9 @@ fn agent_event_value(
 /// New message types (e.g. `WorkDone`) include `"message_type": "work_done"` so the
 /// daemon can distinguish them.  The daemon tries `DaemonMessage` first, then falls
 /// back to `AgentEvent`.
+// One is parsed from its line and handed on, never kept in bulk, so boxing the
+// large variant would buy nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "message_type")]
 pub enum DaemonMessage {

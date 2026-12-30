@@ -1488,6 +1488,9 @@ pub struct BootstrapOptions {
     pub start_if_missing: bool,
 }
 
+// One comes from the webview and is handed on, never kept in bulk, so boxing
+// the large variant would buy nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Deserialize)]
 #[serde(
     tag = "type",

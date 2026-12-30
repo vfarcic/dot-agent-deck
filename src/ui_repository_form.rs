@@ -440,6 +440,7 @@ impl RepositoryForm {
         SizeSettings {
             cpu: self.given(Field::Cpu),
             memory: self.given(Field::Memory),
+            image: None,
         }
     }
 
@@ -1668,6 +1669,7 @@ mod tests {
         let numbers = SizeSettings {
             cpu: named(cpu),
             memory: named(memory),
+            image: None,
         };
         size.over(&numbers, by);
         size
@@ -2143,6 +2145,7 @@ mod tests {
             size: Some(crate::substrate::settings::SizeSettings {
                 cpu: None,
                 memory: Some("16Gi".into()),
+                image: None,
             }),
             stopped_at: stopped_at.map(String::from),
             ..StartAgain::default()

@@ -445,7 +445,7 @@ fn sizes_005_a_delegate_sizes_the_worker_it_starts() {
     assert!(wait(|| !messages(socket, pane).is_empty()));
     for (mark, to) in [("AGAIN", "coder-1"), ("BOTH", "coder --to coder-1")] {
         let line = format!("delegate --to {to} --task TWO-2662 --cpu 1");
-        let why = "`coder-1` already runs, and a delegate does not change its size.";
+        let why = "`coder-1` already runs, and a delegate does not change its size or its image.";
         lead.runs(&deck_says(&line, "!", why), mark);
     }
     assert_eq!(agents().len(), 2);
@@ -453,6 +453,95 @@ fn sizes_005_a_delegate_sizes_the_worker_it_starts() {
     assert!(
         !mail.iter().any(|m| m.to_string().contains("TWO-2662")),
         "{mail:?}"
+    );
+}
+
+fn image(name: &str) -> String {
+    let digest = "1a2b3c4d".repeat(8);
+    format!("registry.example.com/acme/{name}@sha256:{digest}")
+}
+
+/// Scenario: A person approved an on-demand team whose coder has an image of its own. Its orchestrator delegates to the coder with an image nobody chose, and is refused with the ones it may name; nothing starts or is told anything. With the coder's own image the worker starts, and the command says which image it has and who named it.
+#[spec("substrate/sizes/010")]
+#[test]
+fn sizes_010_a_delegate_names_only_an_image_a_person_approved() {
+    let deck = deck();
+    let socket = &deck.socket;
+    let team = project_file("Write it.", &format!("image = \"{}\"\n", image("tools")));
+    let team = team.replace("name = \"feature\"", "name = \"feature\"\non_demand = true");
+    commit(&deck, &team);
+    let team = approved(socket);
+    let lead = id(&start(socket, &from(), &team, "lead"));
+    let mut lead = Pane::of(socket, &lead);
+    lead.shows("AT:", LIMIT);
+    let agents = || {
+        let listed = request(socket, json!({"op":"list-agents"}));
+        listed["agent_records"].as_array().unwrap().clone()
+    };
+    for (name, fails, part, mark, running) in [
+        (
+            "mine",
+            "!",
+            format!("`{}`. Leave `--image` out", image("tools")),
+            "REFUSED",
+            1,
+        ),
+        (
+            "tools",
+            "",
+            "the image tools@sha256:1a2b3c4d1a2b… (from its orchestrator)".into(),
+            "TAKEN",
+            2,
+        ),
+    ] {
+        let line = format!(
+            "delegate --to coder --task ONE-2662 --image {}",
+            image(name)
+        );
+        lead.runs(
+            &format!(
+                "{fails} \"$DOT_AGENT_DECK_EXE\" {line} > said 2>&1; cat said; grep -qF '{part}' said"
+            ),
+            mark,
+        );
+        assert_eq!(agents().len(), running, "{:?}", agents());
+    }
+    let running = agents();
+    let coder = running.iter().find(|r| r["display_name"] == "coder-1");
+    let coder = coder.expect("the coder");
+    let of = &coder["placement"]["size"]["image"];
+    assert_eq!(of["value"], image("tools"), "{coder}");
+}
+
+/// Scenario: A person starts a team with an image of their own for its agents. A branch of the repository is in the way, so its orchestrator does not start. Start again is offered with that image and no size, which the person did not give.
+#[spec("substrate/start/036")]
+#[test]
+fn start_036_start_again_has_the_image_a_person_gave() {
+    let deck = deck();
+    let socket = deck.socket.as_path();
+    commit(&deck, &project_file("Write it.", ""));
+    let repo = deck.root.join("fixture");
+    let blocked = common::fixture_git(&repo, &deck.root)
+        .args(["branch", "deck"])
+        .output();
+    assert!(blocked.unwrap().status.success());
+    let shown = found(socket, &from());
+    let one = &shown["starts"][0];
+    let reply = reading(
+        socket,
+        json!({"op":"prepare-repository-orchestration","repository":from(),
+            "commit":shown["commit"],"digest":one["digest"],"orchestration":"feature",
+            "size":{"image":image("mine")},"approve":one["revision"]}),
+    );
+    let team = &reply["prepared_repository"];
+    assert!(team.is_object(), "{reply}");
+    let lead = id(&start(socket, &from(), team, "lead"));
+    did_not_start(socket);
+    let was = request(socket, json!({"op":"read-start","agent_id":lead}));
+    assert_eq!(
+        was["start_again"]["size"],
+        json!({"image":image("mine")}),
+        "{was}"
     );
 }
 

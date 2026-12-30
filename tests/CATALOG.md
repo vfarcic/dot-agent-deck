@@ -23789,6 +23789,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the drawing of the review.
 - **Platform coverage:** mac+linux.
 
+##### substrate/trust/021 — A changed image asks again.
+- **Layer:** fast unit (`src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** a role that gets an image, or another one, in the project file makes a trusted team ask a person again, and an agent's start of it is refused; the review names the image and who gave it; an approval kept before there were images still counts for a team without one; an image that is none refuses the start.
+- **Does not assert:** the drawing of the review (`substrate/sizes/011`).
+- **Platform coverage:** mac+linux.
+
 #### substrate/sizes
 
 ##### substrate/sizes/001 — Each number of a size says who named it.
@@ -23831,6 +23838,34 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** none.
 - **Asserts:** the card names both numbers and who gave them, and leaves the row out where there is no room.
 - **Does not assert:** the desktop's pane header.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/sizes/008 — An image says who named it.
+- **Layer:** fast unit (`src/substrate/sizes.rs`).
+- **Agent:** none.
+- **Asserts:** whoever is closest to the start names the image, apart from the numbers; a card and an answer say it in short, and only when it is not the deck's; the settings file's `[size]` table cannot name one.
+- **Does not assert:** who gave what in a real start (`substrate/dispatch/009`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/sizes/009 — An image without a digest is refused.
+- **Layer:** fast unit (`src/substrate/sizes.rs`).
+- **Agent:** none.
+- **Asserts:** a tag alone, a space, a cut digest, too long a name and one with a password are refused naming the image, and the password is not repeated.
+- **Does not assert:** that the image exists: the deck does not check that.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/sizes/010 — A delegate names only an image a person approved.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_repository_team.rs`).
+- **Agent:** none; shells on direct agent hosts that run the deck's real CLI, with a git shim in place of the transport.
+- **Asserts:** an image nobody chose is refused with those the orchestrator may name, and nothing starts; the approved one starts the worker, whose record has it.
+- **Does not assert:** a team whose project file changed since (`substrate/dispatch/009`).
+- **Platform coverage:** Linux.
+
+##### substrate/sizes/012 — A role names its image in the project file.
+- **Layer:** fast unit (`src/project_config.rs`).
+- **Agent:** none.
+- **Asserts:** a role's `image` is read beside its `size`, a team that extends another gives a role another image and keeps its size, and validation names a role whose image is none.
+- **Does not assert:** an approval of it (`substrate/trust/021`).
 - **Platform coverage:** mac+linux+windows.
 
 #### substrate/dispatch
@@ -24102,6 +24137,27 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** while the deck cannot write its file yet, the dispatcher's inbox does not have the message, also when the inbox's owed messages are posted meanwhile; once it can, it does. When the write fails, the dispatcher has the message all the same.
 - **Does not assert:** the notices of a worker or a unit that exited, or the message's words (`start/022`).
 - **Platform coverage:** Unix.
+
+##### substrate/dispatch/009 — An agent names only an image a person chose.
+- **Layer:** fast unit (`src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** an agent's start takes the deck's image and one approved with that repository, and refuses any other, one the changed project file names included, listing what it may name; a person's start takes any; the launch of a sandbox has the image, and a role's goes over the deck's.
+- **Does not assert:** a real image in a cluster (`substrate/kind/067`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/dispatch/010 — An agent dispatches with an approved image alone.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_dispatch.rs`).
+- **Agent:** none; shells on direct agent hosts that run the deck's real CLI, with a git shim in place of the transport.
+- **Asserts:** `--image` with one nobody chose is answered with the image the agent may use, and nothing starts; with that one the unit starts and the answer names it.
+- **Does not assert:** a team.
+- **Platform coverage:** Linux.
+
+##### substrate/start/036 — Start again has the image a person gave.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, the repository behind a git shim.
+- **Agent:** none: shells.
+- **Asserts:** a failed team is offered again with the image a person typed for it and no size of its own.
+- **Does not assert:** an agent stopped at its memory limit, or the clients' forms.
+- **Platform coverage:** linux.
 
 ##### substrate/start/033 — An orchestrator hears why a worker had no room, and starts one again itself.
 - **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, with a stand-in for a cluster that has no room.

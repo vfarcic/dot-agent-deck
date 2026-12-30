@@ -324,6 +324,7 @@ fn sizes_007_a_card_says_the_size_of_its_sandbox() {
     let size = |cpu: Option<&str>, memory: Option<&str>| SizeSettings {
         cpu: cpu.map(str::to_string),
         memory: memory.map(str::to_string),
+        image: None,
     };
     worker
         .size

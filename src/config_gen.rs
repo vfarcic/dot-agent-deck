@@ -742,6 +742,9 @@ const WORKED_EXAMPLE: &str = "### Worked Example";
 /// PRD #2662 M6: a role's sandbox size, which only a deck in a cluster has.
 const ROLE_SIZE: &str = "- **`size`** (optional) is how big the role's sandbox is: `size = { cpu = 4, memory = \"16Gi\" }`, with either of the two or both. Propose one only with evidence from this repository: what a build, a test suite or a service the role runs is documented or seen to need, or an earlier agent that ran out of memory. Give that reason beside the proposal; otherwise leave `size` out, and the role gets the deck's default. Never raise a size only to be safe.";
 
+/// PRD #2662: a role's image, which only a deck in a cluster uses.
+const ROLE_IMAGE: &str = "- **`image`** (optional) is the image the role's sandbox runs, for a role that needs tools the deck's image does not have: `image = \"<name>@sha256:<digest>\"`. Write one only when the user gives it to you or a file of this repository names it with its digest, and ask the user to confirm it: the image has to hold `dot-agent-deck` too, and a person approves it with the team. Otherwise leave `image` out, and the role gets the deck's image. Never invent one.";
+
 /// What the request says of a project without a configuration.
 const NOTHING_THERE: &str = "- **If nothing exists at that path**";
 
@@ -756,7 +759,7 @@ pub fn config_gen_prompt_in_a_clone() -> String {
     let body = config_gen_prompt_for(".", &ExistingConfig::Unknown);
     let body = body.replacen(
         WORKED_EXAMPLE,
-        &format!("{ROLE_SIZE}\n\n{WORKED_EXAMPLE}"),
+        &format!("{ROLE_SIZE}\n{ROLE_IMAGE}\n\n{WORKED_EXAMPLE}"),
         1,
     );
     let body = body.replacen(

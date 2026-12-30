@@ -124,12 +124,13 @@ fn on_a_host(
     let deck_revision = registry
         .deck_network()
         .observe(deck_revision, &settings.network);
-    // PRD #2662 M9a: the repository it works on, and its own size, whose
-    // missing numbers are the deck's.
+    // PRD #2662 M9a: the repository it works on, and its own size and
+    // image; what they leave out is the deck's.
     let checkout = repository::prepare(opts)?;
     let own = size.numbers();
     settings.size.cpu = own.cpu.or(settings.size.cpu);
     settings.size.memory = own.memory.or(settings.size.memory);
+    settings.image = own.image.or(settings.image);
     // PRD #2662 M5a: each credential the agent reads reaches it only through
     // the gateway; the agent holds placeholders the gateway replaces
     // ([`credentials`]).

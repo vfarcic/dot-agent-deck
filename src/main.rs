@@ -63,7 +63,8 @@ impl CliAgent {
     }
 }
 
-/// PRD #2662 M9g: `--cpu` and `--memory` of a dispatch and a delegate.
+/// PRD #2662 M9g: `--cpu`, `--memory` and `--image` of a dispatch and a
+/// delegate.
 #[derive(clap::Args, Clone, Debug, Default)]
 struct SizeArgs {
     /// CPUs of the sandbox of each agent this starts, such as `4` or `500m`.
@@ -74,13 +75,19 @@ struct SizeArgs {
     /// on a deck in a cluster.
     #[arg(long, value_name = "SIZE")]
     memory: Option<String>,
+    /// Image of the sandbox of each agent this starts, such as
+    /// `registry.example.com/tools@sha256:…`. An agent may name the deck's
+    /// image and those a person approved with the repository. Only on a deck
+    /// in a cluster.
+    #[arg(long, value_name = "IMAGE@DIGEST")]
+    image: Option<String>,
 }
 
 impl SizeArgs {
     fn given(self) -> Option<dot_agent_deck::substrate::settings::SizeSettings> {
-        let Self { cpu, memory } = self;
-        (cpu.is_some() || memory.is_some())
-            .then_some(dot_agent_deck::substrate::settings::SizeSettings { cpu, memory })
+        let Self { cpu, memory, image } = self;
+        (cpu.is_some() || memory.is_some() || image.is_some())
+            .then_some(dot_agent_deck::substrate::settings::SizeSettings { cpu, memory, image })
     }
 }
 
