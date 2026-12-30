@@ -86,7 +86,7 @@ The chart renders a ServiceAccount, the install ConfigMap and a one-replica Stat
 | kind | v0.33.0, the version Substrate v1.0.1's own `hack/tools/kind` pins; downloaded and checksum-verified into `.substrate-kind/bin` |
 | kubectl | v1.37.0, the minor of the node image kind v0.33.0 creates; downloaded and checksum-verified into `.substrate-kind/bin` |
 | Kubeconfig | `.substrate-kind/kubeconfig-<cluster>`, never `~/.kube/config` |
-| Sandbox classes | gVisor only (`--sandbox-classes=gvisor`); the microVM class is out of scope until M7 |
+| Sandbox classes | gVisor only (`--sandbox-classes=gvisor`). The microVM class is not set up or tested here: it would not let an agent run Docker or KinD, because Substrate v1.0.1 runs a container engine in neither class ([agent-substrate/substrate#4033](https://github.com/agent-substrate/substrate/issues/4033); read there, not measured) |
 | Router identity | the install allows `spiffe://cluster.local/ns/ate-system/sa/atenet-client`, the identity `kubectl ate` requests and `cluster-dir` writes |
 | Control API | NodePort 30443 on the node's address, plus a NetworkPolicy admitting it from any source (Substrate otherwise admits the control API only from namespaces labelled `ate.dev/api-access=true`) |
 | Router | NodePort 30844 on the node's address, to the router's CONNECT-TLS listener |

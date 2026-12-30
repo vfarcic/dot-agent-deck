@@ -60,12 +60,12 @@ The link state (`starting`, `connected`, `reconnecting`, `failed`) is what both 
 | A start that fails (`prepare`, first-attach limit, refused before the greeting) or a clone that fails | nothing: the agent never ran | deleted when it fails, or when the pane is closed |
 | An automatic rollback of a start: `StartAgent`'s seed-post rollback, or any other `spawn::close_started_agents` caller | the clone and files once the agent ran | kept running and listed when `RemoteLaunch::may_hold_work` (the launch keeps its host and the agent may have run); deleted when the agent never ran |
 | The TUI's failed attach after a start (`create_stream_pane`'s cleanup) | the clone and files once the agent ran | no `StopAgent` when the daemon advertises `CAP_CLUSTER_DECK`, or cannot say: the agent stays running and listed, surfaced in every client; the desktop has no such cleanup |
-| Teardown of a partial orchestration, a duplicate role spawn, `dispatch` | nothing | a cluster deck refuses orchestrations, `dispatch` and scheduled starts before any agent starts (`docs/substrate.md`) |
+| A scheduled start, or an orchestration or `dispatch` that names a directory | nothing | a cluster deck refuses it before any agent starts (`docs/substrate.md`); one from a repository runs, and its rollback is an automatic rollback as above |
 | Daemon stop, restart or kill; a sleep, wake or crash | nothing | the agents are left running (`leave_remote_agents`), or reconnect |
 
 A kept actor holds its cluster resources until it is closed, and neither the deck nor `kubectl ate` can read files out of it (Substrate v1.0.1 has no exec or copy). A `cluster_state::FORMAT` bump breaks going back to the earlier deck, which refuses newer state.
 
-The agent's working directory is the actor's `/deck/work`; the form's directory is a label only in M2.
+The agent starts in its clone, `/deck/work/<the repository's name>`, or in the subdirectory the start named. A start that names a directory instead is refused ("The clone" below).
 
 ### The hourly look (`src/substrate/tidy.rs`)
 
