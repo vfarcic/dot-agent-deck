@@ -30,6 +30,7 @@ fn embed_page_libraries() {
     let shipped = env::var("DEP_TAURI_DEV").is_ok_and(|dev| dev == "false");
     let out = PathBuf::from(env::var("OUT_DIR").expect("cargo sets it"));
     let mut table = String::from("&[\n");
+    let mut lacking = false;
     for library in PAGE_LIBRARIES {
         let package = modules.join(library.package);
         let installed = package.join("package.json");
@@ -38,7 +39,9 @@ fn embed_page_libraries() {
             // again every time.
             println!("cargo:rerun-if-changed={}", installed.display());
         }
-        match read(library, &package) {
+        let script = read(library, &package);
+        lacking |= script.is_err();
+        match script {
             Ok(script) => {
                 let path = out.join(library.file);
                 fs::write(&path, script).expect("a file in OUT_DIR");
@@ -55,8 +58,54 @@ fn embed_page_libraries() {
             Err(_) => {}
         }
     }
+    if lacking {
+        watch_for_install(modules, &out);
+    }
     table.push(']');
     fs::write(out.join("page_libraries.in"), table).expect("a file in OUT_DIR");
+}
+
+/// Has cargo run this script again once `pnpm install` has put packages in
+/// `modules`. That is told by the file pnpm writes at the end of an install: the
+/// packages' own files keep the time they came into pnpm's store with, which can
+/// be before this build.
+fn watch_for_install(modules: &Path, out: &Path) {
+    let state = modules.join(".modules.yaml");
+    if state.exists() {
+        println!("cargo:rerun-if-changed={}", state.display());
+        return;
+    }
+    // Cargo takes a missing file for a changed one, and would build the app again
+    // every time. The folder above has the app's sources in it, and cargo looks at
+    // all that is in a folder. So it watches a folder that holds a link to the file
+    // and nothing else: a link to nothing is passed over, and one to a file has the
+    // file's time.
+    #[cfg(unix)]
+    {
+        let watched = out.join("pnpm-install");
+        let link = watched.join("state");
+        fs::create_dir_all(&watched).expect("a folder in OUT_DIR");
+        if fs::symlink_metadata(&link).is_err() {
+            let state = env::current_dir()
+                .expect("cargo sets it")
+                .join(modules)
+                .join(".modules.yaml");
+            std::os::unix::fs::symlink(state, &link).expect("a link in OUT_DIR");
+        }
+        // Cargo compares with the time this script started, and the folder is newer.
+        fs::File::open(&watched)
+            .and_then(|folder| folder.set_modified(std::time::SystemTime::UNIX_EPOCH))
+            .expect("the time of a folder in OUT_DIR");
+        println!("cargo:rerun-if-changed={}", watched.display());
+    }
+    // A link there can need a right that the user does not have.
+    #[cfg(not(unix))]
+    {
+        let _ = out;
+        println!(
+            "cargo:warning=Built without the libraries for agents' pages, and an install of them is not noticed: after `pnpm install` in desktop/, run `cargo clean -p dot-agent-deck-desktop`"
+        );
+    }
 }
 
 /// The library as it is served: its licence and those of the packages it was made
