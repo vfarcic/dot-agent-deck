@@ -73,8 +73,11 @@ fn main() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     let stops = STOPS.load(Ordering::SeqCst).to_string();
+    // A name of its own: the next agent of the same test may be writing too.
+    let ended = std::path::PathBuf::from(&record).with_extension("ended");
+    let part = ended.with_extension(format!("ended-{}", std::process::id()));
     std::fs::write(&part, stops).unwrap();
-    std::fs::rename(&part, std::path::PathBuf::from(&record).with_extension("ended")).unwrap();
+    std::fs::rename(&part, &ended).unwrap();
     std::process::exit(after("--exit").map_or(0, |code| code.parse().unwrap()));
 }
 "#;
