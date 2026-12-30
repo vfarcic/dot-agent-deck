@@ -82,6 +82,10 @@ if command == 'where dot-agent-deck.exe':
     if INSTALLED is None:
         finish(stderr='INFO: Could not find files for the given pattern(s).\r\n', code=1)
     finish(INSTALLED + '\r\n')
+if command == r'reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\DOT Deck" /v InstallLocation':
+    if APP is None:
+        finish(stderr='ERROR: The system was unable to find the specified registry key or value.\r\n', code=1)
+    finish('\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\DOT Deck\r\n    InstallLocation    REG_SZ    "' + APP + '"\r\n\r\n')
 
 line = '"' + command + '"'
 line = line[1:line.rindex('"')]
@@ -92,7 +96,8 @@ if parsed is None:
 sets = dict(re.findall(SET, parsed.group(1)))
 binary = parsed.group(4).replace('%USERPROFILE%', USERPROFILE)
 argv = parsed.group(5).split()
-if INSTALLED is None or binary.lower() != INSTALLED.lower():
+decks = [deck.lower() for deck in (INSTALLED, APP and APP + '\\dot-agent-deck.exe') if deck]
+if binary.lower() not in decks:
     finish(stderr='The system cannot find the path specified.\r\n', code=1)
 if argv == ['--version']:
     finish('dot-agent-deck ' + DECK_VERSION + '\r\n')

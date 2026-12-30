@@ -9,6 +9,7 @@ import type { ProjectTrustTarget } from "../lib/projectTrust";
 import type { StarChoice } from "../lib/starPrompt";
 import type { NoticeChoice } from "../lib/antigravityNotice";
 import { applyTerminalChunk } from "../lib/terminalBuffer";
+import type { TerminalCut } from "../lib/terminalInput";
 import { createFleetPressStore } from "../lib/fleetPresses";
 import { deckName } from "../lib/displayText";
 import type { WorktreeKeptEntry } from "../lib/worktreeClose";
@@ -506,6 +507,17 @@ export function useDeckRuntime(): DeckRuntimeState {
     });
   }, [bridge]);
 
+  // PRD #2829: the shown terminals whose own connection ended.
+  const [terminalCuts, setTerminalCuts] = useState<Record<string, TerminalCut>>({});
+  useEffect(() => bridge.onTerminalConnection?.((target, state) => {
+    const key = boundAgentKey(target);
+    setTerminalCuts((current) => {
+      if (current[key] === state) return current;
+      const { [key]: _gone, ...rest } = current;
+      return state ? { ...rest, [key]: state } : rest;
+    });
+  }), [bridge]);
+
   // Issue #1845: the buffers and grids above are kept per agent and per daemon
   // process, and nothing else removes one — so every agent a deck closed, and
   // every agent of a process the deck restarted away from, held up to a
@@ -658,6 +670,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     : undefined), [bridge, interruptedWork]);
   return {
     appliedGeometry,
+    terminalCuts,
     mode,
     snapshot,
     fleet,

@@ -10867,6 +10867,13 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** a host that falls silent after the handshake (unit-tested as ssh options), or the exact time taken.
 - **Platform coverage:** mac+linux.
 
+##### remote/setup/011 — A Windows host with only the desktop app is registered with the deck the app brought.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_windows_host.rs`).
+- **Agent:** none; the `ssh-windows-host` stand-in (`tests/support/windows_host.rs`), whose `where dot-agent-deck.exe` finds nothing and whose `reg query` answers with the folder the app's installer recorded, one with spaces.
+- **Asserts:** `remote add` exits 0 after `where`, runs `--version` and `hooks install` with the deck in that folder and records it as `windows_binary`; `remote test` of a row without a binary runs `daemon proxy-stdio` with the same deck, prints `Reachable` and records it.
+- **Does not assert:** what a real installer writes to the registry (the VM pass and `windows-desktop-smoke.ps1` cover the installer).
+- **Platform coverage:** mac+linux (needs Python 3).
+
 #### remote/test
 
 ##### remote/test/001 — Testing a reachable remote saves its discovered socket.

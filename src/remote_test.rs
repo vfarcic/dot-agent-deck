@@ -1125,7 +1125,7 @@ pub(crate) fn proxy_command(
 }
 
 /// What to do about a Windows host that has no deck where this machine looked.
-pub(crate) const WINDOWS_INSTALL_ADVICE: &str = "Install the deck on the host with Scoop, or run `dot-agent-deck remote add` again so it records where the deck is.";
+pub(crate) const WINDOWS_INSTALL_ADVICE: &str = "Install the deck on the host, with the desktop app's installer or with Scoop, or run `dot-agent-deck remote add` again so it records where the deck is.";
 
 /// What a `daemon proxy-stdio` run that brought no reply back means.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1148,7 +1148,7 @@ pub(crate) fn proxy_failure(
     raw_stderr: &str,
     error: Option<&str>,
 ) -> ProxyFailure {
-    let stderr = strip_control_and_bidi(raw_stderr, true).trim().to_string();
+    let stderr = crate::remote::without_ssh_advice(&strip_control_and_bidi(raw_stderr, true));
     let exit = classify_proxy_exit(status, raw_stderr);
     if exit == ProxyExit::Ssh {
         let source = crate::remote::classify_ssh_error_with_remedy(
@@ -1256,8 +1256,12 @@ fn run_proxy_hello(
         .enable_all()
         .build()?;
     runtime.block_on(async {
+        use crate::platform::helper::HelperCommand as _;
         use tokio::io::AsyncReadExt as _;
+        // The app has no console on Windows, where ssh would open a window of
+        // its own over it (PRD #2829).
         let mut child = tokio::process::Command::new(ssh)
+            .as_helper()
             .args(args)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -1495,17 +1499,30 @@ fn proxy_probe_with(
     // records nothing.
     let mut found = entry.clone();
     if host == crate::remote::HostPlatform::Windows && entry.windows_binary.is_none() {
-        let args = match args_for(crate::remote::WHERE_DECK) {
-            Ok(args) => args,
-            Err(refusal) => return refused(probe, &refusal),
-        };
-        match locate_windows_deck(ssh.path(), &args) {
-            DeckLookup::Found(binary) => {
-                found.windows_binary = Some(binary.clone());
-                probe.learned_binary = Some(binary);
+        let lookups: [(&str, ReadDeckPath); 2] = [
+            (
+                crate::remote::WHERE_DECK,
+                crate::remote::windows_binary_from_where,
+            ),
+            (
+                crate::remote::APP_DECK,
+                crate::remote::windows_binary_from_app,
+            ),
+        ];
+        for (command, read) in lookups {
+            let args = match args_for(command) {
+                Ok(args) => args,
+                Err(refusal) => return refused(probe, &refusal),
+            };
+            match locate_windows_deck(ssh.path(), &args, read) {
+                DeckLookup::Found(binary) => {
+                    found.windows_binary = Some(binary.clone());
+                    probe.learned_binary = Some(binary);
+                    break;
+                }
+                DeckLookup::Unusable(refusal) => return refused(probe, &refusal),
+                DeckLookup::Nothing => {}
             }
-            DeckLookup::Unusable(refusal) => return refused(probe, &refusal),
-            DeckLookup::Nothing => {}
         }
     }
     let args = match args_for(&proxy_stdio_command(host, &found)) {
@@ -1683,11 +1700,14 @@ enum DeckLookup {
     Nothing,
 }
 
-/// The deck on a Windows host, as `remote add` finds it: `ssh <args>`
-/// running [`crate::remote::WHERE_DECK`], over the same options as the proxy
-/// probe, read by [`crate::remote::windows_binary_from_where`] (review R5,
-/// re-check C1).
-fn locate_windows_deck(ssh: &std::path::Path, args: &[String]) -> DeckLookup {
+/// Reads the deck's path out of what one lookup command printed.
+type ReadDeckPath =
+    fn(&str) -> Result<crate::remote::WindowsBinaryPath, crate::remote::RemoteAddError>;
+
+/// The deck on a Windows host, as `remote add` finds it: `ssh <args>` running
+/// [`crate::remote::WHERE_DECK`] or [`crate::remote::APP_DECK`], over the same
+/// options as the proxy probe, read by `read` (review R5, re-check C1).
+fn locate_windows_deck(ssh: &std::path::Path, args: &[String], read: ReadDeckPath) -> DeckLookup {
     let mut command = std::process::Command::new(ssh);
     command.args(args);
     let Ok(capture) =
@@ -1698,7 +1718,7 @@ fn locate_windows_deck(ssh: &std::path::Path, args: &[String]) -> DeckLookup {
     if capture.timed_out || capture.truncated || capture.status.and_then(|s| s.code()) != Some(0) {
         return DeckLookup::Nothing;
     }
-    match crate::remote::windows_binary_from_where(&String::from_utf8_lossy(&capture.stdout)) {
+    match read(&String::from_utf8_lossy(&capture.stdout)) {
         Ok(binary) => DeckLookup::Found(binary),
         Err(error @ crate::remote::RemoteAddError::UnusableWindowsBinary { .. }) => {
             DeckLookup::Unusable(error.to_string())
@@ -2779,8 +2799,8 @@ mod tests {
     /// each exec it guards with that exec's own options, destination and
     /// remote command, so a user's config that adds a jump only for a remote
     /// command (`Match command`, `Match sessiontype exec`) is seen. With no
-    /// jump anywhere, each exec (the `where dot-agent-deck.exe` lookup, then
-    /// `daemon proxy-stdio`) comes right after an `ssh -G` whose arguments
+    /// jump anywhere, each exec (the `where dot-agent-deck.exe` lookup, the
+    /// app's, then `daemon proxy-stdio`) comes right after an `ssh -G` whose arguments
     /// are the exec's own plus `-G`. A jump that resolves only for the
     /// lookup's command, or only for the proxy's, is refused as
     /// TransportFailed naming the jump host before that exec runs.
@@ -2824,11 +2844,12 @@ mod tests {
         let ran = execs(&log);
         assert_eq!(
             ran.len(),
-            2,
-            "expected the lookup and the proxy: {calls:#?}"
+            3,
+            "expected the two lookups and the proxy: {calls:#?}"
         );
         assert!(ran[0].contains("where dot-agent-deck.exe"), "{calls:#?}");
-        assert!(ran[1].contains("daemon proxy-stdio"), "{calls:#?}");
+        assert!(ran[1].contains("reg query"), "{calls:#?}");
+        assert!(ran[2].contains("daemon proxy-stdio"), "{calls:#?}");
         for exec in &ran {
             let at = calls.iter().position(|call| call == exec).unwrap();
             let check = at.checked_sub(1).map(|before| calls[before].as_str());

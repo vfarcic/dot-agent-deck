@@ -1774,6 +1774,8 @@ export interface DeckRuntimeState {
    * which is the correct answer when nothing is disagreeing with it.
    */
   appliedGeometry?: Record<string, { rows: number; cols: number }>;
+  /** PRD #2829 — the shown terminals whose own connection ended, by `boundAgentKey`. */
+  terminalCuts?: Record<string, import("./lib/terminalInput").TerminalCut>;
   /**
    * States the whole set of agents whose terminal is on screen (PRD #745 M7).
    * A screen that mounts terminals calls this once per render commit with every

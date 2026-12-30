@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use dot_agent_deck::agent_pty::{
     AgentRecord, TabMembership, clamp_pty_dims, is_valid_cwd, is_valid_display_name,
-    is_valid_orchestration_cwd, is_valid_pane_id_env,
+    is_valid_pane_id_env,
 };
 use dot_agent_deck::authoring_seeds::AuthoringKind;
 use dot_agent_deck::daemon_client::{Endpoint, Incarnation};
@@ -2209,10 +2209,11 @@ pub(crate) fn desktop_agent_registry() -> Vec<DesktopAgentOption> {
 /// It touches no filesystem, and it deliberately cannot: whether that path is a
 /// project is the daemon's answer, on the daemon's host. This rejects only what
 /// is malformed as a request — empty, relative, control-bearing, oversized —
-/// through the same `is_valid_orchestration_cwd` predicate the daemon validates
-/// the wire field with, so the two agree about what is even askable.
-pub(crate) fn validate_pasted_project_path(path: &str) -> Result<(), String> {
-    if !is_valid_orchestration_cwd(path) {
+/// by the rule of the machine `endpoint`'s daemon runs on
+/// ([`Endpoint::accepts_folder`], PRD #2829), which is the one the daemon
+/// validates the wire field with, so the two agree about what is even askable.
+pub(crate) fn validate_pasted_project_path(endpoint: &Endpoint, path: &str) -> Result<(), String> {
+    if !endpoint.accepts_folder(path) {
         return Err(
             "enter an absolute directory path, without control characters, that the daemon can see"
                 .into(),

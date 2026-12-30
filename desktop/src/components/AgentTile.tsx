@@ -20,7 +20,7 @@ import type {
   RuntimeMode,
   TerminalFeed,
 } from "../types";
-import { terminalInputState, type AgentRecordFreshness, type NoTerminalState } from "../lib/terminalInput";
+import { terminalInputState, type AgentRecordFreshness, type NoTerminalState, type TerminalCut } from "../lib/terminalInput";
 import { blockedReasonText } from "../lib/blockedReason";
 import { restoreWarningText } from "../lib/restoreWarning";
 import { attentionReason, inboxAttentionWords, inboxBadge, inboxNotice, inputHeldText, INBOX_ATTENTION_TUI_HINT, INBOX_WORDS } from "../lib/inboxWords";
@@ -134,6 +134,8 @@ export interface AgentTileProps {
   onTerminalResize: (target: AgentTarget, cols: number, rows: number) => Promise<void>;
   /** PRD #882 — the geometry the daemon has applied for this agent, if known. */
   appliedGeometry?: { rows: number; cols: number };
+  /** PRD #2829 — set while this terminal's own connection is gone. */
+  terminalCut?: TerminalCut;
   /**
    * PRD #1105 M2 — close the pane. Closing acts on the VIEW and this component
    * holds no view state, so the wrapper that positions the pane supplies it.
@@ -194,6 +196,7 @@ export function AgentTile({
   onTerminalInput,
   onTerminalResize,
   appliedGeometry,
+  terminalCut,
   onClose,
   stopContext,
   generateConfig,
@@ -216,7 +219,7 @@ export function AgentTile({
   // Issue #1042: one derivation for the terminal's state, its read-only gate
   // and the sentence beside it, so the three cannot disagree the way the tile's
   // inline status condition and the composer's own copy of it could.
-  const input = terminalInputState(agent);
+  const input = terminalInputState(agent, terminalCut);
   const fixture = mode === "fixture";
   /* Issue #1143 — read once, so the header's two live-colour cues and its
      wording cannot disagree about the same record. */
@@ -329,6 +332,49 @@ export function AgentTile({
   useEffect(() => {
     if (focusRequest.live) setFocusRequest((current) => ({ ...current, live: false }));
   }, [focusRequest]);
+  /*
+   * PRD #2829 — the keyboard goes back to a terminal that lost it because the
+   * terminal went away (its deck stopped answering, or it takes no input for
+   * now), once it is back. Not when the user has moved the keyboard to
+   * something else meanwhile. Taking a focused field away moves the focus
+   * without a `focusin`, or on to the pane; neither is the user's doing.
+   */
+  const takesKeys = !noTerminal && !input.readOnly;
+  const takesKeysNow = useRef(takesKeys);
+  takesKeysNow.current = takesKeys;
+  const keyboardWasHere = useRef(false);
+  useEffect(() => {
+    const inTerminal = (node: EventTarget | null) => node instanceof Element && tileRef.current?.contains(node) === true && node.closest(".agent-terminal-stack") !== null;
+    const onFocusIn = (event: FocusEvent) => {
+      const pane = tileRef.current?.closest("[aria-modal='true']");
+      if (!takesKeysNow.current && (event.target === pane || inTerminal(event.target))) return;
+      keyboardWasHere.current = inTerminal(event.target);
+    };
+    const onFocusOut = (event: FocusEvent) => {
+      const left = event.target;
+      if (!inTerminal(left) || event.relatedTarget) return;
+      // Looked at once the page has settled: a field that is gone or disabled
+      // by then, or a window that lost the focus, was not left by the user.
+      window.setTimeout(() => {
+        if (document.hasFocus() && document.activeElement === document.body && takesKeysNow.current && left instanceof HTMLElement && left.isConnected) keyboardWasHere.current = false;
+      });
+    };
+    document.addEventListener("focusin", onFocusIn);
+    document.addEventListener("focusout", onFocusOut);
+    return () => {
+      document.removeEventListener("focusin", onFocusIn);
+      document.removeEventListener("focusout", onFocusOut);
+    };
+  }, []);
+  const tookKeys = useRef(takesKeys);
+  useEffect(() => {
+    const back = takesKeys && !tookKeys.current;
+    tookKeys.current = takesKeys;
+    if (!back || !keyboardWasHere.current || !focusOnOpen.current) return;
+    const active = document.activeElement;
+    const free = !active || active === document.body || active === tileRef.current?.closest("[aria-modal='true']") || tileRef.current?.querySelector(".agent-terminal-stack")?.contains(active);
+    if (free) request();
+  }, [takesKeys, request]);
   /*
    * `Ctrl+D` out of the terminal (see `isTerminalSwitchKey`). A capture
    * listener on the tile, so it runs before xterm's own on its helper textarea

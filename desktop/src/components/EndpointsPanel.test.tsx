@@ -916,6 +916,37 @@ describe("EndpointsPanel", () => {
   });
 
   /**
+   * Scenario (PRD #2829): a daemon is typed in and tested before it is added.
+   * The test is given the daemon as typed, its whole result is shown, a refusal
+   * longer than a line included, and what it learned is in the daemon that is
+   * then added. Another host typed afterwards takes the result away.
+   */
+  it("tests a daemon that is still being added, and shows all of the answer", async () => {
+    const remedy = "Use this deck from Linux or macOS, or reach it without a jump host.";
+    const detail = `${"this ssh route goes through a jump host. ".repeat(8)}${remedy}`;
+    const testEndpoint = vi.fn(async () => report({ ok: false, state: "transport_failed", detail, platform: "windows-amd64", windowsBinary: "C:\\deck\\dot-agent-deck.exe" }));
+    const { onSave } = renderPanel({ endpoints: { remote: [deck()], selection: "local" } }, { testEndpoint });
+    fireEvent.click(screen.getByTestId("add-deck"));
+    fireEvent.change(screen.getByLabelText("Host"), { target: { value: "new-box" } });
+    fireEvent.click(screen.getByTestId("test-connection"));
+
+    expect(await screen.findByTestId("deck-result-detail")).toHaveTextContent(remedy);
+    const [asked, id] = testEndpoint.mock.calls[0] as unknown as [DesktopSettingsDto, string];
+    expect(asked.endpoints?.remote.map((row) => row.host)).toEqual([deck().host, "new-box"]);
+    expect(asked.endpoints?.remote[1].id).toBe(id);
+    expect(onSave).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("Host"), { target: { value: "other-box" } });
+    expect(screen.queryByTestId("deck-result")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Host"), { target: { value: "new-box" } });
+    await waitFor(() => expect(screen.getByTestId("save-new-deck")).toBeEnabled());
+    fireEvent.click(screen.getByTestId("save-new-deck"));
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    const saved = (onSave.mock.calls[0][0] as DesktopSettingsDto).endpoints?.remote.at(-1);
+    expect(saved).toMatchObject({ host: "new-box", windows_binary: "C:\\deck\\dot-agent-deck.exe" });
+  });
+
+  /**
    * Scenario: a result is on screen and the user then edits the deck's port. The
    * result goes, because nothing was tested there. A rename leaves it.
    */

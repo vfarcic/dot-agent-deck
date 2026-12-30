@@ -264,6 +264,19 @@ pub(crate) fn scrub_remote_text(s: &str) -> String {
     strip_control_and_bidi(s, true).trim().to_string()
 }
 
+/// `text`, ssh's stderr made fit to show, without the advice OpenSSH 10 prints
+/// ahead of everything else on a connection to a server with an older key
+/// exchange: three lines that start with `** ` (PRD #2829). They are not why
+/// anything failed, and where a message is cut they took the reason's place.
+pub(crate) fn without_ssh_advice(text: &str) -> String {
+    text.lines()
+        .filter(|line| !line.starts_with("** "))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
 /// Map ssh's stderr output (when the process exited with 255) onto a typed
 /// `SshError` variant. Extracted from `SystemSshExecutor::run` so it can be
 /// unit-tested without spawning a process.
@@ -301,7 +314,7 @@ pub fn classify_ssh_error_with_remedy(
     host_key_remedy: &str,
 ) -> SshError {
     let lower = stderr.to_ascii_lowercase();
-    let detail = scrub_remote_text(stderr);
+    let detail = without_ssh_advice(&scrub_remote_text(stderr));
     if lower.contains("connection refused")
         || lower.contains("network is unreachable")
         || lower.contains("no route to host")
@@ -2579,10 +2592,10 @@ pub enum RemoteAddError {
         "The remote is Windows with PowerShell as its ssh shell, and DOT Deck needs cmd.exe there. On the host, remove the DefaultShell value under HKLM\\SOFTWARE\\OpenSSH, or set it to C:\\Windows\\System32\\cmd.exe, then run this again."
     )]
     PowerShellShell,
-    /// PRD #164: the host is Windows and has no deck on `PATH`; the deck does
-    /// not install onto Windows.
+    /// PRD #164: the host is Windows and has no deck on `PATH` and none the
+    /// app's installer recorded; the deck does not install onto Windows.
     #[error(
-        "The remote is Windows and `where dot-agent-deck.exe` found no deck there. Install it on the host yourself (Scoop, or the .exe on PATH) and run this again: installing waits for Windows releases."
+        "The remote is Windows, and no deck was found there: neither on PATH nor as an installed desktop app of the user you connect as. Install it on the host yourself (the desktop app, Scoop, or the .exe on PATH) and run this again: installing waits for Windows releases."
     )]
     WindowsNotInstalled,
     /// PRD #164: `where dot-agent-deck.exe` named a path the deck will not
@@ -3308,17 +3321,50 @@ pub fn windows_binary_from_where(stdout: &str) -> Result<WindowsBinaryPath, Remo
         .map_err(|detail| RemoteAddError::UnusableWindowsBinary { detail })
 }
 
-/// Find the deck on a Windows host with [`WHERE_DECK`]: the first path it
-/// prints, which must be a [`WindowsBinaryPath`].
+/// The command that asks a Windows host where the desktop app's installer put
+/// the deck, for a host [`WHERE_DECK`] finds none on: the installer adds its
+/// folder to no `PATH`, and the user may have chosen another folder than
+/// `%LOCALAPPDATA%\DOT Deck` (PRD #2829). The key is
+/// [`crate::self_upgrade::WINDOWS_UNINSTALL_KEY`].
+pub const APP_DECK: &str = r#"reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\DOT Deck" /v InstallLocation"#;
+
+/// Read [`APP_DECK`]'s output: the deck in the folder it names, which must be
+/// a [`WindowsBinaryPath`].
+pub fn windows_binary_from_app(stdout: &str) -> Result<WindowsBinaryPath, RemoteAddError> {
+    let folder = stdout.lines().find_map(|line| {
+        let (_, value) = line
+            .trim()
+            .strip_prefix("InstallLocation")?
+            .split_once("REG_SZ")?;
+        // The installer writes the folder in quotes.
+        let folder = value.trim().trim_matches('"').trim_end_matches('\\');
+        (!folder.is_empty()).then(|| folder.to_string())
+    });
+    let Some(folder) = folder else {
+        return Err(RemoteAddError::WindowsNotInstalled);
+    };
+    WindowsBinaryPath::try_from(format!(
+        "{folder}\\{}",
+        crate::self_upgrade::WINDOWS_CLI_EXE
+    ))
+    .map_err(|detail| RemoteAddError::UnusableWindowsBinary { detail })
+}
+
+/// Find the deck on a Windows host: with [`WHERE_DECK`], and where that finds
+/// none with [`APP_DECK`].
 fn locate_windows_binary(
     executor: &dyn SshExecutor,
     target: &SshTarget,
 ) -> Result<WindowsBinaryPath, RemoteAddError> {
     let found = executor.run(target, WHERE_DECK)?;
-    if found.status != 0 {
+    if found.status == 0 {
+        return windows_binary_from_where(&found.stdout);
+    }
+    let app = executor.run(target, APP_DECK)?;
+    if app.status != 0 {
         return Err(RemoteAddError::WindowsNotInstalled);
     }
-    windows_binary_from_where(&found.stdout)
+    windows_binary_from_app(&app.stdout)
 }
 
 /// The command line that would download `version` for `platform` (a
@@ -6657,6 +6703,8 @@ mod windows_host_tests {
         probe: &'static str,
         /// What `where dot-agent-deck.exe` prints, or `None` for no deck.
         located: Option<&'static str>,
+        /// The folder the app's installer recorded, or `None` for no app.
+        app: Option<&'static str>,
         /// The version the deck reports.
         version: &'static str,
         commands: RefCell<Vec<String>>,
@@ -6667,6 +6715,7 @@ mod windows_host_tests {
             Self {
                 probe: "Windows_NT:AMD64:$PSEdition:\r\n",
                 located,
+                app: None,
                 version: "1.2.3",
                 commands: RefCell::new(Vec::new()),
             }
@@ -6704,6 +6753,23 @@ mod windows_host_tests {
                         "INFO: Could not find files for the given pattern(s).\r\n",
                     ),
                 },
+                APP_DECK => match self.app {
+                    Some(folder) => output(
+                        0,
+                        &format!(
+                            "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\DOT Deck\r\n    InstallLocation    REG_SZ    \"{folder}\"\r\n\r\n"
+                        ),
+                        "",
+                    ),
+                    None => output(
+                        1,
+                        "",
+                        "ERROR: The system was unable to find the specified registry key or value.\r\n",
+                    ),
+                },
+                line if line.ends_with("--version") && line != version_line => {
+                    output(0, &format!("dot-agent-deck {}\r\n", self.version), "")
+                }
                 line if line == version_line => {
                     output(0, &format!("dot-agent-deck {}\r\n", self.version), "")
                 }
@@ -6894,6 +6960,59 @@ mod windows_host_tests {
         assert!(out.contains(&format!("deck at {SHIM}")), "{out}");
     }
 
+    /// PRD #2829: a host with only the desktop app has no deck on `PATH`. The
+    /// deck its installer recorded is registered, from a folder with a space
+    /// and from one the user chose.
+    #[test]
+    fn remote_add_registers_the_deck_the_desktop_app_brought() {
+        assert!(APP_DECK.contains(crate::self_upgrade::WINDOWS_UNINSTALL_KEY));
+        for folder in [
+            r"C:\Users\deck\AppData\Local\DOT Deck",
+            r"D:\My Tools\Deck (2)",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("remotes.toml");
+            let host = WindowsHost {
+                app: Some(folder),
+                ..WindowsHost::cmd(None)
+            };
+            let entry = add_reporting_to(&add_options(false, false), &host, &path, &mut Vec::new())
+                .unwrap();
+            let deck = format!(r"{folder}\dot-agent-deck.exe");
+            assert_eq!(
+                entry.windows_binary.as_ref().map(WindowsBinaryPath::as_str),
+                Some(deck.as_str())
+            );
+            assert_eq!(
+                host.sent()[2..],
+                [
+                    WHERE_DECK.to_string(),
+                    APP_DECK.to_string(),
+                    deck_line(&deck, "--version"),
+                    deck_line(&deck, "hooks install"),
+                ]
+            );
+        }
+    }
+
+    /// PRD #2829: OpenSSH 10's advice about the key exchange, printed ahead of
+    /// the reason, is not part of what a failure says.
+    #[test]
+    fn a_failure_leaves_out_ssh_s_advice_about_the_key_exchange() {
+        let advice = "** WARNING: connection is not using a post-quantum key exchange algorithm.\r\n** This session may be vulnerable to \"store now, decrypt later\" attacks.\r\n** The server may need to be upgraded. See https://openssh.com/pq.html\r\n";
+        let target = SshTarget::parse("u@h", 22, None);
+        let said = classify_ssh_error(
+            &target,
+            &format!("{advice}u@h: Permission denied (publickey).\r\n"),
+        )
+        .to_string();
+        assert!(said.contains("Permission denied"), "{said}");
+        assert!(
+            !said.contains("post-quantum") && !said.contains("**"),
+            "{said}"
+        );
+    }
+
     /// A version other than `--version` is recorded and reported, since the
     /// deck cannot install the one asked for; `--no-install` refuses it.
     #[test]
@@ -6954,10 +7073,7 @@ mod windows_host_tests {
             err.to_string().contains("waits for Windows releases"),
             "{err}"
         );
-        assert_eq!(
-            empty.sent().last().map(String::as_str),
-            Some("where dot-agent-deck.exe")
-        );
+        assert_eq!(empty.sent().last().map(String::as_str), Some(APP_DECK));
 
         let odd = WindowsHost::cmd(Some(r"C:\Users\%USERNAME%\dot-agent-deck.exe"));
         let err =

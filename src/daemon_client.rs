@@ -28,7 +28,7 @@ use crate::platform::transport::{AttachTransport, TransportReadHalf, TransportWr
 use crate::remote_tunnel::{HostAlias, Hostname, KeyPath, RemoteSocketPath, SshUser};
 
 pub use crate::agent_pty::{
-    AgentRecord, TabMembership, validate_orchestration_surface, validate_tab_membership,
+    AgentRecord, TabMembership, validate_orchestration_surface, validate_reported_tab_membership,
 };
 use crate::daemon_protocol::{
     AttachRequest, AttachResponse, KIND_DETACH, KIND_EVENT, KIND_REQ, KIND_RESP, KIND_SHUTDOWN,
@@ -530,6 +530,26 @@ impl Endpoint {
         match self {
             Self::Local(_) => LOCAL_ENDPOINT_PRESENCE,
             Self::Remote(_) => EndpointPresence::Elsewhere,
+        }
+    }
+
+    /// Whether `path` is a whole path on the machine of this endpoint's daemon,
+    /// by that machine's rule and not by this one's (PRD #2829). The daemon
+    /// applies the same check to what it is sent.
+    pub fn accepts_folder(&self, path: &str) -> bool {
+        use crate::agent_pty::{
+            is_posix_absolute_path, is_valid_cwd, is_valid_orchestration_cwd, is_valid_reported_cwd,
+        };
+        match self {
+            Self::Local(_) => is_valid_orchestration_cwd(path),
+            Self::Remote(remote) => match &remote.route {
+                RemoteRoute::Proxy(route)
+                    if route.binary.shell() == crate::remote::RemoteShell::Cmd =>
+                {
+                    is_valid_reported_cwd(path)
+                }
+                _ => is_valid_cwd(path) && is_posix_absolute_path(path),
+            },
         }
     }
 
@@ -1351,7 +1371,7 @@ pub struct AgentListing {
 /// or older daemon could still echo an untrusted record. Two scrubs:
 ///
 /// - `tab_membership`: clamped to `None` if the embedded `name` fails
-///   [`validate_tab_membership`] (logged via `tracing::warn!` — the agent is
+///   [`validate_reported_tab_membership`] (logged via `tracing::warn!` — the agent is
 ///   real, we just don't trust the bucketing hint).
 /// - `display_name` (issue #833): scrubbed of control characters AND bidi
 ///   overrides and clamped to [`crate::agent_pty::DISPLAY_NAME_MAX_LEN`] via
@@ -1425,7 +1445,7 @@ fn sanitize_record_tab_membership(rec: &mut AgentRecord) {
 
     if let Some(tm) = rec.tab_membership.take() {
         let name_len = tm.name().len();
-        match validate_tab_membership(tm) {
+        match validate_reported_tab_membership(tm) {
             Some(v) => rec.tab_membership = Some(v),
             None => {
                 tracing::warn!(
@@ -6476,6 +6496,42 @@ mod tests {
             RemoteSocketPath::parse("/run/user/1000/dot-agent-deck-attach.sock")
                 .expect("an absolute remote socket path is valid"),
         )
+    }
+
+    /// PRD #2829: a folder is judged by the rule of the machine its deck runs
+    /// on. A Windows deck takes a Windows path from an app on any system, a
+    /// Unix deck does not, and neither takes a relative one.
+    #[test]
+    fn a_folder_is_judged_by_the_rule_of_its_decks_machine() {
+        let host = || Hostname::parse("build-box").unwrap();
+        let through = |binary| {
+            Endpoint::Remote(RemoteEndpoint::with_route(
+                host(),
+                RemoteRoute::Proxy(ProxyRoute {
+                    attach: None,
+                    binary,
+                }),
+            ))
+        };
+        let windows = through(crate::remote::RemoteDeckBinary::WindowsDefault);
+        let unix = [
+            Endpoint::Remote(remote_deck()),
+            through(crate::remote::RemoteDeckBinary::DefaultInstall),
+        ];
+        for folder in [r"C:\Users\deck\my app", "D:/work"] {
+            assert!(windows.accepts_folder(folder), "{folder}");
+            for deck in &unix {
+                assert!(!deck.accepts_folder(folder), "{folder}");
+            }
+        }
+        for deck in unix.iter().chain([&windows]) {
+            for refused in ["repo", "~/repo", r"..\repo", "", "/home/a\nb"] {
+                assert!(!deck.accepts_folder(refused), "{refused:?}");
+            }
+        }
+        for deck in &unix {
+            assert!(deck.accepts_folder("/home/dev/app"));
+        }
     }
 
     #[test]

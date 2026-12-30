@@ -254,7 +254,7 @@ pub enum RemoteConnectError {
 /// means a Windows host, where `remote upgrade` cannot install.
 fn reinstall_hint(name: &str, install_path: &str) -> String {
     if install_path.contains('\\') {
-        "Install the deck on that machine with Scoop, or run `dot-agent-deck remote add` again so it records where the deck is.".to_string()
+        "Install the deck on that machine, with the desktop app's installer or with Scoop, or run `dot-agent-deck remote add` again so it records where the deck is.".to_string()
     } else {
         format!("Run `dot-agent-deck remote upgrade {name}` to (re)install.")
     }

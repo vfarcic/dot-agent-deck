@@ -302,6 +302,10 @@ impl ProxyConnector {
         self.0.closing.send_replace(true);
         let mut live = self.0.live.subscribe();
         let _ = tokio::time::timeout(within, live.wait_for(|live| *live == 0)).await;
+        // The exiting app drops nothing, and `closing` keeps any further ssh
+        // from starting.
+        #[cfg(unix)]
+        self.0.config.remove();
     }
 }
 
@@ -827,6 +831,11 @@ mod tests {
         }
         let error = deck.connect().await.expect_err("the app is exiting");
         assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
+        // `deck` is still held, as everything is by a process that exits.
+        assert!(
+            !deck.0.config.path().exists(),
+            "the generated ssh config outlived the app (PRD #2829)"
+        );
     }
 
     /// Scenario: ssh reports why it failed and exits while a helper it started

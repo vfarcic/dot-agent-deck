@@ -1513,7 +1513,7 @@ export class FarDeck {
       REMOTE_HOOK_SOCKET: this.env.DOT_AGENT_DECK_SOCKET as string,
       DECK_BIN: paths.daemon,
       OLD_DECK: false, POWERSHELL: false,
-      INSTALLED: "C:\\Users\\deck\\scoop\\shims\\dot-agent-deck.exe",
+      INSTALLED: "C:\\Users\\deck\\scoop\\shims\\dot-agent-deck.exe", APP: null,
       USERPROFILE: "C:\\Users\\deck",
       DECK_VERSION: "1.2.3", ATTACH_PIPE: null,
       FORWARD_THEN_REJECT: false, WHERE_UNAVAILABLE: false,

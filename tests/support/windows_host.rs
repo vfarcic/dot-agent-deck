@@ -48,6 +48,9 @@ pub(crate) struct WindowsHost<'a> {
     pub(crate) deck: RemoteDeck,
     /// What `where dot-agent-deck.exe` finds; `None` when the host has no deck.
     pub(crate) installed: Option<&'a str>,
+    /// The folder the desktop app's installer put the deck in, which is on no
+    /// `PATH`, as Windows' list of installed apps records it.
+    pub(crate) app: Option<&'a str>,
     /// The sandbox daemon's attach socket, which the host's deck serves.
     pub(crate) remote_socket: &'a Path,
     /// A named pipe the host's daemon attaches on instead of the default
@@ -71,6 +74,7 @@ impl WindowsHost<'_> {
             shell: Shell::Cmd,
             deck,
             installed: Some(SCOOP_SHIM),
+            app: None,
             remote_socket,
             attach_pipe: None,
             forward_then_reject: false,
@@ -83,7 +87,7 @@ impl WindowsHost<'_> {
     pub(crate) fn write(&self, script: &Path, pid_log: &Path, command_log: &Path) {
         let definitions = format!(
             "PID_LOG = {}\nCOMMAND_LOG = {}\nREMOTE_SOCKET = {}\nREMOTE_HOOK_SOCKET = {}\n\
-             DECK_BIN = {}\nOLD_DECK = {}\nPOWERSHELL = {}\nINSTALLED = {}\nUSERPROFILE = {}\n\
+             DECK_BIN = {}\nOLD_DECK = {}\nPOWERSHELL = {}\nINSTALLED = {}\nAPP = {}\nUSERPROFILE = {}\n\
              DECK_VERSION = {}\nATTACH_PIPE = {}\nFORWARD_THEN_REJECT = {}\n\
              WHERE_UNAVAILABLE = {}\n",
             json(pid_log),
@@ -96,6 +100,7 @@ impl WindowsHost<'_> {
             self.installed
                 .map(json)
                 .unwrap_or_else(|| "None".to_string()),
+            self.app.map(json).unwrap_or_else(|| "None".to_string()),
             json(USERPROFILE),
             json(HOST_DECK_VERSION),
             self.attach_pipe
@@ -158,6 +163,9 @@ pub(crate) fn remote_commands(command_log: &Path) -> Vec<String> {
 // - `where dot-agent-deck.exe` prints INSTALLED, or fails as `where` does when
 //   there is none. With WHERE_UNAVAILABLE the host's Path has no where.exe,
 //   so it fails as an unknown command whatever is installed.
+// - `reg query` for the folder the desktop app's installer recorded prints APP
+//   as reg.exe does, or fails as it does when there is none. The deck in APP
+//   runs by its full path only.
 // - `daemon proxy-stdio` execs this build's binary with the host's endpoint
 //   pointed at REMOTE_SOCKET, so the relay runs for real; a Unix proxy-stdio
 //   stands in for the Windows one. With OLD_DECK, the deck is a release
@@ -169,8 +177,8 @@ pub(crate) fn remote_commands(command_log: &Path) -> Vec<String> {
 //   drops the first and the last quote of that, which are the server's own,
 //   so a pair the client put around its line is still there and the program
 //   is not recognized. What is left must be `set "VAR=value" && ` prefixes
-//   and then a quoted binary and its arguments. The binary must be INSTALLED once
-//   `%USERPROFILE%` is expanded, or the path is not found. `--version` and
+//   and then a quoted binary and its arguments. The binary must be INSTALLED or
+//   APP's once `%USERPROFILE%` is expanded, or the path is not found. `--version` and
 //   `hooks install` are answered without running anything; no arguments at
 //   all is `connect`'s TUI, which needs the terminal the stand-in does not
 //   have, so it exits 0 at once; `daemon hello`, `daemon probe …` and

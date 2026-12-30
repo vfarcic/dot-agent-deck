@@ -2092,7 +2092,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
           // PRD #1790 review R10: a refusal stays in the dialog, as the TUI's
           // Stop shows it. The runtime files any other failure under its
           // global error.
-          return stopRefusalFrom(cause, deckId);
+          return stopRefusalFrom(cause, deckId, target.deckKind === "remote" ? deckName(target) : undefined);
         }
       },
     });
@@ -2523,7 +2523,8 @@ function DeckGroup({ deck, now, columns, filtering, fleetSize, overrideError, st
   const titleId = useId();
   const sectionRef = useRef<HTMLElement>(null);
   const handleRef = useRef<HTMLButtonElement>(null);
-  const daemonMessage = connection.message ? displayText(connection.message, DISPLAY_LIMITS.message) : undefined;
+  // In full: a reason ends in what to do about it (PRD #2829).
+  const daemonMessage = connection.message ? displayText(connection.message, DISPLAY_LIMITS.detail) : undefined;
   /**
    * Whether the connection message says anything the lamp beside it does not
    * (PRD #745). A healthy connection's message is literally `Deck
@@ -2847,7 +2848,7 @@ function DaemonBody({ agents, sections, filtering, needsYouOnly, now, columns, c
     const offersStart = reason?.action === "start-daemon" && onStartDaemon !== undefined;
     return (
       <OverviewNote className={noteClass} testId="overview-disconnected" icon={<ShieldAlert size={24} />} title="Daemon disconnected">
-        <p>{reason ? displayText(reason.message, DISPLAY_LIMITS.message) : message ?? DECK_STATE_FALLBACK.disconnected}</p>
+        <p>{reason ? displayText(reason.message, DISPLAY_LIMITS.detail) : message ?? DECK_STATE_FALLBACK.disconnected}</p>
         <p className="overview-note-hint">Nothing can be said about the fleet until a daemon answers, so this list is blank rather than stale.{reason ? "" : " Start one, then reconnect."}</p>
         {/*
           PR #1623 review: the reason's sentence is the headline, and the

@@ -1095,6 +1095,7 @@ function OverviewAgentPane({ brief, runtime, view, deck, agent, held, attached, 
       onTerminalInput={runtime.sendTerminalInput}
       onTerminalResize={runtime.resizeTerminal}
       appliedGeometry={runtime.appliedGeometry?.[boundAgentKey({ deckId: view.deckId, agentId: agent.id, incarnation: agent.incarnation })]}
+      terminalCut={runtime.terminalCuts?.[boundAgentKey({ deckId: view.deckId, agentId: agent.id, incarnation: agent.incarnation })]}
       onClose={onClose}
       stopContext={stopContext}
       generateConfig={generateConfig}

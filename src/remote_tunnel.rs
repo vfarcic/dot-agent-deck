@@ -1624,9 +1624,10 @@ mod tunnel {
         /// **rendered**; [`Self::stderr_raw_text`] is the one that may be
         /// **matched**.
         pub fn stderr_text(&self) -> String {
-            crate::untrusted_text::strip_control_and_bidi(&self.stderr_raw_text(), true)
-                .trim()
-                .to_string()
+            crate::remote::without_ssh_advice(&crate::untrusted_text::strip_control_and_bidi(
+                &self.stderr_raw_text(),
+                true,
+            ))
         }
 
         /// Tear the tunnel down: signal the child's process group, reap it, and
@@ -1991,11 +1992,27 @@ mod tunnel {
         pub fn path(&self) -> &Path {
             &self.path
         }
+
+        /// Remove the file now, for a process that is about to exit and drops
+        /// nothing (PRD #2829). No ssh may be started with it afterwards.
+        pub(crate) fn remove(&self) {
+            remove_if_regular_file(&self.path);
+        }
     }
 
     impl Drop for ProbeConfig {
         fn drop(&mut self) {
-            remove_if_regular_file(&self.path);
+            self.remove();
+        }
+    }
+
+    /// Clear away what processes that are gone left in this user's tunnel
+    /// directory ([`reap_orphaned_tunnels`]). Opening a tunnel does the same;
+    /// an app whose every deck is reached without one never opens any
+    /// (PRD #2829).
+    pub fn sweep_leftovers() {
+        if let Ok(dir) = tunnel_socket_dir() {
+            reap_orphaned_tunnels(&dir);
         }
     }
 
@@ -2022,9 +2039,10 @@ mod tunnel {
         /// that may be **rendered**, exactly as [`RemoteTunnel::stderr_text`]
         /// is for the tunnel's.
         pub fn stderr_text(&self) -> String {
-            crate::untrusted_text::strip_control_and_bidi(&self.stderr, true)
-                .trim()
-                .to_string()
+            crate::remote::without_ssh_advice(&crate::untrusted_text::strip_control_and_bidi(
+                &self.stderr,
+                true,
+            ))
         }
     }
 
@@ -3263,8 +3281,8 @@ pub use tunnel::{
     EndpointConnection, ProbeConfig, ProbeOutput, REMOTE_SOCKET_PROBE, RemoteTunnel,
     SYSTEM_SSH_CONFIG_INCLUDE, TunnelHealth, USER_SSH_CONFIG_INCLUDE, build_tunnel_command,
     check_socket_path, owner_pid_from_socket_name, proxy_command_args, reap_orphaned_tunnels,
-    remote_command_args, resolved_config_args, run_probe, socket_file_name, tunnel_args,
-    tunnel_config_text, tunnel_socket_dir, tunnel_socket_dir_in,
+    remote_command_args, resolved_config_args, run_probe, socket_file_name, sweep_leftovers,
+    tunnel_args, tunnel_config_text, tunnel_socket_dir, tunnel_socket_dir_in,
 };
 
 #[cfg(test)]

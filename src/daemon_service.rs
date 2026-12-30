@@ -1152,7 +1152,10 @@ async fn install_task_scheduler(
             }
             if !wait_for_daemon().await {
                 return Err(format!(
-                    "task {name} was started, but no daemon answered at {} in time. Check \
+                    "task {name} was started, but no daemon answered at {} in time. The task \
+                     runs only while this user is signed in to Windows on its desktop, and an \
+                     ssh session does not count: if the user is not, sign in there once and the \
+                     daemon starts by itself. Otherwise check \
                      `schtasks /Query /TN {name} /V /FO LIST` and daemon.log in the state \
                      directory (%LOCALAPPDATA%\\dot-agent-deck unless \
                      DOT_AGENT_DECK_STATE_DIR is set)",

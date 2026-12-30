@@ -2530,10 +2530,10 @@ async fn list_directories_on(
     path: Option<String>,
     options: DesktopListingOptions,
 ) -> Result<DesktopDirectoryListing, String> {
-    if let Some(path) = path.as_deref() {
-        validate_pasted_project_path(path)?;
-    }
     let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
+    if let Some(path) = path.as_deref() {
+        validate_pasted_project_path(scope.endpoint(), path)?;
+    }
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
     let options = dot_agent_deck::daemon_protocol::DirectoryListingOptions {
@@ -2792,8 +2792,8 @@ async fn new_agent_orchestrations_on(
     deck_id: &str,
     path: &str,
 ) -> Result<DesktopNewAgentOrchestrations, String> {
-    validate_pasted_project_path(path)?;
     let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
+    validate_pasted_project_path(scope.endpoint(), path)?;
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
     if let Some(reason) = orchestration_launch_unavailable(&daemon).await? {
@@ -4045,8 +4045,10 @@ async fn start_agent_action(
         rows.unwrap_or(24),
         cols.unwrap_or(80),
     )?;
+    // ONE capture, before the first await (issue #1116).
+    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
     if let Some(cwd) = cwd.as_deref() {
-        validate_pasted_project_path(cwd)?;
+        validate_pasted_project_path(scope.endpoint(), cwd)?;
     }
     if let Some(kind) = authoring_kind {
         if command.is_none() {
@@ -4077,8 +4079,6 @@ async fn start_agent_action(
             );
         }
     }
-    // ONE capture, before the first await (issue #1116).
-    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
     if whats_new_seed.is_some() && scope.identity() != crate::dto::DeckScope::local()?.identity() {
         return Err(WHATS_NEW_LOCAL_ONLY.into());
     }
@@ -4194,6 +4194,7 @@ async fn start_orchestration_action(
     let request = validate_orchestration_start(request)?;
     // ONE capture, before the first await (issue #1116).
     let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
+    validate_pasted_project_path(scope.endpoint(), &request.path)?;
     start_orchestration_on(state, scope, request).await
 }
 
@@ -4209,6 +4210,9 @@ struct ValidatedOrchestrationStart {
 }
 
 /// The New agent launch's shape checks, run before any deck is contacted.
+///
+/// Not the project path's, which depends on the deck's machine
+/// ([`validate_pasted_project_path`]).
 fn validate_orchestration_start(
     request: StartOrchestrationRequest,
 ) -> Result<ValidatedOrchestrationStart, DesktopActionError> {
@@ -4220,7 +4224,6 @@ fn validate_orchestration_start(
         rows,
         cols,
     } = request;
-    validate_pasted_project_path(&path)?;
     if !is_valid_display_name(&orchestration) {
         return Err(
             "orchestration name is invalid, oversized, empty, or contains control characters"
@@ -5333,6 +5336,7 @@ pub(crate) fn app_context<R: tauri::Runtime>() -> tauri::Context<R> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    dot_agent_deck::platform::dll_search::restrict();
     // Issue #1350: the decks a pre-#1350 build kept in `desktop.toml` move to
     // the shared `remotes.toml` here, once per launch and before anything below
     // reads a snapshot — `appearance::init()` is the first — so the first
@@ -5388,6 +5392,9 @@ pub fn run() {
             init_features();
             old_github_sign_in::delete_in_background(app.handle());
             self_upgrade::remove_replaced_app_in_background();
+            // PRD #2829: what an app that was killed left behind.
+            #[cfg(unix)]
+            tauri::async_runtime::spawn_blocking(dot_agent_deck::remote_tunnel::sweep_leftovers);
             let stored = settings::load_snapshot().settings;
             // PRD #741 M7: the stored deck selection goes into force before the
             // first snapshot, so the app connects to the deck the user chose

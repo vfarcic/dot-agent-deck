@@ -216,6 +216,57 @@ describe("TauriDeckBridge terminal caches carry the incarnation (G-fix6)", () =>
     await bridge.dispose();
   });
 
+  /** Scenario (PRD #2829): a terminal that has been open for a while loses its connection, and the user keeps typing. It is attached again at once, without a snapshot, what was typed is written in order once it is back, and the app is told that it was cut off and that it is back. */
+  it("reopens a terminal whose connection ended, and holds what is typed meanwhile", async () => {
+    const { TauriDeckBridge } = await import("./bridge");
+    const bridge = new TauriDeckBridge();
+    const cuts: unknown[] = [];
+    let settle!: (value: unknown) => void;
+    let attaches = 0;
+    backend(() => (attaches += 1) === 1 ? Promise.resolve({ sessionId: "session-1", agentId: "agent-1", generation: 1, reused: false }) : new Promise((resolve) => { settle = resolve; }));
+    await bridge.subscribe(vi.fn(), vi.fn());
+    await bridge.connect();
+    bridge.onTerminalConnection((target, state) => cuts.push([target.agentId, state]));
+    await bridge.setShownTerminals([A]);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    listeners.get("desktop://terminal-state")?.({ payload: { agentId: "agent-1", sessionId: "session-1", generation: 1, state: "end" } });
+    now.mockRestore();
+    const typed = ["l", "s"].map((data) => bridge.sendTerminalInput(A, data));
+    expect(cuts).toEqual([["agent-1", "reopening"]]);
+    await vi.waitFor(() => expect(calls("desktop_terminal_attach")).toHaveLength(2));
+    typed.push(bridge.sendTerminalInput(A, "\r"));
+    settle({ sessionId: "session-2", agentId: "agent-1", generation: 2, reused: false });
+    await Promise.all(typed);
+    expect(calls("desktop_terminal_write").map(([, args]) => args)).toEqual(["l", "s", "\r"].map((data) => ({ sessionId: "session-2", data: [data.charCodeAt(0)] })));
+    expect(cuts).toEqual([["agent-1", "reopening"], ["agent-1", undefined]]);
+    await bridge.dispose();
+  });
+
+  /** Scenario (PRD #2829): the same terminal cannot be attached again. What was typed is refused, the terminal is reported as lost, and nothing asks again until a snapshot arrives. A terminal that ended right after it was attached is reported as lost without being asked for again at once. */
+  it("says that a terminal is lost when it cannot be reopened", async () => {
+    const { TauriDeckBridge } = await import("./bridge");
+    for (const later of [60_000, 0]) {
+      invoke.mockClear();
+      const bridge = new TauriDeckBridge();
+      const cuts: unknown[] = [];
+      let attaches = 0;
+      backend(() => (attaches += 1) === 1 ? Promise.resolve({ sessionId: "session-1", agentId: "agent-1", generation: 1, reused: false }) : Promise.reject("ssh could not reach the host"));
+      await bridge.subscribe(vi.fn(), vi.fn());
+      await bridge.connect();
+      bridge.onTerminalConnection((_, state) => cuts.push(state));
+      await bridge.setShownTerminals([A]);
+      const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + later);
+      listeners.get("desktop://terminal-state")?.({ payload: { agentId: "agent-1", sessionId: "session-1", generation: 1, state: "error" } });
+      now.mockRestore();
+      await expect(bridge.sendTerminalInput(A, "x")).rejects.toThrow("not attached");
+      await vi.waitFor(() => expect(cuts.at(-1)).toBe("lost"));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(calls("desktop_terminal_attach")).toHaveLength(later ? 2 : 1);
+      expect(calls("desktop_terminal_write")).toHaveLength(0);
+      await bridge.dispose();
+    }
+  });
+
   /** Scenario: a very large paste goes into a pane whose attach has not answered. What fits waits and is written once the session is there; the chunk that does not fit is refused at once and says so. */
   it("bounds the input that waits for an attach", async () => {
     const { TauriDeckBridge, MAX_WAITING_INPUT } = await import("./bridge");

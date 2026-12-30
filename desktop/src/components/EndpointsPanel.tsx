@@ -123,6 +123,9 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
    */
   const adding = useNewDaemon(settings, onSave);
   const draft = adding.draft;
+  /** The draft as of the latest render, for a test that ends after more was typed. */
+  const latestDraft = useRef(draft);
+  latestDraft.current = draft;
   /**
    * What the library said about the last name checked for a STORED daemon's
    * rename, keyed by the row it was checked for and the exact text. A verdict
@@ -341,11 +344,15 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
   const runTest = async (id: string) => {
     if (!onTest) return;
     setTesting(id);
-    const tested = section.remote.find((candidate) => candidate.id === id);
+    // A daemon still being added is in no document yet (PRD #2829): it is
+    // tested as typed, and the test is handed a document that holds it.
+    const adds = draft?.id === id ? draft : undefined;
+    const tested = adds ?? section.remote.find((candidate) => candidate.id === id);
+    const tried = adds ? { ...settings, endpoints: { ...section, remote: [...section.remote, adds] } } : settings;
     const keep = (report: EndpointTestReportDto, ...learned: RemoteEndpointDto[]) =>
       setReports((current) => ({ ...current, [id]: { report, holdsFor: tested ? [tested, ...learned] : [] } }));
     try {
-      const report = await onTest(settings, id);
+      const report = await onTest(tried, id);
       keep(report, ...(tested ? [rowWithLearned(tested, report)] : []));
       // What the probe learned about the host (its socket path, its platform,
       // the deck installed there) is written back HERE rather than in Rust,
@@ -363,7 +370,13 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
       // mid-probe would come back — the `find` below is what refuses that,
       // because a deck that is no longer in the document has no socket to
       // learn.
-      if (id !== LOCAL_ENDPOINT_SELECTION) {
+      const beingAdded = latestDraft.current;
+      if (beingAdded?.id === id) {
+        if (tested && sameConnection(beingAdded, tested)) {
+          const learned = rowWithLearned(beingAdded, report);
+          if (learned !== beingAdded) adding.edit(learned);
+        }
+      } else if (id !== LOCAL_ENDPOINT_SELECTION) {
         const current = sectionOf(latest.current);
         const row = current.remote.find((candidate) => candidate.id === id);
         // Another machine, route or socket than the one that was tested: what
@@ -580,7 +593,7 @@ function TestResult({ report, mode }: { report: EndpointTestReportDto | undefine
     >
       <p className="deck-result-line">
         {report.ok ? <Check size={13} /> : <AlertTriangle size={13} />}
-        <span data-testid="deck-result-message">{displayText(report.message, DISPLAY_LIMITS.message)}</span>
+        <span data-testid="deck-result-message">{displayText(report.message, DISPLAY_LIMITS.detail)}</span>
       </p>
       {report.remedy && (
         <p className="deck-result-remedy">
@@ -589,7 +602,7 @@ function TestResult({ report, mode }: { report: EndpointTestReportDto | undefine
       )}
       {report.detail && (
         <p className="deck-result-detail" data-testid="deck-result-detail">
-          {displayText(report.detail, DISPLAY_LIMITS.message)}
+          {displayText(report.detail, DISPLAY_LIMITS.detail)}
         </p>
       )}
       {/* The `ssh -G` disclosure. `disclosureKnown` is the difference between an

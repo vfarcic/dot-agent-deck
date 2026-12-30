@@ -601,7 +601,22 @@ pub const ORCHESTRATION_ROLE_INDEX_MAX: usize = 256;
 /// `synthesize_from_bucket_metadata` allocates a placeholder vec of
 /// `max_index + 1` length). Both are wire-boundary checks so every
 /// downstream consumer is protected without per-call-site validation.
-pub fn validate_tab_membership(mut tm: TabMembership) -> Option<TabMembership> {
+pub fn validate_tab_membership(tm: TabMembership) -> Option<TabMembership> {
+    validate_tab_membership_as(tm, is_valid_orchestration_cwd)
+}
+
+/// [`validate_tab_membership`] for a membership a daemon reported. That daemon
+/// checked the folder by its own system's rule, and it may run on another one,
+/// so a whole path of either kind is taken ([`is_valid_reported_cwd`],
+/// PRD #2829).
+pub fn validate_reported_tab_membership(tm: TabMembership) -> Option<TabMembership> {
+    validate_tab_membership_as(tm, is_valid_reported_cwd)
+}
+
+fn validate_tab_membership_as(
+    mut tm: TabMembership,
+    valid_cwd: fn(&str) -> bool,
+) -> Option<TabMembership> {
     if !is_valid_display_name(tm.name()) {
         return None;
     }
@@ -625,7 +640,7 @@ pub fn validate_tab_membership(mut tm: TabMembership) -> Option<TabMembership> {
             return None;
         }
         if let Some(c) = orchestration_cwd.as_deref()
-            && !is_valid_orchestration_cwd(c)
+            && !valid_cwd(c)
         {
             return None;
         }
@@ -675,6 +690,14 @@ pub fn validate_tab_membership(mut tm: TabMembership) -> Option<TabMembership> {
 /// front instead.
 pub fn is_valid_orchestration_cwd(value: &str) -> bool {
     is_valid_cwd(value) && is_absolute_project_path(value)
+}
+
+/// [`is_valid_orchestration_cwd`] for a folder on a daemon's machine, as that
+/// daemon reported it: absolute on Unix or on Windows, whichever this is
+/// (PRD #2829). By this machine's rule, a Linux client took a Windows daemon's
+/// teams for agents of no team.
+pub fn is_valid_reported_cwd(value: &str) -> bool {
+    is_valid_cwd(value) && (is_posix_absolute_path(value) || is_windows_absolute_path(value))
 }
 
 /// Whether `value` is an absolute project-root path **on this platform** — the
@@ -822,8 +845,8 @@ pub fn validate_orchestration_surface(
         return None;
     }
     // `cwd` drives `load_project_config` and keys the bucket; require a valid
-    // absolute path free of control bytes.
-    if !is_valid_orchestration_cwd(&surface.cwd) {
+    // absolute path free of control bytes, on the daemon's machine.
+    if !is_valid_reported_cwd(&surface.cwd) {
         return None;
     }
     // Issue #868: `orchestration_id` has the identical
@@ -24965,6 +24988,34 @@ mod tests {
         assert!(!is_windows_absolute_path(r"\proj"));
         // Not a drive letter.
         assert!(!is_windows_absolute_path("1:/proj"));
+    }
+
+    /// PRD #2829: what a daemon reports is a path on its machine. A client on
+    /// Linux or macOS keeps a Windows daemon's team, and a relative folder or
+    /// one with control bytes is refused as before.
+    #[test]
+    fn a_reported_team_keeps_the_folder_of_the_daemons_machine() {
+        let team = |cwd: &str| TabMembership::Orchestration {
+            name: "team".into(),
+            role_index: 0,
+            role_name: "lead".into(),
+            is_start_role: true,
+            orchestration_cwd: Some(cwd.into()),
+            display_title: None,
+            orchestration_id: None,
+        };
+        for cwd in [r"C:\Users\dev\app", r"\\server\share\app", "/home/dev/app"] {
+            assert!(
+                validate_reported_tab_membership(team(cwd)).is_some(),
+                "{cwd}"
+            );
+        }
+        for cwd in ["app", "C:app", "C:\\app\x1b[31m", ""] {
+            assert!(
+                validate_reported_tab_membership(team(cwd)).is_none(),
+                "{cwd:?}"
+            );
+        }
     }
 
     /// The platform composition: Unix stays byte-for-byte on the historical

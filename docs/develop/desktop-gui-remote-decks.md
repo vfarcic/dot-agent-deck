@@ -91,6 +91,7 @@ The app runs the system `ssh`, one long-lived `ssh -N -L` child for each remote 
 
 - **One ssh child per connection.** A handshake, a request, the event stream and each terminal attach start their own `ssh <host> dot-agent-deck daemon proxy-stdio`, and the attach protocol goes through its input and output. `EndpointTunnels` leases a `ProxyConnector` where a tunnelled deck has its tunnel, and everything above it uses the same `DaemonClient`.
 - **A connection that ends takes its child with it.** Dropping the write half closes the child's input. A child still there two seconds later is ended, because a Windows daemon's named pipe has no half-close and would not notice. Leaving the app ends the children that are left and waits for them.
+- **A terminal whose connection ends is opened again at once** (`TauriDeckBridge.terminalCut` in `desktop/src/lib/bridge.ts`), without waiting for the next snapshot, which comes several ssh logins later. What is typed meanwhile is held and sent in order, with the bound an attach's input has. One that ended within two seconds of its attach is left to the snapshot, so that a deck that refuses attaches is not asked in a loop.
 - **No daemon or agent is stopped by any of that.** The daemon sees a client disconnect. On a Windows host the relay itself also stops 30 seconds after its input closes, so an app that crashed does not stay attached.
 - **Trust is ssh's, with `remote test`'s options** (`PROXY_PROBE_OPTIONS`): no agent, X11 or Kerberos credential is forwarded, the user's forwards are dropped, no connection is shared, and the host key is checked. **Test connection** therefore lists no forwards for such a deck.
 - **A Windows app does not go through a jump host.** Those options do not reach the jump host's own ssh there, so each child is preceded by an `ssh -G` that asks how it would be routed, and is refused with a sentence that says so when a jump host is on the way. The app's other ssh commands, which find out why a deck is disconnected and start, install and restart one, make the same check: `SystemSshExecutor::for_app` turns it on, so give an executor the app uses that call.
@@ -104,7 +105,18 @@ The app runs the system `ssh`, one long-lived `ssh -N -L` child for each remote 
 
 Measured 2026-12-29 over loopback on a 16-core Linux machine (OpenSSH 10.2, default limits, debug build, three runs): twelve streams asked for at once were all open after 0.26 to 0.27 s. Twenty short requests beside them took 89 to 93 ms each at the median and 101 ms at most. Dropping all twelve and opening them again took 0.26 to 0.27 s. `sshd` refused nothing. These are the costs of the logins and processes alone: over a real network each request adds the round trips of an ssh login, which a tunnelled deck does not pay.
 
-`fleet/observe/003` (`tests/e2e_remote_deck_transport.rs`) holds twelve streams and fails when `sshd` refuses one. It prints the times: `cargo test-e2e observe_003 --no-capture`. Windows' OpenSSH server has not been measured yet.
+`fleet/observe/003` (`tests/e2e_remote_deck_transport.rs`) holds twelve streams and fails when `sshd` refuses one. It prints the times: `cargo test-e2e observe_003 --no-capture`.
+
+The same against Windows' OpenSSH server (Windows Server 2025 with 4 virtual CPUs, OpenSSH for Windows 9.5p2, default limits, three runs, from a Linux machine), where it refused nothing either:
+
+| | Same network | Over the internet |
+|---|---|---|
+| Twelve streams open | 1.97 to 2.40 s | 3.12 to 3.38 s |
+| Twenty short requests beside them, median | 383 to 405 ms | 750 to 776 ms |
+| The slowest of them | 533 ms | 954 ms |
+| Dropping all twelve and opening them again | 2.13 to 2.40 s | 2.92 to 3.24 s |
+
+With the queue turned off, that server dropped a connection `past MaxStartups` in 2 of 2 runs, so the queue is needed there too.
 
 ## Constraints on the tunnel
 

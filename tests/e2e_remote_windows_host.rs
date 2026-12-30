@@ -556,3 +556,49 @@ fn remote_connect_007_a_windows_row_without_a_binary_connects_to_the_deck_remote
     host.assert_never_sent(&["scoop"], &text);
     host.assert_ssh_reaped();
 }
+
+/// Scenario: Run `remote add` against a cmd.exe Windows host that has only the desktop app, in a folder with a space that is on no `Path`, with a running sandbox daemon. `where dot-agent-deck.exe` finds nothing, so the deck asks Windows where the app's installer put it, and registers, version-checks and installs hooks with the deck in that folder. `remote test` of a row that records no deck finds the same one and reports Reachable.
+#[spec("remote/setup/011")]
+#[test]
+fn remote_setup_011_a_windows_host_with_only_the_desktop_app_is_registered() {
+    const APP: &str = r"D:\My Tools\DOT Deck";
+    const APP_DECK: &str = r"D:\My Tools\DOT Deck\dot-agent-deck.exe";
+    let daemon = common::spawn_daemon_serve(None, "0");
+    let app_only = || WindowsHost {
+        installed: None,
+        app: Some(APP),
+        ..WindowsHost::cmd(&daemon.attach_socket, RemoteDeck::Current)
+    };
+
+    let host = Host::new(None, &app_only());
+    let output = host.deck(&[
+        "remote",
+        "add",
+        "sandbox",
+        "deck@fixture.invalid",
+        "--version",
+        HOST_DECK_VERSION,
+    ]);
+    let text = output_text(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    host.assert_sent("where dot-agent-deck.exe", &text);
+    host.assert_sent(&deck_line(APP_DECK, "--version"), &text);
+    host.assert_sent(&deck_line(APP_DECK, "hooks install"), &text);
+    let row = host.only_row(&text);
+    assert_eq!(row["windows_binary"].as_str(), Some(APP_DECK), "{row:?}");
+    host.assert_ssh_reaped();
+
+    let host = Host::new(Some(WINDOWS_ROW), &app_only());
+    let tested = host.deck(&["remote", "test", "sandbox"]);
+    let text = output_text(&tested);
+    assert_eq!(tested.status.code(), Some(0), "{text}");
+    assert!(text.contains("remote test sandbox: Reachable"), "{text}");
+    host.assert_sent(&deck_line(APP_DECK, "daemon proxy-stdio"), &text);
+    let row = host.only_row(&text);
+    assert_eq!(
+        row.get("windows_binary").and_then(|binary| binary.as_str()),
+        Some(APP_DECK),
+        "{row:?}\n{text}"
+    );
+    host.assert_ssh_reaped();
+}

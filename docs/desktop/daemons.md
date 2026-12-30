@@ -72,7 +72,7 @@ A value the app refuses (a character ssh would misread, a key path that is not a
 
 ## Test connection
 
-**Test connection** checks the chosen daemon (**This machine** or a remote one; **All daemons** has nothing to test) and says what it found in one sentence. The line under it carries the exact versions or error, which is what to include in a bug report. It also lists what your ssh config adds to the tunnel, such as port forwards, and where host keys are checked.
+**Test connection** checks the chosen daemon (**This machine** or a remote one; **All daemons** has nothing to test), or the one you are typing in before you press **Add this daemon**, and says what it found in one sentence. The line under it carries the exact versions or error, which is what to include in a bug report. It also lists what your ssh config adds to the tunnel, such as port forwards, and where host keys are checked.
 
 | Result | What to do |
 | --- | --- |
@@ -139,7 +139,7 @@ Each daemon's Dashboard section has **Stop daemon** while that daemon answers. I
 1. Press **Stop daemon** on the daemon's section header.
 2. The app names where the daemon runs and how many agents it reports. Press **Stop daemon** in the dialog, or **Cancel**.
 
-Agents that come back with their conversation do not hold the stop up ([Interrupted Work → What comes back on its own](../interrupted-work.md#what-comes-back-on-its-own)). While agents that would start over or not come back, or an orchestration, run on the daemon, the stop is refused and the dialog turns into `Stop refused`, as the TUI's **Stop** does: the daemon's reason, one line per agent with what would become of it (such as `reviewer — will not come back`), and `To stop anyway, run: dot-agent-deck daemon stop --force`. Close those agents ([Dashboard → Closing agents and orchestrations](dashboard.md#closing-agents-and-orchestrations)) and press **Stop daemon** again, or run that command on the daemon's computer. The app has no button that stops anyway.
+Agents that come back with their conversation do not hold the stop up ([Interrupted Work → What comes back on its own](../interrupted-work.md#what-comes-back-on-its-own)). While agents that would start over or not come back, or an orchestration, run on the daemon, the stop is refused and the dialog turns into `Stop refused`, as the TUI's **Stop** does: the daemon's reason, one line per agent with what would become of it (such as `reviewer — will not come back`), and the command that stops anyway, `dot-agent-deck daemon stop --force`, which for a remote daemon has to run on its host. Close those agents ([Dashboard → Closing agents and orchestrations](dashboard.md#closing-agents-and-orchestrations)) and press **Stop daemon** again, or run that command on the daemon's computer: here it would act on this machine's daemon. The app has no button that stops anyway.
 
 When the daemon cannot answer whether a stop is safe, the app stops nothing and the dialog says `The deck could not check whether a stop is safe, so it stopped nothing.` Try again; if the daemon still does not answer, `dot-agent-deck daemon stop --force` on its machine prints the command that ends it. A remote daemon too old to be stopped from the app shows **Stop daemon** greyed out or gets that answer: stop it with `dot-agent-deck daemon stop` on its machine, or [upgrade it](#upgrade-a-remote-daemon).
 
