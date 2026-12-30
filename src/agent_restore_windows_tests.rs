@@ -197,3 +197,67 @@ fn a_folder_on_the_network_is_refused_as_one() {
         );
     }
 }
+
+/// Issue #3108: Codex's own sandbox gives a made-up identifier Modify on the
+/// folder it works in and records it in its home. No account has it, so the
+/// deck still brings the agent back; the same entry without the record, or with
+/// another account's beside it, keeps the restore out as before.
+#[test]
+fn codexs_own_sandbox_does_not_keep_the_decks_own_restore_out() {
+    const SANDBOX: &str = "S-1-5-21-2391346014-4142345832-1157225024-1054383913";
+    let root = crate::test_temp::tempdir().unwrap();
+    let (project, home) = (root.path().join("project"), root.path().join("codex"));
+    std::fs::create_dir(&project).unwrap();
+    std::fs::create_dir(&home).unwrap();
+    let cwd = project.to_str().unwrap();
+    // `icacls` refuses an identifier that names no account; .NET stores it.
+    let grant = |sid: &str| {
+        let powershell =
+            crate::platform::exe_lookup::system_program(r"WindowsPowerShell\v1.0\powershell.exe")
+                .unwrap();
+        let script = format!(
+            "$ErrorActionPreference='Stop'; $d=[IO.DirectoryInfo]$env:DECK_TEST_FOLDER; \
+             $s=$d.GetAccessControl('Access'); $s.AddAccessRule((New-Object \
+             Security.AccessControl.FileSystemAccessRule([Security.Principal.SecurityIdentifier]\
+             '{sid}','Modify','ContainerInherit,ObjectInherit','None','Allow'))); \
+             $d.SetAccessControl($s)"
+        );
+        let set = Command::new(powershell)
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .env("DECK_TEST_FOLDER", &project)
+            .output()
+            .unwrap();
+        assert!(set.status.success(), "{set:?}");
+    };
+    let before = std::env::var_os("CODEX_HOME");
+    // SAFETY: nextest runs each test in a process of its own, and the other
+    // tests of this file pass whichever home is set.
+    unsafe { std::env::set_var("CODEX_HOME", &home) };
+
+    assert_eq!(folder_refusal(cwd, None, false), None, "the premise");
+    grant(SANDBOX);
+    let unrecorded = folder_refusal(cwd, None, false);
+    let folder = std::fs::canonicalize(&project).unwrap();
+    let key = folder.to_str().unwrap().trim_start_matches(r"\\?\");
+    let key = key.replace('\\', "/").to_ascii_lowercase();
+    let record = serde_json::json!({
+        "workspace": "S-1-5-21-1-2-3-4",
+        "readonly": "S-1-5-21-5-6-7-8",
+        "workspace_by_cwd": { key: SANDBOX },
+    });
+    std::fs::write(home.join("cap_sid"), record.to_string()).unwrap();
+    let recorded = folder_refusal(cwd, None, false);
+    grant("S-1-5-11");
+    let and_others = folder_refusal(cwd, None, false);
+
+    // SAFETY: as above.
+    unsafe {
+        match before {
+            Some(home) => std::env::set_var("CODEX_HOME", home),
+            None => std::env::remove_var("CODEX_HOME"),
+        }
+    }
+    assert_eq!(unrecorded, Some(RestoreReason::FolderOpen), "no record");
+    assert_eq!(recorded, None, "Codex's own sandbox");
+    assert_eq!(and_others, Some(RestoreReason::FolderOpen), "others too");
+}
