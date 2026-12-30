@@ -254,6 +254,8 @@ pub mod remote_setup;
 pub mod remote_test;
 pub mod remote_tunnel;
 pub mod repo_identity;
+// PRD #2829: the screen a viewer is replayed after a resize on Windows.
+pub(crate) mod replay_screen;
 pub mod report_recovery;
 pub mod request_origin;
 // Issue #2492: a restore confirmed from the agent's own conversation store.

@@ -3107,6 +3107,13 @@ struct AgentBusState {
     /// repaints the alternate one in place, and the TUI's cannot-scroll notice
     /// then calls the pane one with nothing to scroll.
     ring_start_modes: ReplayModes,
+    /// PRD #2829: whether a resize keeps the screen it empties the ring of
+    /// ([`crate::replay_screen`]). On Windows, where the console may not draw
+    /// it again.
+    keeps_screen: bool,
+    /// The bytes that draw the screen as it stood where the ring starts. Empty
+    /// where nothing was kept, and once the ring has dropped its oldest bytes.
+    ring_start_screen: Vec<u8>,
     /// PRD #1666 part 3, round 5-wake (plan §2.2): whether the frame parsed
     /// from this stream was drawn for the PTY's current geometry. Kept under
     /// the same lock as the ring so a layout edge's ioctl and the bytes around
@@ -3184,19 +3191,46 @@ pub enum ShellReaderChange {
 
 impl AgentBusState {
     /// The replay a fresh reader parses: the modes in force at the ring's first
-    /// byte (issue #1537), then the ring. The preamble is empty for a stream
-    /// whose tracked modes are all at their defaults.
+    /// byte (issue #1537) and the screen kept there, then the ring. Nothing
+    /// precedes the ring for a stream whose tracked modes are all at their
+    /// defaults and whose screen was not kept.
     fn snapshot(&self) -> Vec<u8> {
-        let mut snapshot = self.ring_start_modes.preamble();
+        let mut snapshot = self
+            .ring_start_modes
+            .preamble_with_screen(&self.ring_start_screen);
         snapshot.extend(self.scrollback.iter().copied());
         snapshot
     }
 
     fn clear_ring(&mut self) {
         self.scrollback.clear();
+        self.ring_start_screen.clear();
         // Issue #1537: the ring now starts where the stream is, so it starts in
         // whatever modes the stream is in.
         self.ring_start_modes = self.live_modes.clone();
+    }
+
+    /// PRD #2829: [`Self::clear_ring`] for a resize to `rows` × `cols`, which
+    /// keeps the screen where [`Self::keeps_screen`] says so.
+    fn clear_ring_for_resize(&mut self, rows: u16, cols: u16) {
+        let screen = if self.keeps_screen {
+            let ring = self.scrollback.make_contiguous();
+            let (skipped, tail) = ring.split_at(crate::replay_screen::tail_start(ring.len()));
+            let start = if skipped.is_empty() {
+                self.ring_start_modes
+                    .preamble_with_screen(&self.ring_start_screen)
+            } else {
+                let mut modes = self.ring_start_modes.clone();
+                modes.feed(skipped);
+                modes.preamble()
+            };
+            let output = start.iter().chain(tail.iter()).copied();
+            crate::replay_screen::after_resize(output, self.size, (rows, cols))
+        } else {
+            Vec::new()
+        };
+        self.clear_ring();
+        self.ring_start_screen = screen;
     }
 }
 
@@ -3248,6 +3282,8 @@ impl AgentBus {
                 scrollback: VecDeque::new(),
                 live_modes: ReplayModes::default(),
                 ring_start_modes: ReplayModes::default(),
+                keeps_screen: cfg!(windows),
+                ring_start_screen: Vec::new(),
                 evidence: crate::evidence_state::EvidenceState::new(profile, rows, cols),
                 release: crate::release_scanner::ReleaseCapture::start(rows, cols),
                 output_hook,
@@ -3538,7 +3574,7 @@ impl AgentBus {
         let transition = state.evidence.push(&arc, |at| {
             let mut modes = modes_before;
             modes.feed(&arc[..at]);
-            modes.screen_preamble()
+            modes.preamble()
         });
         let evidence_ns = u64::try_from(held.elapsed().as_nanos()).unwrap_or(u64::MAX);
         let release = state.release.push(&arc);
@@ -3582,6 +3618,7 @@ impl AgentBus {
             // be carried by the ring's start state instead.
             let evicted: Vec<u8> = state.scrollback.drain(..excess).collect();
             state.ring_start_modes.feed(&evicted);
+            state.ring_start_screen.clear();
         }
         #[cfg(test)]
         let pushed = Arc::clone(&arc);
@@ -3755,7 +3792,9 @@ impl AgentBus {
     /// [`AgentPtyRegistry::resize`] so the next attach-replay snapshot only
     /// covers bytes written at the new (rows, cols) — without this, a single
     /// snapshot could span multiple dimension epochs and the early bytes
-    /// would be parsed at the wrong width.
+    /// would be parsed at the wrong width. On Windows the screen as it stood
+    /// is kept, laid out for the new size, because nothing may draw it again
+    /// (PRD #2829, [`crate::replay_screen`]).
     ///
     /// Both run under the `state` mutex `push` takes, so no byte the child
     /// writes in answer to the SIGWINCH can be pushed before the clear: the
@@ -3781,7 +3820,7 @@ impl AgentBus {
         resize()?;
         #[cfg(test)]
         self.run_between_resize_and_clear();
-        state.clear_ring();
+        state.clear_ring_for_resize(rows, cols);
         // PRD #1666 part 3 (Q35-18a): under the output lock, so the size
         // change sits at its place among the queries the hook notes.
         self.input.size_change(Instant::now());
@@ -9632,6 +9671,11 @@ mod replacement_tests;
 #[cfg(all(test, unix))]
 #[path = "agent_pty_report_tests.rs"]
 mod report_tests;
+
+/// PRD #2829: what a viewer that attaches after a resize is shown.
+#[cfg(test)]
+#[path = "agent_pty_kept_screen_tests.rs"]
+mod kept_screen_tests;
 
 /// PRD #1666 part 3 (Q35-06): the input epoch on the real writer, output hook
 /// and retirement paths.
@@ -37705,10 +37749,10 @@ mod spawn_tests {
     /// The replay [`probe_004_the_output_hook_changes_no_published_or_replayed_byte`]
     /// gets, recorded with the hook's one call in `push_timed` removed (the push
     /// path as it was at `78a4652c`): the preamble for the modes in force at the
-    /// clear, which carries no mode 2004, then the ring.
-    const PROBE_004_GOLDEN_REPLAY: &[u8] = b"\x1b[?1049h\x1b[?1006h\x1b[2J\x1b[Hredrawn\x1b[?2004l\x1b[?2004h more\x1bcreset\r\n\x1b[?2004hlast";
+    /// clear, which carries mode 2004 since PRD #2829, then the ring.
+    const PROBE_004_GOLDEN_REPLAY: &[u8] = b"\x1b[?1049h\x1b[?1006h\x1b[?2004h\x1b[2J\x1b[Hredrawn\x1b[?2004l\x1b[?2004h more\x1bcreset\r\n\x1b[?2004hlast";
 
-    /// Scenario: Push an agent's output that turns the alternate screen and bracketed paste on with the sequence split across two pushes, puts `?2004l` as text in an OSC title, and then, across a ring clear, a resize edge and a nudge edge, turns bracketed paste off and on and resets the terminal. Every push reaches a subscriber byte for byte, the replay snapshot is the one recorded before the output hook existed, and the hook's tracker follows mode 2004 as `vt100` does over the whole stream, across the edges.
+    /// Scenario: Push an agent's output that turns the alternate screen and bracketed paste on with the sequence split across two pushes, puts `?2004l` as text in an OSC title, and then, across a ring clear, a resize edge and a nudge edge, turns bracketed paste off and on and resets the terminal. Every push reaches a subscriber byte for byte, the replay snapshot is the one recorded without the output hook, and the hook's tracker follows mode 2004 as `vt100` does over the whole stream, across the edges.
     #[spec("inbox/probe/004")]
     #[test]
     fn probe_004_the_output_hook_changes_no_published_or_replayed_byte() {

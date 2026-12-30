@@ -296,17 +296,48 @@ impl MouseModes {
 /// the parser — the cannot-scroll notice first of all — described a screen the
 /// agent was not on.
 ///
-/// Only the modes `vt100` keeps as screen state and the deck acts on are
-/// tracked: the alternate screen (`47` and `1049`; `vt100` ignores `1047`) and
-/// mouse reporting.
+/// Tracked are the alternate screen (`47` and `1049`; `vt100` ignores `1047`),
+/// mouse reporting, and the modes in [`Switches`]. PRD #2829: agents set these
+/// once at their start too, and a viewer that attached after a resize did not
+/// know them. A paste of several lines into Claude Code then went without
+/// bracketed paste's marks, so each line was sent as a prompt of its own.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct ReplayModes {
     scanner: PrivateModeScanner,
     alternate_screen: bool,
     mouse: MouseModes,
-    /// The terminal's cursor is hidden (`25`). Only in
-    /// [`Self::screen_preamble`], not in what a client is replayed.
+    switches: Switches,
+}
+
+/// The modes that are on or off and nothing else, and that a viewer acts on:
+/// what its keys, pastes and focus send, and how it draws. `true` is a mode
+/// that is not at its default.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Switches {
+    /// `1` set: the arrow keys send `ESC O A`, not `ESC [ A`.
+    application_cursor: bool,
+    /// `7` reset: text does not wrap at the end of a row.
+    no_wrap: bool,
+    /// `25` reset: the terminal's cursor is hidden. Claude Code hides it once,
+    /// at its start, where it paints one of its own (PRD #2828).
     cursor_hidden: bool,
+    /// `1004` set: the program is told when its pane gets and loses focus.
+    focus_reports: bool,
+    /// `2004` set: a paste is marked as one.
+    bracketed_paste: bool,
+}
+
+impl Switches {
+    fn apply(&mut self, mode: u32, set: bool) {
+        match mode {
+            1 => self.application_cursor = set,
+            7 => self.no_wrap = !set,
+            25 => self.cursor_hidden = !set,
+            1004 => self.focus_reports = set,
+            2004 => self.bracketed_paste = set,
+            _ => {}
+        }
+    }
 }
 
 impl ReplayModes {
@@ -316,21 +347,22 @@ impl ReplayModes {
             scanner,
             alternate_screen,
             mouse,
-            cursor_hidden,
+            switches,
         } = self;
         scanner.scan(data, |directive| match directive {
             ModeDirective::Mode {
                 mode: 47 | 1049,
                 set,
             } => *alternate_screen = set,
-            ModeDirective::Mode { mode: 25, set } => *cursor_hidden = !set,
             ModeDirective::Mode { mode, set } => {
-                mouse.apply(mode, set);
+                if !mouse.apply(mode, set) {
+                    switches.apply(mode, set);
+                }
             }
             ModeDirective::FullReset => {
                 *alternate_screen = false;
-                *cursor_hidden = false;
                 *mouse = MouseModes::default();
+                *switches = Switches::default();
             }
         });
     }
@@ -346,23 +378,15 @@ impl ReplayModes {
     /// Emitting it last puts those bytes back in front of the ring's first one,
     /// so a fresh parser reads the original stream.
     pub(crate) fn preamble(&self) -> Vec<u8> {
-        self.preamble_after(Vec::new())
+        self.preamble_with_screen(&[])
     }
 
-    /// [`Self::preamble`] for the parser the deck itself reads the agent's
-    /// screen with, which also has to know that the cursor is hidden: Claude
-    /// Code hides it once, at its start, where it paints one of its own
-    /// (PRD #2828).
-    pub(crate) fn screen_preamble(&self) -> Vec<u8> {
-        let cursor: &[u8] = if self.cursor_hidden {
-            b"\x1b[?25l"
-        } else {
-            b""
-        };
-        self.preamble_after(cursor.to_vec())
-    }
-
-    fn preamble_after(&self, mut out: Vec<u8>) -> Vec<u8> {
+    /// [`Self::preamble`] with `screen`, bytes that draw what the terminal
+    /// showed at this point ([`crate::replay_screen`]), in their place: on the
+    /// screen the program is on, before wrapping goes off, which they rely on,
+    /// and before the carry, which belongs to the bytes after them.
+    pub(crate) fn preamble_with_screen(&self, screen: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
         if self.alternate_screen {
             out.extend_from_slice(b"\x1b[?1049h");
         }
@@ -371,6 +395,25 @@ impl ReplayModes {
             .flatten()
         {
             out.extend_from_slice(format!("\x1b[?{mode}h").as_bytes());
+        }
+        out.extend_from_slice(screen);
+        let Switches {
+            application_cursor,
+            no_wrap,
+            cursor_hidden,
+            focus_reports,
+            bracketed_paste,
+        } = self.switches;
+        for (on, bytes) in [
+            (application_cursor, b"\x1b[?1h".as_slice()),
+            (no_wrap, b"\x1b[?7l"),
+            (cursor_hidden, b"\x1b[?25l"),
+            (focus_reports, b"\x1b[?1004h"),
+            (bracketed_paste, b"\x1b[?2004h"),
+        ] {
+            if on {
+                out.extend_from_slice(bytes);
+            }
         }
         out.extend_from_slice(&self.scanner.carry);
         out
@@ -452,14 +495,28 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_cursor_is_restored_for_the_decks_own_parser_only() {
-        let hidden = modes_after(&[b"\x1b[?25l\x1b[?1049h text"]);
-        let parser = parsed(&hidden.screen_preamble());
-        assert!(parser.screen().hide_cursor() && parser.screen().alternate_screen());
-        assert!(!parsed(&hidden.preamble()).screen().hide_cursor());
-        for shown in [&b"\x1b[?25l\x1b[?25h"[..], b"\x1b[?25l\x1bc", b"text"] {
-            assert!(modes_after(&[shown]).screen_preamble().is_empty());
+    fn what_a_program_set_once_for_keys_pastes_focus_and_drawing_is_restored() {
+        let set = b"\x1b[?1h\x1b[?7l\x1b[?25l\x1b[?1004h\x1b[?2004h";
+        let modes = modes_after(&[set, b" text"]);
+        assert_eq!(modes.preamble(), set);
+        let parser = parsed(&modes.preamble());
+        let screen = parser.screen();
+        assert!(screen.application_cursor() && screen.hide_cursor() && screen.bracketed_paste());
+        for back in [
+            &b"\x1b[?1l\x1b[?7h\x1b[?25h\x1b[?1004l\x1b[?2004l"[..],
+            b"\x1bc",
+        ] {
+            assert!(modes_after(&[set, back]).preamble().is_empty());
         }
+    }
+
+    #[test]
+    fn a_kept_screen_is_drawn_on_the_programs_screen_while_text_still_wraps() {
+        let modes = modes_after(&[b"\x1b[?1049h\x1b[?7l\x1b[?20"]);
+        assert_eq!(
+            modes.preamble_with_screen(b"screen"),
+            b"\x1b[?1049hscreen\x1b[?7l\x1b[?20"
+        );
     }
 
     #[test]
