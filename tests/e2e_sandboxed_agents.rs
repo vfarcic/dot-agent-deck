@@ -39,6 +39,17 @@ impl Sandboxed {
     /// Start `program`, a shell script of `body` with `$FILES` naming a
     /// folder of its own, as a deck whose agents run in Substrate starts it.
     fn start(program: &str, agent_type: &str, pane: &'static str, body: &str) -> Self {
+        Self::start_as(program, program, agent_type, pane, body)
+    }
+
+    /// [`Self::start`], with the start asking for `command`.
+    fn start_as(
+        command: &str,
+        program: &str,
+        agent_type: &str,
+        pane: &'static str,
+        body: &str,
+    ) -> Self {
         let files = common::harness_tempdir().unwrap();
         let bin = files.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
@@ -65,7 +76,7 @@ impl Sandboxed {
         std::fs::create_dir(&folder).unwrap();
         let reply = directory::start(
             &daemon.attach_socket,
-            json!({"op":"start-agent","command":program,"agent_type":agent_type,"cwd":folder,
+            json!({"op":"start-agent","command":command,"agent_type":agent_type,"cwd":folder,
                 "rows":40,"cols":180,"env":[["DOT_AGENT_DECK_PANE_ID",pane]]}),
         );
         assert_eq!(reply["ok"], true, "start {program}: {reply}");
@@ -191,6 +202,21 @@ fn opencode_002_a_fresh_sandboxed_opencode_takes_its_tasks_and_sleeps() {
     assert_eq!(opencode.read("started"), "--standalone 1 1\n");
 }
 
+/// Scenario: On a deck whose agents run in Substrate, start OpenCode 2.x with a variable set in front of it, `NAME='a value' opencode`. It is started with a server of its own, and with that variable.
+#[spec("substrate/opencode/004")]
+#[test]
+fn opencode_004_a_variable_in_front_leaves_opencode_its_own_server() {
+    let opencode = Sandboxed::start_as(
+        "SET_FIRST='a value' OTHER=1 opencode",
+        "opencode",
+        "open_code",
+        "sandboxed-opencode-set",
+        "[ \"$1\" = --version ] && { echo 'opencode v2.6.7'; exit; }\necho \"args:$* $SET_FIRST\" >$FILES/started\nexec sleep 600",
+    );
+    opencode.wait("it starts", || !opencode.read("started").is_empty());
+    assert_eq!(opencode.read("started"), "args:--standalone a value\n");
+}
+
 /// Scenario: On a deck whose agents run in Substrate, start `opencode` from an image that holds OpenCode 1.x, which has no `--standalone`. It is started as it was asked for, without that option.
 #[spec("substrate/opencode/003")]
 #[test]
@@ -205,7 +231,7 @@ fn opencode_003_an_older_opencode_is_started_as_asked() {
     assert_eq!(opencode.read("started"), "args:\n");
 }
 
-/// Scenario: On a deck whose agents run in Substrate (the direct host stand-in), start `pi` in a fresh sandbox. It is told to fetch nothing as it starts, its settings trust the project, and the deck's extension from the sandbox's home hands it a first task. Once that turn is done the agent goes to sleep, and a second task wakes it and is handed over too.
+/// Scenario: On a deck whose agents run in Substrate (the direct host stand-in), start `pi` in a fresh sandbox. It is told to fetch nothing as it starts, it has the project recorded as trusted, and the deck's extension from the sandbox's home hands it a first task. Once that turn is done the agent goes to sleep, and a second task wakes it and is handed over too.
 #[spec("substrate/pi/002")]
 #[test]
 fn pi_002_a_fresh_sandboxed_pi_takes_its_tasks_and_sleeps() {
@@ -215,7 +241,7 @@ fn pi_002_a_fresh_sandboxed_pi_takes_its_tasks_and_sleeps() {
         "sandboxed-pi",
         &format!(
             "echo \"$PI_OFFLINE\" >$FILES/started\n\
-             grep -q '\"always\"' $HOME/.pi/agent/settings.json || exec sleep 600\n\
+             grep -q \"\\\"$PWD\\\": *true\" $HOME/.pi/agent/trust.json || exec sleep 600\n\
              export FAKE_PI_START_MS=200\n\
              exec node {} $HOME/.pi/agent/extensions/dot-agent-deck/index.ts slow $FILES/pi",
             fixture("pi-inbox/fake-pi.mjs")

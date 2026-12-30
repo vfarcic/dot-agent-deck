@@ -2066,9 +2066,9 @@ fn probe_091_a_writable_editor_directory_is_held_with_its_path_and_chmod() {
 /// `codex app-server` answers `hooks/list` with `listed`, and the screen runs
 /// the deck's prompt hook only when its home's `config.toml` trusts a hook, as
 /// Codex does. It reports `idle` on its terminal as it starts, as Codex 0.180.0
-/// did in a sandbox's home with no network. Started in pane `name` as a person's `codex`; answers the deck
-/// and the agent.
-fn sandboxed_codex(name: &str, listed: &str) -> (Deck, Codex) {
+/// did in a sandbox's home with no network. Started in pane `name` as a person's `codex`, or by its path
+/// with a `codex` on the PATH that says nothing when `by_path`; answers the deck and the agent.
+fn sandboxed_codex(name: &str, listed: &str, by_path: bool) -> (Deck, Codex) {
     let bin = common::harness_tempdir().unwrap();
     let path = directory::path(Some(bin.path()));
     let deck = Deck::with(&[
@@ -2080,7 +2080,18 @@ fn sandboxed_codex(name: &str, listed: &str) -> (Deck, Codex) {
     let quoted = |path: &Path| quote(&path.to_string_lossy());
     let stand_in =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/codex-synthetic/codex");
-    let codex = bin.path().join("codex");
+    let mut codex = bin.path().join("codex");
+    let mut command = "codex".to_string();
+    let runs = |file: &Path| {
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap()
+    };
+    if by_path {
+        std::fs::write(&codex, "#!/bin/sh\nexit 1\n").unwrap();
+        runs(&codex);
+        std::fs::create_dir(bin.path().join("own")).unwrap();
+        codex = bin.path().join("own/codex");
+        command = format!("CODEX_TEST=1 {}", quoted(&codex));
+    }
     std::fs::write(
         &codex,
         format!(
@@ -2095,12 +2106,12 @@ fn sandboxed_codex(name: &str, listed: &str) -> (Deck, Codex) {
         ),
     )
     .unwrap();
-    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+    runs(&codex);
     let folder = deck.daemon.home.join("project");
     std::fs::create_dir(&folder).unwrap();
     let reply = directory::start(
         &deck.daemon.attach_socket,
-        json!({"op":"start-agent","command":"codex","agent_type":"codex","cwd":folder,"rows":40,"cols":140,
+        json!({"op":"start-agent","command":command,"agent_type":"codex","cwd":folder,"rows":40,"cols":140,
             "env":[["DOT_AGENT_DECK_PANE_ID",name]],"display_name":name}),
     );
     assert_eq!(reply["ok"], true, "start the sandboxed Codex: {reply}");
@@ -2122,7 +2133,7 @@ fn sandboxed_codex(name: &str, listed: &str) -> (Deck, Codex) {
 #[spec("substrate/codex/003")]
 #[test]
 fn codex_003_a_fresh_sandboxed_codex_takes_its_tasks() {
-    let (deck, codex) = sandboxed_codex("sandboxed-codex", &hook_list_response());
+    let (deck, codex) = sandboxed_codex("sandboxed-codex", &hook_list_response(), false);
     for body in ["The first task.", "The second task."] {
         let id = enqueue(&deck.daemon, &codex.pane, body);
         let handed = || {
@@ -2148,7 +2159,7 @@ fn codex_003_a_fresh_sandboxed_codex_takes_its_tasks() {
 fn codex_004_a_codex_without_the_decks_hooks_is_a_start_that_failed() {
     let none =
         r#"{"id":2,"result":{"data":[{"cwd":"/work","hooks":[],"warnings":[],"errors":[]}]}}"#;
-    let (deck, codex) = sandboxed_codex("unhooked-codex", none);
+    let (deck, codex) = sandboxed_codex("unhooked-codex", none, false);
     let why = || deck.record(&codex)["placement"]["start_error"].to_string();
     assert!(
         common::wait_until(RING_WAIT, || why()
@@ -2157,4 +2168,23 @@ fn codex_004_a_codex_without_the_decks_hooks_is_a_start_that_failed() {
         deck.record(&codex)
     );
     assert!(!codex.base.with_extension("pid").exists(), "never started");
+}
+
+/// Scenario: On a deck whose agents run in Substrate (the direct host stand-in), start Codex by the path of its program, where the `codex` on the PATH is another one that does not answer. The deck asks the one it starts about the hooks, so it starts and a queued task is handed over.
+#[cfg(target_os = "linux")]
+#[spec("substrate/codex/005")]
+#[test]
+fn codex_005_a_codex_started_by_its_path_is_the_one_asked() {
+    let (deck, codex) = sandboxed_codex("codex-by-path", &hook_list_response(), true);
+    enqueue(&deck.daemon, &codex.pane, "The task.");
+    let handed = || {
+        std::fs::read_to_string(codex.base.with_extension("hooks"))
+            .is_ok_and(|hooks| hooks.contains("The task."))
+    };
+    assert!(
+        common::wait_until(RING_WAIT, handed),
+        "Codex's prompt hook hands it over: {}\n{}",
+        deck.record(&codex),
+        deck.log()
+    );
 }

@@ -181,7 +181,8 @@ fn doorbell_006_the_host_reads_the_sandboxs_own_codex_keys() {
     let own = served.dir.path().join("codex-home");
     std::fs::create_dir(&own).unwrap();
     let config = own.join("config.toml");
-    let codex = served.dir.path().join("codex");
+    // Codex by the start's type alone, so this one is not asked about its hooks.
+    let codex = served.dir.path().join("codex-screen");
     crate::test_isolation::write_script(&codex, "#!/bin/sh\necho ready\nread line\n").unwrap();
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();

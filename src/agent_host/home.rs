@@ -9,8 +9,8 @@
 //!
 //! For OpenCode, the deck's plugins in `~/.config/opencode`
 //! ([`crate::opencode_manage`]). For Pi, in `~/.pi/agent`, the deck's
-//! extension ([`crate::orchestrator_ext`]) and, in `settings.json`, the
-//! projects trusted ([`seed_pi`]). For Antigravity, in `~/.gemini`, the answers
+//! extension ([`crate::orchestrator_ext`]) and, in `trust.json`, the folder
+//! it starts in trusted ([`seed_pi`]). For Antigravity, in `~/.gemini`, the answers
 //! to its first-run screens and the deck's hooks ([`seed_antigravity`]).
 //!
 //! For Codex, which runs there without the deck's `wrap`, in `~/.codex`:
@@ -50,7 +50,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::agent_link::frame::StartSpec;
-use crate::codex_hooks_manage::{TrustOutcome, trust_deck_hooks_for_within};
+use crate::codex_hooks_manage::{CODEX, TrustOutcome, trust_deck_hooks_for_within};
 use crate::event::AgentType;
 
 /// The most the seed reads of a file in the home: Claude Code's are small,
@@ -152,10 +152,11 @@ pub struct SeedRequest {
     /// `CODEX_API_KEY` or Antigravity's `GEMINI_API_KEY`): in Substrate a placeholder the egress gateway
     /// replaces.
     pub api_key: Option<String>,
-    /// Whether the start's command itself runs the agent, so that its program
-    /// has to be there; otherwise only the start's type names the agent.
+    /// The agent's program when the start's command itself runs it
+    /// ([`program_file`]), which then has to be there; `None` when only the
+    /// start's type names the agent.
     #[serde(default)]
-    pub runs_agent: bool,
+    pub program: Option<std::path::PathBuf>,
 }
 
 fn claude_code() -> AgentType {
@@ -250,7 +251,12 @@ pub fn seed(
         home: home.to_path_buf(),
         cwd: cwd.to_string(),
         exe: exe.to_path_buf(),
-        runs_agent: AgentType::from_command(spec.command.as_deref()).as_ref() == Some(&agent),
+        program: spec
+            .command
+            .as_deref()
+            .filter(|command| AgentType::from_command(Some(command)).as_ref() == Some(&agent))
+            .and_then(crate::event::command_program)
+            .map(|word| program_file(&word, home, cwd)),
         agent,
         api_key,
     };
@@ -258,6 +264,21 @@ pub fn seed(
     match uid {
         Some(uid) if unsafe { libc::geteuid() } == 0 => seed_as(uid, &request),
         _ => seed_here(&request),
+    }
+}
+
+/// The file the shell of a start in `cwd` runs for `word`, or a bare name to
+/// find on the PATH: also for a word it would expand first, except `~/`.
+fn program_file(word: &str, home: &Path, cwd: &str) -> std::path::PathBuf {
+    if let Some(rest) = word.strip_prefix("~/") {
+        return home.join(rest);
+    }
+    if word.contains(['$', '`']) {
+        return word.rsplit('/').next().unwrap_or(word).into();
+    }
+    match word.contains('/') {
+        true => Path::new(cwd).join(word),
+        false => word.into(),
     }
 }
 
@@ -610,7 +631,8 @@ pub fn seed_here(request: &SeedRequest) -> Result<(), String> {
     match request.agent {
         AgentType::ClaudeCode => seed_claude(request),
         AgentType::Codex => seed_codex(request, |dir, cwd, exe| {
-            trust_deck_hooks_for_within(dir, cwd, &[exe.to_string()], CODEX_HOOKS_WAIT)
+            let codex = request.program.as_deref().unwrap_or(Path::new(CODEX));
+            trust_deck_hooks_for_within(codex, dir, cwd, &[exe.to_string()], CODEX_HOOKS_WAIT)
         }),
         AgentType::OpenCode => seed_opencode(request),
         AgentType::Pi => seed_pi(request),
@@ -686,20 +708,20 @@ fn seed_antigravity(request: &SeedRequest) -> Result<(), String> {
                 }
             }
         }
-        let gemini = json!("gemini");
         if request.api_key.is_some() {
-            settings.entry("modelProvider").or_insert(gemini);
-        } else if settings.get("modelProvider") == Some(&gemini) {
-            settings.remove("modelProvider");
+            settings
+                .entry("modelProvider")
+                .or_insert_with(|| json!("gemini"));
         }
     })?;
     crate::antigravity_hooks_manage::install_to(&config, &request.exe.to_string_lossy())
         .map_err(|e| format!("installing the deck's hooks for Antigravity: {e}"))
 }
 
-/// Pi's extension, and every project trusted in its settings unless they say
-/// something of it ([`self`]): a person approved the repository, whose `.pi`
-/// settings and extensions Pi would ask about.
+/// Pi's extension, and the folder it starts in trusted in Pi's own record of
+/// them ([`self`]): a person approved the repository, whose `.pi` settings and
+/// extensions Pi would ask about. Pi asks the nearest folder with an answer,
+/// so one that is there for this folder or one above it stays.
 fn seed_pi(request: &SeedRequest) -> Result<(), String> {
     use crate::orchestrator_ext::{EXTENSION_FILES, materialize};
     let dir = own_dir(&request.home, ".pi/agent")?;
@@ -707,10 +729,15 @@ fn seed_pi(request: &SeedRequest) -> Result<(), String> {
     for (name, _) in EXTENSION_FILES {
         read_regular(&extension.join(name))?;
     }
-    edit_json(&dir.join("settings.json"), |settings| {
-        settings
-            .entry("defaultProjectTrust")
-            .or_insert_with(|| json!("always"));
+    let cwd = std::fs::canonicalize(&request.cwd).unwrap_or_else(|_| request.cwd.clone().into());
+    edit_json(&dir.join("trust.json"), |trust| {
+        let answered = |folder: &Path| {
+            let answer = trust.get(folder.to_string_lossy().as_ref());
+            answer.is_some_and(Value::is_boolean)
+        };
+        if !cwd.ancestors().any(answered) {
+            trust.insert(cwd.to_string_lossy().into_owned(), json!(true));
+        }
     })?;
     materialize(&extension)
         .map(drop)
@@ -745,16 +772,24 @@ fn seed_codex(
     crate::codex_hooks_manage::install_to(&dir, &exe)
         .map_err(|e| format!("installing the deck's hooks for Codex: {e}"))?;
     match trust(&dir, Path::new(&request.cwd), &exe) {
-        Ok(outcome) if outcome.trusted() > 0 => Ok(()),
+        Ok(outcome) if outcome.reports_prompts() => Ok(()),
+        Ok(outcome) if outcome.trusted() > 0 => Err(
+            "the deck's UserPromptSubmit hook is turned off in Codex's config.toml, so Codex \
+             would take no task from the deck. Turn it on there again"
+                .into(),
+        ),
         Ok(_) => Err(
             "Codex did not list the deck's hooks, so it would report nothing and take no task \
              from the deck. Are hooks turned off in its config.toml?"
                 .into(),
         ),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !request.runs_agent => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            Err("there is no codex on the PATH of the sandbox's image".into())
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match &request.program {
+            None => Ok(()),
+            Some(file) if file.is_absolute() => {
+                Err(format!("there is no {} in the sandbox", file.display()))
+            }
+            Some(_) => Err("there is no codex on the PATH of the sandbox's image".into()),
+        },
         Err(e) => Err(format!("asking Codex to trust the deck's hooks: {e}")),
     }
 }
@@ -921,7 +956,7 @@ mod tests {
             exe: "/x".into(),
             agent: AgentType::ClaudeCode,
             api_key: None,
-            runs_agent: true,
+            program: None,
         };
         let back: SeedRequest =
             serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
@@ -1023,7 +1058,7 @@ mod tests {
             exe: "/x".into(),
             agent: AgentType::ClaudeCode,
             api_key: None,
-            runs_agent: true,
+            program: None,
         }
     }
 
@@ -1128,7 +1163,7 @@ mod tests {
     }
 
     #[test]
-    fn other_agents_get_nothing() {
+    fn a_command_that_is_no_agent_gets_nothing() {
         let home = tempfile::tempdir().unwrap();
         seed(
             home.path(),
@@ -1148,7 +1183,7 @@ mod tests {
             exe: "/usr/local/bin/dot-agent-deck".into(),
             agent: AgentType::Codex,
             api_key: key.map(str::to_string),
-            runs_agent: true,
+            program: Some("codex".into()),
         }
     }
 
@@ -1244,7 +1279,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(file("hooks.json")).unwrap(), hooks);
     }
 
-    /// Scenario: Codex's setup in a sandbox fails: Codex lists none of the deck's hooks, does not answer, or is not in the image; or a file of its settings is a link, too large or not TOML. Each start is refused with a reason naming it and nothing is written through the link. A stand-in that only says it is Codex starts without Codex's program.
+    /// Scenario: Codex's setup in a sandbox fails: Codex lists none of the deck's hooks, has the one that hands over tasks turned off, does not answer, or is not in the image; or a file of its settings is a link, too large or not TOML. Each start is refused with a reason naming it and nothing is written through the link. A stand-in that only says it is Codex starts without Codex's program.
     #[spec("substrate/codex/002")]
     #[test]
     fn codex_002_a_setup_that_fails_refuses_the_start_and_says_why() {
@@ -1259,10 +1294,23 @@ mod tests {
         assert!(why.contains("Codex did not list the deck's hooks"), "{why}");
         let why = refused(&request, Err(Error::new(ErrorKind::TimedOut, "no answer")));
         assert!(why.contains("trust the deck's hooks: no answer"), "{why}");
+        let off = TrustOutcome::Trusted {
+            count: 5,
+            reports_prompts: false,
+            turned_off: vec!["UserPromptSubmit".into()],
+        };
+        let why = refused(&request, Ok(off));
+        assert!(
+            why.contains("UserPromptSubmit") && why.contains("turned off"),
+            "{why}"
+        );
         let missing = || Err(Error::from(ErrorKind::NotFound));
         let why = refused(&request, missing());
         assert!(why.contains("no codex on the PATH"), "{why}");
-        request.runs_agent = false;
+        request.program = Some("/opt/codex".into());
+        let why = refused(&request, missing());
+        assert!(why.contains("there is no /opt/codex in"), "{why}");
+        request.program = None;
         seed_codex(&request, |_, _, _| missing()).unwrap();
 
         let target = home.path().join("target");
@@ -1283,6 +1331,23 @@ mod tests {
         std::fs::write(home.path().join(".codex/config.toml"), "not toml").unwrap();
         let why = refused(&request, trusts(&target, &target, ""));
         assert!(why.contains("config.toml: is not valid TOML"), "{why}");
+    }
+
+    #[test]
+    fn a_start_s_program_is_the_file_its_shell_runs() {
+        let file = |command: &str| {
+            let word = crate::event::command_program(command).unwrap();
+            program_file(&word, Path::new("/home/a"), "/work")
+        };
+        for (command, runs) in [
+            ("codex --yolo", "codex"),
+            ("A='b c' /opt/codex/bin/codex", "/opt/codex/bin/codex"),
+            ("sh -c 'exec=1 ./bin/codex x'", "/work/./bin/codex"),
+            ("~/bin/codex", "/home/a/bin/codex"),
+            ("\"$HOME/bin/codex\"", "codex"),
+        ] {
+            assert_eq!(file(command), Path::new(runs), "{command}");
+        }
     }
 
     fn seeded_as(home: &Path, agent: AgentType) -> Result<(), String> {
@@ -1361,7 +1426,7 @@ mod tests {
         );
     }
 
-    /// Scenario: Pi is started in a fresh sandbox home. The deck's extension is there and Pi's settings trust the project, which a person approved; started again, nothing is rewritten, and a choice made in the sandbox stays. An extension or settings file that is a link or too large, or settings that are not JSON, refuse the start and name the file.
+    /// Scenario: Pi is started in a fresh sandbox home. The deck's extension is there and Pi's own record of trusted folders holds the one it starts in, which a person approved, and no other; started again, nothing is rewritten, and an answer given in the sandbox for that folder or one above it stays. An extension or trust file that is a link or too large, or a trust file that is not JSON, refuse the start and name the file.
     #[spec("substrate/pi/001")]
     #[test]
     fn pi_001_a_fresh_home_has_the_decks_extension_and_trusts_the_project() {
@@ -1371,34 +1436,58 @@ mod tests {
             let at = format!(".pi/agent/extensions/dot-agent-deck/{name}");
             assert_eq!(text(home.path(), &at), *contents, "{name}");
         }
-        let settings = ".pi/agent/settings.json";
-        let read = || -> Value { serde_json::from_str(&text(home.path(), settings)).unwrap() };
-        assert_eq!(read(), json!({"defaultProjectTrust": "always"}));
+        let trust = ".pi/agent/trust.json";
+        let read = || -> Value { serde_json::from_str(&text(home.path(), trust)).unwrap() };
+        assert_eq!(read(), json!({"/deck/work/repo": true}), "that folder only");
+        assert!(!home.path().join(".pi/agent/settings.json").exists());
         let first = files(home.path());
         seeded_as(home.path(), AgentType::Pi).unwrap();
         assert_eq!(files(home.path()), first);
 
-        let own = r#"{"theme":"light"}"#;
-        std::fs::write(home.path().join(settings), own).unwrap();
+        std::fs::write(home.path().join(trust), r#"{"/other":false}"#).unwrap();
         seeded_as(home.path(), AgentType::Pi).unwrap();
-        assert_eq!(
-            read(),
-            json!({"theme": "light", "defaultProjectTrust": "always"})
-        );
-        let own = r#"{"defaultProjectTrust":"never"}"#;
-        std::fs::write(home.path().join(settings), own).unwrap();
-        seeded_as(home.path(), AgentType::Pi).unwrap();
-        assert_eq!(text(home.path(), settings), own);
-        std::fs::write(home.path().join(settings), "not json").unwrap();
+        assert_eq!(read(), json!({"/other": false, "/deck/work/repo": true}));
+        // Pi asks the nearest folder with an answer.
+        for own in [
+            r#"{"/deck/work/repo":false}"#,
+            r#"{"/deck":false}"#,
+            r#"{"/deck":true}"#,
+        ] {
+            std::fs::write(home.path().join(trust), own).unwrap();
+            seeded_as(home.path(), AgentType::Pi).unwrap();
+            assert_eq!(text(home.path(), trust), own);
+        }
+        std::fs::write(home.path().join(trust), "not json").unwrap();
         let why = seeded_as(home.path(), AgentType::Pi).unwrap_err();
-        assert!(why.contains("settings.json: is not valid JSON"), "{why}");
+        assert!(why.contains("trust.json: is not valid JSON"), "{why}");
         refuses_planted(
             AgentType::Pi,
-            &[settings, ".pi/agent/extensions/dot-agent-deck/index.ts"],
+            &[trust, ".pi/agent/extensions/dot-agent-deck/index.ts"],
         );
     }
 
-    /// Scenario: Start Antigravity in a fresh sandbox home with a Gemini key's placeholder. Its first-run screens are answered, the project is trusted, it is set to use the key, and the deck's hooks are in its config. A start without the key takes that last setting back, what a person set stays, and a planted link is refused.
+    /// The folder a start names through a link is the one Pi asks about.
+    #[test]
+    fn pi_trusts_the_folder_a_link_leads_to() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let real = std::fs::canonicalize(dir.path()).unwrap().join("real");
+        for made in [&home, &real] {
+            std::fs::create_dir(made).unwrap();
+        }
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        seed_here(&SeedRequest {
+            agent: AgentType::Pi,
+            cwd: link.to_string_lossy().into_owned(),
+            ..codex_request(&home, None)
+        })
+        .unwrap();
+        let trusted: Value = serde_json::from_str(&text(&home, ".pi/agent/trust.json")).unwrap();
+        assert_eq!(trusted, json!({ real.to_string_lossy(): true }));
+    }
+
+    /// Scenario: Start Antigravity in a fresh sandbox home with a Gemini key's placeholder. Its first-run screens are answered, the project is trusted, it is set to use the key, and the deck's hooks are in its config. A start without the key does not set it, what is there stays, and a planted link is refused.
     #[spec("substrate/antigravity/001")]
     #[test]
     fn antigravity_001_a_fresh_home_needs_no_answer_and_has_the_decks_hooks() {
@@ -1411,7 +1500,7 @@ mod tests {
             exe: "/usr/local/bin/dot-agent-deck".into(),
             agent: AgentType::Antigravity,
             api_key: api_key.map(str::to_string),
-            runs_agent: true,
+            program: None,
         };
         let json = |name: &str| -> Value {
             serde_json::from_slice(&std::fs::read(home.join(".gemini").join(name)).unwrap())
@@ -1438,8 +1527,12 @@ mod tests {
         seed_here(&request(None)).unwrap();
         assert_eq!(
             json(settings),
-            json!({"trustedWorkspaces": ["/mine", "/deck/work"], "theme": "dark"})
+            json!({"trustedWorkspaces": ["/mine", "/deck/work"], "modelProvider": "gemini",
+                "theme": "dark"})
         );
+        std::fs::remove_file(home.join(".gemini").join(settings)).unwrap();
+        seed_here(&request(None)).unwrap();
+        assert_eq!(json(settings), json!({"trustedWorkspaces": ["/deck/work"]}));
         refuses_planted(
             AgentType::Antigravity,
             &[

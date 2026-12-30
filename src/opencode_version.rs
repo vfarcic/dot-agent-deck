@@ -520,6 +520,16 @@ pub fn opencode_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
+/// `command` split after the variables set in front of its program
+/// (`NAME='a value' opencode`).
+#[cfg(unix)]
+pub(crate) fn after_assignments(command: &str) -> (&str, &str) {
+    let words = shell_words(command);
+    let mut words = words.iter();
+    let program = words.find(|w| !crate::event::is_env_assignment(w.text));
+    command.split_at(program.map_or(command.len(), |w| w.start))
+}
+
 /// The program token of `command`: its first whitespace-separated word, when
 /// that names an OpenCode binary ([`opencode_name`], or a path ending in
 /// one). A quoted or otherwise unusual first word is not one: the deck does

@@ -1025,9 +1025,11 @@ const OPENCODE_VERSION_WAIT: std::time::Duration = std::time::Duration::from_sec
 /// plugins then run with this pane's environment. An OpenCode that says it is
 /// 1.x, which has no such option, is started as it was asked for.
 fn with_own_server(host: &Host, spec: &StartSpec, cwd: &str) -> Result<StartSpec, String> {
-    use crate::opencode_version::{Major, opencode_program, version_said_by, with_standalone};
+    use crate::opencode_version::{
+        Major, after_assignments, opencode_program, version_said_by, with_standalone,
+    };
     let mut spec = spec.clone();
-    let command = spec.command.as_deref().unwrap_or_default();
+    let (set, command) = after_assignments(spec.command.as_deref().unwrap_or_default());
     if let Some(program) = opencode_program(command)
         && let Some(standalone) = with_standalone(command)
     {
@@ -1035,7 +1037,7 @@ fn with_own_server(host: &Host, spec: &StartSpec, cwd: &str) -> Result<StartSpec
         let mut ask = as_agent(host, &spec.env, asked)?;
         ask.current_dir(cwd);
         if version_said_by(ask, OPENCODE_VERSION_WAIT).map(Major::of) != Some(Major::V1) {
-            spec.command = Some(standalone);
+            spec.command = Some(format!("{set}{standalone}"));
         }
     }
     Ok(spec)

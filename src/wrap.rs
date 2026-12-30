@@ -1310,6 +1310,7 @@ fn codex_spawn_prep(
         // The longer `hooks/list` wait: this launch is the one the trust is for
         // (PRD #1631; see `SPAWN_HOOKS_LIST_TIMEOUT`).
         match crate::codex_hooks_manage::trust_deck_hooks_for_within(
+            std::path::Path::new(crate::codex_hooks_manage::CODEX),
             home,
             &cwd,
             binary_paths,

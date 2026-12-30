@@ -150,13 +150,25 @@ impl AgentType {
     /// Everything still degrades to `None` for an unrecognized binary, so a
     /// non-agent command is never misclassified.
     pub fn from_command(cmd: Option<&str>) -> Option<Self> {
-        let tokens = tokenize_command(cmd?);
-        detect_from_tokens(&tokens, DETECT_RECURSION_BUDGET)
+        let program = command_program(cmd?)?;
+        crate::agent_registry::detect_from_basename(basename(&program))
     }
 }
 
+/// The word of `cmd` that names the program it runs, looked for as
+/// [`AgentType::from_command`] does.
+pub(crate) fn command_program(cmd: &str) -> Option<String> {
+    program_in_tokens(&tokenize_command(cmd), DETECT_RECURSION_BUDGET)
+}
+
+/// The file name of `token`, or all of it when it has none.
+fn basename(token: &str) -> &str {
+    let name = std::path::Path::new(token).file_name();
+    name.and_then(|s| s.to_str()).unwrap_or(token)
+}
+
 /// PRD #20 finding R20-016: hard cap on shell-launcher recursion, decremented
-/// across [`detect_from_tokens`] calls (NOT reset per call). A deeply nested
+/// across [`program_in_tokens`] calls (NOT reset per call). A deeply nested
 /// `sh -c "sh -c \"sh -c …\""` can otherwise recurse until stack exhaustion;
 /// with an explicit budget each `-c` level costs one unit and the chain
 /// terminates safely at `None`.
@@ -207,9 +219,9 @@ pub(crate) fn is_env_assignment(token: &str) -> bool {
     }
 }
 
-/// Resolve the agent type from an already-tokenized command, looking through
+/// The program an already-tokenized command runs, looking through
 /// `env`/`sudo`/shell-launcher prefixes. See [`AgentType::from_command`].
-fn detect_from_tokens(tokens: &[String], budget: usize) -> Option<AgentType> {
+fn program_in_tokens(tokens: &[String], budget: usize) -> Option<String> {
     // R20-016: the recursion budget is decremented across calls (a `-c` script
     // recurse below spends one unit), so a deeply nested `sh -c "sh -c …"` can no
     // longer recurse until stack exhaustion — it terminates at `None`.
@@ -224,10 +236,7 @@ fn detect_from_tokens(tokens: &[String], budget: usize) -> Option<AgentType> {
             idx += 1;
         }
         let token = tokens.get(idx)?;
-        let basename = std::path::Path::new(token)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(token.as_str());
+        let basename = basename(token);
 
         // `env` / `sudo` prefix: skip the launcher and any of its own flags,
         // `VAR=VALUE` assignments, and — R20-016 — the ARGUMENT of an
@@ -271,18 +280,17 @@ fn detect_from_tokens(tokens: &[String], budget: usize) -> Option<AgentType> {
                         && let Some(script) = tokens.get(j + 1)
                     {
                         let inner = tokenize_command(script);
-                        return detect_from_tokens(&inner, budget - 1);
+                        return program_in_tokens(&inner, budget - 1);
                     }
                     j += 1;
                 } else {
                     break;
                 }
             }
-            return crate::agent_registry::detect_from_basename(basename);
         }
 
-        // An ordinary binary token — resolve it directly.
-        return crate::agent_registry::detect_from_basename(basename);
+        // An ordinary binary token, or a shell that runs no script.
+        return Some(token.clone());
     }
     None
 }

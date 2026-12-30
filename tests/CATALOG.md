@@ -23360,7 +23360,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/codex/002 — A Codex setup that fails refuses the start and says why.
 - **Layer:** fast unit (`src/agent_host/home.rs`).
 - **Agent:** none.
-- **Asserts:** Codex listing none of the deck's hooks, not answering, or missing from the image each fail the setup with their own reason, while a stand-in only typed as Codex starts without its program; a symlink, a file over the size limit and text that is not TOML at `config.toml`, and the first two at `hooks.json`, are refused naming the file, with nothing written through the link.
+- **Asserts:** Codex listing none of the deck's hooks, having the prompt hook turned off, not answering, or missing from the image each fail the setup with their own reason, while a stand-in only typed as Codex starts without its program; a symlink, a file over the size limit and text that is not TOML at `config.toml`, and the first two at `hooks.json`, are refused naming the file, with nothing written through the link.
 - **Does not assert:** where the reason is shown (`substrate/codex/004`).
 - **Platform coverage:** mac+linux.
 
@@ -23378,12 +23378,19 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** how the clients draw it (`substrate/start/007`).
 - **Platform coverage:** linux.
 
+##### substrate/codex/005 — A Codex started by its path is the one asked about the hooks.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_inbox_codex_doorbell.rs`), real daemon and agent host on the direct transport.
+- **Agent:** the scripted Codex screen of `substrate/codex/003`, outside the PATH, whose `codex` is another that does not answer; the command also sets a variable.
+- **Asserts:** the agent starts and Codex's prompt hook hands a queued task over.
+- **Does not assert:** each way a command can name its program (`src/agent_host/home.rs`).
+- **Platform coverage:** linux.
+
 #### substrate/antigravity
 
 ##### substrate/antigravity/001 — A fresh sandbox home needs no answer from a person for Antigravity.
 - **Layer:** fast unit (`src/agent_host/home.rs`).
 - **Agent:** none.
-- **Asserts:** its welcome is done, the folder it starts in is trusted, it signs in with the Gemini key when it starts with one and a later start without the key takes that setting back, a person's own settings stay, and the deck's hooks name the sandbox's deck; a symlink and an over-large file in place of each file are refused naming it.
+- **Asserts:** its welcome is done, the folder it starts in is trusted, it is set to sign in with the Gemini key when it starts with one and not when it starts without, settings that are there stay, and the deck's hooks name the sandbox's deck; a symlink and an over-large file in place of each file are refused naming it.
 - **Does not assert:** that Antigravity reads those settings that way (`tests/support/antigravity_live.rs` seeds the same for the real one).
 - **Platform coverage:** mac+linux.
 
@@ -23417,18 +23424,25 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** that the deck's 2.x plugins work in 1.x.
 - **Platform coverage:** linux.
 
+##### substrate/opencode/004 — OpenCode with a variable set in front of it gets its own server too.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_sandboxed_agents.rs`), real daemon and agent host on the direct transport.
+- **Agent:** an `opencode` stand-in that says it is 2.x.
+- **Asserts:** `NAME='a value' OTHER=1 opencode` is started with `--standalone` and with the variable.
+- **Does not assert:** a command that reaches OpenCode through `env`, `sh -c` or another wrapper.
+- **Platform coverage:** linux.
+
 #### substrate/pi
 
 ##### substrate/pi/001 — A fresh sandbox home has the deck's Pi extension and trusts the project.
 - **Layer:** fast unit (`src/agent_host/home.rs`).
 - **Agent:** none.
-- **Asserts:** the extension's files are in `~/.pi/agent/extensions/dot-agent-deck`; `settings.json` trusts projects, keeps what else it says and keeps an answer that is there; text that is not JSON, a symlink and an over-large file are refused naming the file.
+- **Asserts:** the extension's files are in `~/.pi/agent/extensions/dot-agent-deck`; `trust.json` trusts the folder Pi starts in and no other, keeps what else it says and keeps an answer for that folder or one above it; text that is not JSON, a symlink and an over-large file are refused naming the file.
 - **Does not assert:** that Pi asks nothing (`substrate/pi/002`, with a stand-in).
 - **Platform coverage:** mac+linux.
 
 ##### substrate/pi/002 — A fresh Pi in a sandbox takes its tasks and sleeps after each.
 - **Layer:** L2 synthetic, lane 1 (`tests/e2e_sandboxed_agents.rs`), real daemon and agent host on the direct transport, with the stand-in suspend.
-- **Agent:** a scripted Pi that loads the extension from the sandbox's home, and does not come up when its settings do not trust the project.
+- **Agent:** a scripted Pi that loads the extension from the sandbox's home, and does not come up when `trust.json` does not trust the folder it starts in.
 - **Asserts:** it is told to fetch nothing as it starts; the extension hands over a first task; the agent sleeps once that turn is done; and a second task wakes it, is handed over and is followed by sleep too.
 - **Does not assert:** a real Pi, a model turn, or a cluster.
 - **Platform coverage:** linux.
