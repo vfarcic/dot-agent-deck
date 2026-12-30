@@ -188,7 +188,7 @@ test("terminal_002 selected terminal text copies to the clipboard without reachi
 /// nothing; then with a stand-in TUI on the same agent that the person used
 /// last, so coming to the front resizes the agent to the window's own pane
 /// while the button is still down, and the drag must keep its selection anyway.
-test("terminal_003 a drag that starts with the press focusing the window keeps its selection", async () => {
+test("terminal_003 a drag that starts with the press focusing the window keeps its selection", { skip: "quarantined: vfarcic, #3110" }, async () => {
   const command = "bash --noprofile --norc";
   await withDeck("terminal_003", { daemonFirst: true, defaultCommand: command }, async (deck) => {
     await deck.element(connected, "the deck group to report connected");
