@@ -38,8 +38,8 @@ use std::path::Path;
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE,
-    INVALID_HANDLE_VALUE, LocalFree,
+    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_NONE_MAPPED, ERROR_SUCCESS, GENERIC_READ,
+    GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -60,9 +60,10 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_WRITE, GetDriveTypeW, GetVolumeInformationByHandleW, READ_CONTROL, WRITE_DAC,
 };
 
+use super::codex_sandbox::SandboxIds;
 use super::foreign_writer::{
-    ACE_ALLOWED_CALLBACK, AclEntry, Foreign, Role, Security, foreign_writer, is_administrators,
-    is_trusted,
+    ACE_ALLOWED_CALLBACK, AclEntry, Foreign, Role, Security, foreign_writer, foreign_writer_except,
+    is_administrators, is_trusted,
 };
 
 /// Security-descriptor string for a **named pipe** instance: we are the owner and
@@ -985,12 +986,22 @@ fn account_label(sid: &str) -> String {
 }
 
 fn account_name(sid: &str) -> Option<String> {
+    look_up_account(sid).ok()
+}
+
+/// Whether Windows says that no account it can ask about has the SID `sid`. Any
+/// other failure of the question, such as a domain that does not answer, is no.
+fn names_no_account(sid: &str) -> bool {
+    look_up_account(sid).is_err_and(|e| e.raw_os_error() == Some(ERROR_NONE_MAPPED as i32))
+}
+
+fn look_up_account(sid: &str) -> io::Result<String> {
     let wide: Vec<u16> = sid.encode_utf16().chain(std::iter::once(0)).collect();
     let mut psid: PSID = ptr::null_mut();
     // SAFETY: `wide` is NUL-terminated and outlives the call; on success
     // `psid` receives a `LocalAlloc`'d SID, freed below.
     if unsafe { ConvertStringSidToSidW(wide.as_ptr(), &mut psid) } == 0 {
-        return None;
+        return Err(io::Error::last_os_error());
     }
     let mut name = [0u16; 257];
     let mut domain = [0u16; 257];
@@ -1009,14 +1020,16 @@ fn account_name(sid: &str) -> Option<String> {
             &mut kind,
         )
     } != 0;
+    // Read before anything else can replace it.
+    let error = (!found).then(io::Error::last_os_error);
     // SAFETY: frees exactly the SID allocated above, not used again.
     unsafe { LocalFree(psid.cast()) };
-    if !found {
-        return None;
+    if let Some(error) = error {
+        return Err(error);
     }
     let text = |buffer: &[u16], len: u32| String::from_utf16_lossy(&buffer[..len as usize]);
     let (name, domain) = (text(&name, name_len), text(&domain, domain_len));
-    Some(if domain.is_empty() {
+    Ok(if domain.is_empty() {
         name
     } else {
         format!("{domain}\\{name}")
@@ -1124,17 +1137,53 @@ pub(crate) fn keeps_permissions(opened: &std::fs::File) -> io::Result<bool> {
 /// It describes the path at the time of the call: nothing holds it in place
 /// afterwards.
 pub(crate) fn untrusted_path_writer(path: &Path) -> Option<String> {
-    untrusted_writer_on_the_way(path, false)
+    untrusted_writer_on_the_way(path, false, None)
 }
 
 /// [`untrusted_path_writer`] for a project: why someone who is not trusted
 /// could change the folder `path` or what is in it, or put another one in its
-/// place.
-pub(crate) fn untrusted_folder_writer(path: &Path) -> Option<String> {
-    untrusted_writer_on_the_way(path, true)
+/// place. The entry Codex's own sandbox made there, as recorded in the user's
+/// `codex_home`, lets nobody in and is passed over (issue #3108,
+/// [`super::codex_sandbox`]).
+pub(crate) fn untrusted_folder_writer(path: &Path, codex_home: Option<&Path>) -> Option<String> {
+    let codex = codex_home.and_then(codex_sandbox_ids);
+    untrusted_writer_on_the_way(path, true, codex.as_ref())
 }
 
-fn untrusted_writer_on_the_way(path: &Path, folder: bool) -> Option<String> {
+/// The identifiers the Codex whose home is `home` recorded for its sandbox, or
+/// `None` when they cannot be read or another account could have written them.
+fn codex_sandbox_ids(home: &Path) -> Option<SandboxIds> {
+    use std::io::Read as _;
+
+    const MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+    let path = home.join(super::codex_sandbox::FILE_NAME);
+    let file = std::fs::File::open(&path).ok()?;
+    // The file held open is judged and then read; the path says whether another
+    // account could have put it there.
+    let judged = current_user_sid().and_then(|ours| {
+        let security = file_security(file.as_raw_handle() as HANDLE)?;
+        Ok(foreign_writer(&security, Role::File, &ours))
+    });
+    let theirs = match judged {
+        Ok(None) => untrusted_path_writer(&path),
+        Ok(Some(foreign)) => Some(foreign.describe("it", account_label)),
+        Err(e) => Some(format!("its permissions cannot be read ({e})")),
+    };
+    if let Some(why) = theirs {
+        tracing::warn!(path = %path.display(), why, "Codex's record of its sandbox is not used");
+        return None;
+    }
+    let mut text = String::new();
+    file.take(MAX_BYTES).read_to_string(&mut text).ok()?;
+    SandboxIds::parse(&text)
+}
+
+fn untrusted_writer_on_the_way(
+    path: &Path,
+    folder: bool,
+    codex: Option<&SandboxIds>,
+) -> Option<String> {
     use std::collections::VecDeque;
     use std::ffi::OsString;
     use std::path::{Component, PathBuf};
@@ -1164,8 +1213,11 @@ fn untrusted_writer_on_the_way(path: &Path, folder: bool) -> Option<String> {
     let judge = |entry: &Path, file: &std::fs::File, role: Role| {
         let what = format!("`{}`", entry.display());
         match file_security(file.as_raw_handle() as HANDLE) {
-            Ok(security) => foreign_writer(&security, role, &ours)
-                .map(|foreign| foreign.describe(&what, account_label)),
+            Ok(security) => foreign_writer_except(&security, role, &ours, |ace| {
+                codex.is_some_and(|codex| codex.made(ace, &entry.to_string_lossy(), &ours))
+                    && names_no_account(&ace.sid)
+            })
+            .map(|foreign| foreign.describe(&what, account_label)),
             Err(e) => Some(format!("the permissions of {what} cannot be read ({e})")),
         }
     };
@@ -1649,20 +1701,123 @@ mod tests {
             let dir = crate::test_temp::tempdir().expect("tempdir");
             let project = dir.path().join("project");
             std::fs::create_dir(&project).unwrap();
-            assert_eq!(untrusted_folder_writer(&project), None, "in the profile");
+            assert_eq!(
+                untrusted_folder_writer(&project, None),
+                None,
+                "in the profile"
+            );
             (dir, project)
         };
         let (_dir, project) = fresh();
         grant_users(&project, "(WD)");
-        let reason = untrusted_folder_writer(&project).expect("a file could be added");
+        let reason = untrusted_folder_writer(&project, None).expect("a file could be added");
         assert!(reason.contains("project` can be changed by"), "{reason}");
 
         let (dir, project) = fresh();
         grant_users(dir.path(), "(WD,AD)");
-        assert_eq!(untrusted_folder_writer(&project), None, "as `C:\\` is");
+        assert_eq!(
+            untrusted_folder_writer(&project, None),
+            None,
+            "as `C:\\` is"
+        );
         grant_users(dir.path(), "(DC)");
-        assert!(untrusted_folder_writer(&project).is_some());
-        assert!(untrusted_folder_writer(&project.join("missing")).is_some());
+        assert!(untrusted_folder_writer(&project, None).is_some());
+        assert!(untrusted_folder_writer(&project.join("missing"), None).is_some());
+    }
+
+    /// Codex's sandbox entry for a folder, and a home that records it.
+    const SANDBOX: &str = "S-1-5-21-2391346014-4142345832-1157225024-1054383913";
+
+    /// Give `sid` Modify on the folder `path` and what is in it, besides this
+    /// user. `icacls` cannot: it refuses a SID that names no account.
+    fn grant_modify(path: &Path, sids: &[&str]) {
+        let ours = current_user_sid().unwrap();
+        let mut sddl = format!("D:P(A;OICI;FA;;;{ours})");
+        for sid in sids {
+            sddl += &format!("(A;OICI;0x1301bf;;;{sid})");
+        }
+        apply_dacl_to_path(path, &owner_only_dacl(&sddl).unwrap()).unwrap();
+    }
+
+    fn codex_home_for(root: &Path, folder: &Path, sid: &str) -> std::path::PathBuf {
+        let home = root.join("codex-home");
+        std::fs::create_dir_all(&home).unwrap();
+        let key = folder
+            .to_str()
+            .unwrap()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        std::fs::write(
+            home.join("cap_sid"),
+            serde_json::json!({ "workspace": "S-1-5-21-1-2-3-4", "readonly": "S-1-5-21-5-6-7-8",
+                "workspace_by_cwd": { key: sid } })
+            .to_string(),
+        )
+        .unwrap();
+        home
+    }
+
+    /// Issue #3108: a folder Codex's own sandbox was given is still only the
+    /// user's, while another account's entry, one nobody recorded, and a record
+    /// another account could have written keep it refused.
+    #[test]
+    fn only_the_entry_codex_recorded_for_its_sandbox_is_passed_over() {
+        let root = crate::test_temp::tempdir().expect("tempdir");
+        let project = root.path().join("project");
+        let below = project.join("sub");
+        std::fs::create_dir_all(&below).unwrap();
+        assert!(names_no_account(SANDBOX), "Windows knows no such account");
+        assert!(!names_no_account("S-1-5-32-545"));
+        let home = codex_home_for(root.path(), &project, SANDBOX);
+        let home = Some(home.as_path());
+
+        grant_modify(&project, &[SANDBOX]);
+        assert_eq!(untrusted_folder_writer(&project, home), None);
+        assert_eq!(untrusted_folder_writer(&below, home), None, "handed down");
+        let reason = untrusted_folder_writer(&project, None).expect("without the record");
+        assert!(reason.contains(SANDBOX), "{reason}");
+        assert!(
+            untrusted_path_writer(&program_in(&project)).is_some(),
+            "a program is judged without the exception"
+        );
+
+        let unrecorded = "S-1-5-21-2391346014-4142345832-1157225024-1054383914";
+        for other in [unrecorded, "S-1-5-32-545"] {
+            grant_modify(&project, &[SANDBOX, other]);
+            let reason = untrusted_folder_writer(&project, home).expect(other);
+            assert!(reason.contains(other), "{reason}");
+        }
+
+        grant_modify(&project, &[SANDBOX]);
+        assert_eq!(untrusted_folder_writer(&project, home), None);
+        let record = home.unwrap().join("cap_sid");
+        grant_users(&record, "(M)");
+        assert!(
+            untrusted_folder_writer(&project, home).is_some(),
+            "the file"
+        );
+        std::fs::remove_file(&record).unwrap();
+        codex_home_for(root.path(), &project, SANDBOX);
+        assert_eq!(untrusted_folder_writer(&project, home), None);
+        grant_users(home.unwrap(), "(WD)");
+        assert!(
+            untrusted_folder_writer(&project, home).is_some(),
+            "its folder"
+        );
+    }
+
+    /// A record that names a real account does not let it in.
+    #[test]
+    fn a_recorded_identifier_that_is_an_account_is_refused() {
+        let root = crate::test_temp::tempdir().expect("tempdir");
+        let project = root.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let ours = current_user_sid().unwrap();
+        let guest = format!("{}-501", ours.rsplit_once('-').unwrap().0);
+        let home = codex_home_for(root.path(), &project, &guest);
+        grant_modify(&project, &[&guest]);
+        let reason = untrusted_folder_writer(&project, Some(&home)).expect("another account");
+        assert!(reason.contains(&guest), "{reason}");
     }
 
     /// Scoop's layout: `apps\<app>\current` is a junction to the version.

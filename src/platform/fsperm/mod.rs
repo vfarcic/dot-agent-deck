@@ -14,6 +14,9 @@
 //! [`tests::every_permission_site_has_a_windows_counterpart_or_a_justification`]
 //! fails the build if any row claims a Windows no-op without saying why.
 
+/// Issue #3108: which entry of a folder Codex's own sandbox made.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod codex_sandbox;
 /// PRD #164: who besides the user could change a Windows object.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod foreign_writer;
