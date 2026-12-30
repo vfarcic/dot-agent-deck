@@ -1,6 +1,8 @@
 // Linux only, in every frame of a page before anything of the page's. There, what
 // is selected is on a clipboard at once: the one a middle click pastes. So this
-// keeps a script from selecting text. The user still selects what they like.
+// takes away the ways we found for a script to select text by itself; how they were
+// looked for is in `docs/develop/agent-page.md`. The user still selects what they
+// like, and a script can still change the text in what they have selected.
 //
 // As in guard.js, nothing is looked up once the page runs. That is why the lists
 // here are linked by hand: a loop over an array, and its `push`, are the page's.
@@ -14,6 +16,10 @@
   const setCaret = HTMLInputElement.prototype.setSelectionRange;
   const setAreaCaret = HTMLTextAreaElement.prototype.setSelectionRange;
   const value = getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+  const { get: typeOf } = getOwnPropertyDescriptor(HTMLInputElement.prototype, "type");
+  const { getAttribute, setAttribute, removeAttribute, matches } = Element.prototype;
+  const { focus, blur } = HTMLElement.prototype;
+  const { addEventListener } = EventTarget.prototype;
   const findIn = Document.prototype.querySelectorAll;
   const findInShadow = DocumentFragment.prototype.querySelectorAll;
   const { get: lengthOf } = getOwnPropertyDescriptor(NodeList.prototype, "length");
@@ -24,6 +30,32 @@
   for (const name of ["addRange", "setBaseAndExtent", "selectAllChildren", "extend", "modify"]) {
     fix(Selection.prototype, name, nothing);
   }
+  fix(window, "find", () => false);
+  fix(SVGTextContentElement.prototype, "selectSubString", nothing);
+  // The engine hands out the range the selection follows, and a script that moves an
+  // end of it, or adds to what is in it, changes what is selected. So it gets a copy,
+  // and the engine's own is never made.
+  const { getRangeAt } = Selection.prototype;
+  const read = (name) => getOwnPropertyDescriptor(Selection.prototype, name).get;
+  const anchor = read("anchorNode");
+  const anchorAt = read("anchorOffset");
+  const end = read("focusNode");
+  const endAt = read("focusOffset");
+  const count = read("rangeCount");
+  const { setStart, setEnd, comparePoint } = Range.prototype;
+  const NewRange = Range;
+  fix(Selection.prototype, "getRangeAt", function (index) {
+    const which = index >>> 0;
+    // There is one range at most, so this throws what the engine throws.
+    if (which !== 0 || apply(count, this, []) === 0) return apply(getRangeAt, this, [1]);
+    const range = new NewRange();
+    const from = [apply(anchor, this, []), apply(anchorAt, this, [])];
+    const to = [apply(end, this, []), apply(endAt, this, [])];
+    apply(setStart, range, from);
+    apply(setEnd, range, from);
+    apply(apply(comparePoint, range, to) < 0 ? setStart : setEnd, range, to);
+    return range;
+  });
   for (const { prototype } of [HTMLInputElement, HTMLTextAreaElement]) {
     for (const name of ["select", "setSelectionRange", "setRangeText"]) fix(prototype, name, nothing);
     for (const name of ["selectionStart", "selectionEnd", "selectionDirection"]) {
@@ -51,10 +83,32 @@
       apply(setAreaCaret, field, [0, 0]);
       return;
     } catch {}
-    // An email or a number has no caret to set. A new value sets one.
+    const type = apply(typeOf, field, []);
+    if (type === "email" || type === "number") {
+      // These have no caret to set. A new value sets one.
+      const old = apply(value.get, field, []);
+      apply(value.set, field, [old ? "" : "0"]);
+      apply(value.set, field, [old]);
+      return;
+    }
+    // A checkbox, a button and the like can become a text field later, also while they
+    // have the keyboard, and are selected as they do. So each is one for a moment
+    // now, and keeps the caret it gets as that. It must not have the keyboard then.
+    const focused = apply(matches, field, [":focus"]);
+    if (focused) apply(blur, field, []);
+    const text = apply(getAttribute, field, ["value"]);
     const old = apply(value.get, field, []);
-    apply(value.set, field, [old ? "" : "0"]);
-    apply(value.set, field, [old]);
+    const written = apply(getAttribute, field, ["type"]);
+    apply(setAttribute, field, ["type", "text"]);
+    apply(setAttribute, field, ["type", written]);
+    if (apply(value.get, field, []) !== old) {
+      try {
+        apply(value.set, field, [old]);
+      } catch {}
+    }
+    if (text === null) apply(removeAttribute, field, ["value"]);
+    else if (apply(getAttribute, field, ["value"]) !== text) apply(setAttribute, field, ["value", text]);
+    if (focused) apply(focus, field, []);
   };
   let roots = { root: document, find: findIn, next: null };
   const settle = () => {
@@ -67,6 +121,10 @@
   const observer = new MutationObserver(settle);
   const watch = (root) => {
     apply(observe, observer, [root, { __proto__: null, childList: true, subtree: true }]);
+    // After the page's `blur` handlers and before the engine selects: a handler can
+    // add the field that is focused next. First in line, and the page cannot take it
+    // off. An event that stays in a shadow tree is heard at its root.
+    apply(addEventListener, root === document ? window : root, ["focus", settle, true]);
   };
   watch(document);
   const attach = Element.prototype.attachShadow;

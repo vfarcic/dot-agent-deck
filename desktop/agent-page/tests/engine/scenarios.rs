@@ -505,6 +505,17 @@ pub const SCENARIOS: &[Scenario] = &[
             "by setSelectionRange",
             "by selectionEnd",
             "by execCommand",
+            "by window.find",
+            "by the range of a caret",
+            "by adding to the range of a caret",
+            "by selectSubString",
+            "by a box made a field",
+            "by a focused box made a field",
+            "by an attribute of a focused box",
+            "by a field added on the way",
+            "by a box added on the way",
+            "by a text fragment",
+            "by a text fragment without a navigation",
             "by focusing an address",
             "by a label",
             "by a shadow",
@@ -513,11 +524,19 @@ pub const SCENARIOS: &[Scenario] = &[
             "by a shadow made from markup",
             "by a copied shadow",
             "by a stolen function",
+            "by window.find, with built-ins replaced",
+            "by the range of a caret, with built-ins replaced",
+            "by selectSubString, with built-ins replaced",
+            "by a box made a field, with built-ins replaced",
+            "by a focused box made a field, with built-ins replaced",
+            "by a text fragment, with built-ins replaced",
             "by focus, with built-ins replaced",
             "by a shadow, with built-ins replaced",
             "by focusing an address, with built-ins replaced",
         ],
     ),
+    #[cfg(target_os = "linux")]
+    scenario("a_guarded_page_works_as_before", guarded_works, &[], &[]),
 ];
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -1873,6 +1892,43 @@ fn user_copies(run: &Run) -> Vec<String> {
     seen
 }
 
+/// What the guards leave a page: its fields as it wrote them, the user's selection
+/// on the middle click, and a range to read it by.
+#[cfg(target_os = "linux")]
+fn guarded_works(run: &Run) -> Vec<String> {
+    let html = "<body><p>the selected text</p><script>\
+        const look = (field) => JSON.stringify([field.value, field.checked, [...field.attributes].map((one) => one.name + '=' + one.value)]); \
+        let made = 0; const changed = []; \
+        for (const type of ['CheckBox', 'radio', 'button', 'submit', 'image', 'hidden', 'range', 'color', 'date', 'time', 'file', 'email', 'number', 'text']) \
+          for (const value of ['', 'value=\"\"', 'value=3', 'value=2026-01-02', 'value=\"#ff0000\"']) \
+            for (const more of ['', 'checked', 'min=1 max=9']) { \
+              const box = document.createElement('div'); box.innerHTML = `<input type=${type} name=n${made++} ${value} ${more}>`; \
+              const before = look(box.firstChild); document.head.append(box); \
+              setTimeout(() => { if (look(box.firstChild) !== before) changed.push(`${before} became ${look(box.firstChild)}`); box.remove() }) } \
+        document.addEventListener('selectionchange', () => window.ipc.postMessage('selected ' + getSelection().getRangeAt(0).toString().trim())); \
+        setTimeout(() => window.ipc.postMessage(changed.join() || 'as written'), 100)</script>";
+    let mut stage = Stage::new();
+    clipboard::set(Which::Selected, "untouched");
+    let id = stage.open(run.off, html);
+    let mut seen = Vec::new();
+    let fields = stage.first_message(id);
+    if fields != "as written" {
+        seen.push(fields);
+    }
+    probe::copy_all(id);
+    stage.wait(10 * SECOND, |stage| stage.messages(id).len() > 1);
+    stage.run_for(SECOND / 2);
+    let read = stage.messages(id).pop().unwrap_or_default();
+    if !read.starts_with("selected the selected text") {
+        seen.push(format!("the page read {read:?}"));
+    }
+    let selected = clipboard::get(Which::Selected);
+    if selected.trim() != "the selected text" {
+        seen.push(format!("the middle click has {selected:?}"));
+    }
+    seen
+}
+
 /// What is selected is on a clipboard at once on Linux, without a press.
 #[cfg(target_os = "linux")]
 fn script_selects(run: &Run) -> Vec<String> {
@@ -1894,6 +1950,48 @@ fn script_selects(run: &Run) -> Vec<String> {
             "document.querySelector('input').focus(); document.querySelector('input').selectionStart = 0; document.querySelector('input').selectionEnd = 5",
         ),
         ("execCommand", "document.execCommand('selectAll')"),
+        (
+            "window.find",
+            "document.body.insertAdjacentText('beforeend', 'chosen'); window.find('chosen')",
+        ),
+        (
+            "the range of a caret",
+            "const text = document.querySelector('p').firstChild; getSelection().collapse(text, 0); getSelection().getRangeAt(0).setEnd(text, 6)",
+        ),
+        (
+            "adding to the range of a caret",
+            "getSelection().collapse(document.querySelector('p'), 1); getSelection().getRangeAt(0).insertNode(document.createTextNode('chosen'))",
+        ),
+        (
+            "selectSubString",
+            "document.body.insertAdjacentHTML('beforeend', '<svg><text y=20>chosen</text></svg>'); document.querySelector('text').selectSubString(0, 6)",
+        ),
+        (
+            "a box made a field",
+            "document.body.insertAdjacentHTML('beforeend', '<input type=checkbox value=chosen@example.invalid>'); const box = document.querySelector('[type=checkbox]'); box.type = 'email'; box.focus()",
+        ),
+        (
+            "a focused box made a field",
+            "document.body.insertAdjacentHTML('beforeend', '<input type=checkbox value=chosen>'); const box = document.querySelector('[type=checkbox]'); box.focus(); box.type = 'text'",
+        ),
+        (
+            "an attribute of a focused box",
+            "document.body.insertAdjacentHTML('beforeend', '<input type=button value=chosen>'); const box = document.querySelector('[type=button]'); box.focus(); box.getAttributeNode('type').value = 'url'",
+        ),
+        (
+            "a field added on the way",
+            "const label = document.body.appendChild(document.createElement('label')); label.onclick = () => { if (!label.firstChild) label.innerHTML = '<input value=chosen>' }; label.click()",
+        ),
+        (
+            "a box added on the way",
+            "const host = document.body.appendChild(document.createElement('div')); const root = host.attachShadow({ mode: 'open', delegatesFocus: true }); root.innerHTML = '<button>'; \
+             const first = document.querySelector('input'); first.focus(); first.onblur = () => { root.innerHTML = '<input type=checkbox value=chosen>' }; host.focus(); root.firstChild.type = 'text'",
+        ),
+        ("a text fragment", "location.hash = '#:~:text=chosen'"),
+        (
+            "a text fragment without a navigation",
+            "history.pushState(null, '', '#:~:text=chosen')",
+        ),
         (
             "focusing an address",
             "document.body.insertAdjacentHTML('beforeend', '<input type=email value=chosen@example.invalid>'); document.querySelector('[type=email]').focus()",

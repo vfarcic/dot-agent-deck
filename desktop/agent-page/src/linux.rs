@@ -125,6 +125,9 @@ impl View {
         settings.set_enable_fullscreen(!core.protections.hold(Boundary::Fullscreen));
         settings.set_enable_dns_prefetching(false);
         settings.set_enable_developer_extras(false);
+        if core.protections.hold(Boundary::Clipboard) {
+            text_fragments_off(&settings);
+        }
         // Without a graphics card, drawing a canvas through OpenGL took one chart of
         // 50,000 values to 800 MiB, and a page with two more drawings past its limit.
         // WebKitGTK has had this since 2.46.
@@ -268,6 +271,56 @@ impl View {
 
     pub(crate) fn has_keyboard(&self) -> bool {
         self.webview.webview().is_focus()
+    }
+}
+
+/// Turns off `#:~:text=`, with which an address, or `history.pushState`, selects a
+/// text in the page. WebKitGTK names its features to an app since 2.42, and the app
+/// has to start on one that does not, so the functions are looked up while running.
+/// Without them this does nothing.
+fn text_fragments_off(settings: &webkit2gtk::Settings) {
+    use std::ffi::{CStr, c_char, c_int, c_void};
+    type All = unsafe extern "C" fn() -> *mut c_void;
+    type Length = unsafe extern "C" fn(*mut c_void) -> usize;
+    type Get = unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void;
+    type Name = unsafe extern "C" fn(*mut c_void) -> *const c_char;
+    type Set = unsafe extern "C" fn(*mut ffi::WebKitSettings, *mut c_void, c_int);
+    type Unref = unsafe extern "C" fn(*mut c_void);
+    let find = |name: &CStr| {
+        // SAFETY: looks a name up in the libraries this process has loaded.
+        let found = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+        (!found.is_null()).then_some(found)
+    };
+    let (Some(all), Some(length), Some(get), Some(name), Some(set), Some(unref)) = (
+        find(c"webkit_settings_get_all_features"),
+        find(c"webkit_feature_list_get_length"),
+        find(c"webkit_feature_list_get"),
+        find(c"webkit_feature_get_identifier"),
+        find(c"webkit_settings_set_feature_enabled"),
+        find(c"webkit_feature_list_unref"),
+    ) else {
+        return;
+    };
+    // SAFETY: the signatures are those of WebKitFeature.h and WebKitSettings.h. The
+    // list is the caller's, and what is in it is the list's.
+    unsafe {
+        let all: All = std::mem::transmute(all);
+        let length: Length = std::mem::transmute(length);
+        let get: Get = std::mem::transmute(get);
+        let name: Name = std::mem::transmute(name);
+        let set: Set = std::mem::transmute(set);
+        let unref: Unref = std::mem::transmute(unref);
+        let features = all();
+        if features.is_null() {
+            return;
+        }
+        for at in 0..length(features) {
+            let feature = get(features, at);
+            if CStr::from_ptr(name(feature)) == c"ScrollToTextFragment" {
+                set(settings.to_glib_none().0, feature, 0);
+            }
+        }
+        unref(features);
     }
 }
 
