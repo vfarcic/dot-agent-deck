@@ -113,13 +113,27 @@ async function compose(page: Page, browserName: string, text: string) {
     await cdp.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
   } else {
     await page.getByTestId("terminal-2").locator("textarea.xterm-helper-textarea").evaluate((input, data) => {
-      input.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+      const composing = input.closest(".xterm")!.querySelector(".composition-view.active");
+      if (!composing) input.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
       input.dispatchEvent(new CompositionEvent("compositionupdate", { data }));
     }, text);
   }
   await expect(page.locator('[data-testid="terminal-2"] .composition-view')).toHaveText(text);
   // xterm places the text again from a zero timeout after each update.
   await page.evaluate(() => new Promise((settled) => setTimeout(() => requestAnimationFrame(settled), 0)));
+}
+
+/** Confirm the text being composed, as `compose` made it. */
+async function confirm(page: Page, browserName: string, text: string) {
+  if (browserName === "chromium") {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.insertText", { text });
+  } else {
+    await page.getByTestId("terminal-2").locator("textarea.xterm-helper-textarea").evaluate((input, data) => {
+      input.dispatchEvent(new CompositionEvent("compositionend", { data }));
+    }, text);
+  }
+  await expect(page.locator('[data-testid="terminal-2"] .composition-view')).not.toHaveClass(/active/);
 }
 
 const drawn = (output: string) => Buffer.from(output).toString("base64");
@@ -155,6 +169,53 @@ test.describe("terminal composition", () => {
     }), PROMPT.row + 1);
     await compose(page, browserName, "にほん");
     expect(await placement(page)).toEqual({ grid: [COLS, ROWS], text: PROMPT, input: PROMPT, pastEdge: false, moved: 0 });
+  });
+
+  /**
+   * Scenario: text is composed at a painted cursor and confirmed. The agent
+   * then draws a screen with its cursor still hidden and none painted. The
+   * next text composed is at the terminal's cursor, not at the old prompt.
+   */
+  test("forgets the painted cursor once the text is confirmed", async ({ page, browserName }) => {
+    const show = await openTerminal(page);
+    await show(windowsClaude);
+    await compose(page, browserName, "に");
+    await confirm(page, browserName, "に");
+    await show(drawn("\x1b[?25l\x1b[10;1H> hello"));
+    await compose(page, browserName, "にほん");
+    const { text, input } = await placement(page);
+    expect({ text, input }).toEqual({ text: { row: 9, col: 7 }, input: { row: 9, col: 7 } });
+  });
+
+  /**
+   * Scenario: Claude Code is killed, which leaves its box and painted cursor on
+   * the screen and the terminal's cursor hidden, and a shell prompts below.
+   * Text being composed is at the shell's prompt.
+   */
+  test("composes at a shell's prompt under a box Claude Code left", async ({ page, browserName }) => {
+    const show = await openTerminal(page);
+    await show(drawn("\x1b[?25l\x1b[10;1H❯ \x1b[7m \x1b[27m\x1b[11;1H─────\x1b[12;3Hmanual mode on\x1b[14;1HPS C:\\> "));
+    await compose(page, browserName, "にほん");
+    const { text, input } = await placement(page);
+    expect({ text, input }).toEqual({ text: { row: 13, col: 8 }, input: { row: 13, col: 8 } });
+  });
+
+  /**
+   * Scenario: text is being composed at a cursor painted low on the screen
+   * when the terminal shrinks and cuts that row off. The text moves to the
+   * terminal's cursor instead of below the last row.
+   */
+  test("keeps the text on the screen when the terminal shrinks", async ({ page, browserName }) => {
+    const show = await openTerminal(page);
+    await show(drawn("\x1b[?25l\x1b[38;3H\x1b[7m \x1b[27m\x1b[4;6H"));
+    await compose(page, browserName, "に");
+    expect((await placement(page)).text).toEqual({ row: 37, col: 2 });
+    await page.getByTestId("terminal-2").evaluate((root, cols) => {
+      (window as Window & CapturingWindow).__dadE2eTerminals!.find((t) => t.element && root.contains(t.element))!.resize(cols, 20);
+    }, COLS);
+    await compose(page, browserName, "にほん");
+    const { grid, text, input } = await placement(page);
+    expect({ grid, text, input }).toEqual({ grid: [COLS, 20], text: { row: 3, col: 5 }, input: { row: 3, col: 5 } });
   });
 
   /**

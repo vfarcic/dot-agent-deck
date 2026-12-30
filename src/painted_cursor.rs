@@ -11,7 +11,9 @@
 
 /// The row and column of the cursor painted on `screen` while it hides the
 /// terminal's: a single character in inverse video with none beside it. The
-/// lowest one, because agents keep their prompt under their output.
+/// lowest one, because agents keep their prompt under their output. `None` when
+/// a shell has written under it, as when Claude Code was killed and left its box
+/// on the screen.
 pub fn painted_cursor(screen: &vt100::Screen) -> Option<(u16, u16)> {
     if !screen.hide_cursor() {
         return None;
@@ -20,6 +22,21 @@ pub fn painted_cursor(screen: &vt100::Screen) -> Option<(u16, u16)> {
     (0..rows)
         .rev()
         .find_map(|row| lone_inverse(screen, row, cols).map(|col| (row, col)))
+        .filter(|&(row, _)| !shell_below(screen, row, cols))
+}
+
+/// Whether the terminal's cursor is below the box whose cursor is painted on
+/// `painted_row`, on an empty row or one whose text starts at the left edge:
+/// the rule of `doorbell_screen::shell_row`, which has the recordings behind it.
+/// The row under the painted one closes the box, and the next is the status row.
+fn shell_below(screen: &vt100::Screen, painted_row: u16, cols: u16) -> bool {
+    let (row, col) = screen.cursor_position();
+    let drawn = |col| {
+        screen
+            .cell(row, col)
+            .is_some_and(|cell| !cell.contents().trim().is_empty())
+    };
+    row > painted_row + 2 && col + 1 < cols && ((0..2).any(drawn) || !(0..cols).any(drawn))
 }
 
 /// The first run of inverse cells in `row` that is one character long.
@@ -74,6 +91,14 @@ mod tests {
             painted(4, 20, "\x1b[?25l> a\x1b[7m日\x1b[27mb".as_bytes()),
             Some((0, 3))
         );
+    }
+
+    #[test]
+    fn a_shell_under_a_box_claude_code_left_has_the_cursor() {
+        let left = "\x1b[?25l> \x1b[7m \x1b[27m\r\n----\r\n  manual mode on";
+        assert_eq!(painted(8, 20, left.as_bytes()), Some((0, 2)));
+        let shell = format!("{left}\r\n\r\nPS C:\\> ");
+        assert_eq!(painted(8, 20, shell.as_bytes()), None);
     }
 
     #[test]

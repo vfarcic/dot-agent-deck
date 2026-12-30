@@ -2548,8 +2548,8 @@ struct UiState {
     copy_mode: Option<crate::copy_mode::CopyMode>,
     /// Screen rect of the focused pane (set during render, used for mouse mapping).
     focused_pane_rect: Option<Rect>,
-    /// Issue #3100: [`DrawnPanes::painted_cursor`] of the frame being drawn.
-    painted_cursor: Option<Position>,
+    /// Issue #3100: [`DrawnPanes::hidden_cursor`] of the frame being drawn.
+    hidden_cursor: Option<Position>,
     /// PRD #385 M2: every pane the last frame drew, with its outer rect, so a
     /// press selects in the pane under the pointer (set during render).
     drawn_pane_rects: Vec<(String, Rect)>,
@@ -3319,7 +3319,7 @@ impl UiState {
             pending_copy: None,
             copy_mode: None,
             focused_pane_rect: None,
-            painted_cursor: None,
+            hidden_cursor: None,
             drawn_pane_rects: Vec::new(),
             last_click: None,
             star_prompt_state: config::StarPromptState::default(),
@@ -25210,7 +25210,7 @@ fn draw_frame<B: ratatui::backend::Backend>(
     let all_pane_ids = embedded_panes.map(|e| e.pane_ids()).unwrap_or_default();
     let focused_pane_id = embedded_panes.and_then(|e| e.focused_pane_id());
     // Only a frame that draws the pane sets it again.
-    ui.painted_cursor = None;
+    ui.hidden_cursor = None;
     let completed = terminal.draw(|frame| {
         let (frame_area, footer_rows) = FooterRows::reserve(
             frame.area(),
@@ -25255,7 +25255,7 @@ fn draw_frame<B: ratatui::backend::Backend>(
     record_flushed_confirmation(ui, completed.buffer);
     // Issue #3100: this frame left the cursor hidden after the last cell it
     // drew, and an input method composes at it all the same.
-    if let Some(at) = ui.painted_cursor {
+    if let Some(at) = ui.hidden_cursor {
         terminal.set_cursor_position(at)?;
     }
     Ok(())
@@ -26758,15 +26758,15 @@ struct DrawnPanes {
     /// or is no longer on screen), so copy mode is to be closed.
     copy_mode_gone: bool,
     /// Issue #3100: where the terminal's cursor waits, hidden, because the
-    /// agent being typed to paints one of its own there.
-    painted_cursor: Option<Position>,
+    /// agent being typed to hides it: on the one the agent painted, if any.
+    hidden_cursor: Option<Position>,
 }
 
 /// Keep what a frame drew on [`UiState`]: the rects the mouse is hit-tested
 /// against next, and the selection only while it is still showable.
 fn record_drawn_panes(ui: &mut UiState, drawn: DrawnPanes) {
     ui.focused_pane_rect = drawn.focused;
-    ui.painted_cursor = drawn.painted_cursor;
+    ui.hidden_cursor = drawn.hidden_cursor;
     ui.drawn_pane_rects = drawn.panes;
     if drawn.selection_stale {
         ui.selection = None;
@@ -26995,18 +26995,13 @@ fn render_terminal_panes(
         && let Ok(parser) = screen_arc.lock()
     {
         let screen = parser.screen();
-        // Issue #3100: an agent that hides the cursor may paint its own, and
-        // that is where an input method has to compose. `draw_frame` moves the
-        // terminal's cursor there without showing it.
-        let hidden = screen.hide_cursor();
-        let cursor = if hidden {
-            crate::painted_cursor::painted_cursor(screen)
-        } else {
-            Some(screen.cursor_position())
-        };
-        if let Some((crow, ccol)) = cursor
-            && screen.scrollback() == 0
-        {
+        if screen.scrollback() == 0 {
+            // Issue #3100: an agent that hides the cursor may paint its own, and
+            // that is where an input method has to compose. `draw_frame` moves
+            // the terminal's cursor there without showing it.
+            let hidden = screen.hide_cursor();
+            let (crow, ccol) = crate::painted_cursor::painted_cursor(screen)
+                .unwrap_or_else(|| screen.cursor_position());
             // Inner area: 1-cell border on each side.
             let inner_x = rect.x + 1;
             let inner_y = rect.y + 1;
@@ -27015,7 +27010,7 @@ fn render_terminal_panes(
             if ccol < inner_w && crow < inner_h {
                 let at = Position::new(inner_x + ccol, inner_y + crow);
                 if hidden {
-                    drawn.painted_cursor = Some(at);
+                    drawn.hidden_cursor = Some(at);
                 } else {
                     frame.set_cursor_position(at);
                 }
