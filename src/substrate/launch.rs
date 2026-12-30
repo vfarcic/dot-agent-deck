@@ -130,6 +130,16 @@ fn on_a_host(
     let own = size.numbers();
     settings.size.cpu = own.cpu.or(settings.size.cpu);
     settings.size.memory = own.memory.or(settings.size.memory);
+    // One that is kept is read back as it was written; one that is not valid
+    // would read as unset, and the deck's would run in its place.
+    if let Some(image) = &own.image
+        && let Err(why) = super::settings::validate_value("image", image)
+    {
+        return Err(format!(
+            "the image `{}`, which this start names, cannot be used: {why}. Nothing was started.",
+            super::repository_trust::shown(image)
+        ));
+    }
     settings.image = own.image.or(settings.image);
     // PRD #2662 M5a: each credential the agent reads reaches it only through
     // the gateway; the agent holds placeholders the gateway replaces

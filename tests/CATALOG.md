@@ -24229,6 +24229,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a credential of a kind the deck does not know.
 - **Platform coverage:** mac+linux+windows.
 
+##### substrate/start/041 — A kept image that is none is not replaced by the deck's.
+- **Layer:** fast unit (`src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** a start whose kept image is not pinned by digest is refused, naming the image and why.
+- **Does not assert:** an agent that already has its sandbox, which is not made again.
+- **Platform coverage:** mac+linux.
+
 ##### substrate/start/009 — An agent whose start failed reads Error, not working, in either client.
 - **Layer:** desktop Rust unit (`desktop/src-tauri/src/dto.rs`, `start_009_a_failed_start_maps_to_error_not_running`); Vitest (`desktop/src/components/AgentOverview.test.tsx`, `substrate/start/009: the Dashboard row of a failed start reads error, not working` and `substrate/start/009: the pane header of a failed start reads error, not working`); L2, lane 1 (`tests/e2e_substrate_failed_start.rs`, `start_009_a_failed_start_reads_error_not_working_in_the_tui`) for the TUI half, on the direct host stand-in with its start refused.
 - **Agent:** none.

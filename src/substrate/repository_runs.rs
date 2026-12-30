@@ -2320,6 +2320,38 @@ mod tests {
         assert!(coder(an_image("tools")).is_err());
     }
 
+    /// Scenario: What the deck kept of a prepared start is edited by hand, so that the image a person gave it is only a tag. The start is refused, naming that image and what is wrong with it; the deck's own image is not run in its place.
+    #[spec("substrate/start/041")]
+    #[test]
+    // The launch is built, never started. linkage-check:allow-unpinned-emitter
+    fn start_041_a_kept_image_that_is_none_is_not_replaced() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let deck = crate::agent_pty::cluster_registry_for_test(dir.path());
+        deck.set_cluster_state(ClusterState::open(&dir.path().join("state")).unwrap());
+        let alone = What::Agent("claude".into(), None);
+        let known = read("kept", 'a', &alone, "", &[]);
+        let shown = view(&deck, &known, &alone);
+        let mut ask = ask("kept", &known, &alone, &shown, true);
+        ask.size = an_image("mine");
+        let run = prepared(&deck, ask);
+        let kept = dir.path().join("state").join(FOLDER);
+        let kept = kept.join(&run.prepared).join(FILE);
+        let text = std::fs::read_to_string(&kept).unwrap();
+        let tag = "registry.example.com/mine:1";
+        std::fs::write(&kept, text.replace(&image("mine"), tag)).unwrap();
+        let mut opts = SpawnOptions {
+            command: Some("claude"),
+            repository: naming("kept", &run),
+            ..SpawnOptions::default()
+        };
+        let why = crate::substrate::launch::build(&deck, &mut opts)
+            .err()
+            .expect("another image was taken");
+        for part in [tag, "not pinned by digest", "Nothing was started."] {
+            assert!(why.contains(part), "{part}: {why}");
+        }
+    }
+
     /// Scenario: A deck has an image, and a person approved a team whose coder has another. An agent starts one more agent there with an image of its own, and is refused with the two it may name; so is one that names the image a changed project file has, which nobody approved. The deck's and the approved one are taken, and so is any image a person types. A repository nobody approved offers an agent the deck's image alone.
     #[spec("substrate/dispatch/009")]
     #[test]
