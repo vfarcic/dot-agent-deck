@@ -51,7 +51,7 @@ The app reaches a remote daemon through an ssh tunnel, using the `ssh` program o
 1. **Make ssh to the host work without a prompt, with its host key already trusted.** The app cannot answer ssh's questions, and it has no first-use acceptance: it connects only to a host whose key verifies against your ssh config's trust sources (known-hosts files, a host certificate authority listed there included, or a `KnownHostsCommand`), even when your ssh config would accept a new key. Connect once with `ssh <user>@<host>` and accept the key, then check that `ssh -o BatchMode=yes -o StrictHostKeyChecking=yes <user>@<host> true` exits 0 without asking anything.
 2. **Install the deck on the host.** See [What a remote daemon must already have](#what-a-remote-daemon-must-already-have).
 3. **Add the daemon in the app.** Open **Settings** in the rail, choose **Daemons** and press **Add a daemon**. Fill in [the fields](#the-fields-of-a-remote-daemon), check the suggested **Daemon name**, and press **Add this daemon**. The daemon is added and chosen; later changes to its fields are saved as you make them.
-4. **Press Test connection** in **Settings → Daemons**, with the daemon chosen. When **Daemon socket** is empty, it finds the socket path and saves it once a daemon answers there; if none answers, start the daemon on the host and test again. From a terminal, `dot-agent-deck remote test <name>` runs the same checks ([Remote Environments → Test a remote](../remote-environments.md#test-a-remote)).
+4. **Read what the test says.** With **Daemon socket** empty, the app tests the new daemon at once, finds the socket path and saves it. If no daemon answers, start it on the host and press **Test connection** in **Settings → Daemons**, with the daemon chosen. From a terminal, `dot-agent-deck remote test <name>` runs the same checks ([Remote Environments → Test a remote](../remote-environments.md#test-a-remote)).
 5. **Choose the daemon** in the Dashboard's **Daemon** selector, or choose **All daemons**.
 
 **Check it worked:** **Test connection** reports `<daemon> answered and is compatible with this app.`, and the daemon's Dashboard section lists its agents (or **No agents are running yet**) instead of **Daemon disconnected**.
@@ -66,7 +66,7 @@ The app reaches a remote daemon through an ssh tunnel, using the `ssh` program o
 | **Port** | The ssh port, 1 to 65535. | No, `22` by default |
 | **Key file** | The identity file to offer (`ssh -i`), a path starting with `/` or `~/`, such as `~/.ssh/id_ed25519`. Empty uses ssh's defaults. | No |
 | **Jump host** | A `Host` block in your `~/.ssh/config` to connect through (`ssh -J`). | No |
-| **Daemon socket** | The daemon's attach socket on the host. Leave it empty: **Test connection** fills it in once the daemon answers there. | No |
+| **Daemon socket** | The daemon's attach socket on the host. Leave it empty: the test after **Add this daemon**, or **Test connection**, fills it in once the daemon answers there. | No |
 
 A value the app refuses (a character ssh would misread, a key path that is not absolute, a name another daemon has) shows the reason under the field, and **Test connection** stays disabled until it is fixed.
 

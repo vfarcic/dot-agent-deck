@@ -97,7 +97,7 @@ In the TUI, a mouse drag copies on release and `v` in command mode opens copy mo
 
 What can go wrong in the pane:
 
-- **"No terminal here: the desktop has no live connection to <daemon>…"**: the daemon stopped answering. The terminal comes back when it answers again.
+- **"No terminal here: the desktop has no live connection to <daemon>…"**: the daemon stopped answering. The terminal comes back when it answers again. When the network goes silent, it takes some seconds until this notice appears, and what you typed in that time is lost: check what arrived before you go on.
 - **"The connection to this terminal ended. It is being opened again, and what you type is sent once it is back."**: keep typing. If it cannot be opened, the notice says that you can type again once it is back, and the terminal takes no keys until then. When it returns, the keyboard is in it again unless you moved it elsewhere.
 - **"Terminal input unavailable: this agent has no live terminal, only its history"** (or without `, only its history`): the terminal is read-only. The TUI shows the same words in its status line.
 - **"[agent-deck] Input not delivered: <why>"** in the terminal: the daemon turned down what you typed, for example because `the agent has exited`. The TUI shows `Input not delivered: <why>` and goes back to command mode.
