@@ -7,6 +7,7 @@ import { modeScopedKey, type DesktopAgentDto } from "../lib/bridge";
 import { buildDashboardFilterHeader, clearDashboardFilter, clearDashboardFilterAndShowOverview, DASHBOARD_AGENT_TYPES, DASHBOARD_FILTER_TEXT_MAX, DASHBOARD_KINDS, DASHBOARD_STATUSES, dashboardFilterActive, filterDashboardAgents, removeDashboardFilterFacet, setDashboardFilter, useDashboardFilter, type DashboardFilter, type DashboardFilterFacts } from "../lib/dashboardFilter";
 import { reportRefusal, openAgentView, type AppControls, type AgentViewTarget } from "../lib/appControls";
 import { DECK_STATE_FALLBACK, deckUnavailableReason, isNewAgentShortcut } from "../lib/newAgent";
+import { keyPlatform } from "../lib/terminalKeys";
 import { ConfirmDialog, type ConfirmState } from "./ConfirmDialog";
 import { UpgradeDialog, type UpgradeTarget } from "./UpgradeDialog";
 import { UpgradeAllDialog } from "./UpgradeAllDialog";
@@ -2179,7 +2180,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
                 <strong className={aggregate.decksUp === decks.length ? undefined : "count-failed"} title={decksUpTitle(aggregate.decksUp, decks.length)}>{aggregate.decksUp}/{decks.length}</strong>
               </OverviewInstrument>
             </DashboardCounters>
-            {newAgentAvailable && <button className="button primary compact" data-testid="overview-new-agent" aria-label="New agent" title="New agent (Ctrl+N / ⌘N)" onClick={() => overviewControls.openNewAgent(undefined)}><Plus size={14} /><span>New agent</span></button>}
+            {newAgentAvailable && <button className="button primary compact" data-testid="overview-new-agent" aria-label="New agent" title={`New agent (${keyPlatform() === "mac" ? "⌘N" : "Ctrl+N"})`} onClick={() => overviewControls.openNewAgent(undefined)}><Plus size={14} /><span>New agent</span></button>}
             {/* Issue #1600: shown while a remote deck runs an older daemon than this app, as each deck's own Upgrade is. */}
             {runtime.upgradeAll && runtime.decideUpgrade && upgradeAllOffered(decks.map((deck) => deck.snapshot.connection)) && <button type="button" className="button secondary compact" data-testid="overview-upgrade-all" aria-label="Upgrade all daemons" title="Upgrade every remote daemon older than this app" onClick={() => setUpgradeAllOpen(true)}><CircleArrowUp size={14} /><span>Upgrade all</span></button>}
             <DashboardFilterControls filter={filter} daemons={filterDaemons} />
