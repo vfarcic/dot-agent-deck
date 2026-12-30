@@ -25,7 +25,7 @@ The script's header says how it finds each tool and which `DAD_DRIVER_*` variabl
 
 **The Rust gates replace the binary that `--no-build` runs.** They rebuild the desktop crate with plain `cargo`, and that binary loads the dev server's address instead of the embedded bundle. The harness refuses such a window and names the cause. After running the gates, run the script without `--no-build`.
 
-`pull_request_001` is off unless you set `DAD_DRIVER_REAL_GITHUB=1`, because it uses the network and your own `gh` sign-in. `brief_016` and `brief_017` are off unless you set `DAD_DRIVER_REAL_CLAUDE=1` or `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`, because they run a real Claude agent on your own login. CI leaves all three off.
+`pull_request_001` is off unless you set `DAD_DRIVER_REAL_GITHUB=1`, because it uses the network and your own `gh` sign-in. `brief_016` and `brief_017` are off unless you set `DAD_DRIVER_REAL_CLAUDE=1` or `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`, because they run a real Claude agent on your own login. Run `brief_017` under `GSETTINGS_BACKEND=memory dbus-run-session -- sh ./scripts/driver-test.sh`: it turns accessibility on, and must not do so on your own desktop. CI leaves all three off.
 
 ## The scenarios
 
