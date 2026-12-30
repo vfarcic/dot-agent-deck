@@ -25,7 +25,7 @@ The script's header says how it finds each tool and which `DAD_DRIVER_*` variabl
 
 **The Rust gates replace the binary that `--no-build` runs.** They rebuild the desktop crate with plain `cargo`, and that binary loads the dev server's address instead of the embedded bundle. The harness refuses such a window and names the cause. After running the gates, run the script without `--no-build`.
 
-`pull_request_001` is off unless you set `DAD_DRIVER_REAL_GITHUB=1`, because it uses the network and your own `gh` sign-in. `brief_016` is off unless you set `DAD_DRIVER_REAL_CLAUDE=1` or `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`, because it runs a real Claude agent on your own login. CI leaves both off.
+`pull_request_001` is off unless you set `DAD_DRIVER_REAL_GITHUB=1`, because it uses the network and your own `gh` sign-in. `brief_016` and `remote_windows_002` are off unless you set `DAD_DRIVER_REAL_CLAUDE=1` or `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`, because they run a real Claude agent on your own login. CI leaves all three off.
 
 ## The scenarios
 
@@ -45,7 +45,9 @@ The comments beside each scenario record what it was measured against.
 | `ports_001` | The two ports given to `tauri-driver` always differ. It opens no window. |
 | `pull_request_001` | A real pull request badge opens the system browser. |
 | `brief_016` | A real Haiku agent composes its Brief, acts on a press in the page, and marks **Terminal** when it needs a permission. |
+| `remote_windows_002` | A real Haiku agent in a deck reached over `daemon proxy-stdio` answers a prompt typed in its terminal, and the pane shows it working and then idle. |
 | `brief_credentials_001` to `brief_credentials_008` | A run that copied a login removes it afterwards and keeps it out of the evidence it saves. They open no window. |
+| `teardown_001`, `teardown_002` | After a teardown step fails, the rest still run, so nothing the scenario started keeps the runner from ending; and a far deck closes while other programs on the machine have very long command lines. They open no window. |
 
 ## Writing a scenario
 
@@ -62,6 +64,7 @@ These traps read as bugs in the app until you know them:
 - **Escape inside a terminal goes to the agent.** Use the pane's **Back to dashboard** control.
 - **More than one X window can carry the app's title**, so `setWindowFocus` tries each until the page reports the focus.
 - **A stand-in agent that reads mouse reports must run under `stty -echo`** for its whole loop, or a report that arrives between two reads is echoed on the screen.
+- **The window stays off the accessibility bus** (`NO_AT_BRIDGE=1`), which it would share with the whole desktop session. When that bus did not answer, windows did not come up, or the app crashed in `libatk-bridge` and the scenario ended with `invalid session id`.
 - **OpenSSH takes the home directory from `getpwuid()` and not from `$HOME`**, so the window runs under `nss_wrapper` for its `known_hosts` to be the sandbox's. Do not write a test key into the real `~/.ssh`. The scenario's `sshd` also needs `AllowTcpForwarding` on for a Unix-socket forward.
 - **The app starts each tunnel's `ssh` in its own session**, so one can outlive the window. Teardown ends the processes whose command line names the sandbox's own tunnel directory.
 
@@ -70,7 +73,7 @@ These traps read as bugs in the app until you know them:
 ## What it does not cover
 
 - **macOS.** `tauri-driver` does not support it, because an embedded WKWebView has no WebDriver, so WKWebView is reached only [by hand](desktop-gui-manual-checks.md). `tauri-driver` supports Windows, which is not wired here.
-- **A real agent in CI.** Except in `brief_016`, the agent is a shell or a stand-in, and no agent credential belongs in this job (CLAUDE.md rule 5).
+- **A real agent in CI.** Except in `brief_016` and `remote_windows_002`, the agent is a shell or a stand-in, and no agent credential belongs in this job (CLAUDE.md rule 5).
 - **Most of resize and zoom**: growing the window, what a zoom past 110% does to the PTY, a zoom with the pane closed, opening or closing a pane while watching the PTY, and a real TUI's own view of a resize.
 - **Most of a fleet**: three or more decks, a deck that waits or is not configured, one that comes back after a stop, and a pane on the far deck. The far deck shares this machine's filesystem, so nothing here shows a window drawing a far host's paths.
 - **The sidecar and Replace daemon**: a debug binary carries no sidecar. Settings and orchestration launches are not reached either.

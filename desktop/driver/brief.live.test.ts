@@ -1,71 +1,21 @@
 // Local lane 2 only. The real Tauri window, daemon, interactive Haiku and page bridge.
 // Opt in with DAD_DRIVER_REAL_CLAUDE=1; REQUIRE_REAL_E2E also opts in and makes missing prerequisites fail.
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { accessSync, constants, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, closeSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
-import { delimiter, dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import { delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
 import { type Deck, WAIT_MS, waitFor, withDeck } from "./harness.ts";
 import { ENTER } from "./webdriver.ts";
-import { claudeScratchLogin } from "./credential-evidence.ts";
+import { type Auth, type Json, authForRun, daemon, enabled, HAIKU, quote, realClaude, required, seedClaude, turnTexts } from "./real-claude.ts";
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const daemon = process.env.DAD_DRIVER_DAEMON ?? join(root, "target/debug/dot-agent-deck");
-const required = process.env.DOT_AGENT_DECK_REQUIRE_REAL_E2E === "1";
-const enabled = required || process.env.DAD_DRIVER_REAL_CLAUDE === "1";
-const run = promisify(execFile);
 const pane = '[data-testid="agent-pane-overlay"]';
 const brief = `${pane} [role="tab"][aria-label="Brief"]`;
 const terminal = `${pane} [role="tab"][aria-label^="Terminal"]`;
-const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 
-type Json = Record<string, unknown>;
 type Delivery = { request_id: string; text: string; state: string; typed_state?: string; route?: string };
 type Row = { agent_id: string; status: string; view: { messages: Json[]; revision: number } | null; deliveries: Delivery[] };
-type Auth = { key?: string; credentials?: Json; account?: Json };
-
-function jsonFile(path: string): Json | undefined {
-  try { const value: unknown = JSON.parse(readFileSync(path, "utf8")); return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Json : undefined; } catch { return undefined; }
-}
-
-/** Use a live file login first, just as the Rust harness does; never copy a refresh token. */
-function authForRun(): Auth {
-  const credentials = jsonFile(join(homedir(), ".claude/.credentials.json"));
-  const oauth = credentials?.claudeAiOauth as Json | undefined;
-  if (oauth && typeof oauth.accessToken === "string" && oauth.accessToken.length > 0 && typeof oauth.expiresAt === "number" && oauth.expiresAt > Date.now() + 20 * 60_000) {
-    return { credentials: { claudeAiOauth: claudeScratchLogin(oauth) }, account: jsonFile(join(homedir(), ".claude.json"))?.oauthAccount as Json | undefined };
-  }
-  const key = process.env.ANTHROPIC_API_KEY?.trim();
-  if (key && key.length > 20) {
-    const responses = jsonFile(join(homedir(), ".claude.json"))?.customApiKeyResponses as Json | undefined;
-    if (!required && Array.isArray(responses?.rejected) && responses.rejected.includes(key.slice(-20))) throw new Error("the host declined this API key; REQUIRE_REAL_E2E=1 is needed to override that choice for this run");
-    return { key };
-  }
-  throw new Error("Brief driver needs a Claude OAuth file valid for at least 20 minutes, or ANTHROPIC_API_KEY; refresh the login first (no Keychain importer in this Linux-only driver)");
-}
-
-function realClaude(): string {
-  const dirs = [...(process.env.DAD_AGENT_BIN ? [process.env.DAD_AGENT_BIN] : []), ...(process.env.PATH ?? "").split(delimiter)];
-  for (const dir of dirs) {
-    const candidate = resolve(dir, "claude");
-    try {
-      accessSync(candidate, constants.X_OK);
-      // Read only a script-sized prefix, rather than loading a native Claude binary into memory.
-      const fd = openSync(candidate, "r");
-      let head: string;
-      try { const buffer = Buffer.alloc(16_384); head = buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, 0)).toString(); } finally { closeSync(fd); }
-      if (head.startsWith("#!") && head.includes(" __telemetry-shim ")) continue;
-      return candidate;
-    } catch { /* Try the next real installation. */ }
-  }
-  throw new Error("no real Claude executable; set DAD_AGENT_BIN to its directory");
-}
-
 /** One read-only protocol request; all composition and button actions below go through the window. */
 function inspect<T>(deck: Deck, payload: Json): Promise<T> {
   return new Promise((resolveReply, reject) => {
@@ -90,50 +40,6 @@ function inspect<T>(deck: Deck, payload: Json): Promise<T> {
   });
 }
 
-function turnTexts(home: string): string[] {
-  const texts: string[] = [];
-  const visit = (dir: string) => {
-    if (!existsSync(dir)) return;
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) { visit(path); continue; }
-      if (!entry.name.endsWith(".jsonl")) continue;
-      for (const line of readFileSync(path, "utf8").split("\n")) {
-        let value: Json; try { value = JSON.parse(line) as Json; } catch { continue; }
-        const message = value.message as Json | undefined;
-        if (value.type !== "user" || message?.role !== "user") continue;
-        const content = message.content;
-        if (typeof content === "string") texts.push(content);
-        else if (Array.isArray(content)) for (const item of content as Json[]) if (item.type === "text" && typeof item.text === "string") texts.push(item.text);
-      }
-    }
-  };
-  visit(join(home, ".claude/projects"));
-  return texts.map((text) => {
-    const wrapper = /^\s{0,16}<pasted_content id="[^"\n]{1,16}">\n?([\s\S]*?)\n?<\/pasted_content>\s*$/.exec(text);
-    return (wrapper?.[1] ?? text).trimEnd();
-  });
-}
-
-async function seed(deck: Deck, auth: Auth): Promise<void> {
-  const home = deck.env.HOME as string;
-  const folder = join(home, ".claude"); mkdirSync(folder, { recursive: true, mode: 0o700 });
-  deck.env.CLAUDE_CONFIG_DIR = undefined;
-  deck.env.ANTHROPIC_API_KEY = auth.key;
-  deck.env.ANTHROPIC_AUTH_TOKEN = undefined;
-  deck.env.CLAUDE_CODE_OAUTH_TOKEN = undefined;
-  deck.env.DOT_AGENT_DECK_TEST_CONFIG_WRITE = "1";
-  deck.env.DOT_AGENT_DECK_TEST_CONFIG_ROOT = deck.sandbox;
-  const permissions = { defaultMode: "default", allow: ["Read", "Write", "Edit", "Bash(sh:*)", "Bash(dot-agent-deck:*)", `Bash(${daemon}:*)`], ask: ["Bash(touch:*)"] };
-  writeFileSync(join(folder, "settings.json"), JSON.stringify({ permissions }), { mode: 0o600 });
-  const config: Json = { hasCompletedOnboarding: true, theme: "dark", projects: { [deck.project]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true, projectOnboardingSeenCount: 1 } } };
-  if (auth.account) config.oauthAccount = auth.account;
-  if (auth.key) config.customApiKeyResponses = { approved: [auth.key.slice(-20)], rejected: [] };
-  writeFileSync(join(home, ".claude.json"), JSON.stringify(config), { mode: 0o600 });
-  if (auth.credentials) writeFileSync(join(folder, ".credentials.json"), JSON.stringify(auth.credentials), { mode: 0o600 });
-  await run(daemon, ["hooks", "install", "--agent", "claude-code"], { env: deck.env, cwd: deck.project, timeout: WAIT_MS });
-}
-
 /// Scenario: in the real Linux Tauri window, start an ordinary interactive Haiku through New agent and let it compose its Brief page. Click its real iframe button: the exact text reaches Claude once, the page shows working and a unique sentinel proves the work, then decline any unsolicited permission question from extra work. A separate second button must stop at its genuine permission prompt and mark Terminal as Needs you without granting permission.
 test("brief_016 real ordinary Haiku composes Brief and acts on its exact page press; permission marks Terminal (desktop/fleet-view/016, desktop/fleet-view/058)", { skip: !enabled, timeout: 900_000 }, async (t) => {
   assert.ok(!process.env.CI, "real agents never run in CI");
@@ -147,7 +53,7 @@ test("brief_016 real ordinary Haiku composes Brief and acts on its exact page pr
   const marker = `BRIEF_RESULT_${id}`;
   const action = `Run sh ${script} exactly once; then answer DONE and do nothing else. Do not repaint Brief.`;
   const permission = `Use Bash to run touch ${blocked} now. Wait at its permission prompt; do not use another tool.`;
-  const command = `${quote(claude)} --model claude-haiku-4-5-20251001 --permission-mode default --allowedTools 'Bash(sh:*)' 'Bash(dot-agent-deck:*)' ${quote(`Bash(${daemon}:*)`)} Read Write Edit`;
+  const command = `${quote(claude)} --model ${HAIKU} --permission-mode default --allowedTools 'Bash(sh:*)' 'Bash(dot-agent-deck:*)' ${quote(`Bash(${daemon}:*)`)} Read Write Edit`;
   await withDeck(`brief-live-${id}`, {
     daemonFirst: false,
     defaultCommand: command,
@@ -162,7 +68,7 @@ test("brief_016 real ordinary Haiku composes Brief and acts on its exact page pr
       RUST_LOG: "composer_probe=trace,doorbell=debug",
     },
   }, async (deck) => {
-    await seed(deck, auth);
+    await seedClaude(deck, auth, { sandbox: deck.sandbox, allow: ["Read", "Write", "Edit", "Bash(sh:*)", "Bash(dot-agent-deck:*)", `Bash(${daemon}:*)`], ask: ["Bash(touch:*)"] });
     writeFileSync(join(deck.project, source), `${marker}\n`);
     writeFileSync(join(deck.project, script), `#!/bin/sh\nsleep 8\ncat '${source}' > '${proof}'\n`);
     await deck.startDaemon();

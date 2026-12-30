@@ -20455,6 +20455,15 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** the Windows app, a Windows named pipe or real cmd.exe; the CLI's success wording is covered by `remote/test/006`.
 - **Platform coverage:** Linux WebKitGTK only; the same sshd and nss_wrapper prerequisites as `desktop/fleet/001`.
 
+##### desktop/remote-windows/002 — A real Haiku answers a typed prompt in the terminal of a Windows deck.
+
+- **Test:** `desktop/driver/remote-agent.live.test.ts`, `remote_windows_002`.
+- **Layer:** native Tauri/WebKitGTK driver, lane 2, never in CI: opt in with `DAD_DRIVER_REAL_CLAUDE=1`, or `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`, which also makes a missing prerequisite fail. The deck is reached through the shared cmd.exe host fixture and a private loopback sshd, as in `desktop/fleet/001`'s Windows variants.
+- **Agent:** REAL interactive Claude Haiku (`claude-haiku-4-5-20251001`) in the far sandbox deck, on the developer's own login.
+- **Asserts:** the agent is on the dashboard under the Windows deck; its Terminal attaches while a live `daemon proxy-stdio` ssh client and no socket tunnel is open; a prompt typed in the terminal reaches Claude once and whole; the pane shows `working`; the terminal then shows `TOTAL=` with the sum of two random numbers that only a script on that deck prints, so neither the prompt nor the script's output contains it; and the pane shows `idle` again.
+- **Does not assert:** a real Windows host, OpenSSH server or named pipe, Windows WebView2, New agent on the far deck, or another agent CLI.
+- **Platform coverage:** Linux WebKitGTK only, with the prerequisites of `desktop/fleet/001`.
+
 ##### desktop/add-deck/012 — Add a deck in the real window: the agent's pane opens, or the dialog goes back to the picker saying why.
 
 - **Test:** `desktop/driver/add-deck.test.ts`, `add_deck_012_1` to `add_deck_012_5`.
