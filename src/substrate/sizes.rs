@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::settings::{SizeSettings, validate_value};
+use super::settings::{SizeSettings, hidden_characters_refused, validate_value};
 use crate::agent_pty::AgentPtyRegistry;
 
 /// Who named a number or an image.
@@ -200,10 +200,11 @@ pub fn refused(size: &SizeSettings) -> Option<(&'static str, String)> {
     if let Err(why) = checked(&numbers) {
         return Some(("size", why));
     }
-    let image = size.image.as_deref().map(str::trim)?;
-    let why = match image {
-        "" => "it is empty".to_string(),
-        _ => validate_value("image", image).err()?,
+    let image = size.image.as_deref()?;
+    let why = match (hidden_characters_refused(image), image.trim()) {
+        (Err(why), _) => why,
+        (_, "") => "it is empty".to_string(),
+        (_, image) => validate_value("image", image).err()?,
     };
     Some(("image", why))
 }
@@ -227,6 +228,9 @@ pub fn checked(size: &SizeSettings) -> Result<SizeSettings, String> {
             .map(|value| validate_value(key, value).map_err(|why| format!("{label}: {why}")))
             .transpose()
     };
+    // Before it is trimmed, which would leave one at an end out.
+    let image = size.image.as_deref().unwrap_or_default();
+    hidden_characters_refused(image).map_err(|why| format!("Image: {why}"))?;
     Ok(SizeSettings {
         cpu: number("CPU", "size.cpu", &size.cpu)?,
         memory: number("Memory", "size.memory", &size.memory)?,
@@ -332,6 +336,55 @@ mod tests {
             ..named("tools")
         };
         assert_eq!(refused(&both).unwrap().0, "size");
+    }
+
+    /// Scenario: An image is typed for a start, written in a project file and set as the deck's. A name with a tab before it, a line break after it, an invisible character in it, a backslash, an address with a scheme or an upper-case path is refused in each place, without repeating it. The names a registry can have are taken, spaces around them left out.
+    #[spec("substrate/sizes/015")]
+    #[test]
+    fn sizes_015_an_image_has_a_name_that_a_registry_can_have() {
+        use crate::substrate::settings::SubstrateSettings;
+        let digest = format!("@sha256:{}", "1a2b3c4d".repeat(8));
+        let named = |image: String| SizeSettings {
+            image: Some(image),
+            ..SizeSettings::default()
+        };
+        let host = "registry.example.com";
+        for bad in [
+            format!("\t{host}/tools{digest}"),
+            format!("{host}/tools{digest}\n"),
+            format!("{host}/to\u{200b}ols{digest}"),
+            format!("{host}/tools\\u{{200b}}{digest}"),
+            format!("https://{host}/tools{digest}"),
+            format!("{host}/Tools{digest}"),
+            format!("{host}//tools{digest}"),
+            format!("{host}/tools-{digest}"),
+            format!("{host}/tools:-1{digest}"),
+            format!("{host}/tools:1:2{digest}"),
+            format!("{host}/$(tools){digest}"),
+            format!("{host}/{}{digest}", "a".repeat(256)),
+        ] {
+            let why = checked(&named(bad.clone())).unwrap_err();
+            assert!(why.starts_with("Image: "), "{bad:?}: {why}");
+            assert!(!why.contains(host), "{bad:?}: {why}");
+            let (which, _) = refused(&named(bad.clone())).expect("the project file's");
+            assert_eq!(which, "image", "{bad:?}");
+            let mut deck = SubstrateSettings::default();
+            assert!(deck.apply("image", &bad).is_err(), "{bad:?}");
+        }
+        for good in [
+            "tools",
+            "acme/tools:1.0",
+            "localhost:5001/dot-agent-deck-agent",
+            "Registry.example.com/a/b__c/d--e/f.g:V1_2",
+            "[::1]:5000/tools",
+        ] {
+            let image = format!("{good}{digest}");
+            let taken = checked(&named(format!(" {image} "))).unwrap();
+            assert_eq!(taken.image.as_ref(), Some(&image));
+            assert_eq!(refused(&named(image.clone())), None, "{good}");
+            let mut deck = SubstrateSettings::default();
+            assert_eq!(deck.apply("image", &image), Ok(()), "{good}");
+        }
     }
 
     /// Scenario: The deck's default is 2 CPU and 8Gi, the project file names 16Gi and a person 500m. Each number is the one of whoever is closest to the start, and what both clients show says who named it.

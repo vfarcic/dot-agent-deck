@@ -23882,6 +23882,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the desktop's form (`substrate/sizes/013`).
 - **Platform coverage:** mac+linux+windows.
 
+##### substrate/sizes/015 — An image has a name that a registry can have.
+- **Layer:** fast unit (`src/substrate/sizes.rs`).
+- **Agent:** none.
+- **Asserts:** a hidden character, also one at either end, and what no image reference may contain are refused for a start, in a project file and for the deck's setting, without repeating the value; ordinary names, a port, a tag and an address in brackets are taken.
+- **Does not assert:** that the image exists.
+- **Platform coverage:** mac+linux+windows.
+
 ##### substrate/sizes/012 — A role names its image in the project file.
 - **Layer:** fast unit (`src/project_config.rs`).
 - **Agent:** none.

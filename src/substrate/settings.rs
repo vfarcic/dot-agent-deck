@@ -476,10 +476,24 @@ pub const IMAGE_DIGEST_HINT: &str =
 /// The longest image reference Substrate v1.0.1 takes for an actor.
 const MAX_IMAGE_CHARS: usize = 512;
 
+/// The name of an image reference, before its digest, as Substrate v1.0.1
+/// reads it (`github.com/distribution/reference` v0.6.0): the registry's
+/// address and port, the path, which is the pattern's one group, and a tag.
+const IMAGE_NAME_PATTERN: &str = concat!(
+    r"^(?:(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*",
+    r"|\[[a-fA-F0-9:]+\])(?::[0-9]+)?/)?",
+    r"([a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*)",
+    r"(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?$",
+);
+
+/// The longest path in such a name.
+const MAX_IMAGE_PATH_CHARS: usize = 255;
+
 /// An image reference pinned by digest, the form Substrate requires of an
 /// actor's image: `name@sha256:` and 64 lowercase hex digits (a tag before
-/// the `@` is allowed and ignored by the digest). A tag alone is refused,
-/// because Substrate refuses it when the deck starts an agent.
+/// the `@` is allowed and ignored by the digest). A tag alone and a name no
+/// image can have are refused, because Substrate refuses them when the deck
+/// starts an agent.
 pub fn validate_image(value: &str) -> Result<(), String> {
     if value.chars().any(char::is_whitespace) {
         return Err("an image reference has no spaces".into());
@@ -494,6 +508,13 @@ pub fn validate_image(value: &str) -> Result<(), String> {
     };
     if name.is_empty() || name.contains('@') {
         return Err("it is not an image reference: give it as name@sha256:<digest>".into());
+    }
+    static NAME: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let path = pattern(&NAME, IMAGE_NAME_PATTERN)
+        .captures(name)
+        .and_then(|parts| parts.get(1));
+    if path.is_none_or(|path| path.len() > MAX_IMAGE_PATH_CHARS) {
+        return Err("its name is not one an image can have: a registry's address if there is one, then lower-case letters and digits joined by `/`, `.`, `_` or `-`, then `:` and a tag if there is one".into());
     }
     let hex = digest.strip_prefix("sha256:").unwrap_or("");
     if hex.len() != 64 || !hex.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
