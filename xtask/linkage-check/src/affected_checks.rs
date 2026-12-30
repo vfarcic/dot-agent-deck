@@ -38,6 +38,7 @@ use std::process::{Command, ExitCode};
 use std::time::{Instant, SystemTime};
 
 use crate::gate_telemetry;
+use crate::gate_waits;
 
 /// Formats the tree and lists each file it rewrote (rustfmt's `-l`), so a
 /// formatting slip is fixed before [`FULL_GATES`]' `cargo fmt --check` instead of
@@ -494,8 +495,10 @@ fn execute(root: &Path, plan: &[Vec<String>], trace: &mut gate_telemetry::RunTra
         let writes_format = is_fmt_write(command);
         let started = Instant::now();
         let started_at = SystemTime::now();
+        let watch = gate_waits::Watch::start();
         let mut child = Command::new(&command[0]);
         child.args(&command[1..]).current_dir(root);
+        watch.instrument(&mut child);
         // The formatting step's stdout is the list of files it rewrote, read
         // here and reported below; every other command's output goes straight
         // to the terminal.
@@ -511,6 +514,10 @@ fn execute(root: &Path, plan: &[Vec<String>], trace: &mut gate_telemetry::RunTra
             (child.status(), None)
         };
         let passed = status.as_ref().is_ok_and(|s| s.success());
+        let waits = watch.finish();
+        if let Some(line) = gate_waits::summary(&waits, started.elapsed()) {
+            eprintln!("affected-checks: {line}");
+        }
         trace.command(
             shell_line(command),
             started,
@@ -525,6 +532,7 @@ fn execute(root: &Path, plan: &[Vec<String>], trace: &mut gate_telemetry::RunTra
                         .map(|report| failed_tests_since(&report, started_at))
                         .unwrap_or_default()
                 },
+                waits: Some(waits),
             },
         );
         if let Some(files) = &reformatted {
