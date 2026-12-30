@@ -1518,11 +1518,13 @@ pub fn run_installer(
     dir: &Path,
     version: &str,
 ) -> Result<(), UpgradeError> {
-    let programs = [WINDOWS_APP_EXE, WINDOWS_CLI_EXE].map(|name| {
+    let with_hash = |name: &str| {
         let path = dir.join(name);
         let previous = verify::file_sha256(&path).ok();
         (path, previous)
-    });
+    };
+    let programs = [WINDOWS_APP_EXE, WINDOWS_CLI_EXE].map(with_hash);
+    let console = [replace_running::CONPTY_DLL, replace_running::CONSOLE_EXE].map(with_hash);
     let listed = listed_windows_version(host);
     verify::rehash(setup, sha256)?;
     if host.cancelled() {
@@ -1572,8 +1574,14 @@ pub fn run_installer(
             None => format!("Windows did not start it ({error})"),
         },
     };
+    // A console file the previous version did not have is taken away again: the
+    // deck would use the two, one of them possibly half written.
+    for (path, _) in console.iter().filter(|(_, previous)| previous.is_none()) {
+        let _ = std::fs::remove_file(path);
+    }
     let mut problems: Vec<String> = programs
         .iter()
+        .chain(&console)
         .filter_map(|(path, previous)| replace_running::put_back(path, previous.as_deref()?).err())
         .collect();
     let now_listed = listed_windows_version(host);

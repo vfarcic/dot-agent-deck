@@ -658,6 +658,50 @@ fn an_installer_ended_half_way_is_undone() {
     }
 }
 
+/// Scenario: the installer is ended half way through replacing Microsoft's console
+/// files, once over a version that had them and once over one that had none. The
+/// old ones are put back, and where there were none none is left.
+#[test]
+fn the_console_files_of_an_installer_ended_half_way_are_undone() {
+    use super::replace_running::{CONPTY_DLL, CONSOLE_EXE};
+    for had_them in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let machine = Machine::new(root.path(), move |dir| {
+            replace_both(dir, NEW);
+            for (name, stem) in [
+                (CONPTY_DLL, "dot-agent-deck-conpty"),
+                (CONSOLE_EXE, "dot-agent-deck-console"),
+            ] {
+                if had_them {
+                    let aside = format!("{stem}.old-{}.exe", "a".repeat(16));
+                    std::fs::rename(dir.join(name), dir.join(aside)).unwrap();
+                }
+            }
+            std::fs::write(dir.join(CONPTY_DLL), "half").unwrap();
+            Err(timed_out(Duration::from_secs(900), true))
+        });
+        let dir = machine.dir.clone();
+        if had_them {
+            for name in [CONPTY_DLL, CONSOLE_EXE] {
+                std::fs::write(dir.join(name), format!("old {name}")).unwrap();
+            }
+        }
+        let error = machine.update(root.path(), &good_manifest()).unwrap_err();
+        assert!(
+            error.to_string().ends_with("Nothing was changed."),
+            "{error}"
+        );
+        assert_eq!(machine.holds(), [OLD, OLD]);
+        for name in [CONPTY_DLL, CONSOLE_EXE] {
+            assert_eq!(
+                std::fs::read_to_string(dir.join(name)).ok(),
+                had_them.then(|| format!("old {name}")),
+                "{name}"
+            );
+        }
+    }
+}
+
 /// Scenario: the installer is ended after it wrote the new version to Windows'
 /// list of apps, which then cannot be written. The message says what the list has
 /// wrong, not that nothing was changed, whether the list named the old version

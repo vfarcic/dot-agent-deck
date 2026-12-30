@@ -163,6 +163,10 @@ function Show($daemon) {
         ForEach-Object { Write-Host "   the daemon runs from $($_.ExecutablePath)" }
 }
 
+# Microsoft's console files while they are set aside, which a daemon that has run
+# a pane, and each pane it runs, hold open.
+function ConsoleAsides { , @(Asides | Where-Object Name -CMatch '^dot-agent-deck-con(pty|sole)\.old-[0-9a-f]{16}\.exe$') }
+
 function RunOnceCommand {
     $key = Get-Item -LiteralPath $runOnce -ErrorAction SilentlyContinue
     if ($key) { $key.GetValue($runOnceValue) }
@@ -197,7 +201,14 @@ function CheckInstalled {
         $target = $shell.CreateShortcut($link).TargetPath
         Check ($target -eq $app) "it opens $target"
     }
-    Check (@(Get-ChildItem -LiteralPath $dir -Filter '*.dll').Count -eq 0) 'the folder needs no DLL beside the programs'
+    # Microsoft's console, which the deck runs its panes in, and nothing else.
+    $libraries = @(Get-ChildItem -LiteralPath $dir -Filter '*.dll' | ForEach-Object Name)
+    Check ("$libraries" -ceq 'conpty.dll') "the only DLL beside the programs is conpty.dll (found: $libraries)"
+    foreach ($file in 'conpty.dll', 'OpenConsole.exe') {
+        $signature = Get-AuthenticodeSignature -LiteralPath (Join-Path $dir $file)
+        Check ($signature.Status -eq 'Valid' -and $signature.SignerCertificate.Subject -match 'CN=Microsoft Corporation') "$file has Microsoft's signature ($($signature.Status))"
+    }
+    Check (Test-Path -LiteralPath (Join-Path $dir 'conpty-LICENSE.txt')) 'their licence is there'
 }
 
 # Starts the installed app as a user's desktop would, with nothing on PATH but

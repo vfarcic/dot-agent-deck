@@ -30,6 +30,11 @@
 ; - The command that does so names the folder, and cmd.exe reads part of a name
 ;   such as %TEMP% as a variable. A folder it cannot name exactly is refused when
 ;   installing, and nothing is left for the sign-in when uninstalling from one.
+; - conpty.dll and OpenConsole.exe, Microsoft's console that the deck runs its
+;   panes in, are held open by a daemon and its panes too. Installing sets them
+;   aside like the programs. Uninstalling sets aside what it cannot delete: the
+;   daemon then goes on with Windows' own console. Set aside, they have names the
+;   clean-up command already covers, so they make it no longer.
 ; - Any other file that something holds open, as a virus scanner does for a
 ;   moment, is tried again for a short time, and then goes the same way.
 ;
@@ -39,10 +44,20 @@
 
 !define DECK_CLI "dot-agent-deck.exe"
 !define DECK_CLI_ASIDE "dot-agent-deck.old-*.exe"
-; Matches both DECK_CLI_ASIDE and DECK_APP_ASIDE.
+; Matches DECK_CLI_ASIDE, DECK_APP_ASIDE and DECK_CONSOLE_ASIDE.
 !define DECK_ANY_ASIDE "dot-agent-deck*.old-*.exe"
 !define DECK_APP "dot-agent-deck-desktop.exe"
 !define DECK_APP_ASIDE "dot-agent-deck-desktop.old-*.exe"
+; The deck uses the two only together (vendor/portable-pty/src/win/psuedocon.rs).
+!define DECK_CONPTY "conpty.dll"
+!define DECK_CONSOLE "OpenConsole.exe"
+; The licence they come with, which nothing holds open.
+!define DECK_CONSOLE_LICENSE "conpty-LICENSE.txt"
+; Their stems are in `stem` in src/self_upgrade/replace_running.rs too.
+!define DECK_CONPTY_STEM "dot-agent-deck-conpty"
+!define DECK_CONSOLE_STEM "dot-agent-deck-console"
+; Matches both of them while they are set aside.
+!define DECK_CONSOLE_ASIDE "dot-agent-deck-con*.old-*.exe"
 !define DECK_RUNONCE "Software\Microsoft\Windows\CurrentVersion\RunOnce"
 !define DECK_RUNONCE_VALUE "DOT Deck uninstall"
 ; Windows runs no longer command from that key.
@@ -54,10 +69,14 @@
 ; The exit code for a folder DOT Deck does not install into.
 !define DECK_EXIT_FOLDER 4
 
-; The file names the previous dot-agent-deck.exe and app were renamed to, each
+; The file names the previous programs and console files were renamed to, each
 ; empty when there was none, and the version Windows had listed under the key.
 Var DeckCliAside
 Var DeckAppAside
+Var DeckConptyAside
+Var DeckConsoleAside
+; 1 once all of them were renamed, so that a file at one of their names is new.
+Var DeckAllAside
 Var DeckVersion
 Var DeckVersionKey
 
@@ -104,11 +123,23 @@ Var DeckRunning
   ${EndIf}
 !macroend
 
-; Undo an installation that did not finish: both programs, never one of each
-; version, and the version Windows lists.
+; DeckPutBack for a file an earlier version may not have had: then the new one
+; goes, which may be half written.
+!macro DeckPutBackOrDelete aside name
+  ${If} ${aside} == ""
+  ${AndIf} $DeckAllAside = 1
+    Delete "$INSTDIR\${name}"
+  ${EndIf}
+  !insertmacro DeckPutBack ${aside} "${name}"
+!macroend
+
+; Undo an installation that did not finish: every program and console file, never
+; one of each version, and the version Windows lists.
 !macro DeckRestore
   !insertmacro DeckPutBack $DeckCliAside "${DECK_CLI}"
   !insertmacro DeckPutBack $DeckAppAside "${DECK_APP}"
+  !insertmacro DeckPutBackOrDelete $DeckConptyAside "${DECK_CONPTY}"
+  !insertmacro DeckPutBackOrDelete $DeckConsoleAside "${DECK_CONSOLE}"
   ${If} $DeckVersion != ""
     WriteRegStr HKCU $DeckVersionKey "DisplayVersion" $DeckVersion
   ${EndIf}
@@ -132,10 +163,11 @@ Function .onInstFailed
   !insertmacro DeckRestore
 FunctionEnd
 
-; Rename the program "name" aside, as "stem" and the time, and set ${aside} to the
-; new name.
-!macro DeckSetAside aside name stem
+; Rename the file "name" aside, as "stem" and the time, and set ${aside} to the
+; new name, or to nothing, with the error flag set, when Windows refuses.
+!macro DeckRenameAside aside name stem
   StrCpy ${aside} ""
+  ClearErrors
   ${If} ${FileExists} "$INSTDIR\${name}"
     Push $0
     Push $1
@@ -149,8 +181,16 @@ FunctionEnd
     Rename "$INSTDIR\${name}" "$INSTDIR\${aside}"
     ${If} ${Errors}
       StrCpy ${aside} ""
-      !insertmacro DeckFail ${DECK_EXIT_FILE_IN_USE} "${PRODUCTNAME} could not replace $INSTDIR\${name}. Another program may have it open. Try again in a moment."
+      SetErrors
     ${EndIf}
+  ${EndIf}
+!macroend
+
+; DeckRenameAside, or the end of the installation.
+!macro DeckSetAside aside name stem
+  !insertmacro DeckRenameAside ${aside} "${name}" "${stem}"
+  ${If} ${Errors}
+    !insertmacro DeckFail ${DECK_EXIT_FILE_IN_USE} "${PRODUCTNAME} could not replace $INSTDIR\${name}. Another program may have it open. Try again in a moment."
   ${EndIf}
 !macroend
 
@@ -221,30 +261,45 @@ FunctionEnd
   ; Files earlier installs set aside, where nothing runs from them any more.
   !insertmacro DeckDeleteAsides "${DECK_CLI_ASIDE}"
   !insertmacro DeckDeleteAsides "${DECK_APP_ASIDE}"
+  !insertmacro DeckDeleteAsides "${DECK_CONSOLE_ASIDE}"
 
+  StrCpy $DeckAllAside 0
   StrCpy $DeckAppAside ""
+  StrCpy $DeckConptyAside ""
+  StrCpy $DeckConsoleAside ""
   ; Kept, because Tauri defines it below .onInstFailed, which needs it too.
   StrCpy $DeckVersionKey "${UNINSTKEY}"
   ReadRegStr $DeckVersion HKCU $DeckVersionKey "DisplayVersion"
   !insertmacro DeckSetAside $DeckCliAside "${DECK_CLI}" "dot-agent-deck"
   !insertmacro DeckSetAside $DeckAppAside "${DECK_APP}" "dot-agent-deck-desktop"
+  !insertmacro DeckSetAside $DeckConptyAside "${DECK_CONPTY}" "${DECK_CONPTY_STEM}"
+  !insertmacro DeckSetAside $DeckConsoleAside "${DECK_CONSOLE}" "${DECK_CONSOLE_STEM}"
+  StrCpy $DeckAllAside 1
+!macroend
+
+!macro DeckCheckWritten name
+  ${IfNot} ${FileExists} "$INSTDIR\${name}"
+    !insertmacro DeckFail ${DECK_EXIT_FILE_IN_USE} "${PRODUCTNAME} could not write $INSTDIR\${name}."
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
   ; A silent installer skips a file it cannot write and goes on.
-  ${IfNot} ${FileExists} "$INSTDIR\${DECK_CLI}"
-    !insertmacro DeckFail ${DECK_EXIT_FILE_IN_USE} "${PRODUCTNAME} could not write $INSTDIR\${DECK_CLI}."
-  ${EndIf}
-  ${IfNot} ${FileExists} "$INSTDIR\${DECK_APP}"
-    !insertmacro DeckFail ${DECK_EXIT_FILE_IN_USE} "${PRODUCTNAME} could not write $INSTDIR\${DECK_APP}."
-  ${EndIf}
+  !insertmacro DeckCheckWritten "${DECK_CLI}"
+  !insertmacro DeckCheckWritten "${DECK_APP}"
+  !insertmacro DeckCheckWritten "${DECK_CONPTY}"
+  !insertmacro DeckCheckWritten "${DECK_CONSOLE}"
   ; Installed: nothing to undo any more.
+  StrCpy $DeckAllAside 0
+  StrCpy $DeckConptyAside ""
+  StrCpy $DeckConsoleAside ""
   StrCpy $DeckCliAside ""
   StrCpy $DeckAppAside ""
   StrCpy $DeckVersion ""
   ; Gone at once unless a daemon or the app runs from them.
   !insertmacro DeckDeleteAsides "${DECK_CLI_ASIDE}"
   !insertmacro DeckDeleteAsides "${DECK_APP_ASIDE}"
+  !insertmacro DeckDeleteAsides "${DECK_CONSOLE_ASIDE}"
 !macroend
 
 ; Add "name", a file name or a pattern, to ${list} when the folder has such a file.
@@ -328,6 +383,13 @@ FunctionEnd
     Delete "$INSTDIR\${DECK_APP}"
     Delete "$INSTDIR\${DECK_APP_ASIDE}"
     Delete "$INSTDIR\uninstall.exe"
+    Delete "$INSTDIR\${DECK_CONSOLE_LICENSE}"
+    ; Windows deletes neither of the two while it is in use, under any name.
+    Delete "$INSTDIR\${DECK_CONPTY}"
+    Delete "$INSTDIR\${DECK_CONSOLE}"
+    !insertmacro DeckRenameAside $3 "${DECK_CONPTY}" "${DECK_CONPTY_STEM}"
+    !insertmacro DeckRenameAside $3 "${DECK_CONSOLE}" "${DECK_CONSOLE_STEM}"
+    Delete "$INSTDIR\${DECK_CONSOLE_ASIDE}"
     ; Its other names are there only while a daemon runs.
     ${If} $DeckRunning <> 1
       Delete "$INSTDIR\${DECK_CLI}"
@@ -338,9 +400,13 @@ FunctionEnd
     !insertmacro DeckAddLeft $1 "uninstall.exe"
     !insertmacro DeckAddLeft $1 "${DECK_APP}"
     !insertmacro DeckAddLeft $1 "${DECK_APP_ASIDE}"
+    !insertmacro DeckAddLeft $1 "${DECK_CONPTY}"
+    !insertmacro DeckAddLeft $1 "${DECK_CONSOLE}"
+    !insertmacro DeckAddLeft $1 "${DECK_CONSOLE_LICENSE}"
     StrCpy $0 $1
     !insertmacro DeckAddLeft $0 "${DECK_CLI}"
     !insertmacro DeckAddLeft $0 "${DECK_CLI_ASIDE}"
+    !insertmacro DeckAddLeft $0 "${DECK_CONSOLE_ASIDE}"
     StrCpy $4 1
     ${If} $0 == ""
       ; Only the folder is left, if anything. Files in it are not DOT Deck's,
@@ -383,6 +449,9 @@ FunctionEnd
     !insertmacro DeckAddLeft $0 "${DECK_APP}"
     !insertmacro DeckAddLeft $0 "${DECK_CLI}"
     !insertmacro DeckAddLeft $0 "${DECK_ANY_ASIDE}"
+    !insertmacro DeckAddLeft $0 "${DECK_CONPTY}"
+    !insertmacro DeckAddLeft $0 "${DECK_CONSOLE}"
+    !insertmacro DeckAddLeft $0 "${DECK_CONSOLE_LICENSE}"
     ${If} $0 != ""
       StrCpy $0 "del /q$0 & "
     ${EndIf}

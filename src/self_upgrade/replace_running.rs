@@ -112,8 +112,22 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// `name` without its `.exe`.
+/// The two files of Microsoft's console the desktop app's installer puts beside
+/// the deck, which runs its panes in it. A daemon and its panes hold them open.
+pub const CONPTY_DLL: &str = "conpty.dll";
+pub const CONSOLE_EXE: &str = "OpenConsole.exe";
+
+/// What a set-aside file of `name` is named after: `name` without its `.exe`,
+/// and for the two console files the name
+/// `desktop/src-tauri/windows/installer-hooks.nsh` gives them, which that
+/// file's clean-up finds beside the programs'.
 fn stem(name: &str) -> &str {
+    if name.eq_ignore_ascii_case(CONPTY_DLL) {
+        return "dot-agent-deck-conpty";
+    }
+    if name.eq_ignore_ascii_case(CONSOLE_EXE) {
+        return "dot-agent-deck-console";
+    }
     let dot = name.len().saturating_sub(4);
     match (name.get(..dot), name.get(dot..)) {
         (Some(stem), Some(ext)) if ext.eq_ignore_ascii_case(".exe") => stem,
@@ -189,12 +203,16 @@ pub fn sweep(target: &Path) {
 }
 
 /// [`sweep`] for this process's own executable, at the start of the TUI and of
-/// the daemon, and of the desktop app. Only Windows sets files aside.
+/// the daemon, and of the desktop app, and for the console files beside it.
+/// Only Windows sets files aside.
 pub fn sweep_running() {
     if cfg!(windows)
         && let Ok(exe) = std::env::current_exe()
     {
         sweep(&exe);
+        for name in [CONPTY_DLL, CONSOLE_EXE] {
+            sweep(&exe.with_file_name(name));
+        }
     }
 }
 

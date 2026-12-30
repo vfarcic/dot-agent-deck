@@ -4580,11 +4580,17 @@ fn assert_windows_desktop_action(text: &str) {
     };
     let compiler_at = find("| sha256sum --check --strict");
     let webview_at = find("$signature.Status -ne 'Valid' -or $signer -cne 'Microsoft Corporation'");
+    let console_at =
+        find("$signature.Status -ne 'Valid' -or $signedBy -cne 'Microsoft Corporation'");
+    assert!(
+        all_steps[console_at].contains("if ($hash -ne $env:CONPTY_SHA256) { throw"),
+        "the console package must be the pinned one"
+    );
     let build_at = find("pnpm exec tauri build");
     let baked_at = find("verify-baked-version.sh \"$cli\" \"$DAD_VERSION\" \"$sha\"");
     let collect_at = find("dist-desktop/dot-agent-deck-desktop-windows-amd64.exe");
     assert!(
-        compiler_at < build_at && webview_at < build_at,
+        compiler_at < build_at && webview_at < build_at && console_at < build_at,
         "what the bundler runs or embeds must be checked before it builds"
     );
     let seams_at = find("grep -a -q -F DOT_AGENT_DECK_TEST_WINDOWS_BUILDS_PUBLISHED \"$exe\"");
@@ -4623,6 +4629,9 @@ fn assert_windows_desktop_action(text: &str) {
         "DAD_VERSION: ${{ inputs.version }}",
         "RUSTC_WRAPPER: \"\"",
         "RUSTFLAGS: -C target-feature=+crt-static",
+        "\"binaries/conpty/conpty.dll\": \"conpty.dll\",",
+        "\"binaries/conpty/OpenConsole.exe\": \"OpenConsole.exe\",",
+        "\"windows/conpty-LICENSE.txt\": \"conpty-LICENSE.txt\"",
     ] {
         assert!(
             all_steps[build_at].lines().any(|l| l.trim() == required),
@@ -4813,6 +4822,25 @@ fn the_windows_installer_guards_reject_mutations() {
             replace_once(
                 &action,
                 "        RUSTFLAGS: -C target-feature=+crt-static\n",
+                "",
+            ),
+            build,
+        ),
+        (
+            "console package unchecked",
+            replace_once(&action, "$hash -ne $env:CONPTY_SHA256", "$false"),
+            build,
+        ),
+        (
+            "console files unsigned",
+            replace_once(&action, "$signedBy -cne 'Microsoft Corporation'", "$false"),
+            build,
+        ),
+        (
+            "console without its licence",
+            replace_once(
+                &action,
+                "\"windows/conpty-LICENSE.txt\": \"conpty-LICENSE.txt\"",
                 "",
             ),
             build,

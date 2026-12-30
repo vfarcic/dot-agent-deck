@@ -43,7 +43,10 @@ function StopFixture($process) {
     $process.WaitForExit()
 }
 
-function Hashes { "$((Get-FileHash $app).Hash) $((Get-FileHash $cli).Hash)" }
+function Hashes {
+    $files = $app, $cli, (Join-Path $dir 'conpty.dll'), (Join-Path $dir 'OpenConsole.exe')
+    ($files | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash }) -join ' '
+}
 
 function PaneProcess { @(Get-CimInstance Win32_Process -Filter "Name = 'PING.EXE'" | Where-Object CommandLine -Match '127\.0\.0\.77') }
 
@@ -57,7 +60,7 @@ function CheckUndisturbed {
 
 function CheckUnchanged {
     CheckUndisturbed
-    Check ((Hashes) -ceq $before) 'both programs are the ones from before'
+    Check ((Hashes) -ceq $before) 'the programs and the console files are the ones from before'
     $listed = (Get-ItemProperty -LiteralPath "HKCU:\$uninstallKey").DisplayVersion
     Check ($listed -ceq $FromVersion) "Windows lists version $listed"
     Check (@(Asides).Count -eq 0) 'nothing was left set aside'
@@ -86,6 +89,12 @@ $running, $daemon = StartDaemonFromApp $testInputs "$dir;$tools;$system32"
 Drive 'start-pane' $pane
 WaitFor 'the pane runs its program' { @(PaneProcess).Count -eq 1 }
 $paneId = @(PaneProcess)[0].ProcessId
+# The pane runs in the console the installer brought, not in Windows' own.
+$daemon.Refresh()
+$loaded = @($daemon.Modules | Where-Object ModuleName -EQ 'conpty.dll' | ForEach-Object FileName)
+Check ("$loaded" -eq (Join-Path $dir 'conpty.dll')) "the daemon uses the conpty.dll of this folder (found: $loaded)"
+$consoles = @(Get-CimInstance Win32_Process -Filter "Name = 'OpenConsole.exe'" | ForEach-Object ExecutablePath)
+Check ($consoles -contains (Join-Path $dir 'OpenConsole.exe')) "the pane's console is the OpenConsole.exe of this folder (found: $consoles)"
 Drive 'zoom' '1.25'
 $settingsBefore = (Get-FileHash -LiteralPath $settings).Hash
 Drive 'offers' $tools
@@ -108,6 +117,13 @@ Drive 'update' 'could not replace a file'
 $held.Dispose()
 CheckUnchanged
 
+Step 'A console file that cannot be replaced changes nothing'
+# The last file the installer sets aside, so that the other three are put back.
+$held = [IO.File]::Open((Join-Path $dir 'OpenConsole.exe'), 'Open', 'Read', 'Read')
+Drive 'update' 'could not replace a file'
+$held.Dispose()
+CheckUnchanged
+
 Step "Update to $ToVersion"
 InstallHooks $cli
 $started = Get-Date
@@ -116,6 +132,7 @@ Write-Host "   it took $([int] ((Get-Date) - $started).TotalSeconds) s"
 CheckUndisturbed
 $Version = $ToVersion
 CheckInstalled
+Check ((ConsoleAsides).Count -eq 2) "the console files the pane runs in were set aside: $((ConsoleAsides) | ForEach-Object Name)"
 Check ((Get-FileHash $app).Hash -cne $before.Split(' ')[0]) 'the app is another program than before'
 foreach ($file in $hookFiles) { Check (HooksRun $file $cli) "$file still runs $cli" }
 Check ((& (Join-Path $tools 'dot-agent-deck.exe') --version) -ceq "dot-agent-deck $FromVersion") 'the separate CLI was left alone'
@@ -148,6 +165,10 @@ RunSetup $uninstaller '/S'
 WaitFor 'the app was closed' { -not (Alive $running) }
 Check (Alive $daemon) "the daemon (pid $($daemon.Id)) is still running"
 Check (@(Get-ChildItem -LiteralPath $dir -Filter 'dot-agent-deck-desktop*').Count -eq 0) 'nothing of the app is left'
+foreach ($file in 'conpty.dll', 'OpenConsole.exe', 'conpty-LICENSE.txt') {
+    Check (-not (Test-Path -LiteralPath (Join-Path $dir $file))) "$file is gone"
+}
+Check ((ConsoleAsides).Count -ge 2) 'the console files the pane runs in are still there, set aside'
 Stop-Process -Id $paneId -Force
 WaitFor 'the pane has ended' { @(PaneProcess).Count -eq 0 }
 & $cli daemon stop | Out-Host
