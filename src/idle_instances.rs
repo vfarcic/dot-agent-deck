@@ -489,6 +489,47 @@ mod tests {
         );
     }
 
+    /// Scenario: Two instances of one orchestration go idle ten minutes apart and stay idle for a week. Each is reminded about at its own four steps, and neither after its last.
+    #[test]
+    #[spec("orchestration/on-demand/022")]
+    fn on_demand_022_instances_idle_apart_keep_their_own_steps() {
+        let mut reminders = Reminders::new(SCHEDULE.to_vec());
+        let at = reminded_at(&mut reminders, Instant::now(), 0..=7 * 24 * 60, |minute| {
+            if minute < 10 {
+                vec![idle("1", "a")]
+            } else {
+                vec![idle("1", "a"), idle("2", "a")]
+            }
+        });
+        assert_eq!(at, [30, 40, 90, 100, 450, 460, 1890, 1900]);
+    }
+
+    /// Scenario: On a schedule of two steps, two instances go idle a minute apart and the first reminder, about the earlier one, waits unread until both are due. One reminder then covers both; it is the earlier one's last, and the later one is reminded about once more and then never.
+    #[test]
+    #[spec("orchestration/on-demand/022")]
+    fn on_demand_022_a_reminder_held_back_covers_instances_at_different_steps() {
+        let start = Instant::now();
+        let mut reminders = Reminders::new(SCHEDULE[..2].to_vec());
+        reminders.observe(&[idle("1", "a")], start);
+        let both = [idle("1", "a"), idle("2", "a")];
+        reminders.observe(&both, start + MIN);
+        let first = start + MIN * 30;
+        assert_eq!(reminders.observe(&both, first), [team("a")]);
+        assert_eq!(reminders.reminded(&both, &team("a"), first), ["1"]);
+        let read = start + MIN * 95;
+        assert_eq!(reminders.observe(&both, read), [team("a")]);
+        assert_eq!(reminders.reminded(&both, &team("a"), read), ["1", "2"]);
+        assert!(reminders.observe(&both, read + MIN * 59).is_empty());
+        let last = read + MIN * 60;
+        assert_eq!(reminders.observe(&both, last), [team("a")]);
+        assert_eq!(reminders.reminded(&both, &team("a"), last), ["2"]);
+        assert!(
+            reminders
+                .observe(&both, last + MIN * 7 * 24 * 60)
+                .is_empty()
+        );
+    }
+
     /// Scenario: A reminder cannot be posted. It stays owed and is due again a minute later, and an instance that was not due yet when another was reminded about keeps its own schedule.
     #[test]
     #[spec("orchestration/on-demand/022")]

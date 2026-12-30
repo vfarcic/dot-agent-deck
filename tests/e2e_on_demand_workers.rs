@@ -1961,7 +1961,7 @@ fn reminders(deck: &TuiDeck, pane: &str) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-/// Scenario: With the reminder steps shortened to one and two seconds, delegate twice. While both reviewers owe their reports the orchestrator gets no reminder; once both have reported it gets one, not one per reviewer, naming the list, ask and close commands, and no second one while that waits unread. After it fetches its inbox the second step's reminder comes and then no more, until reviewer-1 gets a follow-up and reports, when its schedule starts over; both reviewers stay open throughout.
+/// Scenario: With the reminder steps shortened to one and two seconds, delegate twice. While both reviewers owe their reports the orchestrator gets no reminder; once both have reported it gets one, not one per reviewer, naming the list, ask and close commands, and no second one while that waits unread. After it fetches its inbox the second step's reminder comes, then at most one more, for a reviewer the daemon saw idle a look after the other, and then none; reviewer-1 alone then gets a follow-up and reports, which brings exactly its two steps again, the second only after a fetch, and no more, and both reviewers stay open throughout.
 #[test]
 #[spec("orchestration/on-demand/023")]
 fn on_demand_023_an_orchestrator_is_reminded_of_idle_instances() {
@@ -2005,30 +2005,43 @@ fn on_demand_023_an_orchestrator_is_reminded_of_idle_instances() {
     );
 
     let mut seen = reminders(&deck, &pane);
-    let mut next = |why: &str| {
-        cli(&deck, &orchestrator, &["inbox", "fetch"]).succeeds("the orchestrator reads its inbox");
+    // Whether a new reminder comes within `wait`; never two at once.
+    let mut another = |wait: Duration| {
+        let came = common::wait_until(wait, || {
+            reminders(&deck, &pane).iter().any(|id| !seen.contains(id))
+        });
+        let now = reminders(&deck, &pane);
         assert!(
-            common::wait_until(TIMEOUT, || reminders(&deck, &pane)
-                .iter()
-                .any(|id| !seen.contains(id))),
-            "{why}: {}",
+            now.difference(&seen).count() <= 1,
+            "one reminder at a time: {}",
             view::text(deck.attach_socket_path(), &pane)
         );
-        seen.extend(reminders(&deck, &pane));
-        seen.len()
+        seen.extend(now);
+        came
     };
-    assert_eq!(
-        next("the second step's reminder must follow once the first is read"),
-        2
-    );
-    cli(&deck, &orchestrator, &["inbox", "fetch"]).succeeds("read the last reminder");
+    let read = || {
+        cli(&deck, &orchestrator, &["inbox", "fetch"]).succeeds("the orchestrator reads its inbox");
+    };
+    let inbox = || view::text(deck.attach_socket_path(), &pane);
+    read();
     assert!(
-        !common::wait_until(quiet, || reminders(&deck, &pane)
-            .iter()
-            .any(|id| !seen.contains(id))),
-        "no reminder follows the last step: {}",
-        view::text(deck.attach_socket_path(), &pane)
+        another(TIMEOUT),
+        "the second step's reminder must follow once the first is read: {}",
+        inbox()
     );
+    // Both reviewers were due while the first reminder waited, so the second
+    // covered both. It was the last step of each, unless the daemon saw one
+    // go idle a look after the other and the first reminder covered only the
+    // other: that one has a single step left.
+    read();
+    if another(quiet) {
+        read();
+        assert!(
+            !another(quiet),
+            "no reminder follows the last step of either reviewer: {}",
+            inbox()
+        );
+    }
 
     cli(
         &deck,
@@ -2046,13 +2059,28 @@ fn on_demand_023_an_orchestrator_is_reminded_of_idle_instances() {
     // The daemon has seen reviewer-1 at work: only reviewer-2 is idle.
     wait_for_idle_on_disk(&deck, 1);
     report(&deck, &first, "ON_DEMAND_FOLLOW_UP", "ON_DEMAND_AGAIN_DONE");
-    cli(&deck, &orchestrator, &["inbox", "fetch"]).succeeds("read the report");
+    // Only reviewer-1 has steps left, so from here the count is exact.
     assert!(
-        common::wait_until(TIMEOUT, || reminders(&deck, &pane)
-            .iter()
-            .any(|id| !seen.contains(id))),
+        another(TIMEOUT),
         "new work starts reviewer-1's schedule over: {}",
-        view::text(deck.attach_socket_path(), &pane)
+        inbox()
+    );
+    assert!(
+        !another(quiet),
+        "reviewer-1's second step waits for the first to be read: {}",
+        inbox()
+    );
+    read();
+    assert!(
+        another(TIMEOUT),
+        "reviewer-1's second step must follow once the first is read: {}",
+        inbox()
+    );
+    read();
+    assert!(
+        !another(quiet),
+        "no reminder follows the last step: {}",
+        inbox()
     );
     assert_live(&deck, "reviewer-1", &first);
     assert_live(&deck, "reviewer-2", &second);
