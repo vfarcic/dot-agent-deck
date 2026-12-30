@@ -836,7 +836,7 @@ fn codex_027_a_key_binding_on_a_head_letter_is_never_rung() {
     let words: Value = serde_json::from_str(include_str!("fixtures/inbox-display.json")).unwrap();
     // A sidebar card cuts its notice row short; `inbox/probe/017` reads the
     // whole sentence.
-    let expected: String = words["cannotTypeDetails"]["key_binding"]
+    let expected: String = words["holdReasons"]["key_binding"]
         .as_str()
         .unwrap()
         .chars()

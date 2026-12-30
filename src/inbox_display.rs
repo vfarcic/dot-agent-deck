@@ -57,6 +57,10 @@ pub const WAKE_HOLD_NOT_TAKEN: &str =
 /// Issue #2389: the card's words for [`WakeHold::NoActivity`], a sibling of
 /// [`WAKE_STALLED`] for an agent that reads busy.
 pub const WAKE_HOLD_NO_ACTIVITY: &str = "not taken: the agent shows as busy but has sent nothing for a while. Ask it to run dot-agent-deck inbox fetch.";
+/// Issue #2468: the card's words for [`WakeHold::NotWoken`] when no detail
+/// says more.
+pub const WAKE_HOLD_NOT_WOKEN: &str =
+    "waiting: nothing has woken this agent for it. Send it a prompt.";
 /// The card's words for [`WakeHold::UncertainInput`] while messages wait.
 pub const WAKE_HOLD_UNCERTAIN_INPUT: &str =
     "waiting: the deck's notice may be in its input. Check it before Enter.";
@@ -582,6 +586,11 @@ pub enum WakeHold {
     /// the deck nothing, so the busy reading may be stale. Tolerant: an older
     /// client reads it as [`WakeHold::Unknown`] and shows the stall's words.
     NoActivity,
+    /// Issue #2468: nothing has woken the agent for its messages
+    /// ([`WAKE_STALLED`]) and none of the holds above explains it; the
+    /// [`HoldDetail`] beside it says what the doorbell last found, when it
+    /// knows. Tolerant, as [`WakeHold::NoActivity`] is.
+    NotWoken,
     /// A reason a newer deck names that this build does not know. A client
     /// shows it with [`WAKE_STALLED`]'s words; this build never sends it.
     #[serde(other)]
@@ -603,6 +612,7 @@ impl WakeHold {
             WakeHold::NeedsFetch => Some(WAKE_HOLD_NEEDS_FETCH),
             WakeHold::CannotCheck => Some(WAKE_HOLD_CANNOT_CHECK),
             WakeHold::NoActivity => Some(WAKE_HOLD_NO_ACTIVITY),
+            WakeHold::NotWoken => Some(WAKE_HOLD_NOT_WOKEN),
             WakeHold::Unknown => None,
         }
     }
@@ -647,8 +657,42 @@ impl WakeHold {
             WakeHold::NoActivity => Some(
                 "the worker shows as busy but has sent the deck nothing for a while, so its turn may have ended unseen; it takes its messages when it runs dot-agent-deck inbox fetch",
             ),
+            WakeHold::NotWoken => Some(
+                "nothing has woken the worker for its messages, so it takes them when it is sent a prompt in its pane",
+            ),
             WakeHold::Unknown => None,
         }
+    }
+
+    /// Whether a [`HoldDetail`] beside this hold says why it holds. Beside any
+    /// other hold a detail is a stale one: it is neither kept nor shown.
+    pub fn takes_cause(self) -> bool {
+        matches!(
+            self,
+            WakeHold::CannotCheck
+                | WakeHold::CannotType
+                | WakeHold::AwaitingPrompt
+                | WakeHold::NotWoken
+        )
+    }
+
+    /// The hold's words with `detail`: [`WakeHold::CannotCheck`]'s with the
+    /// cause, path and remedy the detail names ([`HoldDetail::words`]), else
+    /// the cause's own ([`HoldCause::reason_words`]), else [`Self::words`].
+    pub fn words_with(self, detail: Option<&HoldDetail>) -> Option<String> {
+        if let Some(detail) = detail.filter(|_| self.takes_cause()) {
+            if self == WakeHold::CannotCheck
+                && let Some(words) = detail.words()
+            {
+                return Some(words);
+            }
+            if detail.cause.reason_hold() == Some(self)
+                && let Some(words) = detail.cause.reason_words()
+            {
+                return Some(words.to_string());
+            }
+        }
+        self.words().map(str::to_string)
     }
 
     fn code(self) -> u8 {
@@ -664,6 +708,7 @@ impl WakeHold {
             WakeHold::NeedsFetch => 10,
             WakeHold::CannotCheck => 11,
             WakeHold::NoActivity => 12,
+            WakeHold::NotWoken => 13,
         }
     }
 
@@ -681,6 +726,7 @@ impl WakeHold {
             10 => Some(Some(WakeHold::NeedsFetch)),
             11 => Some(Some(WakeHold::CannotCheck)),
             12 => Some(Some(WakeHold::NoActivity)),
+            13 => Some(Some(WakeHold::NotWoken)),
             _ => None,
         }
     }
@@ -831,6 +877,70 @@ pub enum HoldCause {
     /// Beside [`WakeHold::CannotType`]: on Windows, the deck can't read the
     /// key bindings of the Codex in the pane.
     BindingsUnreadable,
+    /// Issue #2468: the deck does not know yet which agent runs in the pane.
+    UnknownAgent,
+    /// Issue #2468: the deck types no notice into this kind of agent.
+    AgentNotSupported,
+    /// Issue #2468: the user turned the deck's notice off for this agent.
+    TurnedOff,
+    /// Issue #2468: the deck saw no version on the agent's start-up screen.
+    UnknownRelease,
+    /// Issue #2468: the agent's start-up screen showed two versions.
+    ReleaseConflict,
+    /// Issue #2468: the pane's size kept the deck from reading the start-up screen.
+    ScannerGeometry,
+    /// Issue #2468: the deck stopped reading the start-up screen at its work limit.
+    ScannerBudget,
+    /// Issue #2468: the deck lacks a fact it needs to type into the agent safely.
+    AgentUnproven,
+    /// Issue #2468: no reading says how the agent's terminal takes input.
+    InputModeUnverified,
+    /// Issue #2468: the agent's terminal takes input by the line, so no agent reads it.
+    InputModeCooked,
+    /// Issue #2468: the last reading of the terminal's input mode is too old.
+    InputModeStale,
+    /// Issue #2468: two processes reported the terminal's input mode.
+    InputModeConflict,
+    /// Issue #2468: the agent runs on another clock than the deck, or one the deck can't read.
+    ClockNamespace,
+    /// Issue #2468: the deck used every try it has for this agent.
+    AttemptExhausted,
+    /// Issue #2468: the deck could not see that the agent took its line.
+    NoSubmitRoute,
+    /// Issue #2468: the deck's line can't go in as one paste.
+    NoticeNotPasteable,
+    /// Issue #2468: something was typed into the input box, and the deck can't check it.
+    BoxNotChecked,
+    /// Issue #2468: Beside [`WakeHold::AwaitingPrompt`]: the screen showed no empty, ready input box.
+    ScreenNotReady,
+    /// Issue #2468: Beside [`WakeHold::AwaitingPrompt`]: the screen showed a dialog.
+    ScreenDialog,
+    /// Issue #2468: Beside [`WakeHold::AwaitingPrompt`]: the agent has not redrawn its screen since it changed size.
+    ScreenChanged,
+    /// Issue #2468: Beside [`WakeHold::AwaitingPrompt`]: the agent does not take pastes now.
+    PasteModeOff,
+    /// Issue #2468: Beside [`WakeHold::CannotCheck`]: the deck could not start a check of the box, for a reason its log names.
+    CheckRefused,
+    /// Issue #2468: Beside [`WakeHold::CannotCheck`]: the deck's last check of the box failed.
+    CheckFailing,
+    /// Issue #2468: Beside [`WakeHold::NotWoken`]: the agent's start-up is not over.
+    Settling,
+    /// Issue #2468: Beside [`WakeHold::NotWoken`]: a dialog has just closed.
+    AfterDialog,
+    /// Issue #2468: Beside [`WakeHold::NotWoken`]: the agent has not reported that it is ready.
+    NotReported,
+    /// Issue #2468: Beside [`WakeHold::NotWoken`]: the agent's last status is an error.
+    AgentError,
+    /// Issue #2468: Beside [`WakeHold::NotWoken`]: the agent has no terminal that takes input.
+    NoLiveTerminal,
+    /// Issue #2468: Beside [`WakeHold::NotWoken`]: the agent's own integration is to take the message.
+    IntegrationWaiting,
+    /// Issue #2468: Beside [`WakeHold::NotWoken`]: a message the user sent goes in first.
+    PressFirst,
+    /// Issue #2468: Beside [`WakeHold::NotWoken`]: the deck's last try typed nothing.
+    TryFailed,
+    /// Issue #2468: Beside [`WakeHold::NotWoken`]: the deck typed its notice, and the agent has not fetched the message.
+    Unanswered,
     /// A cause a newer deck names: a client shows its generic words.
     #[serde(other)]
     Unknown,
@@ -850,30 +960,178 @@ impl HoldCause {
             HoldCause::Acl => Some(HOLD_CAUSE_ACL),
             HoldCause::ExportFile => Some(HOLD_CAUSE_EXPORT_FILE),
             HoldCause::Io => Some(HOLD_CAUSE_IO),
-            // Words of its own, not a check's cause.
-            HoldCause::KeyBinding
-            | HoldCause::PasteAsKeys
-            | HoldCause::BindingsUnreadable
-            | HoldCause::Unknown => None,
-        }
-    }
-
-    /// The card's words for [`WakeHold::CannotType`] with this cause; `None`
-    /// for one that says nothing beside it.
-    pub fn cannot_type_words(self) -> Option<&'static str> {
-        match self {
-            HoldCause::KeyBinding => Some(CANNOT_TYPE_KEY_BINDING),
-            HoldCause::PasteAsKeys => Some(CANNOT_TYPE_PASTE_AS_KEYS),
-            HoldCause::BindingsUnreadable => Some(CANNOT_TYPE_BINDINGS_UNREADABLE),
+            // Words of their own ([`Self::reason_words`]), or none.
             _ => None,
         }
     }
 
-    /// The cause a `cannot_type` clause of the doorbell's puts on the card,
-    /// where the card says more than that the deck does not type.
+    /// The card's whole words for a hold with this cause (issue #2468), beside
+    /// its own hold ([`Self::reason_hold`]); `None` for a cause that names a path ([`Self::template`]) and for [`HoldCause::Unknown`].
+    /// Pinned with the desktop's by `tests/fixtures/inbox-display.json`'s
+    /// `holdReasons`.
+    pub fn reason_words(self) -> Option<&'static str> {
+        Some(match self {
+            HoldCause::KeyBinding => CANNOT_TYPE_KEY_BINDING,
+            HoldCause::PasteAsKeys => CANNOT_TYPE_PASTE_AS_KEYS,
+            HoldCause::BindingsUnreadable => CANNOT_TYPE_BINDINGS_UNREADABLE,
+            HoldCause::UnknownAgent => {
+                "waiting: the deck doesn't know which agent runs in this pane. Send it a prompt."
+            }
+            HoldCause::AgentNotSupported => {
+                "waiting: the deck types no notice into this kind of agent. Send it a prompt."
+            }
+            HoldCause::TurnedOff => {
+                "waiting: the deck's notice is turned off for this agent. Send it a prompt."
+            }
+            HoldCause::UnknownRelease => {
+                "waiting: the deck didn't see this agent's version when it started. Send it a prompt, or restart it."
+            }
+            HoldCause::ReleaseConflict => {
+                "waiting: the deck saw two versions when this agent started. Send it a prompt, or restart it."
+            }
+            HoldCause::ScannerGeometry => {
+                "waiting: the pane's size kept the deck from reading this agent's version when it started. Send it a prompt, or restart it."
+            }
+            HoldCause::ScannerBudget => {
+                "waiting: the deck stopped reading this agent's start-up screen before it saw a version. Send it a prompt, or restart it."
+            }
+            HoldCause::AgentUnproven => {
+                "waiting: the deck can't tell whether typing into this agent is safe. Send it a prompt."
+            }
+            HoldCause::InputModeUnverified => {
+                "waiting: the deck can't tell how this agent's terminal takes input. Send it a prompt."
+            }
+            HoldCause::InputModeCooked => {
+                "waiting: this agent isn't reading its terminal key by key. Check its pane."
+            }
+            HoldCause::InputModeStale => {
+                "waiting: the deck's last reading of this agent's terminal is too old. Send it a prompt."
+            }
+            HoldCause::InputModeConflict => {
+                "waiting: two processes report on this agent's terminal. Send it a prompt, or restart it."
+            }
+            HoldCause::ClockNamespace => {
+                "waiting: this agent runs on a different clock than the deck. Send it a prompt."
+            }
+            HoldCause::AttemptExhausted => {
+                "waiting: the deck has used all its tries for this agent. Send it a prompt, or restart it."
+            }
+            HoldCause::NoSubmitRoute => {
+                "waiting: the deck couldn't see whether this agent took its notice. Send it a prompt."
+            }
+            HoldCause::NoticeNotPasteable => {
+                "waiting: the deck's notice can't go into this agent as one paste. Send it a prompt."
+            }
+            HoldCause::BoxNotChecked => {
+                "waiting: something was typed into its input, which the deck can't check. Send it a prompt."
+            }
+            HoldCause::ScreenNotReady => {
+                "not yet taken: the deck sees no empty input box in its pane. Check its pane."
+            }
+            HoldCause::ScreenDialog => {
+                "not yet taken: a dialog is open in its pane. Check its pane."
+            }
+            HoldCause::ScreenChanged => {
+                "not yet taken: the agent hasn't redrawn its screen since the pane changed. Check its pane."
+            }
+            HoldCause::PasteModeOff => {
+                "not yet taken: the agent isn't accepting a paste right now. Check its pane."
+            }
+            HoldCause::CheckRefused => {
+                "waiting: the deck couldn't start its check of this agent's input box. Check its pane."
+            }
+            HoldCause::CheckFailing => {
+                "waiting: the deck's last check of this agent's input box failed. Check its pane."
+            }
+            HoldCause::Settling => {
+                "waiting: the deck hasn't seen this agent finish starting. Check its pane."
+            }
+            HoldCause::AfterDialog => {
+                "waiting: a dialog was open in its pane, and the deck hasn't seen it settle since. Check its pane."
+            }
+            HoldCause::NotReported => {
+                "waiting: this agent hasn't told the deck it is ready. Send it a prompt."
+            }
+            HoldCause::AgentError => {
+                "waiting: this agent's last turn ended in an error. Check its pane."
+            }
+            HoldCause::NoLiveTerminal => {
+                "waiting: this agent has no live terminal for the deck to type into."
+            }
+            HoldCause::IntegrationWaiting => {
+                "waiting for this agent's deck integration to take it. Send it a prompt."
+            }
+            HoldCause::PressFirst => {
+                "waiting: a message you sent from the deck goes in first. Check its pane."
+            }
+            HoldCause::TryFailed => {
+                "waiting: the deck's last try to type its notice failed. Send it a prompt."
+            }
+            HoldCause::Unanswered => {
+                "not taken: the deck typed its notice and the agent didn't fetch the message. Send it a prompt."
+            }
+            HoldCause::Filesystem
+            | HoldCause::WritableDirectory
+            | HoldCause::ForeignOwner
+            | HoldCause::Acl
+            | HoldCause::ExportFile
+            | HoldCause::Io
+            | HoldCause::Unknown => return None,
+        })
+    }
+
+    /// The one hold a cause with [`Self::reason_words`] explains. Beside
+    /// another it is not shown, so words never answer a question the hold does
+    /// not ask. Pinned with the desktop's by the fixture's `holdReasonHolds`.
+    pub fn reason_hold(self) -> Option<WakeHold> {
+        self.reason_words()?;
+        Some(match self {
+            HoldCause::CheckRefused | HoldCause::CheckFailing => WakeHold::CannotCheck,
+            HoldCause::ScreenNotReady
+            | HoldCause::ScreenDialog
+            | HoldCause::ScreenChanged
+            | HoldCause::PasteModeOff => WakeHold::AwaitingPrompt,
+            HoldCause::Settling
+            | HoldCause::AfterDialog
+            | HoldCause::NotReported
+            | HoldCause::AgentError
+            | HoldCause::NoLiveTerminal
+            | HoldCause::IntegrationWaiting
+            | HoldCause::PressFirst
+            | HoldCause::TryFailed
+            | HoldCause::Unanswered => WakeHold::NotWoken,
+            _ => WakeHold::CannotType,
+        })
+    }
+
+    /// The cause a `cannot_type` clause of the doorbell's puts on the card
+    /// and in `daemon status`; `None` for a clause this has no name for.
     pub fn of_clause(clause: &str) -> Option<HoldCause> {
-        (clause == crate::input_mode::ModeClause::PasteAsKeys.as_str())
-            .then_some(HoldCause::PasteAsKeys)
+        Some(match clause {
+            "unknown_agent" => HoldCause::UnknownAgent,
+            "agent_not_supported" => HoldCause::AgentNotSupported,
+            "turned_off" => HoldCause::TurnedOff,
+            "unknown_release" => HoldCause::UnknownRelease,
+            "release_conflict" => HoldCause::ReleaseConflict,
+            "scanner_geometry" => HoldCause::ScannerGeometry,
+            "scanner_budget" => HoldCause::ScannerBudget,
+            "missing_measurement"
+            | "unverified_measurement"
+            | "first_stage_commits"
+            | "settle_over_cap" => HoldCause::AgentUnproven,
+            "input_mode_unverified" => HoldCause::InputModeUnverified,
+            "input_mode_cooked" => HoldCause::InputModeCooked,
+            "input_mode_stale" => HoldCause::InputModeStale,
+            "input_mode_conflict" => HoldCause::InputModeConflict,
+            "clock_namespace" | "clock_namespace_unreadable" => HoldCause::ClockNamespace,
+            "paste_as_keys" => HoldCause::PasteAsKeys,
+            "attempt_exhausted" => HoldCause::AttemptExhausted,
+            "no_submit_route" => HoldCause::NoSubmitRoute,
+            "key_binding" => HoldCause::KeyBinding,
+            "keymap_unreadable" => HoldCause::BindingsUnreadable,
+            "paste_control_byte" | "paste_too_long" => HoldCause::NoticeNotPasteable,
+            _ => return None,
+        })
     }
 
     /// What the user can do about the cause: remove others' write from a
@@ -883,14 +1141,7 @@ impl HoldCause {
         match self {
             HoldCause::WritableDirectory => HOLD_REMEDY_REMOVE_WRITE,
             HoldCause::Io => HOLD_REMEDY_REREAD,
-            HoldCause::Filesystem
-            | HoldCause::ForeignOwner
-            | HoldCause::Acl
-            | HoldCause::ExportFile
-            | HoldCause::KeyBinding
-            | HoldCause::PasteAsKeys
-            | HoldCause::BindingsUnreadable
-            | HoldCause::Unknown => HOLD_REMEDY_RELOCATE,
+            _ => HOLD_REMEDY_RELOCATE,
         }
     }
 }
@@ -1203,25 +1454,9 @@ impl CardInbox {
         }
     }
 
-    /// The hold's words: [`WakeHold::CannotCheck`]'s with the cause, path
-    /// and remedy its [`HoldDetail`] names, when this build knows the cause
-    /// ([`HoldDetail::words`]), [`WakeHold::CannotType`]'s for its cause
-    /// ([`HoldCause::cannot_type_words`]), and [`WakeHold::words`] otherwise. A detail
-    /// beside any other hold is a stale one and says nothing.
+    /// The hold's words with its detail ([`WakeHold::words_with`]).
     fn hold_words(&self) -> Option<String> {
-        let hold = self.hold?;
-        if hold == WakeHold::CannotCheck
-            && let Some(words) = self.hold_detail.as_ref().and_then(HoldDetail::words)
-        {
-            return Some(words);
-        }
-        if hold == WakeHold::CannotType
-            && let Some(detail) = &self.hold_detail
-            && let Some(words) = detail.cause.cannot_type_words()
-        {
-            return Some(words.to_string());
-        }
-        hold.words().map(str::to_string)
+        self.hold?.words_with(self.hold_detail.as_ref())
     }
 
     /// PRD #1666 part 3 (Q35, core §7): the row saying the deck holds what
@@ -1726,6 +1961,7 @@ mod tests {
             ("needs_fetch", WakeHold::NeedsFetch),
             ("cannot_check", WakeHold::CannotCheck),
             ("no_activity", WakeHold::NoActivity),
+            ("not_woken", WakeHold::NotWoken),
         ] {
             assert_eq!(
                 serde_json::to_value(hold).unwrap(),
@@ -1739,7 +1975,7 @@ mod tests {
         }
         assert_eq!(
             words["wakeHolds"].as_object().map(|holds| holds.len()),
-            Some(10),
+            Some(11),
             "the fixture lists every hold the deck names"
         );
         // PRD #1666 part 3 (Q35): held typing, and why a check can't run.
@@ -1815,30 +2051,24 @@ mod tests {
         );
         assert_eq!(words["inputNotDelivered"], INPUT_NOT_DELIVERED);
         assert_eq!(words["cannotCheckDetail"], CANNOT_CHECK_DETAIL);
-        assert_eq!(
-            words["cannotTypeDetails"],
-            serde_json::json!({
-                "key_binding": CANNOT_TYPE_KEY_BINDING,
-                "paste_as_keys": CANNOT_TYPE_PASTE_AS_KEYS,
-                "bindings_unreadable": CANNOT_TYPE_BINDINGS_UNREADABLE,
-            })
-        );
-        for (cause, value) in [
-            (HoldCause::KeyBinding, "key_binding"),
-            (HoldCause::PasteAsKeys, "paste_as_keys"),
-            (HoldCause::BindingsUnreadable, "bindings_unreadable"),
-        ] {
+        // Issue #2468: every reason a hold's detail gives in words of its own.
+        let reasons = words["holdReasons"].as_object().unwrap();
+        for (value, expected) in reasons {
+            let cause: HoldCause = serde_json::from_value(serde_json::json!(value)).unwrap();
+            assert_ne!(cause, HoldCause::Unknown, "{value}");
             assert_eq!(
                 serde_json::to_value(cause).unwrap(),
                 serde_json::json!(value)
             );
             assert_eq!(cause.template(), None, "{value}");
+            assert_eq!(cause.reason_words(), expected.as_str(), "{value}");
             assert_eq!(
-                cause.cannot_type_words(),
-                words["cannotTypeDetails"][value].as_str(),
+                serde_json::to_value(cause.reason_hold()).unwrap(),
+                words["holdReasonHolds"][value],
                 "{value}"
             );
         }
+        assert_eq!(reasons.len(), 35, "every reason with words of its own");
         assert_eq!(words["holdPathUnnamed"], HOLD_PATH_UNNAMED);
         assert_eq!(words["holdFilesystemUnnamed"], HOLD_FILESYSTEM_UNNAMED);
         for (value, cause, remedy) in [

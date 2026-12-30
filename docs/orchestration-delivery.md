@@ -16,12 +16,13 @@ When messages wait while the agent is idle, the desktop tile and the TUI card sa
 
 | Card or tile says | What to do |
 |---|---|
-| `✉N waiting to wake: send it a prompt` | Nothing the deck can do wakes the agent. Send it any prompt; it takes its messages at that turn. |
+| `✉N waiting to wake: send it a prompt` or `waiting: nothing has woken this agent for it. Send it a prompt.` | Nothing the deck can do wakes the agent. Send it any prompt; it takes its messages at that turn. |
+| Another line that starts `waiting: ` or `not taken: ` and names a cause, such as `waiting: the deck didn't see this agent's version when it started. …` | Do what the line says. [The causes](troubleshooting-messages.md#a-card-says-waiting-for-the-agent-to-fetch-it-send-it-a-prompt) say how to stop it happening again. |
 | `waiting: there may be an unsent draft. Send it or clear it.` | The agent's input box is not empty (text, spaces or empty lines). Send or clear it; the deck rings once a check finds it empty. |
 | `waiting: ask the agent to run dot-agent-deck inbox fetch; reinstall the deck integration to restore automatic delivery` | Ask the agent to run `dot-agent-deck inbox fetch`. **Claude Code**: something was typed into a box the deck can't check; a prompt works too. For delivery without the doorbell, run `dot-agent-deck hooks install` and restart Claude Code from the deck. **Codex**: it does not trust the deck's hooks; run `dot-agent-deck hooks install --agent codex` and restart Codex ([Codex events not showing](troubleshooting-agents.md#codex-events-not-showing)). |
 | `waiting: the deck can't check this agent's input box. Check its pane.` | Send the agent a prompt, and clear a prompt recalled with Up. For the causes that last until the agent restarts, see [Claude Code](#how-the-deck-checks-claude-codes-input-box) and [Codex](#how-the-deck-checks-codexs-input-box). |
 | `waiting: a paste into its input has not finished.` | Finish or cancel the paste. |
-| `not yet taken: the agent may be waiting at a prompt. Check its pane.` | Answer the permission prompt or dialog in its pane, or send it a prompt. |
+| `not yet taken: the agent may be waiting at a prompt. Check its pane.`, or `not yet taken: ` with what the deck sees there, such as `a dialog is open in its pane` | Answer the permission prompt or dialog in its pane, or send it a prompt. |
 | `not taken: the agent shows as busy but has sent nothing for a while. …` | The deck rings the doorbell once the agent's box is empty and ready, such as after you stopped the agent's turn with Esc. If the pane shows it idle and nothing arrives, ask it there to run `dot-agent-deck inbox fetch`. If it really is working, wait. |
 | `waiting for the agent to fetch it. Send it a prompt.` | The deck does not type into this agent (you turned its doorbell off, the agent has none, or a box the deck can't check was typed into). Type a prompt in its pane ([troubleshooting](troubleshooting-messages.md#a-card-says-waiting-for-the-agent-to-fetch-it-send-it-a-prompt)). |
 | `waiting: a Codex key binding uses a letter the deck types. Send it a prompt, or change the binding and restart Codex.` | Send Codex a prompt, or [change the binding](troubleshooting-messages.md#a-codex-card-says-a-key-binding-uses-a-letter-the-deck-types). |
@@ -30,7 +31,7 @@ When messages wait while the agent is idle, the desktop tile and the TUI card sa
 | `waiting: the deck's notice may be in its input. Check it before Enter.` | Delete the deck's line, or send it. The deck types nothing more until the box is clear. |
 | `waiting: a dialog may have taken the deck's keys. Check its pane.` | Check what the dialog did, then submit or clear the input box. |
 
-The words go once the agent takes its messages or starts working; the last two go once you submit or clear the box.
+The words go once the agent takes its messages or starts working; the last two go once you submit or clear the box. `dot-agent-deck daemon status` prints the same words under its table, with a short code for the cause.
 
 ### A message that is not delivered
 

@@ -1017,7 +1017,7 @@ fn claude_053_live_a_blocked_doorbell_prompt_is_not_acknowledged_and_is_handed_o
     assert_eq!(message()["deliveries"], 2, "{}", claude.evidence());
 }
 
-/// Scenario: Run interactive Haiku in a deck started with the Claude Code doorbell turned off (`DOT_AGENT_DECK_DOORBELL_CLAUDE=0`), kill its scratch pane's armed waiter, and post a directive task naming a sentinel. The daemon's release line must name the installed release as latched and its `doorbell off` line must name turned_off; for 20 seconds after that no doorbell rings or shows on the pane's screen or in its last prompt, the task stays queued, and the card shows the cannot_type words. The test then types a short prompt into the pane and presses Enter, which starts a turn: Haiku is handed the task (an ordinary prompt's hook hands nothing over, so by another route, such as the waiter armed when that turn ends), writes the sentinel, and the task is acknowledged.
+/// Scenario: Run interactive Haiku in a deck started with the Claude Code doorbell turned off (`DOT_AGENT_DECK_DOORBELL_CLAUDE=0`), kill its scratch pane's armed waiter, and post a directive task naming a sentinel. The daemon's release line must name the installed release as latched and its `doorbell off` line must name turned_off; for 20 seconds after that no doorbell rings or shows on the pane's screen or in its last prompt, the task stays queued, and the card and the agent's record name the turned-off doorbell as the reason. The test then types a short prompt into the pane and presses Enter, which starts a turn: Haiku is handed the task (an ordinary prompt's hook hands nothing over, so by another route, such as the waiter armed when that turn ends), writes the sentinel, and the task is acknowledged.
 #[spec("inbox/claude/050")]
 #[test]
 #[cfg(target_os = "linux")]
@@ -1095,12 +1095,19 @@ fn claude_050_live_turned_off_doorbell_is_held_and_a_prompt_delivers() {
         "the task stays queued; {}",
         claude.evidence()
     );
+    // Issue #2468: the reason itself, on the card and in the record that
+    // `daemon status --json` prints.
     assert!(
-        claude.deck.wait_for_grid_string_within(
-            dot_agent_deck::inbox_display::WAKE_HOLD_CANNOT_TYPE,
-            budget()
-        ),
+        claude
+            .deck
+            .wait_for_grid_string_within("the deck's notice is turned off", budget()),
         "the card shows the words; {}",
+        claude.evidence()
+    );
+    assert_eq!(
+        claude.record()["inbox"]["hold_detail"]["cause"],
+        "turned_off",
+        "{}",
         claude.evidence()
     );
     claude

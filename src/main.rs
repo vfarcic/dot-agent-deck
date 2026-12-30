@@ -3697,7 +3697,7 @@ fn main() -> ExitCode {
                 // fork-exec'ing this exact subcommand. Logging is initialized
                 // first so the capture result is recorded; `run_daemon_serve_cli`
                 // therefore no longer initializes it.
-                init_logging_from_env();
+                init_daemon_logging();
                 // Issue #2861: not beside a service systemd is still stopping
                 // or starting. Every client's start runs this subcommand.
                 if dot_agent_deck::service_wait::leave_to_service() {
@@ -4037,6 +4037,47 @@ async fn run_dashboard() -> ExitCode {
 /// would land inside that single-threaded window and break the `set_var`
 /// soundness invariant the login-shell PATH capture relies on.
 fn init_logging_from_env() {
+    init_logging(None);
+}
+
+/// [`init_logging_from_env`] for `daemon serve`, which logs without being
+/// asked to (issue #2468): with `DOT_AGENT_DECK_LOG` unset it writes the
+/// bounded [`dot_agent_deck::daemon_log`] in its state directory. A log it
+/// can't open costs the daemon nothing but the log.
+fn init_daemon_logging() {
+    use dot_agent_deck::daemon_log;
+    let state_dir = dot_agent_deck::platform::paths::state_dir();
+    let path = daemon_log::path_in(&state_dir);
+    if std::env::var_os("DOT_AGENT_DECK_LOG").is_some()
+        || !dot_agent_deck::config_write_guard::log_write_allowed(&path)
+    {
+        init_logging(None);
+        return;
+    }
+    let opened = dot_agent_deck::platform::fsperm::ensure_owner_only_dir(&state_dir)
+        .and_then(|()| daemon_log::layer(path.clone()));
+    match opened {
+        Ok(layer) => init_logging(Some(Box::new(layer))),
+        Err(e) => {
+            eprintln!("Warning: failed to open log file {}: {e}", path.display());
+            init_logging(None);
+        }
+    }
+    tracing::info!(
+        target: daemon_log::TARGET,
+        version = env!("DAD_VERSION"),
+        pid = std::process::id(),
+        "daemon starting"
+    );
+}
+
+/// The process's subscriber: `default_log`, the file `DOT_AGENT_DECK_LOG`
+/// names, and the OTLP log export, whichever there are.
+fn init_logging(
+    default_log: Option<
+        Box<dyn tracing_subscriber::Layer<tracing_subscriber::Registry> + Send + Sync>,
+    >,
+) {
     use tracing_subscriber::Layer as _;
     use tracing_subscriber::layer::SubscriberExt as _;
     use tracing_subscriber::util::SubscriberInitExt as _;
@@ -4084,10 +4125,14 @@ fn init_logging_from_env() {
     // Issue #1981 M8: the daemon's warnings and errors over OTLP, with a
     // filter of its own; idle until the daemon starts its telemetry.
     let otlp = dot_agent_deck::telemetry::logs::otlp_log_layer();
-    if file.is_none() && otlp.is_none() {
+    if default_log.is_none() && file.is_none() && otlp.is_none() {
         return;
     }
-    tracing_subscriber::registry().with(file).with(otlp).init();
+    tracing_subscriber::registry()
+        .with(default_log)
+        .with(file)
+        .with(otlp)
+        .init();
 }
 
 /// Prepare the endpoint directory, then lazy-spawn a daemon at `endpoint` if

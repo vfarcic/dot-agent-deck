@@ -21,7 +21,7 @@ DOT_AGENT_DECK_LOG=1 dot-agent-deck           # the new TUI starts a new daemon 
 | --- | --- | --- | --- |
 | `DOT_AGENT_DECK_SOCKET` | `$XDG_RUNTIME_DIR/dot-agent-deck.sock`; without `XDG_RUNTIME_DIR`, `<temp dir>/dot-agent-deck-<uid>/hook.sock` | each process | Socket agents' hooks and `work-done`/`delegate` send events to. |
 | `DOT_AGENT_DECK_ATTACH_SOCKET` | `$XDG_RUNTIME_DIR/dot-agent-deck-attach.sock`; without `XDG_RUNTIME_DIR`, `<temp dir>/dot-agent-deck-<uid>/attach.sock` | each process | Socket the desktop app and the TUI connect to. In an agent's pane the deck sets it to the agent socket instead ([Set by the deck](#set-by-the-deck)). |
-| `DOT_AGENT_DECK_STATE_DIR` | `$XDG_STATE_HOME/dot-agent-deck`, else `~/.local/state/dot-agent-deck` (`%LOCALAPPDATA%\dot-agent-deck` on Windows) | the client that starts a daemon, and the daemon | Where a background daemon writes `daemon.log` and keeps its saved results. |
+| `DOT_AGENT_DECK_STATE_DIR` | `$XDG_STATE_HOME/dot-agent-deck`, else `~/.local/state/dot-agent-deck` (`%LOCALAPPDATA%\dot-agent-deck` on Windows) | the client that starts a daemon, and the daemon | Where a background daemon writes `daemon.log` and `daemon-events.log`, and keeps its saved results. |
 | `DOT_AGENT_DECK_BIN` | unset | each agent's hooks | Absolute path of a `dot-agent-deck` for agents' hooks to run instead of the installed one, for agents started from an environment that has it. |
 | `DOT_AGENT_DECK_CONFIG`, `DOT_AGENT_DECK_SESSION`, `DOT_AGENT_DECK_KEYBINDINGS`, `DOT_AGENT_DECK_SCHEDULES`, `DOT_AGENT_DECK_REMOTES`, `DOT_AGENT_DECK_DESKTOP_CONFIG`, `DOT_AGENT_DECK_CONFIG_GEN_STATE`, `DOT_AGENT_DECK_STAR_PROMPT`, `DOT_AGENT_DECK_ANTIGRAVITY_NOTICE`, `DOT_AGENT_DECK_STARTUP_NOTICE_STATE` | see [Where configuration lives](configuration.md#where-configuration-lives) | the process reading that file | Full path of that file. |
 
@@ -33,7 +33,7 @@ DOT_AGENT_DECK_LOG=1 dot-agent-deck           # the new TUI starts a new daemon 
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `DOT_AGENT_DECK_LOG` | unset (no log file) | Turns on the log file for the process that has it, including a daemon it starts. `1` or an empty value writes to `/tmp/dot-agent-deck.log` on macOS and Linux (`dot-agent-deck.log` in the temp directory on Windows); any other value is the file path. A running daemon has to be restarted to pick it up ([Enabling Debug Logs](troubleshooting.md#enabling-debug-logs), which also covers the desktop app). |
+| `DOT_AGENT_DECK_LOG` | unset (a daemon keeps [its own short log](troubleshooting.md#the-daemons-own-log); other processes write none) | Turns on the full log file for the process that has it, including a daemon it starts. `1` or an empty value writes to `/tmp/dot-agent-deck.log` on macOS and Linux (`dot-agent-deck.log` in the temp directory on Windows); any other value is the file path. A daemon that has it writes there instead of to its own log. This file is never cut, so turn it off when you are done. A running daemon has to be restarted to pick it up ([Enabling Debug Logs](troubleshooting.md#enabling-debug-logs), which also covers the desktop app). |
 | `RUST_LOG` | `error,dot_agent_deck=info` | Verbosity of that log, in [`tracing` filter syntax](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html): `RUST_LOG=dot_agent_deck=debug` raises the deck to debug. Needs `DOT_AGENT_DECK_LOG`. |
 
 A daemon started in the background also writes its output to `daemon.log` in the state directory.

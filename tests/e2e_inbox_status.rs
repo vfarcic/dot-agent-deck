@@ -149,7 +149,7 @@ fn status_031_orchestrator_attention_survives_tabs_and_reattach() {
         || summary(&daemon, &other)["wake_hold"] == "cannot_type"
     ));
     let words: Value = serde_json::from_str(include_str!("fixtures/inbox-display.json")).unwrap();
-    let reason = words["wakeHolds"]["cannot_type"].as_str().unwrap();
+    let reason = words["holdReasons"]["box_not_checked"].as_str().unwrap();
     assert_orchestrator_attention(&deck, reason);
     assert_card_marked(&deck, "attention-other");
     // Dashboard -> the team's tab -> Dashboard. No focus or selection clears it.
@@ -199,6 +199,18 @@ fn status_031_orchestrator_attention_survives_tabs_and_reattach() {
     );
 }
 
+/// What the human `daemon status` prints.
+fn status_table(daemon: &common::DaemonProc) -> String {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"))
+        .args(["daemon", "status"])
+        .env("DOT_AGENT_DECK_ATTACH_SOCKET", &daemon.attach_socket)
+        .env("DOT_AGENT_DECK_SOCKET", &daemon.hook_socket)
+        .output()
+        .expect("run `daemon status`");
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
 /// What `daemon status --json` and the human `daemon status` say about
 /// `pane`: its row's `inbox` object, and its human row.
 fn status_rows(daemon: &common::DaemonProc, pane: &Pane) -> (Value, String) {
@@ -230,6 +242,78 @@ fn status_rows(daemon: &common::DaemonProc, pane: &Pane) -> (Value, String) {
         .unwrap_or_else(|| panic!("no human status row for {}", pane.id))
         .to_string();
     (inbox, human)
+}
+
+/// Scenario: A daemon starts with no `DOT_AGENT_DECK_LOG`. An idle stand-in agent whose screen the deck has no way to read safely is sent a message, which the deck refuses to type for and leaves queued. `daemon status` names the refusal in its table's footer and in `--json`, the attached TUI's card says it in the same words, and the daemon's log in its state directory records it once, with none of the message's text. Fetching the message clears the reason everywhere.
+#[spec("inbox/status/047")]
+#[test]
+fn status_047_a_refused_idle_agent_names_the_reason_and_the_log_keeps_it() {
+    let daemon = daemon_unbound(&[("DOT_AGENT_DECK_INBOX_WAKE_STALL_AFTER_MS", "300")]);
+    let refused = pane_with(&daemon, "refused-agent", json!({"profile": false}));
+    let deck = attention_client(&daemon);
+    deck.wait_for_string("refused-agent");
+    status(&daemon, &refused, "session_start", "claude_code");
+    status(&daemon, &refused, "idle", "claude_code");
+    enqueue(&daemon, &refused, "HELD-MESSAGE-TEXT-2468");
+    let held = || {
+        let inbox = summary(&daemon, &refused);
+        inbox["queued"] == 1
+            && inbox["wake_hold"] == "cannot_type"
+            && inbox["hold_detail"]["cause"].is_string()
+    };
+    assert!(
+        common::wait_until(WAIT, held),
+        "the refusal must be named: {}",
+        summary(&daemon, &refused)
+    );
+    let (inbox, _) = status_rows(&daemon, &refused);
+    let cause = inbox["hold_detail"]["cause"].as_str().unwrap().to_string();
+    let words: Value = serde_json::from_str(include_str!("fixtures/inbox-display.json")).unwrap();
+    let reason = words["holdReasons"][&cause]
+        .as_str()
+        .unwrap_or_else(|| panic!("shared words for {cause}"));
+    let table = status_table(&daemon);
+    let line = format!(
+        "{}: messages held (cannot_type/{cause}): {reason}",
+        refused.id
+    );
+    assert!(table.lines().any(|l| l == line), "{line}\n{table}");
+    // The words' opening, which a card of any width shows before it cuts.
+    let opening: String = reason.chars().take(30).collect();
+    deck.wait_until_grid("the card gives the reason", |grid| grid.contains(&opening));
+    assert!(rings(&refused).is_empty(), "nothing is typed");
+
+    let log = daemon
+        .home()
+        .parent()
+        .unwrap()
+        .join("state")
+        .join(dot_agent_deck::daemon_log::FILE_NAME);
+    let logged = || std::fs::read_to_string(&log).unwrap_or_default();
+    let holds = || {
+        logged()
+            .lines()
+            .filter(|l| l.contains("doorbell hold") && l.contains("hold=Some(CannotType)"))
+            .count()
+    };
+    assert!(common::wait_until(WAIT, || holds() == 1), "{}", logged());
+    // Many ticks later the reason has not changed, so nothing more is written.
+    unchanged(&refused, Duration::from_millis(500));
+    assert_eq!(holds(), 1, "{}", logged());
+    assert!(logged().contains("daemon starting"), "{}", logged());
+
+    let taken = fetch(&daemon, &refused, true);
+    assert!(taken.to_string().contains("HELD-MESSAGE-TEXT-2468"));
+    assert!(
+        common::wait_until(WAIT, || {
+            let inbox = summary(&daemon, &refused);
+            inbox["wake_hold"].is_null() && inbox["hold_detail"].is_null()
+        }),
+        "taking the message clears the reason: {}",
+        summary(&daemon, &refused)
+    );
+    assert!(!status_table(&daemon).contains("messages held"));
+    assert!(!logged().contains("HELD-MESSAGE-TEXT-2468"), "{}", logged());
 }
 
 /// Scenario: An orchestrator reads busy (Thinking) and a worker's report waits in its inbox. While the orchestrator keeps sending tool events the deck says nothing; once it has sent nothing for the busy bound, `daemon status` and its `--json` say the report has not been taken, and in the attached TUI the orchestrator's card says so and is marked `held`, and the header names it. Taking the report clears all of it.
