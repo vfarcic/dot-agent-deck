@@ -26,6 +26,8 @@ pub(crate) mod boot;
 #[cfg(windows)]
 pub mod console;
 pub mod detach;
+/// PRD #2829: which folders a DLL is loaded from on Windows.
+pub mod dll_search;
 pub mod exe_lookup;
 pub mod fsperm;
 #[cfg(windows)]

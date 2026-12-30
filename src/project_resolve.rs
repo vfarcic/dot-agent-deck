@@ -961,6 +961,25 @@ pub fn capture_daemon_startup_cwd() {
     );
 }
 
+/// On Windows, note the folder the daemon was started in
+/// ([`capture_daemon_startup_cwd`]) and work in the user's home folder from
+/// here on (PRD #2829). Elsewhere this does nothing.
+///
+/// Windows lets nobody rename or delete a folder a process works in, so a
+/// daemon would hold on to the project somebody happened to start it from. It
+/// also looks for programs and DLLs there in some of its searches. A pane
+/// started without a folder already starts in the home folder there.
+pub fn leave_startup_folder() {
+    if !cfg!(windows) {
+        return;
+    }
+    capture_daemon_startup_cwd();
+    let home = crate::platform::paths::home_dir();
+    if let Err(error) = std::env::set_current_dir(&home) {
+        tracing::warn!(%error, home = %home.display(), "the daemon stays in the folder it was started in");
+    }
+}
+
 /// The captured startup cwd, or `None` when it was never captured or is not
 /// UTF-8.
 pub fn daemon_startup_cwd() -> Option<String> {

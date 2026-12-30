@@ -786,12 +786,11 @@ enum DaemonCmd {
         #[arg(long)]
         force: bool,
     },
-    /// Run the daemon as a user service (systemd on Linux, launchd on
-    /// macOS), so it starts at login and comes back after a crash or an
-    /// upgrade. Starts it now unless a daemon is already running; never stops
-    /// one (PRD #143).
-    // On Windows it registers a Task Scheduler logon task (PRD #164). The help
-    // above says so once Windows builds are published (docs/develop/windows.md).
+    /// Run the daemon as a user service (systemd on Linux, launchd on macOS,
+    /// a Task Scheduler task on Windows), so it starts at login and comes back
+    /// after a crash or an upgrade. Starts it now unless a daemon is already
+    /// running; never stops one. On Windows the task runs only while you are
+    /// signed in on the desktop.
     Install,
     /// Remove the service `install` set up, so the daemon no longer starts at
     /// login. A daemon it started keeps running until `daemon stop`.
@@ -2625,6 +2624,7 @@ fn before_command(
 }
 
 fn main() -> ExitCode {
+    dot_agent_deck::platform::dll_search::restrict();
     // Issue #1396 item 1: a prepared start's trampoline on every Unix but
     // Linux. First of all, so nothing the deck does at startup runs in the
     // agent's directory before its identity is checked, and the agent's
@@ -3797,6 +3797,9 @@ fn main() -> ExitCode {
                     elapsed_ms = pre_bind_started.elapsed().as_millis() as u64,
                     "daemon serve: pre-bind work done, starting the server"
                 );
+                // PRD #2829: last, so what came before reads the folder the
+                // daemon was started in, and still before its runtime.
+                dot_agent_deck::project_resolve::leave_startup_folder();
                 run_daemon_serve_cli(hook_binaries)
             }
             DaemonCmd::Hello => run_daemon_hello_cli(),
