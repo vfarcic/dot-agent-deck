@@ -2227,8 +2227,9 @@ impl RealAgent {
     }
 
     /// Give it `task`, and wait for its request to the model, its status
-    /// while it works and once the turn is over, and its sleep.
-    fn takes(&self, task: &str, first: bool) {
+    /// while it works and once the turn is over, its sleep, and `reply` in its
+    /// pane.
+    fn takes(&self, task: &str, reply: &str, first: bool) {
         let started = if first { FIRST_START } else { TURN_STEP };
         let since = chrono::Utc::now();
         common::post_message_on(
@@ -2271,26 +2272,26 @@ impl RealAgent {
             common::wait_until(TURN_STEP, || self.asleep()),
             "after {task} it does not fall asleep"
         );
+        assert!(
+            common::wait_for_pane_text_on(&self.daemon.attach_socket, &self.id, reply, TURN_STEP),
+            "the pane does not show the model's reply to {task}"
+        );
     }
 
     /// Two tasks, the second to a sleeping agent, with `header` as the
     /// gateway injected it on each request to the model; then its deletion.
     fn takes_two_tasks(&self, header: (&str, &str)) {
-        self.takes("KIND-TASK-ONE", true);
-        assert!(
-            common::wait_for_pane_text_on(
-                &self.daemon.attach_socket,
-                &self.id,
-                "KIND-TURN-DONE",
-                TURN_STEP
-            ),
-            "the pane does not show the model's reply"
-        );
-        self.takes("KIND-TASK-TWO", false);
+        self.takes("KIND-TASK-ONE", "KIND-TURN-DONE", true);
+        self.takes("KIND-TASK-TWO", "KIND-SECOND-DONE", false);
         let lines = stub_log(&self.cluster, &self.nonce);
         let model: Vec<_> = lines.iter().filter(|l| !l["tasks"].is_null()).collect();
         for line in &model {
             assert_eq!(line[header.0].as_str(), Some(header.1), "{line}");
+        }
+        // Each request repeats the turns before it.
+        for task in ["KIND-TASK-ONE", "KIND-TASK-TWO"] {
+            let turns = model.iter().filter_map(|l| l["given"][task].as_u64());
+            assert_eq!(turns.max(), Some(1), "{task} is given once: {model:?}");
         }
         assert!(
             !lines
@@ -2344,7 +2345,7 @@ impl Drop for RealAgent {
     }
 }
 
-/// Scenario: On the developer KinD cluster, start the image's own Claude Code from the stub's repository with a dummy key, and post it a task as it starts. It takes the task by itself, the stub's canned model reply ends its turn and shows in its pane, and its card goes from working to idle to asleep. A second task wakes it and goes the same way.
+/// Scenario: On the developer KinD cluster, start the image's own Claude Code from the stub's repository with a dummy key, and post it a task as it starts. It takes the task by itself, the stub's canned model reply ends its turn and shows in its pane, and its card goes from working to idle to asleep. A second task wakes it and goes the same way with a reply of its own, and each task was given to it once.
 #[spec("substrate/kind/062")]
 #[test]
 fn kind_062_claude_code_from_the_image_takes_two_tasks() {
@@ -2360,7 +2361,7 @@ fn kind_062_claude_code_from_the_image_takes_two_tasks() {
     claude.takes_two_tasks(("x-api-key", "DUMMY-ANTHROPIC-INJECTED"));
 }
 
-/// Scenario: On the developer KinD cluster, start the image's own Codex from the stub's repository with a dummy key, and post it a task as it starts. It takes the task by itself, the stub's canned model reply ends its turn and shows in its pane, and its card goes from working to idle to asleep; a second task wakes it and goes the same way. Another sandbox then runs one command in Codex's own command sandbox and the test prints what came of it.
+/// Scenario: On the developer KinD cluster, start the image's own Codex from the stub's repository with a dummy key, and post it a task as it starts. It takes the task by itself, the stub's canned model reply ends its turn and shows in its pane, and its card goes from working to idle to asleep; a second task wakes it and goes the same way with a reply of its own, and each was given to it once. Another sandbox then runs one command in Codex's own command sandbox and the test prints what came of it.
 #[spec("substrate/kind/063")]
 #[test]
 fn kind_063_codex_from_the_image_takes_two_tasks() {
@@ -2399,7 +2400,7 @@ while IFS= read -r line; do sh -c "$line"; done"#,
     wait_deleted(&codex.cluster, &sandboxed.actor, DELETED);
 }
 
-/// Scenario: On the developer KinD cluster, start the image's own OpenCode from the stub's repository with a dummy key, and post it a task as it starts. It takes the task by itself, the stub's canned model reply ends its turn and shows in its pane, and its card goes from working to idle to asleep. A second task wakes it and goes the same way.
+/// Scenario: On the developer KinD cluster, start the image's own OpenCode from the stub's repository with a dummy key, and post it a task as it starts. It takes the task by itself, the stub's canned model reply ends its turn and shows in its pane, and its card goes from working to idle to asleep. A second task wakes it and goes the same way with a reply of its own, and each task was given to it once.
 #[spec("substrate/kind/064")]
 #[test]
 fn kind_064_opencode_from_the_image_takes_two_tasks() {
@@ -2419,7 +2420,7 @@ fn kind_064_opencode_from_the_image_takes_two_tasks() {
     opencode.takes_two_tasks(("x-api-key", "DUMMY-ANTHROPIC-INJECTED"));
 }
 
-/// Scenario: On the developer KinD cluster, start the image's own Pi from the stub's repository with a dummy key, and post it a task as it starts. It takes the task by itself, the stub's canned model reply ends its turn and shows in its pane, and its card goes from working to idle to asleep. A second task wakes it and goes the same way.
+/// Scenario: On the developer KinD cluster, start the image's own Pi from the stub's repository with a dummy key, and post it a task as it starts. It takes the task by itself, the stub's canned model reply ends its turn and shows in its pane, and its card goes from working to idle to asleep. A second task wakes it and goes the same way with a reply of its own, and each task was given to it once.
 #[spec("substrate/kind/065")]
 #[test]
 fn kind_065_pi_from_the_image_takes_two_tasks() {
@@ -2442,7 +2443,7 @@ fn kind_065_pi_from_the_image_takes_two_tasks() {
     pi.takes_two_tasks(("x-api-key", "DUMMY-ANTHROPIC-INJECTED"));
 }
 
-/// Scenario: On the developer KinD cluster, start the e2e image's own Antigravity from the stub's repository with a dummy Gemini key from a `custom` credential, and post it a task as it starts. It takes the task by itself, the stub's canned model reply ends its turn and shows in its pane, and its card goes from working to idle to asleep. A second task wakes it and goes the same way.
+/// Scenario: On the developer KinD cluster, start the e2e image's own Antigravity from the stub's repository with a dummy Gemini key from a `custom` credential, and post it a task as it starts. It takes the task by itself, the stub's canned model reply ends its turn and shows in its pane, and its card goes from working to idle to asleep. A second task wakes it and goes the same way with a reply of its own, and each task was given to it once.
 #[spec("substrate/kind/066")]
 #[test]
 fn kind_066_antigravity_from_the_image_takes_two_tasks() {

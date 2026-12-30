@@ -811,7 +811,7 @@ fn stub_001_without_an_image_it_says_what_to_run() {
     assert_eq!(cluster.namespace("dad-stub"), None);
 }
 
-/// Scenario: Serve the stub's canned model replies on this machine and ask for one in each provider's streaming shape, as Claude Code, Codex and Antigravity do. Each answers the text the KinD tests look for and says that the turn ended, and a path no provider has is a 404.
+/// Scenario: Serve the stub's canned model replies on this machine and ask for one in each provider's streaming shape, as Claude Code, Codex and Antigravity do. Each answers the text the KinD tests look for and says that the turn ended, a request that holds a second task gets another text, and a path no provider has is a 404. The stub also says how many turns gave each task, in each provider's shape, without the model's own words.
 #[spec("substrate/stub/003")]
 #[test]
 fn stub_003_a_model_request_gets_a_reply_that_ends_the_turn() {
@@ -825,10 +825,21 @@ const server = require("http").createServer((q, r) => {
 });
 server.listen(0, "127.0.0.1", async () => {
   const at = `http://127.0.0.1:${server.address().port}/run/model`;
-  const post = async (path) => (await fetch(at + path, { method: "POST", body: '{"stream":true,"model":"m"}' })).text();
+  const post = async (path, more) => (await fetch(at + path, { method: "POST", body: JSON.stringify({ stream: true, model: "m", ...more }) })).text();
+  const one = "KIND-TASK-ONE: do it", two = "KIND-TASK-TWO: do it", said1 = "KIND-TASK-ONE is done";
+  const text = (role, text) => ({ role, content: [{ type: "text", text: "a hook" }, { type: "text", text }] });
+  const turns = {
+    anthropic: { system: "KIND-TASK-ONE", messages: [text("user", one), { role: "assistant", content: said1 }, { role: "user", content: two }] },
+    openai: { input: [{ type: "message", role: "user", content: "ring" }, text("developer", one), text("assistant", said1),
+      { type: "reasoning", summary: [] }, text("developer", two), text("developer", two)] },
+    gemini: { contents: [{ role: "user", parts: [{ text: one }] }, { role: "model", parts: [{ text: said1 }] }] },
+  };
   const said = { anthropic: await post("/v1/messages?beta=true"), openai: await post("/v1/responses"),
     gemini: await post("/v1beta/models/gemini-x:streamGenerateContent?alt=sse"),
-    models: await (await fetch(at + "/v1beta/models")).text(), other: String((await fetch(at + "/v1/other")).status) };
+    models: await (await fetch(at + "/v1beta/models")).text(), other: String((await fetch(at + "/v1/other")).status),
+    anthropic2: await post("/v1/messages", turns.anthropic), openai2: await post("/v1/responses", turns.openai),
+    gemini1: await post("/v1beta/models/gemini-x:streamGenerateContent?alt=sse", turns.gemini),
+    given: Object.values(turns).map((t) => model.given(JSON.stringify(t))).concat([model.given("not json")]) };
   console.log(JSON.stringify(said));
   server.closeAllConnections();
   server.close();
@@ -861,6 +872,23 @@ server.listen(0, "127.0.0.1", async () => {
     assert_eq!(agy["finishReason"], "STOP");
     assert!(said["models"].as_str().unwrap().contains("models/gemini-"));
     assert_eq!(said["other"], "404");
+    assert_eq!(events("anthropic2")[2]["delta"]["text"], "KIND-SECOND-DONE");
+    let done = &events("openai2").pop().unwrap()["response"];
+    assert_eq!(
+        done["output"][0]["content"][0]["text"], "KIND-SECOND-DONE",
+        "{done}"
+    );
+    let first = &events("gemini1")[0]["candidates"][0];
+    assert_eq!(first["content"]["parts"][0]["text"], "KIND-TURN-DONE");
+    assert_eq!(
+        said["given"],
+        serde_json::json!([
+            {"KIND-TASK-ONE": 1, "KIND-TASK-TWO": 1},
+            {"KIND-TASK-ONE": 1, "KIND-TASK-TWO": 2},
+            {"KIND-TASK-ONE": 1},
+            {},
+        ])
+    );
 }
 
 /// Scenario: `stub` then `stub-delete` on a cluster holding nothing else leaves nothing. With someone's own Service added to the stub's namespace, `stub-delete` deletes the script's objects, keeps that Service and the namespace, and says so. With someone's own ConfigMap under the stub's name, `stub` refuses and changes nothing. (Qodo 4896924979.)

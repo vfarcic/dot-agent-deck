@@ -1240,11 +1240,11 @@ http.createServer((q, r) => {
   q.on("data", (d) => parts.push(d));
   q.on("end", () => {
     const h = q.headers, body = plain(q, Buffer.concat(parts));
-    // Which tasks of a test the request carries.
+    // Which tasks of a test the request carries, and in how many turns.
     const tasks = body.match(/KIND-TASK-[A-Z]+/g);
     console.log(JSON.stringify({ method: q.method, host: h.host, url: q.url,
       "x-api-key": h["x-api-key"], "api-key": h["api-key"], authorization: h["authorization"], "anthropic-beta": h["anthropic-beta"],
-      "x-goog-api-key": h["x-goog-api-key"], tasks: tasks ? [...new Set(tasks)] : undefined }));
+      "x-goog-api-key": h["x-goog-api-key"], tasks: tasks ? [...new Set(tasks)] : undefined, given: tasks ? model.given(body) : undefined }));
     if (q.url.includes("/model/")) return model(q, body, r);
     r.writeHead(401, { "content-type": "application/json" });
     r.end(JSON.stringify({ error: { type: "authentication_error", message: "dot-agent-deck stub: not a provider" } }));
