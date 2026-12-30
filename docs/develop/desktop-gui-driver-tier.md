@@ -57,6 +57,7 @@ The comments beside each scenario record what it was measured against.
 
 - **Each scenario has its own sandbox** (`withDeck` in `harness.ts`): its own `HOME`, sockets, state and config, with each inherited `DOT_AGENT_DECK_*` variable dropped, so that neither the window nor the daemon can find your real one. Teardown runs `daemon stop --force` under the sandbox's environment, then ends the harness's own child by pid. Do not tear down by process name.
 - **Wait on state, not on time.** `waitFor` polls until the condition holds, and `DAD_DRIVER_WAIT_MS` (120 s) only bounds a hang.
+- **The window has no session bus** unless the scenario sets `sessionBus` in `DeckOptions`, which one that reads the accessibility tree needs. As it opens, the window asks the desktop portal for the colour theme and waits for the answer, and under xvfb a portal can fail to give one.
 - **Read a terminal through the seam.** xterm draws with WebGL and leaves no text in the DOM. `window.__dadDriver` gives the terminals' text, screens and selections, and exists only in a bundle built with `VITE_DAD_DRIVER_SEAM=1`. `desktop-web` fails when an ordinary build contains it.
 - **Print a computed value**, such as `$((6*7))`, and wait for the result, so that the typed line cannot satisfy the wait.
 

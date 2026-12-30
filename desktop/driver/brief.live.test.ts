@@ -185,7 +185,7 @@ test("brief_017 Haiku composes its own form and Mermaid and acts on the confirme
   // shell invocation in this sandbox instead of testing a tool approval here.
   const command = `${quote(claude)} --model claude-haiku-4-5-20251001 --permission-mode default --allowedTools Bash Read Write Edit`;
   await withDeck(`brief-scripted-live-${id}`, {
-    daemonFirst: false, defaultCommand: command, privateEvidence: [auth, auth.key?.slice(-20)], signal: t.signal,
+    daemonFirst: false, sessionBus: true, defaultCommand: command, privateEvidence: [auth, auth.key?.slice(-20)], signal: t.signal,
     env: { PATH: [dirname(daemon), dirname(claude), process.env.PATH ?? ""].join(delimiter), ANTHROPIC_API_KEY: undefined, ANTHROPIC_AUTH_TOKEN: undefined, CLAUDE_CODE_OAUTH_TOKEN: undefined, CLAUDE_CONFIG_DIR: undefined, RUST_LOG: "composer_probe=trace,doorbell=debug" },
   }, async (deck) => {
     await seed(deck, auth, ["Bash"]); await deck.startDaemon(); await newAgent(deck); await deck.setWindowFocus(true);

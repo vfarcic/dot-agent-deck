@@ -242,7 +242,10 @@ function exited(child: ChildProcess): Promise<void> {
 async function stopChild(child: ChildProcess | undefined): Promise<void> {
   if (!child || child.pid === undefined) return;
   if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
-  const gone = await Promise.race([exited(child).then(() => true), new Promise<boolean>((s) => setTimeout(() => s(false), 10_000))]);
+  let bound: NodeJS.Timeout | undefined;
+  const gone = await Promise.race([exited(child).then(() => true), new Promise<boolean>((s) => { bound = setTimeout(() => s(false), 10_000); })]);
+  // Left running, it holds the test file's own process open after its last scenario.
+  clearTimeout(bound);
   if (!gone) {
     child.kill("SIGKILL");
     await exited(child);
@@ -357,6 +360,14 @@ export type DeckOptions = {
    * the window with All Decks selected.
    */
   farDeck?: boolean;
+  /**
+   * Leave the window on the desktop's own session bus, for a scenario that reads
+   * what the window says there (accessibility). The others get a bus address that
+   * nobody listens on: as it opens, the window asks the desktop portal for the
+   * colour theme and waits for the answer, and a portal that cannot start under
+   * xvfb never gives one.
+   */
+  sessionBus?: boolean;
   /** Opt in before importing a login: redact its values and remove authentication at teardown. */
   privateEvidence?: readonly unknown[];
   /** A credentialed scenario's cancellation signal, such as node:test's timeout signal. */
@@ -373,6 +384,8 @@ export class Deck {
   far?: FarDeck;
   /** What the window runs under: `env`, plus what a far deck adds for the app's `ssh` alone. */
   private windowEnv?: NodeJS.ProcessEnv;
+  /** The session bus address the window gets in place of the desktop's, unless the scenario asked for that. */
+  private readonly noBus: NodeJS.ProcessEnv;
   private daemon?: ChildProcess;
   private driver?: ChildProcess;
   /** Issue #1457 — the app window whose focus this page follows, once `setWindowFocus` has found it. */
@@ -386,6 +399,7 @@ export class Deck {
 
   private constructor(sandbox: string, options: DeckOptions) {
     this.sandbox = sandbox;
+    this.noBus = options.sessionBus ? {} : { DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(sandbox, "no-session-bus")}` };
     this.project = join(sandbox, "driver-project");
     mkdirSync(this.project);
     mkdirSync(join(sandbox, "home"));
@@ -505,7 +519,7 @@ export class Deck {
     this.driver = launch(
       paths.tauriDriver,
       ["--port", String(port), "--native-port", String(nativePort), "--native-driver", paths.nativeDriver],
-      this.windowEnv ?? this.env,
+      { ...(this.windowEnv ?? this.env), ...this.noBus },
       driverLog,
     );
     const base = `http://127.0.0.1:${port}`;
