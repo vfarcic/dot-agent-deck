@@ -33,9 +33,3 @@ serde_json = "1"
 # Finds tracker references (`#1234`, PRD) in the published pages' prose in
 # `tests/no_tracker_references.rs`. Already in Cargo.lock.
 regex = "1"
-
-# /code-cleanup's false positives for cargo-shear (issue #1819). `toml` is used
-# only by the `#[path]`-shared `src/published_docs.rs` (see `[dependencies]`),
-# which cargo-shear does not follow, so it reports the crate as unused.
-[package.metadata.cargo-shear]
-ignored = ["toml"]
