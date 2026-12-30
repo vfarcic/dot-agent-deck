@@ -601,7 +601,7 @@ fn link_015_an_agent_of_another_deck_changes_sizes_only() {
     assert!(out.status.success(), "{}", said(&out));
 }
 
-/// Scenario: Open a stand-in deck in a cluster with `connect team-deck` in a terminal, with stand-ins for `kubectl` that show it installed by Helm and for `helm`. Press `D`: the confirmation names the deck and says every sandbox is deleted. `Enter` runs the removal, whose result shows each step done, `helm uninstall` run and the deck gone from this computer's list, and `Enter` then leaves the TUI.
+/// Scenario: Open a stand-in deck in a cluster with `connect team-deck` in a terminal, with stand-ins for `kubectl` that show it installed by Helm and for `helm`. Press `D`: the confirmation names the deck and says every sandbox is deleted. `Enter` runs the removal, whose result, scrolled up with `PgUp`, shows each step done, `helm uninstall` run and the deck gone from this computer's list, and `Enter` then leaves the TUI.
 #[spec("cluster/setup/094")]
 #[test]
 fn setup_094_d_confirm_and_the_result_in_a_terminal() {
@@ -672,6 +672,8 @@ fn setup_094_d_confirm_and_the_result_in_a_terminal() {
     in_box("Every agent's sandbox and everything in it will be deleted");
     tui.send("\r");
     in_box("Enter leaves this TUI");
+    // The Substrate owner's commands come last and fill the screen.
+    tui.send("\x1b[5~");
     in_box("✓ Delete its keys and this entry");
     let calls = std::fs::read_to_string(bin.join("calls")).unwrap_or_default();
     assert!(
