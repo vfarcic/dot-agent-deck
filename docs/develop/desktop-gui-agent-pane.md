@@ -57,5 +57,5 @@ xterm draws the grid the daemon **applied** and not the one the pane asked for. 
 | The app asks for the right size and draws the applied one | `TerminalViewport.test.tsx`, with a fake xterm |
 | The pane fills the window, and the Dashboard stays mounted | `desktop/e2e/agent-pane-overlay.spec.ts` |
 | The daemon's rule | `resize/policy/*` in `tests/e2e_pty_size_policy.rs`, with stand-in clients |
-| The size inside a real PTY after a window resize and a zoom, and the app's focus claim | `terminal_005` and `terminal_003` in the [driver tier](desktop-gui-driver-tier.md), on Linux |
+| The size inside a real PTY after a window resize and a zoom, and the app's focus claim | `terminal_005`, and `terminal_003` for the focus claim (quarantined, issue #3110), in the [driver tier](desktop-gui-driver-tier.md), on Linux |
 | A pane being opened and closed, a TUI beside the app, and macOS | [the manual check](desktop-gui-manual-checks.md#the-agent-pane-and-the-pty-resize-nobody-else-checks) only |
