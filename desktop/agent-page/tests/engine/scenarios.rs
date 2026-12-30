@@ -176,6 +176,16 @@ pub const NO_CONTROL: &[(&str, &str)] = &[
     ),
     #[cfg(target_os = "linux")]
     (
+        "a view transition ending the app",
+        "with it on, the process that would have to see it is the one that dies",
+    ),
+    #[cfg(not(target_os = "linux"))]
+    (
+        "a view transition ending the app",
+        "nothing is turned off against it here, as it was seen on WebKitGTK alone",
+    ),
+    #[cfg(target_os = "linux")]
+    (
         "audio and video",
         "need GStreamer's plugins, which not every machine has",
     ),
@@ -237,6 +247,12 @@ pub const SCENARIOS: &[Scenario] = &[
         },
     ),
     scenario("a_page_that_answers_is_left_alone", quiet, &[], &[]),
+    scenario(
+        "a_view_transition_leaves_the_app_whole",
+        transition,
+        &[],
+        &[],
+    ),
     scenario("every_page_has_its_own_process", own_process, &[], &[]),
     #[cfg(unix)]
     scenario("pages_opened_at_once_keep_apart", at_once, &[], &[]),
@@ -1826,6 +1842,37 @@ fn script_copies(run: &Run) -> Vec<String> {
         let copied = clipboard::get(Which::Copied);
         if copied != "untouched" {
             seen.push(copied);
+        }
+        agent_page::close(id);
+    }
+    seen
+}
+
+/// A page that asks for a view transition ends no process but its own at most. On
+/// WebKitGTK it ended the app's, and that is this one's process: whoever started it
+/// sees it die and counts this scenario as failed.
+fn transition(run: &Run) -> Vec<String> {
+    let mut stage = Stage::new();
+    let mut seen = Vec::new();
+    for (how, call) in [
+        ("without a callback", "document.startViewTransition()"),
+        (
+            "with a callback",
+            "document.startViewTransition(() => { document.body.append('changed') })",
+        ),
+    ] {
+        let html = format!(
+            "<style>@view-transition {{ navigation: auto }}</style><body><p>a page<script>\
+             requestAnimationFrame(() => setTimeout(() => {{ \
+             try {{ {call} }} catch {{}} location.hash = '#next'; window.ipc.postMessage('asked') }}, 100))</script>"
+        );
+        let id = stage.open(run.off, &html);
+        stage.first_message(id);
+        // Told first, as nothing here is left to tell it when the process dies.
+        println!("a view transition {how}");
+        stage.run_for(2 * SECOND);
+        if !stage.app_answers_within(10 * SECOND) {
+            seen.push(format!("the app stopped answering, {how}"));
         }
         agent_page::close(id);
     }

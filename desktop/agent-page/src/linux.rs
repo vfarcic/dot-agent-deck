@@ -125,8 +125,14 @@ impl View {
         settings.set_enable_fullscreen(!core.protections.hold(Boundary::Fullscreen));
         settings.set_enable_dns_prefetching(false);
         settings.set_enable_developer_extras(false);
+        // On whatever else is: without hardware acceleration a transition ends the app.
+        features_off(
+            &settings,
+            &[c"ViewTransitions", c"CrossDocumentViewTransitions"],
+        );
         if core.protections.hold(Boundary::Clipboard) {
-            text_fragments_off(&settings);
+            // `#:~:text=`, with which an address, or `history.pushState`, selects a text.
+            features_off(&settings, &[c"ScrollToTextFragment"]);
         }
         // Without a graphics card, drawing a canvas through OpenGL took one chart of
         // 50,000 values to 800 MiB, and a page with two more drawings past its limit.
@@ -274,11 +280,11 @@ impl View {
     }
 }
 
-/// Turns off `#:~:text=`, with which an address, or `history.pushState`, selects a
-/// text in the page. WebKitGTK names its features to an app since 2.42, and the app
-/// has to start on one that does not, so the functions are looked up while running.
-/// Without them this does nothing.
-fn text_fragments_off(settings: &webkit2gtk::Settings) {
+/// Turns off features of the engine, by the names WebKit has for them. It lets an app
+/// do so since 2.42, and the app has to start on one that does not, so the functions
+/// are looked up while running. Without them, or for a name that is not there, this
+/// does nothing. `docs/develop/agent-page.md` has what that means for each.
+fn features_off(settings: &webkit2gtk::Settings, off: &[&std::ffi::CStr]) {
     use std::ffi::{CStr, c_char, c_int, c_void};
     type All = unsafe extern "C" fn() -> *mut c_void;
     type Length = unsafe extern "C" fn(*mut c_void) -> usize;
@@ -316,7 +322,7 @@ fn text_fragments_off(settings: &webkit2gtk::Settings) {
         }
         for at in 0..length(features) {
             let feature = get(features, at);
-            if CStr::from_ptr(name(feature)) == c"ScrollToTextFragment" {
+            if off.contains(&CStr::from_ptr(name(feature))) {
                 set(settings.to_glib_none().0, feature, 0);
             }
         }
