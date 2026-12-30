@@ -22,12 +22,19 @@
 #
 # `lifecycle/version/001` runs a nested cold `cargo build` (72-370s in CI) and
 # set the floor of whichever partition drew it, so it runs alone in the
-# `version` shard and the other four split the rest with `count:N/4`. Running
+# `version` shard and the other four split the rest with `slice:N/4`. Running
 # alone, it may use every CPU it is allowed for that build (`DAD_E2E_NESTED_BUILD_JOBS`
 # below). Every
-# selected test runs in exactly one shard: the four `count` partitions are
+# selected test runs in exactly one shard: the four `slice` partitions are
 # disjoint and cover the filtered set, and the `version` shard takes the one
 # test the other four exclude.
+#
+# WHY `slice` AND NOT `count` (issue #3079). Both deal the tests out in turn, but
+# `count` starts again at shard 1 in each test binary, so shard 1 gets the
+# leftover test of every binary whose size is not a multiple of 4. With 181
+# binaries that gave shard 1 470 tests and shard 4 327, and the gap grew as
+# binaries were added. `slice` deals across all binaries at once, after the
+# filter, so the four shards differ by at most one test however many are added.
 set -euo pipefail
 
 if [ "$#" -lt 2 ]; then
@@ -54,7 +61,7 @@ case "$shard" in
     exec "$@" -E "$version"
     ;;
   1 | 2 | 3 | 4)
-    exec "$@" --partition "count:$shard/4" -E "($lane1) & not $version"
+    exec "$@" --partition "slice:$shard/4" -E "($lane1) & not $version"
     ;;
   *)
     echo "$0: unknown shard '$shard' (expected 1-4 or version)" >&2
