@@ -136,6 +136,7 @@ The command passes the selection to the rasterizer as `DAD_DOCS_SCREENSHOTS_THEM
 | `stop-stuck-daemon` | TUI, desktop | Stop on a daemon that does not answer: the `Stop refused` dialog says the deck could not check whether a stop is safe and how to end the daemon (PRD #2828). TUI: Stop from the quit dialog (`Ctrl+C`), with the scene's daemon process halted before it is confirmed. Desktop: the mocked live deck of `stop-refusal`, as this machine's. |
 | `project-trust` | TUI, desktop | **Review project commands** for the orchestration `team`, changed since it was approved: `orchestrator` unchanged, `coder`'s command and one line of its prompt changed, `tester` new, `reviewer` removed, opened from New Agent on what changed (PRD #1885, issue #2936). TUI: the capture writes the approved `team` into a `/tmp` folder whose canonical path is as long as the displayed `/home/dev/demo-project` (padded to it where `/tmp` resolves through a longer path), launches the deck there with `trusting_project`, rewrites the config and opens it from Ctrl+N; the path is replaced in the HTML without moving a cell. Desktop: `/?fixture=1&state=docs&trust=changed`, where the fixture project defines `team` and its review answers `changed` (`DOCS_TRUST_ROLES` and `DOCS_TRUST_CHANGE` in `desktop/src/data/fixture.ts`, which mirrors the capture's configs). The roles carry no `description`, and the scene runs in a 1280×1240 window rather than the usual 1280×800, so the desktop dialog shows every row without scrolling at the type scale's sizes (issue #2312). |
 | `project-trust-full-text` | TUI, desktop | The `project-trust` review after `f` in the TUI and **Full text** in the desktop app: every role's full text, with the marks and the removed role (issue #2936). |
+| `project-trust-expired` | TUI, desktop | **Review project commands** for the same `team`, unchanged, whose approval expired because no running team used it for 7 days (issue #3058). |
 
 The docs-only fleet fixture lives in `desktop/src/data/fixture.ts` and is selected by `/?fixture=1&state=docs-fleet`.
 
@@ -187,7 +188,7 @@ Measured on 2026-09-26: two consecutive full runs on one Linux machine produced 
 Common to both clients:
 
 - One engine, Chromium, the build `@playwright/test` pins. WebKit stays in the test tier, where it earns its place because the app ships on it.
-- A fixed viewport of 1280×800 CSS pixels (`project-trust` and `project-trust-full-text` set 1280×1240, see the first's row above), `deviceScaleFactor: 2`, the `en-US` locale, the `UTC` timezone and `reducedMotion: "reduce"`. Each shot sets its theme itself (see [Light and dark](#light-and-dark)); the config's `colorScheme: "dark"` is only the context's starting value.
+- A fixed viewport of 1280×800 CSS pixels (`project-trust`, `project-trust-full-text` and `project-trust-expired` set 1280×1240, see the first's row above), `deviceScaleFactor: 2`, the `en-US` locale, the `UTC` timezone and `reducedMotion: "reduce"`. Each shot sets its theme itself (see [Light and dark](#light-and-dark)); the config's `colorScheme: "dark"` is only the context's starting value.
 - Screenshots taken with `animations: "disabled"` and `caret: "hide"`, after `document.fonts.ready`, by one worker.
 
 Desktop:

@@ -43,6 +43,10 @@ pub const NOT_APPROVED_BEFORE: &str = "not approved before";
 /// What it says of one whose approved text changed.
 pub const CHANGED_SINCE_APPROVAL: &str = "changed since you approved it";
 
+/// The state of a text whose approval expired
+/// ([`crate::project_trust::TrustVerdict::Expired`], issue #3058).
+pub const APPROVAL_EXPIRED: &str = "approval expired: no running team used it for 7 days";
+
 /// Issue #2936: the label of the one-line summary of what changed
 /// ([`ReviewChange::summary`]). The desktop app shows the same words, as it
 /// does the four labels after it (`desktop/src/lib/projectTrust.ts`).
@@ -395,6 +399,8 @@ fn decide_rearm_for(
         Ok(GatedQuery::Answered(view)) => {
             let state = if view.state == "changed" {
                 CHANGED_SINCE_APPROVAL
+            } else if view.expired {
+                "was approved, but that approval expired"
             } else {
                 "was never approved"
             };
@@ -550,6 +556,7 @@ pub fn body_lines(
     }
     push_field(&mut out, 0, "Orchestration", &view.orchestration, width);
     let state = match view.state.as_str() {
+        "never_approved" if view.expired => APPROVAL_EXPIRED,
         "never_approved" => NOT_APPROVED_BEFORE,
         "changed" => CHANGED_SINCE_APPROVAL,
         _ => "approved",
@@ -1029,6 +1036,7 @@ mod tests {
             config_dir: "/work/project".to_string(),
             orchestration: orch.name.clone(),
             state: state.to_string(),
+            expired: false,
             roles: orch
                 .roles
                 .iter()
@@ -1431,6 +1439,17 @@ mod tests {
         ));
         assert!(shown.contains(NOT_APPROVED_BEFORE), "{shown}");
         assert!(shown.contains("a approve and restore"), "{shown}");
+        // Issue #3058: text that was approved, whose approval expired.
+        let mut expired = never;
+        expired.expired = true;
+        let shown = grid(&render_to_buffer(
+            &expired,
+            PromptAction::Restore,
+            0usize,
+            120,
+            40,
+        ));
+        assert!(shown.contains(APPROVAL_EXPIRED), "{shown}");
     }
 
     /// Config text is shown, never obeyed: an escape sequence or a bidi
