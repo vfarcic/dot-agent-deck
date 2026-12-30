@@ -130,7 +130,7 @@ fn live_001_claude_in_an_actor_writes_a_sentinel_through_the_tui() {
     // then Command, which replaces the one the form proposes.
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Repository:");
-    deck.send_keys(b"https://github.com/octocat/Hello-World\t\t\t\t\t\t\t\x15");
+    deck.send_keys(b"https://github.com/octocat/Hello-World\t\t\t\t\t\t\t\t\x15");
     deck.send_keys(
         format!("claude --model {PINNED_MODEL} --allowedTools Write Read Bash").as_bytes(),
     );

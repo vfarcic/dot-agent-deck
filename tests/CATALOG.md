@@ -23836,7 +23836,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/sizes/007 — A card says the size of its agent's sandbox.
 - **Layer:** L1 TUI render (`tests/render_layout.rs`).
 - **Agent:** none.
-- **Asserts:** the card names both numbers and who gave them, and leaves the row out where there is no room.
+- **Asserts:** the card names both numbers and who gave them, and an image that is not the deck's, and leaves the rows out where there is no room.
 - **Does not assert:** the desktop's pane header.
 - **Platform coverage:** mac+linux+windows.
 
@@ -23860,6 +23860,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** an image nobody chose is refused with those the orchestrator may name, and nothing starts; the approved one starts the worker, whose record has it.
 - **Does not assert:** a team whose project file changed since (`substrate/dispatch/009`).
 - **Platform coverage:** Linux.
+
+##### substrate/sizes/011 — In the TUI, an image is typed like a size.
+- **Layer:** L1 TUI render and key handling (`src/ui_repository_form.rs`).
+- **Agent:** none.
+- **Asserts:** the form says the deck's image in short, the setting before what the deck was installed with; a tag alone is refused before the deck reads anything; the review shows the typed image in full and that it was given for this start.
+- **Does not assert:** the desktop's form (`substrate/sizes/013`).
+- **Platform coverage:** mac+linux+windows.
 
 ##### substrate/sizes/012 — A role names its image in the project file.
 - **Layer:** fast unit (`src/project_config.rs`).

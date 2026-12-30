@@ -53,6 +53,7 @@ pub enum Field {
     Start,
     Cpu,
     Memory,
+    Image,
     Name,
     Command,
     Task,
@@ -67,6 +68,7 @@ impl Field {
             Field::Start => "Start",
             Field::Cpu => "CPU",
             Field::Memory => "Memory",
+            Field::Image => "Image",
             Field::Name => "Name",
             Field::Command => "Command",
             Field::Task => "Task",
@@ -81,6 +83,7 @@ const FOR_AN_AGENT: &[Field] = &[
     Field::Start,
     Field::Cpu,
     Field::Memory,
+    Field::Image,
     Field::Name,
     Field::Command,
 ];
@@ -92,6 +95,7 @@ const FOR_A_TEAM: &[Field] = &[
     Field::Start,
     Field::Cpu,
     Field::Memory,
+    Field::Image,
     Field::Name,
     Field::Task,
 ];
@@ -304,10 +308,10 @@ impl Again {
 /// refused start comes back to it ([`refused`]).
 pub(super) struct RepositoryForm {
     /// What is typed, by [`Field`].
-    values: [String; 9],
+    values: [String; 10],
     starts: Starts,
-    /// The deck's own CPU and memory, when it answered.
-    sizes: [Option<String>; 2],
+    /// The deck's own CPU, memory and image, when it answered.
+    sizes: [Option<String>; 3],
     focused: Field,
     /// Why nothing was started.
     refusal: Option<String>,
@@ -324,11 +328,14 @@ pub(super) struct RepositoryForm {
 impl RepositoryForm {
     fn new(command: String, settings: Option<&SubstrateSettingsView>) -> Self {
         let size = |key: &str| settings?.entry(key)?.value.clone();
+        // The setting, or what the deck was installed with.
+        let image = size("image").or_else(|| size("agent_image"));
+        let image = image.map(|image| sizes::short_image(&image));
         let (tx, rx) = mpsc::channel();
         let mut form = Self {
             values: Default::default(),
             starts: Starts::Agent,
-            sizes: [size("size.cpu"), size("size.memory")],
+            sizes: [size("size.cpu"), size("size.memory"), image],
             focused: Field::Repository,
             refusal: None,
             step: Step::Form,
@@ -361,6 +368,7 @@ impl RepositoryForm {
             (Field::Subdirectory, was.repository.subdirectory),
             (Field::Cpu, size.cpu),
             (Field::Memory, size.memory),
+            (Field::Image, size.image),
             (Field::Name, was.name),
             (Field::Command, was.command),
             (Field::Task, was.task),
@@ -421,10 +429,18 @@ impl RepositoryForm {
         };
         match field {
             Field::Start => self.starts.words().to_string(),
-            Field::Cpu | Field::Memory if typed && self.team() => ", for each agent".to_string(),
-            Field::Cpu | Field::Memory if typed => ", set here".to_string(),
+            Field::Cpu | Field::Memory | Field::Image if typed => match self.team() {
+                true => ", for each agent".to_string(),
+                false => ", set here".to_string(),
+            },
             Field::Cpu => deck(&self.sizes[0]),
             Field::Memory => deck(&self.sizes[1]),
+            // An image is long, so whose it is comes first, and a team's review
+            // shows each in full.
+            Field::Image => match &self.sizes[2] {
+                Some(image) if !self.team() => format!("the deck's default: {image}"),
+                _ => deck(&None),
+            },
             _ if typed => String::new(),
             Field::Branch => "the repository's default branch".to_string(),
             Field::Subdirectory => "the top of the repository".to_string(),
@@ -435,12 +451,12 @@ impl RepositoryForm {
         }
     }
 
-    /// The size typed for the sandbox of each agent.
+    /// The size and image typed for the sandbox of each agent.
     fn size(&self) -> SizeSettings {
         SizeSettings {
             cpu: self.given(Field::Cpu),
             memory: self.given(Field::Memory),
-            image: None,
+            image: self.given(Field::Image),
         }
     }
 
@@ -1894,6 +1910,59 @@ mod tests {
             panic!()
         };
         assert_eq!(review.start().unwrap().size, Some(given));
+    }
+
+    /// Scenario: open New agent on a cluster deck whose settings name an image. The form says it is the deck's default and names it in short; for a team it says only whose it is. Type a tag for one agent, and it is refused before the deck reads anything; with a digest the review shows the image in full, and that it was given for this start.
+    #[spec("substrate/sizes/011")]
+    #[test]
+    fn sizes_011_an_image_is_typed_like_a_size() {
+        let image = |name: &str| {
+            format!(
+                "registry.example.com/acme/{name}@sha256:{}",
+                "1a2b3c4d".repeat(8)
+            )
+        };
+        let mut ui = opened();
+        let entry = |key: &str, value: Option<String>| SettingEntry {
+            key: key.into(),
+            value,
+            source: SettingSource::Default,
+            description: String::new(),
+        };
+        for (set, short) in [(None, "agent@"), (Some(image("tools")), "tools@")] {
+            let settings = SubstrateSettingsView {
+                entries: vec![
+                    entry("image", set),
+                    entry("agent_image", Some(image("agent"))),
+                ],
+                ..settings()
+            };
+            let mut form = RepositoryForm::new("claude".into(), Some(&settings));
+            let note = format!("the deck's default: {short}sha256:1a2b3c4d1a2b…");
+            assert_eq!(form.note(Field::Image), note);
+            form.starts = Starts::Team;
+            let note = "each agent: the project file's, or the deck's default";
+            assert_eq!(form.note(Field::Image), note);
+        }
+        type_into(&mut ui, Field::Repository, URL);
+        type_into(&mut ui, Field::Image, "tools:1.0");
+        press(&mut ui, Press::Review);
+        let (text, _) = drawn(&ui, 100, 30);
+        assert!(text.contains("Image: it is not pinned by digest"), "{text}");
+        type_into(&mut ui, Field::Image, &image("mine"));
+        press(&mut ui, Press::Review);
+        let alone = RepositoryStart {
+            orchestration: None,
+            branches: None,
+            roles: vec![role("", false)],
+            ..team("alone", RepositoryTrust::New)
+        };
+        answered(&mut ui, found(vec![alone]));
+        // A digest is longer than a row, so it is broken over two.
+        let close = |text: &str| text.split_whitespace().collect::<String>();
+        let text = flat(&seen(&ui));
+        let full = format!("Image: {} (given for this start)", image("mine"));
+        assert!(close(&text).contains(&close(&full)), "{text}");
     }
 
     /// Scenario: read a trusted repository whose lead's prompt changed, and one whose coder has a new command. The first says what changed without asking, the second what changed since it was approved, and both offer Revoke trust; pressing it leaves the team shown as new, with what a revoke does.

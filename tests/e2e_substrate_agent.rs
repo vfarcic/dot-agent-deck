@@ -347,8 +347,8 @@ fn pane_001_tui_selects_substrate_types_shows_status_and_stops() {
     deck.wait_for_string("No active agents");
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Repository:");
-    // Repository, Branch, Subdirectory, Start, CPU, Memory, Name, Command.
-    deck.send_keys(format!("{}\tfeature\t\t\t\t\t\t", repository::URL).as_bytes());
+    // Repository, Branch, Subdirectory, Start, CPU, Memory, Image, Name, Command.
+    deck.send_keys(format!("{}\tfeature\t\t\t\t\t\t\t", repository::URL).as_bytes());
     deck.send_keys(stand_in.to_string_lossy().as_bytes());
     deck.send_keys(b"\r");
     directory::review::start(&deck);
@@ -424,11 +424,11 @@ fn pane_003_a_command_longer_than_a_terminal_read_typed_in_one_burst_starts_whol
     deck.wait_for_string("No active agents");
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Repository:");
-    // Repository, Branch, Subdirectory, Start, CPU, Memory, Name, Command;
+    // Repository, Branch, Subdirectory, Start, CPU, Memory, Image, Name, Command;
     // then Enter, all in one write.
     deck.send_keys(
         format!(
-            "{}\tmain\t\t\t\t\tburst\t{} {payload}\r",
+            "{}\tmain\t\t\t\t\t\tburst\t{} {payload}\r",
             repository::URL,
             stand_in.display()
         )

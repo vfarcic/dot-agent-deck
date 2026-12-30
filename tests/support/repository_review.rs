@@ -24,11 +24,11 @@ fn is_up(deck: &common::TuiDeck) {
 /// Fill in the form that is up for a team of `url` on `branch`, which is its
 /// default one when empty.
 pub fn type_team(deck: &common::TuiDeck, url: &str, branch: &str, task: &str) {
-    // Repository, Branch, Subdirectory, Start (a team), CPU, Memory, Name, Task.
+    // Repository, Branch, Subdirectory, Start (a team), CPU, Memory, Image, Name, Task.
     deck.send_keys(format!("{url}\t{branch}\t\t").as_bytes());
     deck.send_keys(b"\x1b[C");
     deck.wait_for_string("Task:");
-    deck.send_keys(format!("\t\t\t\t{task}").as_bytes());
+    deck.send_keys(format!("\t\t\t\t\t{task}").as_bytes());
     deck.wait_until_grid("the form holds the whole task", |grid| {
         task.is_empty() || grid.contains(task)
     });

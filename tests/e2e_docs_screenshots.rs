@@ -5722,8 +5722,8 @@ fn substrate_form_with(customize: impl FnOnce(TuiDeckBuilder) -> TuiDeckBuilder)
     directory::serve_as(&project, REPOSITORY);
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Repository:");
-    // Repository, Branch, Subdirectory, Start, CPU, Memory, Name, Command.
-    deck.send_keys(format!("{REPOSITORY}\t\t\t\t\t\t\t\x15").as_bytes());
+    // Repository, Branch, Subdirectory, Start, CPU, Memory, Image, Name, Command.
+    deck.send_keys(format!("{REPOSITORY}\t\t\t\t\t\t\t\t\x15").as_bytes());
     deck.send_keys(b"sh agent.sh");
     deck
 }
@@ -5753,8 +5753,8 @@ fn docs_screenshot_substrate_new_agent() {
     deck.wait_for_string("No active agents");
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Repository:");
-    // Repository, Branch, Subdirectory, Start, CPU, Memory, Name, Command.
-    deck.send_keys(b"https://github.com/acme/widgets\t\t\t\t\t16Gi\t\tclaude");
+    // Repository, Branch, Subdirectory, Start, CPU, Memory, Image, Name, Command.
+    deck.send_keys(b"https://github.com/acme/widgets\t\t\t\t\t16Gi\t\t\tclaude");
     capture(&deck, "substrate-new-agent", |grid| {
         grid.contains("16Gi, set here") && grid.contains("Command:      claude")
     });
@@ -5777,7 +5777,9 @@ prompt_template = "{prompt}"
 name = "coder"
 command = "{coder}"
 description = "Writes the code."
-"#
+image = "registry.example.com/acme/tools@sha256:{digest}"
+"#,
+        digest = "1a2b3c4d5e6f7a8b".repeat(4)
     )
 }
 
@@ -5868,6 +5870,20 @@ fn docs_screenshot_repository_team_form() {
     });
 }
 
+/// Scenario: Start that team, whose coder has an image of its own. Capture its
+/// tab, where the coder's card names the image.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_substrate_role_image() {
+    html_dir();
+    let scene = RepositoryScene::new();
+    scene.review();
+    directory::review::start(&scene.deck);
+    capture(&scene.deck, "substrate-role-image", |grid| {
+        grid.contains("Image: tools@sha256:") && grid.contains("Reading the task.")
+    });
+}
+
 /// Scenario: In that form, choose a dispatcher. Capture the form.
 #[test]
 #[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
@@ -5913,7 +5929,7 @@ fn docs_screenshot_repository_refused() {
     scene.deck.wait_for_string("Repository:");
     scene
         .deck
-        .send_keys(format!("{REPOSITORY}\tnext\t\t\t\t\t\t\x15claude\r").as_bytes());
+        .send_keys(format!("{REPOSITORY}\tnext\t\t\t\t\t\t\t\x15claude\r").as_bytes());
     capture(&scene.deck, "repository-refused", |grid| {
         grid.contains("next")
             && grid.contains("Command:")
@@ -8000,6 +8016,11 @@ fn docs_screenshot_on_demand_closed() {
     });
 }
 
+/// Names the file whose words are why the cluster has no room; a scene gives
+/// the words.
+#[cfg(target_os = "linux")]
+const NO_ROOM: &str = "DOT_AGENT_DECK_E2E_DIRECT_NO_ROOM_FILE";
+
 /// PRD #2662 M9a: a deck whose agents run on the direct stand-in for Substrate,
 /// its daemon given `env` as well, with an agent started in it from a
 /// repository through New agent, running `script` (as
@@ -8029,17 +8050,24 @@ fn substrate_repository_agent(
     // By its name, so the form shows no path of this machine.
     executable(&bin.join("pi"), script);
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let full = fixture.path().join("no-room");
     let deck = launch_with(move |builder| {
         env.iter().fold(
             builder.with_env(DIRECT_ENV, "1").with_env("PATH", path),
-            |builder, (key, value)| builder.with_env(*key, *value),
+            |builder, (key, value)| {
+                if *key == NO_ROOM {
+                    std::fs::write(&full, value).unwrap();
+                    return builder.with_env(NO_ROOM, full.to_str().unwrap());
+                }
+                builder.with_env(*key, *value)
+            },
         )
     });
     deck.wait_for_string("No active agents");
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Repository:");
-    // Repository, Branch, Subdirectory, Start, CPU, Memory, Name, Command.
-    deck.send_keys(format!("{URL}\t\t\t\t\t\t\tpi\r").as_bytes());
+    // Repository, Branch, Subdirectory, Start, CPU, Memory, Image, Name, Command.
+    deck.send_keys(format!("{URL}\t\t\t\t\t\t\t\tpi\r").as_bytes());
     directory::review::start(&deck);
     (fixture, deck)
 }
@@ -8060,10 +8088,7 @@ fn words(grid: &str) -> String {
 fn docs_screenshot_substrate_start_failed() {
     html_dir();
     let (_fixture, deck) = substrate_repository_agent(
-        &[(
-            "DOT_AGENT_DECK_E2E_DIRECT_START_FAIL",
-            "the cluster has no room for the agent: no worker has room for the actor",
-        )],
+        &[(NO_ROOM, "no worker has room for the actor")],
         "#!/bin/sh\nexec cat\n",
     );
     capture(&deck, "substrate-start-failed", |grid| {
@@ -8079,10 +8104,7 @@ fn docs_screenshot_substrate_start_failed() {
 #[cfg(target_os = "linux")]
 fn agent_that_did_not_start() -> (tempfile::TempDir, TuiDeck) {
     let (fixture, deck) = substrate_repository_agent(
-        &[(
-            "DOT_AGENT_DECK_E2E_DIRECT_START_FAIL",
-            "the cluster has no room for the agent: no worker has room for the actor",
-        )],
+        &[(NO_ROOM, "no worker has room for the actor")],
         "#!/bin/sh\nexec cat\n",
     );
     deck.wait_for_string("Did not start:");

@@ -231,7 +231,7 @@ fn dispatch_005_a_person_starts_a_dispatcher() {
     deck.send_keys(format!("{URL}\t\t\t").as_bytes());
     deck.send_keys(b"\x1b[D"); // Left, from one agent to the last choice.
     deck.wait_for_string("a dispatcher, which starts work you ask it to");
-    deck.send_keys(b"\t\t\t\t\x15sh lead.sh\r");
+    deck.send_keys(b"\t\t\t\t\t\x15sh lead.sh\r");
     review::start(deck);
     deck.wait_for_string("lead-IS-UP");
     let listed = repository.asked(json!({"op":"list-agents"}));

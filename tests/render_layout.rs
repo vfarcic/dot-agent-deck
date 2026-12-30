@@ -311,7 +311,7 @@ fn layout_007_new_pane_mode_chips_wrap_instead_of_clipping() {
     insta::assert_snapshot!("layout_007_new_pane_mode_chips_wrapped", text);
 }
 
-/// Scenario: Render a cluster deck's team whose worker's sandbox was given more memory than the deck's default, once on a tall screen and once on one with no row to spare. The worker's card says its size and who named each number, and on the low screen it leaves that row out.
+/// Scenario: Render a cluster deck's team whose worker's sandbox was given more memory than the deck's default, once on a tall screen and once on one with no row to spare. The worker's role also has an image of its own. The worker's card says its size and who named each number, and its image, and on the low screen it leaves those rows out.
 #[spec("substrate/sizes/007")]
 #[test]
 fn sizes_007_a_card_says_the_size_of_its_sandbox() {
@@ -330,6 +330,14 @@ fn sizes_007_a_card_says_the_size_of_its_sandbox() {
         .size
         .over(&size(Some("2"), Some("8Gi")), GivenBy::Deck);
     worker.size.over(&size(None, Some("16Gi")), GivenBy::Person);
+    let image = SizeSettings {
+        image: Some(format!(
+            "r.example/acme/tools@sha256:{}",
+            "1a2b3c4d".repeat(8)
+        )),
+        ..SizeSettings::default()
+    };
+    worker.size.over(&image, GivenBy::Project);
     let drawn = |height| {
         joined_rows(&render_orchestration_frame_with_placements_to_buffer(
             &["orchestrator", "worker"],
@@ -347,8 +355,11 @@ fn sizes_007_a_card_says_the_size_of_its_sandbox() {
         "{tall}"
     );
     assert!(tall.contains("memory (given for this start)"), "{tall}");
+    let image = "Image: tools@sha256:1a2b3c4d1a2b…";
+    assert_eq!(tall.matches(image).count(), 1, "the worker's alone: {tall}");
     let low = drawn(6);
     assert!(!low.contains("Size: "), "{low}");
+    assert!(!low.contains("Image: "), "{low}");
 }
 
 /// Scenario: Render a cluster deck's orchestration tab with the `worker`

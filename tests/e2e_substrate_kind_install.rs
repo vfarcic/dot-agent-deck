@@ -88,8 +88,8 @@ fn register(install: &Install) {
 fn start_in_tui(tui: &Terminal, name: &str, script: &str) {
     tui.send("\x0e");
     tui.wait("Repository:", SHOWN);
-    // Field order: Repository, Branch, Subdirectory, Start, CPU, Memory, Name, Command.
-    tui.send(&format!("{REPOSITORY}\tmain\t\t\t\t\t{name}\t"));
+    // Field order: Repository, Branch, Subdirectory, Start, CPU, Memory, Image, Name, Command.
+    tui.send(&format!("{REPOSITORY}\tmain\t\t\t\t\t\t{name}\t"));
     tui.send(&format!("env sh -c {}", shlex::try_quote(script).unwrap()));
     tui.send("\r");
     // The deck reads the repository in a sandbox of its own first.

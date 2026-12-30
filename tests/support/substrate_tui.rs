@@ -74,8 +74,8 @@ pub fn tui_with_agent_in(
     deck.wait_for_string("No active agents");
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Repository:");
-    // Repository, Branch, Subdirectory, Start, CPU, Memory, Name, Command.
-    deck.send_keys(format!("{URL}\t{branch}\t{subdirectory}\t\t\t\t\t").as_bytes());
+    // Repository, Branch, Subdirectory, Start, CPU, Memory, Image, Name, Command.
+    deck.send_keys(format!("{URL}\t{branch}\t{subdirectory}\t\t\t\t\t\t").as_bytes());
     deck.send_keys(stand_in.to_string_lossy().as_bytes());
     deck.send_keys(b"\r");
     // A repository that cannot be read has no review: the form says why.

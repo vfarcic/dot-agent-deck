@@ -34237,25 +34237,27 @@ fn render_session_card(
     frame.render_widget(content, inner);
 }
 
-/// PRD #2662 M9g, M9i: the rows a card has for the size of its agent's sandbox
-/// and what the agent uses of it, in the words the desktop shows; the one that
-/// matters more first, as a short card has room for one, and what to do about
-/// an agent close to its limit last.
+/// PRD #2662 M9g, M9i: the rows a card has for the size of its agent's sandbox,
+/// its image when that is not the deck's, and what the agent uses of it, in the
+/// words the desktop shows; the one that matters more first, as a short card
+/// has room for one, and what to do about an agent close to its limit last.
 fn sandbox_rows(placement: &crate::agent_pty::PlacementView) -> Vec<(String, Style)> {
     let size = Some(placement.size.words()).filter(|words| !words.is_empty());
     let size = size.map(|words| (format!("Size: {words}"), text_primary()));
+    let image = placement.size.own_image();
+    let image = image.map(|image| (format!("Image: {image}"), text_primary()));
     let warning = Style::default().fg(palette::status_color(&SessionStatus::WaitingForInput));
     match placement.usage {
         Some(used) if used.close_to_limit() => {
             let advice = used.advice().map(|text| (text.to_string(), warning));
-            [Some((used.line(), warning)), size, advice]
+            [Some((used.line(), warning)), size, image, advice]
                 .into_iter()
                 .flatten()
                 .collect()
         }
         used => {
             let used = used.map(|used| (used.line(), text_primary()));
-            [size, used].into_iter().flatten().collect()
+            [size, image, used].into_iter().flatten().collect()
         }
     }
 }
