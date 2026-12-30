@@ -24110,6 +24110,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a team that starts all its roles at once, whose worker is not started again alone.
 - **Platform coverage:** linux.
 
+##### substrate/start/037 — A start waits for a slow image, and says why its sandbox crashed.
+- **Layer:** fast unit (`src/substrate/actors.rs`), on a stand-in for Substrate's control plane with a paused clock.
+- **Agent:** none.
+- **Asserts:** a call that runs out of time is made again for the same actor until it runs; a crash says the reason Substrate gives, at once and after a first call that ran out of time; a start ends at its limit; no room, a refusal and an unreachable control plane are told after one call.
+- **Does not assert:** a real cluster's image fetch.
+- **Platform coverage:** mac+linux.
+
 ##### substrate/start/009 — An agent whose start failed reads Error, not working, in either client.
 - **Layer:** desktop Rust unit (`desktop/src-tauri/src/dto.rs`, `start_009_a_failed_start_maps_to_error_not_running`); Vitest (`desktop/src/components/AgentOverview.test.tsx`, `substrate/start/009: the Dashboard row of a failed start reads error, not working` and `substrate/start/009: the pane header of a failed start reads error, not working`); L2, lane 1 (`tests/e2e_substrate_failed_start.rs`, `start_009_a_failed_start_reads_error_not_working_in_the_tui`) for the TUI half, on the direct host stand-in with its start refused.
 - **Agent:** none.

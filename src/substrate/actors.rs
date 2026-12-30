@@ -36,7 +36,7 @@ use std::time::Duration;
 
 use super::ateapi_v1 as api;
 use super::cluster_deck::ClusterDeck;
-use super::control::{Control, ControlError, TemplateStanding};
+use super::control::{Control, ControlError, NotResumed, TemplateStanding};
 use super::credentials::Access;
 use super::kube;
 use super::router::{self, RouterIdentity};
@@ -563,9 +563,7 @@ pub async fn provision(
         .create_actor_egress_policy(&r.atespace, actor, plan.egress(&r.atespace, &[])?)
         .await
         .map_err(|e| format!("the agent's egress policy could not be created: {e}"))?;
-    place(&mut control, &r.atespace, actor).await?;
-    wait_running(&mut control, &r.atespace, actor, RUNNING_LIMIT, "start").await?;
-    Ok(())
+    place(&mut control, &r.atespace, actor, RUNNING_LIMIT, Verb::Start).await
 }
 
 /// Why an actor was not made or did not start.
@@ -645,62 +643,136 @@ const FREEING: Duration = Duration::from_secs(5);
 /// When this process last deleted an actor.
 static LAST_DELETED: Mutex<Option<tokio::time::Instant>> = Mutex::new(None);
 
-/// Give the actor `actor` a worker and start it, waiting for one the deck's
-/// own last delete is about to free ([`FREEING`]).
-async fn place(control: &mut Control, atespace: &str, actor: &str) -> Result<(), ControlError> {
-    let deleted = *LAST_DELETED.lock().unwrap_or_else(|e| e.into_inner());
-    let resume = ControlStates {
-        control,
-        atespace,
-        actor,
-    };
-    place_until(resume, deleted.map(|at| at + FREEING)).await
+/// What the deck runs an actor for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verb {
+    Start,
+    Wake,
 }
 
-/// Where [`place_until`] asks for a worker.
-trait Placement {
-    fn resume(&mut self) -> impl std::future::Future<Output = Result<(), ControlError>> + Send;
-}
-
-impl Placement for ControlStates<'_> {
-    async fn resume(&mut self) -> Result<(), ControlError> {
-        self.control.resume_actor(self.atespace, self.actor).await
+impl Verb {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Wake => "wake",
+        }
     }
-}
 
-/// Ask for a worker, again while there is no room and `until` has not passed.
-async fn place_until(
-    mut placement: impl Placement,
-    until: Option<tokio::time::Instant>,
-) -> Result<(), ControlError> {
-    loop {
-        match placement.resume().await {
-            Err(ControlError::NoRoom(_))
-                if until.is_some_and(|until| tokio::time::Instant::now() < until) =>
-            {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            answered => return answered,
+    fn doing(self) -> &'static str {
+        match self {
+            Self::Start => "starting",
+            Self::Wake => "waking",
         }
     }
 }
 
-/// Wait until the actor `actor` runs, within `limit`; one that crashes
-/// meanwhile is an error carrying its crash message. `verb` names what it
-/// was doing (`start`, `wake`) in the errors.
-pub async fn wait_running(
+/// Give the actor `actor` a worker and wait until it runs, all within
+/// `limit`: for a worker the deck's own last delete is about to free
+/// ([`FREEING`]) too.
+async fn place(
     control: &mut Control,
     atespace: &str,
     actor: &str,
     limit: Duration,
-    verb: &str,
-) -> Result<(), String> {
-    let states = ControlStates {
+    verb: Verb,
+) -> Result<(), Refusal> {
+    let deleted = *LAST_DELETED.lock().unwrap_or_else(|e| e.into_inner());
+    let actor = ControlStates {
         control,
         atespace,
         actor,
     };
-    poll_running(states, limit, verb).await
+    run_actor(actor, deleted.map(|at| at + FREEING), limit, verb).await
+}
+
+/// Where [`run_actor`] asks for a worker.
+trait Placement {
+    fn resume(&mut self) -> impl std::future::Future<Output = Result<(), NotResumed>> + Send;
+}
+
+impl Placement for ControlStates<'_> {
+    async fn resume(&mut self) -> Result<(), NotResumed> {
+        self.control.resume_actor(self.atespace, self.actor).await
+    }
+}
+
+/// How often an actor's state is read while the deck waits for it, and how
+/// long after a call that ran out of time the next one is made.
+const ASK_AGAIN: Duration = Duration::from_millis(500);
+
+/// Ask for a worker and wait until the actor runs, all within `limit`.
+///
+/// While there is no room it is asked again until `room_until`, and is told at
+/// once after that. The node fetches the agent's image inside the call, which
+/// can take longer than [`super::control::CALL_TIMEOUT`]: Substrate (v1.0.1)
+/// then goes on fetching, keeps the actor's worker and takes the same call
+/// again, for the same actor, so nothing is made twice. A call that finds the
+/// one before it still at work is answered `Aborted`.
+async fn run_actor(
+    mut actor: impl Placement + ActorStates + Send,
+    room_until: Option<tokio::time::Instant>,
+    limit: Duration,
+    verb: Verb,
+) -> Result<(), Refusal> {
+    use tonic::Code;
+    let run = async {
+        let mut ran_out = false;
+        loop {
+            let Err(not) = actor.resume().await else {
+                break;
+            };
+            if matches!(not.error, ControlError::NoRoom(_)) {
+                if room_until.is_none_or(|until| tokio::time::Instant::now() >= until) {
+                    return Err(not.error.into());
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+            if super::control::substrate_answered(not.code) {
+                return Err(not.error.into());
+            }
+            // Why it crashed is in its state; the call says little of it.
+            if let Ok((state, crash)) = actor.state().await {
+                if state == api::ActorState::Running as i32 {
+                    return Ok(());
+                }
+                if state == api::ActorState::Crashed as i32 {
+                    return Err(crashed(verb, crash).into());
+                }
+            }
+            ran_out |= matches!(not.code, Code::Cancelled | Code::DeadlineExceeded);
+            let busy = matches!(not.code, Code::Aborted | Code::Unavailable);
+            if !ran_out || !(busy || matches!(not.code, Code::Cancelled | Code::DeadlineExceeded)) {
+                return Err(not.error.into());
+            }
+            // Its sandbox is being deleted with the deck.
+            if super::removal::is_removing() {
+                return Err(super::removal::BEING_REMOVED.to_string().into());
+            }
+            tokio::time::sleep(ASK_AGAIN).await;
+        }
+        poll_running(&mut actor, verb).await.map_err(Refusal::from)
+    };
+    tokio::time::timeout(limit, run)
+        .await
+        .unwrap_or_else(|_| Err(too_long(verb, limit).into()))
+}
+
+/// Why an actor that crashed does not run.
+fn crashed(verb: Verb, why: Option<String>) -> String {
+    format!(
+        "the agent's actor crashed while {}: {}",
+        verb.doing(),
+        why.unwrap_or_else(|| "no reason given".into())
+    )
+}
+
+fn too_long(verb: Verb, limit: Duration) -> String {
+    format!(
+        "the agent's actor did not {} within {}s",
+        verb.name(),
+        limit.as_secs()
+    )
 }
 
 /// Where [`poll_running`] reads an actor's state and crash reason.
@@ -726,44 +798,22 @@ impl ActorStates for ControlStates<'_> {
     }
 }
 
-/// [`wait_running`]'s loop, with the state read from `states`. The limit
-/// is an absolute deadline around the whole loop (Qodo finding 10): a read
-/// still in flight when it passes is abandoned, so a Running answered after
-/// it is not taken as a start or a wake.
-async fn poll_running(
-    mut states: impl ActorStates,
-    limit: Duration,
-    verb: &str,
-) -> Result<(), String> {
-    let polled = async {
-        loop {
-            match states.state().await {
-                Ok((state, _)) if state == api::ActorState::Running as i32 => return Ok(()),
-                Ok((state, crash)) if state == api::ActorState::Crashed as i32 => {
-                    let doing = if verb == "start" {
-                        "starting"
-                    } else {
-                        "waking"
-                    };
-                    return Err(format!(
-                        "the agent's actor crashed while {doing}: {}",
-                        crash.unwrap_or_else(|| "no reason given".into())
-                    ));
-                }
-                Ok(_) => {}
-                Err(e) => tracing::debug!(error = %e, "substrate: reading the actor's state"),
+/// Wait until the actor whose state `states` reads runs. [`run_actor`]'s
+/// limit is around it (Qodo finding 10): a read still in flight when that
+/// passes is abandoned, so a Running answered after it is not taken as a start
+/// or a wake.
+async fn poll_running(states: &mut impl ActorStates, verb: Verb) -> Result<(), String> {
+    loop {
+        match states.state().await {
+            Ok((state, _)) if state == api::ActorState::Running as i32 => return Ok(()),
+            Ok((state, crash)) if state == api::ActorState::Crashed as i32 => {
+                return Err(crashed(verb, crash));
             }
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            Ok(_) => {}
+            Err(e) => tracing::debug!(error = %e, "substrate: reading the actor's state"),
         }
-    };
-    tokio::time::timeout(limit, polled)
-        .await
-        .unwrap_or_else(|_| {
-            Err(format!(
-                "the agent's actor did not {verb} within {}s",
-                limit.as_secs()
-            ))
-        })
+        tokio::time::sleep(ASK_AGAIN).await;
+    }
 }
 
 /// The delete a pane's cleanup ([`SubstrateTransport::cleanup`]) runs,
@@ -1105,17 +1155,15 @@ impl crate::agent_link::transport::Sleeper for SubstrateTransport {
     fn resume(&self) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
             let mut control = self.made()?.control().await?;
-            place(&mut control, self.atespace(), &self.actor)
-                .await
-                .map_err(|e| e.to_string())?;
-            wait_running(
+            place(
                 &mut control,
                 self.atespace(),
                 &self.actor,
                 WAKE_LIMIT,
-                "wake",
+                Verb::Wake,
             )
             .await
+            .map_err(|refusal| refusal.why)
         })
     }
 }
@@ -1213,20 +1261,34 @@ mod tests {
             asked: usize,
         }
         impl Placement for &mut Full {
-            async fn resume(&mut self) -> Result<(), ControlError> {
+            async fn resume(&mut self) -> Result<(), NotResumed> {
                 self.asked += 1;
                 if tokio::time::Instant::now() < self.until {
-                    return Err(ControlError::NoRoom("no worker".into()));
+                    return Err(NotResumed {
+                        error: ControlError::NoRoom("no worker".into()),
+                        code: tonic::Code::ResourceExhausted,
+                    });
                 }
                 Ok(())
             }
+        }
+        impl ActorStates for &mut Full {
+            async fn state(&mut self) -> Result<(i32, Option<String>), String> {
+                Ok((api::ActorState::Running as i32, None))
+            }
+        }
+        async fn place_until(
+            full: &mut Full,
+            until: Option<tokio::time::Instant>,
+        ) -> Result<(), Refusal> {
+            run_actor(full, until, RUNNING_LIMIT, Verb::Start).await
         }
         let now = tokio::time::Instant::now();
         let full = |until| Full { until, asked: 0 };
         let mut briefly = full(now + Duration::from_millis(250));
         assert_eq!(place_until(&mut briefly, Some(now + FREEING)).await, Ok(()));
         assert_eq!(briefly.asked, 4);
-        let no_room = Err(ControlError::NoRoom("no worker".into()));
+        let no_room = Err(Refusal::from(ControlError::NoRoom("no worker".into())));
         // What a start is refused with still says which it was.
         assert!(Refusal::from(ControlError::NoRoom("no worker".into())).no_room);
         assert!(!Refusal::from(ControlError::Other("no room".into())).no_room);
@@ -1692,6 +1754,19 @@ mod tests {
         }
     }
 
+    /// Its resume is answered at once.
+    impl<F: Send> Placement for Scripted<F> {
+        async fn resume(&mut self) -> Result<(), NotResumed> {
+            Ok(())
+        }
+    }
+
+    /// The states `states` reads, waited on as a wake does.
+    async fn wake<S: Placement + ActorStates + Send>(states: S) -> Result<(), String> {
+        let woke = run_actor(states, None, WAKE_LIMIT, Verb::Wake).await;
+        woke.map_err(|refusal| refusal.why)
+    }
+
     /// Scenario: A woken actor's state is read while the wake has a minute to finish. A read that starts in time but answers Running only after the minute is up is a timeout, not a wake; a crash read in time still carries its reason, and Running read in time is a wake (Qodo finding 10).
     #[tokio::test(start_paused = true)]
     async fn a_state_answered_after_the_wake_limit_is_a_timeout() {
@@ -1701,20 +1776,16 @@ mod tests {
         let started = tokio::time::Instant::now();
         // Resuming until 59 s in; the read started then answers Running 5 s
         // later, past the limit.
-        let late = poll_running(
-            Scripted(move || {
-                Box::pin(async move {
-                    if started.elapsed() < Duration::from_secs(59) {
-                        Ok((resuming, None))
-                    } else {
-                        tokio::time::sleep(Duration::from_secs(5)).await;
-                        Ok((running, None))
-                    }
-                }) as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
-            }),
-            WAKE_LIMIT,
-            "wake",
-        )
+        let late = wake(Scripted(move || {
+            Box::pin(async move {
+                if started.elapsed() < Duration::from_secs(59) {
+                    Ok((resuming, None))
+                } else {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    Ok((running, None))
+                }
+            }) as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
+        }))
         .await;
         assert_eq!(
             late,
@@ -1726,14 +1797,10 @@ mod tests {
             started.elapsed()
         );
 
-        let crash = poll_running(
-            Scripted(move || {
-                Box::pin(async move { Ok((crashed, Some("out of memory".to_string()))) })
-                    as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
-            }),
-            WAKE_LIMIT,
-            "wake",
-        )
+        let crash = wake(Scripted(move || {
+            Box::pin(async move { Ok((crashed, Some("out of memory".to_string()))) })
+                as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
+        }))
         .await;
         assert_eq!(
             crash,
@@ -1741,21 +1808,137 @@ mod tests {
         );
 
         let at = tokio::time::Instant::now();
-        let in_time = poll_running(
-            Scripted(move || {
-                Box::pin(async move {
-                    if at.elapsed() < Duration::from_secs(3) {
-                        Ok((resuming, None))
-                    } else {
-                        Ok((running, None))
-                    }
-                }) as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
-            }),
-            WAKE_LIMIT,
-            "wake",
-        )
+        let in_time = wake(Scripted(move || {
+            Box::pin(async move {
+                if at.elapsed() < Duration::from_secs(3) {
+                    Ok((resuming, None))
+                } else {
+                    Ok((running, None))
+                }
+            }) as std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>>
+        }))
         .await;
         assert_eq!(in_time, Ok(()));
+    }
+
+    /// What [`Slow`] answers a resume with: a status code, and after how long.
+    type Answer = (Option<tonic::Code>, Duration);
+
+    /// An actor whose resumes answer in order, the last one again and again,
+    /// and whose state is `state` once `from` has passed, Resuming before.
+    struct Slow {
+        answers: Vec<Answer>,
+        state: (api::ActorState, Option<&'static str>),
+        from: tokio::time::Instant,
+        asked: usize,
+    }
+
+    impl Placement for &mut Slow {
+        async fn resume(&mut self) -> Result<(), NotResumed> {
+            let (code, after) = self.answers[self.asked.min(self.answers.len() - 1)];
+            self.asked += 1;
+            tokio::time::sleep(after).await;
+            match code {
+                None => Ok(()),
+                Some(code) => Err(NotResumed {
+                    error: match code {
+                        tonic::Code::ResourceExhausted => ControlError::NoRoom("no worker".into()),
+                        _ => super::super::control::classify_status(code, ""),
+                    },
+                    code,
+                }),
+            }
+        }
+    }
+
+    impl ActorStates for &mut Slow {
+        async fn state(&mut self) -> Result<(i32, Option<String>), String> {
+            if tokio::time::Instant::now() < self.from {
+                return Ok((api::ActorState::Resuming as i32, None));
+            }
+            Ok((self.state.0 as i32, self.state.1.map(String::from)))
+        }
+    }
+
+    /// Scenario: The cluster's node has to fetch an agent's image, which takes longer than one call to Substrate may. The deck goes on asking about the same sandbox until it runs, says why when the sandbox crashed instead, and gives up at the start's limit. No room and a refusal are still told at once.
+    #[spec("substrate/start/037")]
+    #[tokio::test(start_paused = true)]
+    async fn start_037_a_start_waits_for_a_slow_image_and_says_why_it_crashed() {
+        use tonic::Code;
+        let now = tokio::time::Instant::now();
+        let call = super::super::control::CALL_TIMEOUT;
+        let at_once = Duration::ZERO;
+        async fn run(slow: &mut Slow) -> Result<(), Refusal> {
+            run_actor(slow, None, RUNNING_LIMIT, Verb::Start).await
+        }
+        let slow = |answers: &[Answer], state, from| Slow {
+            answers: answers.to_vec(),
+            state,
+            from: tokio::time::Instant::now() + from,
+            asked: 0,
+        };
+        let running = (api::ActorState::Running, None);
+        let resuming = (api::ActorState::Resuming, None);
+        let pulls = (
+            api::ActorState::Crashed,
+            Some("atelet Run: MANIFEST_UNKNOWN"),
+        );
+        let crashed = "the agent's actor crashed while starting: atelet Run: MANIFEST_UNKNOWN";
+
+        // Two calls run out of time, one meets the call before it, and the
+        // next one finds the image there.
+        let mut late = slow(
+            &[
+                (Some(Code::Cancelled), call),
+                (Some(Code::Aborted), at_once),
+                (Some(Code::DeadlineExceeded), call),
+                (None, at_once),
+            ],
+            running,
+            Duration::from_secs(32),
+        );
+        assert_eq!(run(&mut late).await, Ok(()));
+        assert_eq!(late.asked, 4);
+
+        for code in [Code::Internal, Code::Unknown, Code::Aborted] {
+            let mut bad = slow(&[(Some(code), at_once)], pulls, at_once);
+            assert_eq!(run(&mut bad).await.unwrap_err().why, crashed, "{code:?}");
+            assert_eq!(bad.asked, 1, "{code:?}");
+        }
+        // The pull fails after the first call gave up on it.
+        let mut bad_late = slow(
+            &[
+                (Some(Code::Cancelled), call),
+                (Some(Code::Aborted), at_once),
+            ],
+            pulls,
+            Duration::from_secs(20),
+        );
+        assert_eq!(run(&mut bad_late).await.unwrap_err().why, crashed);
+
+        let started = tokio::time::Instant::now();
+        let mut never = slow(&[(Some(Code::Cancelled), call)], resuming, at_once);
+        assert_eq!(
+            run(&mut never).await.unwrap_err().why,
+            "the agent's actor did not start within 300s"
+        );
+        assert_eq!(started.elapsed(), RUNNING_LIMIT);
+
+        let at = tokio::time::Instant::now();
+        for code in [
+            Code::ResourceExhausted,
+            Code::PermissionDenied,
+            Code::NotFound,
+            Code::Internal,
+            Code::Unavailable,
+        ] {
+            let mut no = slow(&[(Some(code), at_once)], resuming, at_once);
+            let refusal = run(&mut no).await.unwrap_err();
+            assert_eq!(refusal.no_room, code == Code::ResourceExhausted, "{code:?}");
+            assert_eq!(no.asked, 1, "{code:?}");
+        }
+        assert_eq!(at.elapsed(), at_once, "told at once");
+        assert!(now.elapsed() > RUNNING_LIMIT);
     }
 
     const IMAGE: &str = "localhost:5001/dot-agent-deck-agent@sha256:3f9a1c2b7e10aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

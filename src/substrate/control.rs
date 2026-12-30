@@ -235,6 +235,13 @@ impl tonic::service::Interceptor for BearerToken {
     }
 }
 
+/// Why [`Control::resume_actor`] did not start an actor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotResumed {
+    pub error: ControlError,
+    pub code: tonic::Code,
+}
+
 /// How an actor template stands ([`Control::actor_template_standing`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TemplateStanding {
@@ -525,14 +532,17 @@ impl Control {
     }
 
     /// Resume the actor `actor`.
-    pub async fn resume_actor(&mut self, atespace: &str, actor: &str) -> Result<(), ControlError> {
+    pub async fn resume_actor(&mut self, atespace: &str, actor: &str) -> Result<(), NotResumed> {
         self.client
             .resume_actor(api::ResumeActorRequest {
                 actor: Some(object_ref(atespace, actor)),
             })
             .await
             .map(|_| ())
-            .map_err(|s| self.bearer.placement_error(&s))
+            .map_err(|s| NotResumed {
+                error: self.bearer.placement_error(&s),
+                code: s.code(),
+            })
     }
 
     /// The actor's state ([`api::ActorState`] as its number) and, when it
@@ -1165,7 +1175,8 @@ mod error_text_tests {
             framed("the quota is 10 actors")
         )));
         assert_eq!(control.create_actor("a", "b", "t").await, no_room);
-        assert_eq!(control.resume_actor("a", "b").await, no_room);
+        let resumed = control.resume_actor("a", "b").await;
+        assert_eq!(resumed.map_err(|not| not.error), no_room);
 
         let mut control = refused(Code::FailedPrecondition, "got {authorization}, no").await;
         let repeated = ControlError::Other(format!(
