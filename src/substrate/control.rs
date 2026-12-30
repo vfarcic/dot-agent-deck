@@ -163,7 +163,9 @@ impl BearerToken {
 
     /// `text`, which Substrate wrote, as [`Self::marked`] repeats it: without
     /// control, bidi and invisible characters, with the token, and each long part of a
-    /// JWT, replaced, and at most [`EXPLANATION_LIMIT`] characters. The
+    /// JWT, replaced, any other credential hidden
+    /// ([`crate::substrate::repository::guarded`]), and at most
+    /// [`EXPLANATION_LIMIT`] characters. The
     /// characters go first, so none can hide a token by splitting it, and the
     /// length last, so no cut leaves a piece of one.
     fn explanation(&self, text: &str) -> String {
@@ -182,9 +184,9 @@ impl BearerToken {
                 text = text.replace(secret, TOKEN_PLACEHOLDER);
             }
         }
-        let text = text.trim();
+        let text = crate::substrate::repository::guarded(text.trim());
         if text.chars().count() <= EXPLANATION_LIMIT {
-            return text.to_string();
+            return text;
         }
         let kept: String = text.chars().take(EXPLANATION_LIMIT - 1).collect();
         format!("{kept}…")
@@ -1228,6 +1230,28 @@ mod error_text_tests {
         let cut = why(&format!("{padding} {TOKEN}{TOKEN}"));
         assert!(!cut.contains("eyJ"), "{cut}");
         assert_eq!(cut.chars().count(), EXPLANATION_LIMIT);
+    }
+
+    /// Scenario: Substrate says that a sandbox crashed, or refuses one, and its words hold somebody else's credential: a token, an address with a password, or a token where the text is cut. The deck repeats the rest of the words and no part of the credential, from the moment the text enters it, so its log has none either.
+    #[spec::spec("substrate/start/040")]
+    #[test]
+    fn start_040_what_substrate_says_holds_no_credential() {
+        use crate::substrate::repository::HIDDEN;
+        let token = format!("ghp_{}", "a1B2".repeat(9));
+        let said = bearer().marked(&format!("the pull with {token} was denied"));
+        assert!(said.contains(&format!("the pull with {HIDDEN} was denied")));
+        assert!(!said.contains("ghp_"), "{said}");
+        let refused = tonic::Status::new(
+            tonic::Code::NotFound,
+            "https://bot:s3cret-words@registry.example.com/v2/ says no",
+        );
+        let said = bearer().error(&refused).to_string();
+        assert!(!said.contains("s3cret"), "{said}");
+        for before in 1..=token.len() {
+            let padding = "x".repeat(EXPLANATION_LIMIT - before);
+            let said = bearer().marked(&format!("{padding} {token} and more"));
+            assert!(!said.contains("ghp"), "cut after {before}: {said}");
+        }
     }
 
     /// Scenario: the control API answers each gRPC code with a sentinel in its message. The error names the code, and repeats the message only for the codes that explain a refusal the user can act on; without a message, those point at Substrate's log like the rest. An `Unavailable` whose message speaks of a certificate is not taken for a TLS failure of the deck's. A status whose source is a refused connection says so, and one whose source can quote the server says only that the connection broke.
