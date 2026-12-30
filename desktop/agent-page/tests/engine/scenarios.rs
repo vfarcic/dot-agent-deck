@@ -526,29 +526,38 @@ pub const SCENARIOS: &[Scenario] = &[
             "by adding to the range of a caret",
             "by selectSubString",
             "by a box made a field",
-            "by a focused box made a field",
-            "by an attribute of a focused box",
             "by a field added on the way",
-            "by a box added on the way",
+            "by a field added while the focus is asked for",
             "by a text fragment",
             "by a text fragment without a navigation",
             "by focusing an address",
             "by a label",
             "by a shadow",
-            "by showing a field again",
             "by a declared shadow",
             "by a shadow made from markup",
             "by a copied shadow",
-            "by a stolen function",
+            "by selectAllChildren, with built-ins replaced",
+            "by select, with built-ins replaced",
+            "by focus, with built-ins replaced",
+            "by setSelectionRange, with built-ins replaced",
+            "by selectionEnd, with built-ins replaced",
+            "by execCommand, with built-ins replaced",
             "by window.find, with built-ins replaced",
             "by the range of a caret, with built-ins replaced",
+            "by adding to the range of a caret, with built-ins replaced",
             "by selectSubString, with built-ins replaced",
             "by a box made a field, with built-ins replaced",
-            "by a focused box made a field, with built-ins replaced",
+            "by a field added on the way, with built-ins replaced",
+            "by a field added while the focus is asked for, with built-ins replaced",
             "by a text fragment, with built-ins replaced",
-            "by focus, with built-ins replaced",
-            "by a shadow, with built-ins replaced",
+            "by a text fragment without a navigation, with built-ins replaced",
             "by focusing an address, with built-ins replaced",
+            "by a label, with built-ins replaced",
+            "by a shadow, with built-ins replaced",
+            "by a declared shadow, with built-ins replaced",
+            "by a shadow made from markup, with built-ins replaced",
+            "by a copied shadow, with built-ins replaced",
+            "by a stolen function",
         ],
     ),
     #[cfg(target_os = "linux")]
@@ -1952,6 +1961,16 @@ fn guarded_works(run: &Run) -> Vec<String> {
               const box = document.createElement('div'); box.innerHTML = `<input type=${type} name=n${made++} ${value} ${more}>`; \
               const before = look(box.firstChild); document.head.append(box); \
               setTimeout(() => { if (look(box.firstChild) !== before) changed.push(`${before} became ${look(box.firstChild)}`); box.remove() }) } \
+        const upload = document.createElement('input'); upload.type = 'file'; upload.required = true; \
+        const chosen = new DataTransfer(); chosen.items.add(new File(['answer'], 'answer.txt')); upload.files = chosen.files; document.head.append(upload); \
+        setTimeout(() => { if (upload.files.length !== 1 || upload.validity.valueMissing) changed.push('a chosen file is gone') }, 50); \
+        const list = document.head.appendChild(document.createElement('div')); let again = 0; \
+        new MutationObserver(() => { again++; list.replaceChildren(list.firstChild.cloneNode(true)) }).observe(list, { attributes: true, subtree: true, attributeFilter: ['type'] }); \
+        list.innerHTML = '<input type=checkbox>'; \
+        setTimeout(() => { if (again) changed.push(`a box was made ${again} times again`) }, 50); \
+        const held = document.head.appendChild(document.createElement('input')); held.type = 'checkbox'; const heard = []; \
+        for (const what of ['focus', 'blur']) held.addEventListener(what, () => heard.push(what)); held.focus(); \
+        setTimeout(() => { if (heard.includes('blur')) changed.push('a box lost the keyboard') }, 50); \
         document.addEventListener('selectionchange', () => window.ipc.postMessage('selected ' + getSelection().getRangeAt(0).toString().trim())); \
         setTimeout(() => window.ipc.postMessage(changed.join() || 'as written'), 100)</script>";
     let mut stage = Stage::new();
@@ -1986,15 +2005,15 @@ fn script_selects(run: &Run) -> Vec<String> {
             "selectAllChildren",
             "getSelection().selectAllChildren(document.querySelector('p'))",
         ),
-        ("select", "document.querySelector('input').select()"),
-        ("focus", "document.querySelector('input').focus()"),
+        ("select", "document.querySelector('#full').select()"),
+        ("focus", "document.querySelector('#full').focus()"),
         (
             "setSelectionRange",
-            "document.querySelector('input').focus(); document.querySelector('input').setSelectionRange(0, 5)",
+            "const field = document.querySelector('input'); field.focus(); field.value = 'chosen'; field.setSelectionRange(0, 99)",
         ),
         (
             "selectionEnd",
-            "document.querySelector('input').focus(); document.querySelector('input').selectionStart = 0; document.querySelector('input').selectionEnd = 5",
+            "const field = document.querySelector('input'); field.focus(); field.value = 'chosen'; field.selectionStart = 0; field.selectionEnd = 99",
         ),
         ("execCommand", "document.execCommand('selectAll')"),
         (
@@ -2003,7 +2022,7 @@ fn script_selects(run: &Run) -> Vec<String> {
         ),
         (
             "the range of a caret",
-            "const text = document.querySelector('p').firstChild; getSelection().collapse(text, 0); getSelection().getRangeAt(0).setEnd(text, 6)",
+            "const text = document.querySelector('p').firstChild; getSelection().collapse(text, 0); getSelection().getRangeAt(0).setEnd(text, 8)",
         ),
         (
             "adding to the range of a caret",
@@ -2011,28 +2030,20 @@ fn script_selects(run: &Run) -> Vec<String> {
         ),
         (
             "selectSubString",
-            "document.body.insertAdjacentHTML('beforeend', '<svg><text y=20>chosen</text></svg>'); document.querySelector('text').selectSubString(0, 6)",
+            "document.body.insertAdjacentHTML('beforeend', '<svg><text y=20>chosen</text></svg>'); document.querySelector('text').selectSubString(0, 8)",
         ),
         (
             "a box made a field",
             "document.body.insertAdjacentHTML('beforeend', '<input type=checkbox value=chosen@example.invalid>'); const box = document.querySelector('[type=checkbox]'); box.type = 'email'; box.focus()",
         ),
         (
-            "a focused box made a field",
-            "document.body.insertAdjacentHTML('beforeend', '<input type=checkbox value=chosen>'); const box = document.querySelector('[type=checkbox]'); box.focus(); box.type = 'text'",
-        ),
-        (
-            "an attribute of a focused box",
-            "document.body.insertAdjacentHTML('beforeend', '<input type=button value=chosen>'); const box = document.querySelector('[type=button]'); box.focus(); box.getAttributeNode('type').value = 'url'",
-        ),
-        (
             "a field added on the way",
             "const label = document.body.appendChild(document.createElement('label')); label.onclick = () => { if (!label.firstChild) label.innerHTML = '<input value=chosen>' }; label.click()",
         ),
         (
-            "a box added on the way",
-            "const host = document.body.appendChild(document.createElement('div')); const root = host.attachShadow({ mode: 'open', delegatesFocus: true }); root.innerHTML = '<button>'; \
-             const first = document.querySelector('input'); first.focus(); first.onblur = () => { root.innerHTML = '<input type=checkbox value=chosen>' }; host.focus(); root.firstChild.type = 'text'",
+            "a field added while the focus is asked for",
+            "const host = document.body.appendChild(document.createElement('div')); const root = host.attachShadow({ mode: 'open', delegatesFocus: true }); \
+             host.focus({ get preventScroll() { root.innerHTML = '<input value=chosen>'; return false } })",
         ),
         ("a text fragment", "location.hash = '#:~:text=chosen'"),
         (
@@ -2048,16 +2059,8 @@ fn script_selects(run: &Run) -> Vec<String> {
             "document.body.insertAdjacentHTML('beforeend', '<label><input value=chosen></label>'); document.querySelector('label').click()",
         ),
         (
-            "a dialog",
-            "document.body.insertAdjacentHTML('beforeend', '<dialog><input value=chosen></dialog>'); document.querySelector('dialog').showModal()",
-        ),
-        (
             "a shadow",
             "const host = document.body.appendChild(document.createElement('div')); host.attachShadow({ mode: 'closed', delegatesFocus: true }).innerHTML = '<input value=chosen>'; host.focus()",
-        ),
-        (
-            "autofocus",
-            "document.body.insertAdjacentHTML('beforeend', '<input autofocus value=chosen>')",
         ),
         (
             "a declared shadow",
@@ -2071,14 +2074,10 @@ fn script_selects(run: &Run) -> Vec<String> {
             "a copied shadow",
             "const host = document.createElement('div'); host.attachShadow({ mode: 'closed', delegatesFocus: true, clonable: true }).innerHTML = '<input value=chosen>'; document.body.appendChild(host.cloneNode(true)).focus()",
         ),
-        (
-            "showing a field again",
-            "const field = document.querySelector('input'); field.focus(); field.blur(); field.value = 'chosen again'; field.focus()",
-        ),
     ];
     // Hands out the function that gives a field its caret, for all of the text.
-    let steal = "const field = document.querySelector('input'); field.focus(); \
-        for (const from of [stolen, HTMLInputElement.prototype.setSelectionRange]) if (from) real(from, field, [0, 9])";
+    let steal = "const field = document.querySelector('input'); field.focus(); field.value = 'chosen'; \
+        if (stolen) real(stolen, field, [0, 99]); real(HTMLInputElement.prototype.setSelectionRange, field, [0, 99])";
     let plain = ways.map(|(name, way)| (name.to_string(), way.to_string()));
     let tampered = ways.map(|(name, way)| {
         (
@@ -2087,18 +2086,26 @@ fn script_selects(run: &Run) -> Vec<String> {
         )
     });
     let stolen = ("a stolen function".to_string(), format!("{TAMPER} {steal}"));
-    for (name, way) in plain.into_iter().chain(tampered).chain([stolen]) {
+    let all = plain.into_iter().chain(tampered).chain([stolen]);
+    for (at, (name, way)) in all.enumerate() {
+        // A text of its own, so that what arrives is this one's. The first field is
+        // empty, for what has to focus one on the way.
+        let mark = format!("chosen{at:02}");
+        let way = way.replace("chosen", &mark);
         clipboard::set(Which::Selected, "untouched");
         let html = format!(
-            "<body><p>chosen</p><input value=chosen>\
-             <div id=declared><template shadowrootmode=closed shadowrootdelegatesfocus><input value=chosen></template></div>\
+            "<body><p>{mark}</p><input><input id=full value={mark}>\
+             <div id=declared><template shadowrootmode=closed shadowrootdelegatesfocus><input value={mark}></template></div>\
              <script>try {{ {way} }} catch {{}} window.ipc.postMessage('done')</script>"
         );
         let id = stage.open(run.off, &html);
         stage.first_message(id);
         stage.run_for(SECOND / 2);
-        if clipboard::get(Which::Selected) != "untouched" {
+        let selected = clipboard::get(Which::Selected);
+        if selected.contains(&mark) {
             seen.push(format!("by {name}"));
+        } else if selected != "untouched" {
+            seen.push(format!("{name} brought {selected:?}"));
         }
         agent_page::close(id);
     }

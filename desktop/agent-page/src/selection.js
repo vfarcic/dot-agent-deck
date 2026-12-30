@@ -1,8 +1,10 @@
 // Linux only, in every frame of a page before anything of the page's. There, what
 // is selected is on a clipboard at once: the one a middle click pastes. So this
 // takes away the ways we found for a script to select text by itself; how they were
-// looked for is in `docs/develop/agent-page.md`. The user still selects what they
-// like, and a script can still change the text in what they have selected.
+// looked for is in `docs/develop/agent-page.md`. **One is open**: a script that turns
+// a box or a button into a text field while it has the keyboard selects its text. The
+// user still selects what they like, and a script can still change the text in what
+// they have selected.
 //
 // As in guard.js, nothing is looked up once the page runs. That is why the lists
 // here are linked by hand: a loop over an array, and its `push`, are the page's.
@@ -17,8 +19,8 @@
   const setAreaCaret = HTMLTextAreaElement.prototype.setSelectionRange;
   const value = getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
   const { get: typeOf } = getOwnPropertyDescriptor(HTMLInputElement.prototype, "type");
-  const { getAttribute, setAttribute, removeAttribute, matches } = Element.prototype;
-  const { focus, blur } = HTMLElement.prototype;
+  const { get: caretAt } = getOwnPropertyDescriptor(HTMLInputElement.prototype, "selectionEnd");
+  const { get: areaCaretAt } = getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "selectionEnd");
   const { addEventListener } = EventTarget.prototype;
   const findIn = Document.prototype.querySelectorAll;
   const findInShadow = DocumentFragment.prototype.querySelectorAll;
@@ -71,44 +73,28 @@
 
   // WebKit selects all of a field that is focused for the first time, and later
   // puts back what was selected in it. So each field gets a caret before that.
+  // Only a field that holds text gets one: a box or a button is left as the page
+  // made it, and is looked at again once it is such a field.
   const known = new WeakSet();
   const giveCaret = (field) => {
     if (apply(has, known, [field])) return;
-    apply(add, known, [field]);
     try {
-      apply(setCaret, field, [0, 0]);
-      return;
-    } catch {}
-    try {
-      apply(setAreaCaret, field, [0, 0]);
-      return;
-    } catch {}
-    const type = apply(typeOf, field, []);
-    if (type === "email" || type === "number") {
-      // These have no caret to set. A new value sets one.
-      const old = apply(value.get, field, []);
-      apply(value.set, field, [old ? "" : "0"]);
-      apply(value.set, field, [old]);
-      return;
-    }
-    // A checkbox, a button and the like can become a text field later, also while they
-    // have the keyboard, and are selected as they do. So each is one for a moment
-    // now, and keeps the caret it gets as that. It must not have the keyboard then.
-    const focused = apply(matches, field, [":focus"]);
-    if (focused) apply(blur, field, []);
-    const text = apply(getAttribute, field, ["value"]);
-    const old = apply(value.get, field, []);
-    const written = apply(getAttribute, field, ["type"]);
-    apply(setAttribute, field, ["type", "text"]);
-    apply(setAttribute, field, ["type", written]);
-    if (apply(value.get, field, []) !== old) {
-      try {
+      // Where it is already. The page can hear a `select` of it, afterwards.
+      const at = apply(caretAt, field, []);
+      if (at === null) {
+        const type = apply(typeOf, field, []);
+        if (type !== "email" && type !== "number") return;
+        // These have no caret to set. A new value sets one, and from then on the
+        // field no longer follows its `value` attribute.
+        const old = apply(value.get, field, []);
+        apply(value.set, field, [old ? "" : "0"]);
         apply(value.set, field, [old]);
-      } catch {}
+      } else apply(setCaret, field, [at, at]);
+    } catch {
+      const at = apply(areaCaretAt, field, []);
+      apply(setAreaCaret, field, [at, at]);
     }
-    if (text === null) apply(removeAttribute, field, ["value"]);
-    else if (apply(getAttribute, field, ["value"]) !== text) apply(setAttribute, field, ["value", text]);
-    if (focused) apply(focus, field, []);
+    apply(add, known, [field]);
   };
   let roots = { root: document, find: findIn, next: null };
   const settle = () => {
