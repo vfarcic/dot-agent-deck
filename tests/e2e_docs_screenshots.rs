@@ -5877,6 +5877,8 @@ fn docs_screenshot_repository_team_form() {
 fn docs_screenshot_substrate_role_image() {
     html_dir();
     let scene = RepositoryScene::new();
+    // The scene's Codex answers nothing about its hooks, so it does not start.
+    scene.holds("claude", "Plan the checkout retry.");
     scene.review();
     directory::review::start(&scene.deck);
     capture(&scene.deck, "substrate-role-image", |grid| {
