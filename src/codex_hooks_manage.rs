@@ -819,29 +819,54 @@ pub fn uninstall_from(codex_home: &Path) -> std::io::Result<()> {
 pub fn uninstall_program_from(codex_home: &Path, binary_path: &str) -> std::io::Result<bool> {
     let owned = |command: &str| command_is_this_binary(command, binary_path);
     // Asked first, because dropping the trust starts Codex.
-    let named = match std::fs::read(codex_home.join("hooks.json")) {
-        Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
-            .map_err(|e| io::Error::new(ErrorKind::InvalidData, format!("hooks.json: {e}")))?
-            .get("hooks")
-            .and_then(Value::as_object)
-            .is_some_and(|hooks| {
-                hooks
-                    .values()
-                    .filter_map(Value::as_array)
-                    .flat_map(|rules| crate::agent_hook_config::rule_command_strs(rules))
-                    .any(owned)
-            }),
-        Err(e) if e.kind() == ErrorKind::NotFound => false,
-        Err(e) => return Err(e),
-    };
-    if !named {
+    if !names_a_hook(codex_home, owned)? {
         return Ok(false);
     }
+    crate::agent_hook_config::refuse_symlinked_destination(&codex_home.join("hooks.json"))?;
     if let Err(e) = untrust_matching_hooks_in(codex_home, DeckCommandMatch::Program(binary_path)) {
         tracing::warn!("codex hooks uninstall: could not drop scoped hook trust: {e}");
+        // Only a linked `config.toml` is the user's to clean.
+        if let Err(linked) =
+            crate::agent_hook_config::refuse_symlinked_destination(&codex_home.join(CONFIG_TOML))
+        {
+            eprintln!("Codex: the trust recorded for the removed hooks stays: {linked}");
+        }
     }
     uninstall_owned_from(codex_home, owned)?;
     Ok(true)
+}
+
+/// Whether `codex_home`'s `hooks.json` has a command `owned` accepts.
+fn names_a_hook(codex_home: &Path, owned: impl Fn(&str) -> bool) -> io::Result<bool> {
+    let bytes = match std::fs::read(codex_home.join("hooks.json")) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let root: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| io::Error::new(ErrorKind::InvalidData, format!("hooks.json: {e}")))?;
+    Ok(root
+        .get("hooks")
+        .and_then(Value::as_object)
+        .is_some_and(|hooks| {
+            hooks
+                .values()
+                .filter_map(Value::as_array)
+                .flat_map(|rules| crate::agent_hook_config::rule_command_strs(rules))
+                .any(owned)
+        }))
+}
+
+/// Refuse when `codex_home`'s `hooks.json` is a link with the deck's hooks in it,
+/// which [`uninstall_from`] leaves alone. For before the trust is dropped, which
+/// those hooks still need.
+pub fn refuse_linked_uninstall(codex_home: &Path) -> io::Result<()> {
+    let linked =
+        crate::agent_hook_config::refuse_symlinked_destination(&codex_home.join("hooks.json"));
+    if linked.is_err() && names_a_hook(codex_home, command_is_deck_owned)? {
+        return linked;
+    }
+    Ok(())
 }
 
 /// Remove the rules whose command `owned` accepts from `codex_home`.
@@ -875,6 +900,7 @@ fn uninstall_owned_from(codex_home: &Path, owned: impl Fn(&str) -> bool) -> std:
     if root == before {
         return Ok(());
     }
+    crate::agent_hook_config::refuse_symlinked_destination(&path)?;
     let contents = serde_json::to_string_pretty(&root)?;
     crate::agent_hook_config::write_atomic(codex_home, &path, contents.as_bytes())
 }
@@ -2327,14 +2353,23 @@ pub fn untrust_deck_hooks_in(home: &Path) -> std::io::Result<usize> {
 /// [`untrust_deck_hooks_in`] for the entries `how` picks.
 fn untrust_matching_hooks_in(home: &Path, how: DeckCommandMatch<'_>) -> std::io::Result<usize> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| home.to_path_buf());
-    let entries = list_hooks_in(home, &cwd)?.entries;
-    let keys: Vec<String> = deck_owned_entries(&entries, home, how)
+    untrust_listed(home, &list_hooks_in(home, &cwd)?.entries, how)
+}
+
+/// [`untrust_matching_hooks_in`] for the hooks Codex listed.
+fn untrust_listed(
+    home: &Path,
+    entries: &[CodexHookEntry],
+    how: DeckCommandMatch<'_>,
+) -> std::io::Result<usize> {
+    let keys: Vec<String> = deck_owned_entries(entries, home, how)
         .into_iter()
         .map(|entry| entry.key.clone())
         .collect();
     if keys.is_empty() {
         return Ok(0);
     }
+    crate::agent_hook_config::refuse_symlinked_destination(&home.join(CONFIG_TOML))?;
     let _guard = INSTALL_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let mut removed = 0;
     edit_trust_state(home, |state| {
@@ -3765,6 +3800,69 @@ mod tests {
         let left: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(left, json!({"hooks": {"PreToolUse": theirs}}));
         assert!(!uninstall_program_from(dir.path(), &gone).unwrap());
+    }
+
+    /// Scenario (PRD #2829): The user's `hooks.json` is a link to a file kept
+    /// elsewhere, with one copy's hooks in it. Removing them is refused with
+    /// words about the link, and both the link and the file stay as they were.
+    /// Another copy, which has none there, finds nothing to remove.
+    #[test]
+    fn uninstalling_leaves_a_linked_hooks_file_alone() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let home = dir.path().join("codex");
+        std::fs::create_dir(&home).unwrap();
+        let deck = crate::test_paths::abs("/opt/deck/dot-agent-deck");
+        install_to(dir.path(), &deck).unwrap();
+        let kept = dir.path().join("hooks.json");
+        let before = std::fs::read(&kept).unwrap();
+        let link = home.join("hooks.json");
+        crate::project_resolve::folder_links::link_file(&kept, &link);
+
+        let other = crate::test_paths::abs("/opt/scoop/dot-agent-deck");
+        assert!(!uninstall_program_from(&home, &other).unwrap());
+        for refused in [
+            uninstall_program_from(&home, &deck).map(drop),
+            refuse_linked_uninstall(&home),
+            uninstall_from(&home),
+        ] {
+            let error = refused.unwrap_err().to_string();
+            assert!(error.contains("is a symlink (left unchanged)"), "{error}");
+        }
+        assert!(link.is_symlink());
+        assert_eq!(std::fs::read(&kept).unwrap(), before);
+    }
+
+    /// Scenario (PRD #2829): Codex lists the deck's hook, and the `config.toml`
+    /// that records its trust is a link to a file kept elsewhere. Dropping the
+    /// trust is refused with words about the link, and both stay as they were.
+    #[test]
+    fn dropping_trust_leaves_a_linked_config_alone() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let home = dir.path().join("codex");
+        std::fs::create_dir(&home).unwrap();
+        let deck = crate::test_paths::abs("/opt/deck/dot-agent-deck");
+        install_to(&home, &deck).unwrap();
+        let source_path = home.join("hooks.json");
+        let entry = CodexHookEntry {
+            key: "deck:stop:0:0".to_string(),
+            command: expected_hook_command(&deck),
+            source_path,
+            current_hash: "sha256:stop".to_string(),
+            trust_status: "trusted".to_string(),
+            is_managed: Some(false),
+            enabled: None,
+        };
+        let kept = dir.path().join("kept.toml");
+        let text = "[hooks.state.\"deck:stop:0:0\"]\ntrusted_hash = \"sha256:stop\"\n";
+        std::fs::write(&kept, text).unwrap();
+        let link = home.join(CONFIG_TOML);
+        crate::project_resolve::folder_links::link_file(&kept, &link);
+
+        let refused = untrust_listed(&home, &[entry], DeckCommandMatch::Program(&deck));
+        let error = refused.unwrap_err().to_string();
+        assert!(error.contains("is a symlink (left unchanged)"), "{error}");
+        assert!(link.is_symlink());
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), text);
     }
 
     /// Issue #730, the uninstall half: `hooks uninstall --agent codex` must take

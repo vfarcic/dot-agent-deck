@@ -396,6 +396,7 @@ fn uninstall_when(config_dir: &Path, takes: impl Fn(&Value) -> bool) -> io::Resu
     if !takes(&serde_json::from_str(raw.get())?) {
         return Ok(false);
     }
+    crate::agent_hook_config::refuse_symlinked_destination(&path)?;
     entries.retain(|(name, _)| name != HOOK_NAME);
     crate::agent_hook_config::write_atomic(config_dir, &path, render(&entries)?.as_bytes())?;
     Ok(true)
@@ -546,6 +547,35 @@ mod tests {
         assert!(uninstall_program_from(dir.path(), &other).unwrap());
         let left: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(left, json!({"mine": {"Stop": []}}));
+    }
+
+    /// Scenario (PRD #2829): The user's `hooks.json` is a link to a file kept
+    /// elsewhere, with the deck's hook in it. Removing the hook is refused with
+    /// words about the link, and both the link and the file stay as they were.
+    /// With no hook of that copy in it, there is nothing to say.
+    #[test]
+    fn uninstalling_leaves_a_linked_hooks_file_alone() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let config = dir.path().join("config");
+        std::fs::create_dir(&config).unwrap();
+        let deck = crate::test_paths::abs("/opt/deck/dot-agent-deck");
+        install_to(dir.path(), &deck).unwrap();
+        let kept = hooks_path(dir.path());
+        let before = std::fs::read(&kept).unwrap();
+        let link = hooks_path(&config);
+        crate::project_resolve::folder_links::link_file(&kept, &link);
+
+        let other = crate::test_paths::abs("/opt/scoop/dot-agent-deck");
+        assert!(!uninstall_program_from(&config, &other).unwrap());
+        for refused in [
+            uninstall_program_from(&config, &deck),
+            uninstall_from(&config),
+        ] {
+            let error = refused.unwrap_err().to_string();
+            assert!(error.contains("is a symlink (left unchanged)"), "{error}");
+        }
+        assert!(link.is_symlink());
+        assert_eq!(std::fs::read(&kept).unwrap(), before);
     }
 
     /// Scenario: Read which shell the deck's Antigravity hook command is

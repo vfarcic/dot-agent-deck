@@ -2645,6 +2645,8 @@ fn codex_install_resolved(binary_path: Result<String, String>) -> Result<(), Str
 fn codex_uninstall() -> Result<(), String> {
     let home = crate::codex_hooks_manage::active_codex_home()
         .ok_or_else(|| "no Codex home resolves (CODEX_HOME and HOME are both unset)".to_string())?;
+    // PRD #2829: hooks that stay in a linked file keep their trust too.
+    crate::codex_hooks_manage::refuse_linked_uninstall(&home).map_err(|e| e.to_string())?;
     // The same two channels, and the same exit code, as the install arm above
     // (issue #1027, item 4). Fixing one of two identical arms and leaving the
     // other is not scoping: this arm reported through `tracing::warn!` and

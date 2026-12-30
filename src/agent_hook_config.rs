@@ -264,6 +264,39 @@ pub(crate) fn overridable_command_word(quoted_exe: &str, windows_dialect: bool) 
     }
 }
 
+/// Refuse when `path` is a symlink — typically `~/.claude/settings.json`
+/// stowed into a dotfiles checkout.
+///
+/// There is no safe silent branch here. A `rename(2)` publish onto the link
+/// path replaces the symlink with a regular file, orphaning the dotfiles copy
+/// so the user's edits and the deck's silently diverge from that point on.
+/// Resolving the link instead means writing through it to a path outside the
+/// directory the deck was pointed at — the write-anywhere hazard a
+/// same-directory publish exists to close, and the reason the temp file below
+/// is never placed in a resolved target's directory. Refusing is the only
+/// branch that destroys nothing: the error reaches the shell on an explicit
+/// `hooks install` / `hooks uninstall`, and `deck.log` on the startup
+/// auto-install (issue #91 covers making that startup refusal visible).
+///
+/// `symlink_metadata` does not follow the final component, so this is the one
+/// stat that can see the link itself. A dangling symlink is caught too — it is
+/// the same arrangement with the target not checked out yet.
+pub(crate) fn refuse_symlinked_destination(path: &Path) -> io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "{} is a symlink (left unchanged): the deck will not replace it with a \
+                 regular file, nor write through it to a path outside {}. Point it at a \
+                 real file, or edit the linked file's hooks by hand.",
+                path.display(),
+                path.parent().unwrap_or(Path::new(".")).display()
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Atomically publish `bytes` to `dest` by writing a temp file in `dir` — which
 /// must be `dest`'s OWN directory, so `rename(2)` stays on one filesystem and is
 /// atomic — and renaming over `dest`. A crash mid-write leaves either the old

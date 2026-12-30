@@ -919,42 +919,9 @@ fn write_settings(path: &Path, settings: &Value) -> io::Result<()> {
         // filename (whose parent is `""`) needs no special case here.
         std::fs::create_dir_all(parent)?;
     }
-    refuse_symlinked_destination(path)?;
+    crate::agent_hook_config::refuse_symlinked_destination(path)?;
     let contents = serde_json::to_string_pretty(settings)?;
     write_atomic(path, contents.as_bytes())
-}
-
-/// Refuse when `path` is a symlink — typically `~/.claude/settings.json`
-/// stowed into a dotfiles checkout.
-///
-/// There is no safe silent branch here. A `rename(2)` publish onto the link
-/// path replaces the symlink with a regular file, orphaning the dotfiles copy
-/// so the user's edits and the deck's silently diverge from that point on.
-/// Resolving the link instead means writing through it to a path outside the
-/// directory the deck was pointed at — the write-anywhere hazard a
-/// same-directory publish exists to close, and the reason the temp file below
-/// is never placed in a resolved target's directory. Refusing is the only
-/// branch that destroys nothing: the error reaches the shell on an explicit
-/// `hooks install` / `hooks uninstall`, and `deck.log` on the startup
-/// auto-install (issue #91 covers making that startup refusal visible).
-///
-/// `symlink_metadata` does not follow the final component, so this is the one
-/// stat that can see the link itself. A dangling symlink is caught too — it is
-/// the same arrangement with the target not checked out yet.
-fn refuse_symlinked_destination(path: &Path) -> io::Result<()> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => Err(io::Error::new(
-            ErrorKind::InvalidInput,
-            format!(
-                "{} is a symlink (left unchanged): the deck will not replace it with a \
-                 regular file, nor write through it to a path outside {}. Point it at a \
-                 real file, or edit the linked file's hooks by hand.",
-                path.display(),
-                path.parent().unwrap_or(Path::new(".")).display()
-            ),
-        )),
-        _ => Ok(()),
-    }
 }
 
 /// Write `bytes` to a temp file in `dest`'s OWN directory and `rename` it over
@@ -2497,7 +2464,8 @@ mod tests {
     /// that file with the malformed config's bytes (#731's second half). The
     /// victim here stands for that file.
     ///
-    /// [`refuse_symlinked_destination`] does not cover this: it guards the
+    /// [`crate::agent_hook_config::refuse_symlinked_destination`] does not
+    /// cover this: it guards the
     /// publish destination, which this path never reaches — the whole point of
     /// the refusal is that the settings file is left unwritten.
     #[cfg(unix)]
