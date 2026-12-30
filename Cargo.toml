@@ -126,7 +126,10 @@ open = "5"
 # once a ratatui-core release adds that 1 only when unicode-width reports the
 # mark as zero-width, together with the `unicode-width` rule in renovate.json.
 unicode-width = "=0.2.2"
-cron = "0.17.0"
+cron = "0.18.0"
+# The date type `cron` takes and returns. No time-zone features: `chrono` reads
+# the host's zone (`next_fire` in `src/scheduler.rs`).
+jiff = { version = "1", default-features = false, features = ["std"] }
 # Issue #1077: OS randomness for the per-spawn hook capability token
 # (`src/hook_provenance.rs`). Already in this workspace's dependency graph as a
 # transitive of `tempfile`/`rand`, so naming it directly adds no new code to the
