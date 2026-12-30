@@ -106,6 +106,12 @@ tauri-plugin-clipboard-manager = "2.3.3"
 # requirement is the latest 2.x when this was added; `Cargo.lock` decides the
 # version built.
 tauri-plugin-notification = "2.8.0"
+# Issue #3101: a second start of the app brings the running app's window to the
+# front and exits (`src/single_instance.rs`). No webview command, so no
+# capability and no npm half. It finds the running app through `zbus` on Linux,
+# which the notification plugin above already brings in. The requirement is the
+# latest 2.x when this was added; `Cargo.lock` decides the version built.
+tauri-plugin-single-instance = "2.5.5"
 [dev-dependencies]
 spec = { path = "../../xtask/spec" }
 # The `#[tokio::test]` attribute needs `macros` + `rt`, and the scripted-socket
