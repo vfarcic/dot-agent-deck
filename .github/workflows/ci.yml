@@ -1954,8 +1954,13 @@ jobs:
       #
       # The condition runs the tests after a red clippy too, so one run reports
       # both; a step that failed before clippy still skips them.
+      #
+      # Two tests per core (issue #3076): most of them wait on timers and PTYs,
+      # so nextest's one per core left two thirds of the CPU idle. The numbers,
+      # and why not more, are in docs/develop/ci-on-demand.md ("Why
+      # `build-macos` runs six tests at once").
       - if: ${{ !cancelled() && steps.clippy.outcome != 'skipped' }}
-        run: cargo nextest run --workspace
+        run: cargo nextest run --workspace --test-threads 6
       # Issue #564: preserve THIS attempt's test results, so a job-level re-run
       # cannot destroy the evidence from a failing one.
       #
