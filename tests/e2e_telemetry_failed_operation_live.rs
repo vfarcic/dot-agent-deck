@@ -132,6 +132,8 @@ fn type_into_pane(deck: &TuiDeck, agent_id: &str, bytes: &[u8]) {
         .block_on(async {
             let client = DaemonClient::new(deck.attach_socket_path().to_path_buf());
             let mut stream = client.attach(agent_id).await.unwrap();
+            // Its screen first: see `e2e_telemetry_intervention_kinds.rs`.
+            stream.next_output().await.unwrap().expect("the screen");
             stream.write_input(bytes).await.unwrap();
             stream.detach().await.unwrap();
         });

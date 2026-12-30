@@ -250,6 +250,10 @@ fn send_attached(deck: &TuiDeck, agent: &AgentRecord, bytes: &[u8]) {
             .unwrap()
             .block_on(async {
                 let mut stream = client.attach(&agent.id).await.unwrap();
+                // As a client does, it has its screen before it types. One
+                // that closed before the daemon had written the screen would
+                // end the attach with its input unread.
+                stream.next_output().await.unwrap().expect("the screen");
                 stream.write_input(bytes).await.unwrap();
                 stream.detach().await.unwrap();
             });
