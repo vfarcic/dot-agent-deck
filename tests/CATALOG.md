@@ -23041,6 +23041,41 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a deletion that failed being tried again, an incomplete list, or a missing actor map (`src/substrate/tidy.rs`'s own tests, against a stand-in atespace), or the hour itself.
 - **Platform coverage:** Linux with KinD.
 
+##### substrate/kind/062 — Claude Code from the image takes two tasks in a real actor, and sleeps after each.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips without the cluster, and fails when the cluster is there without its e2e agent image, dummy Secret or stub.
+- **Agent:** the image's own Claude Code, interactive, with a dummy key from the `anthropic` row and the stub's canned model reply; no model is called.
+- **Asserts:** a task posted as it starts reaches the model with no key typed, its status goes from thinking to idle, its pane shows the reply and its actor is suspended; a second task wakes it and goes the same way; each model request that carries a task has `x-api-key: DUMMY-ANTHROPIC-INJECTED`, no request holds a placeholder, and stopping the agent deletes its actor. It prints the hosts that were blocked, and which of them its card leaves out.
+- **Does not assert:** a real model or key, a tool call, or versions other than the image's.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/063 — Codex from the image takes two tasks in a real actor, and sleeps after each.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips without the cluster, and fails when the cluster is there without its e2e agent image, dummy Secret or stub.
+- **Agent:** the image's own Codex, interactive, with a dummy key from the `openai` row and the stub's canned model reply; no model is called.
+- **Asserts:** a task posted as it starts reaches the model with no key typed, its status goes from thinking to idle, its pane shows the reply and its actor is suspended; a second task wakes it and goes the same way; each model request that carries a task has `authorization: Bearer DUMMY-OPENAI-INJECTED`, no request holds a placeholder, and stopping the agent deletes its actor. It then prints, as `REPORT:`, what `codex sandbox` did inside gVisor, and asserts nothing about it. It prints the hosts that were blocked, and which of them its card leaves out.
+- **Does not assert:** a real model or key, a tool call, or versions other than the image's.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/064 — OpenCode from the image takes two tasks in a real actor, and sleeps after each.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips without the cluster, and fails when the cluster is there without its e2e agent image, dummy Secret or stub.
+- **Agent:** the image's own OpenCode, interactive, with a dummy key from the `anthropic` row and the stub's canned model reply; no model is called.
+- **Asserts:** a task posted as it starts reaches the model with no key typed, its status goes from thinking to idle, its pane shows the reply and its actor is suspended; a second task wakes it and goes the same way; each model request that carries a task has `x-api-key: DUMMY-ANTHROPIC-INJECTED`, no request holds a placeholder, and stopping the agent deletes its actor. It prints the hosts that were blocked, and which of them its card leaves out.
+- **Does not assert:** a real model or key, a tool call, or versions other than the image's.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/065 — Pi from the image takes two tasks in a real actor, and sleeps after each.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips without the cluster, and fails when the cluster is there without its e2e agent image, dummy Secret or stub.
+- **Agent:** the image's own Pi, interactive, with a dummy key from the `anthropic` row and the stub's canned model reply; no model is called.
+- **Asserts:** a task posted as it starts reaches the model with no key typed, its status goes from thinking to idle, its pane shows the reply and its actor is suspended; a second task wakes it and goes the same way; each model request that carries a task has `x-api-key: DUMMY-ANTHROPIC-INJECTED`, no request holds a placeholder, and stopping the agent deletes its actor. It prints the hosts that were blocked, and which of them its card leaves out.
+- **Does not assert:** a real model or key, a tool call, or versions other than the image's.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/066 — Antigravity from the image takes two tasks in a real actor, and sleeps after each.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips without the cluster, and fails when the cluster is there without its e2e agent image, dummy Secret or stub.
+- **Agent:** the image's own Antigravity, interactive, with a dummy key from a `custom` row for `generativelanguage.googleapis.com` and the stub's canned model reply; no model is called.
+- **Asserts:** a task posted as it starts reaches the model with no key typed, its status goes from thinking to idle, its pane shows the reply and its actor is suspended; a second task wakes it and goes the same way; each model request that carries a task has `x-goog-api-key: DUMMY-GEMINI-INJECTED`, no request holds a placeholder, and stopping the agent deletes its actor. It prints the hosts that were blocked, and which of them its card leaves out.
+- **Does not assert:** a real model or key, a tool call, or versions other than the image's.
+- **Platform coverage:** Linux with KinD.
+
 ##### substrate/kind/051 — An upgrade keeps a working agent; an older deck refuses a newer format.
 - **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`); self-skips without the cluster.
 - **Agent:** a stand-in that answers each typed line; no agent and no credential.
@@ -23141,6 +23176,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** none.
 - **Asserts:** `stub` run twice, with a Service for each host it stands in for, then `stub-delete`, leaves no object, no namespace and no env line; someone else's Service in the namespace survives `stub-delete` and keeps the namespace, which the script says; someone else's ConfigMap under the stub's name makes `stub` refuse before anything is applied and survives `stub-delete`.
 - **Does not assert:** a real cluster (`substrate/kind/004` uses the deployed stub).
+- **Platform coverage:** linux.
+
+##### substrate/stub/003 — A model request to the stub gets a reply that ends the turn.
+- **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`): `scripts/substrate-stub-model.js` in node on this machine.
+- **Agent:** none.
+- **Asserts:** a streaming request in the shape of Anthropic's Messages, OpenAI's Responses and Gemini's `streamGenerateContent` is answered with `KIND-TURN-DONE` and that provider's end of turn; Gemini's model list names models; any other path is a 404.
+- **Does not assert:** that the agent programs accept those replies (`substrate/kind/062`–`066`).
 - **Platform coverage:** linux.
 
 #### substrate/creds

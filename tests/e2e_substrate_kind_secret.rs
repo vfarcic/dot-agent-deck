@@ -811,6 +811,58 @@ fn stub_001_without_an_image_it_says_what_to_run() {
     assert_eq!(cluster.namespace("dad-stub"), None);
 }
 
+/// Scenario: Serve the stub's canned model replies on this machine and ask for one in each provider's streaming shape, as Claude Code, Codex and Antigravity do. Each answers the text the KinD tests look for and says that the turn ended, and a path no provider has is a 404.
+#[spec("substrate/stub/003")]
+#[test]
+fn stub_003_a_model_request_gets_a_reply_that_ends_the_turn() {
+    let replies =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/substrate-stub-model.js");
+    let ask = r#"
+const model = require(process.argv[1]);
+const server = require("http").createServer((q, r) => {
+  const parts = [];
+  q.on("data", (d) => parts.push(d)).on("end", () => model(q, Buffer.concat(parts).toString(), r));
+});
+server.listen(0, "127.0.0.1", async () => {
+  const at = `http://127.0.0.1:${server.address().port}/run/model`;
+  const post = async (path) => (await fetch(at + path, { method: "POST", body: '{"stream":true,"model":"m"}' })).text();
+  const said = { anthropic: await post("/v1/messages?beta=true"), openai: await post("/v1/responses"),
+    gemini: await post("/v1beta/models/gemini-x:streamGenerateContent?alt=sse"),
+    models: await (await fetch(at + "/v1beta/models")).text(), other: String((await fetch(at + "/v1/other")).status) };
+  console.log(JSON.stringify(said));
+  server.closeAllConnections();
+  server.close();
+});"#;
+    let out = std::process::Command::new("node")
+        .args(["-e", ask])
+        .arg(&replies)
+        .output()
+        .expect("run node");
+    assert!(out.status.success(), "{}", text(&out));
+    let said: serde_json::Value = serde_json::from_slice(&out.stdout).expect("its answers");
+    let events = |of: &str| -> Vec<serde_json::Value> {
+        let body = said[of].as_str().unwrap();
+        body.lines()
+            .filter_map(|l| l.strip_prefix("data: "))
+            .map(|l| serde_json::from_str(l).expect("an event is JSON"))
+            .collect()
+    };
+    let claude = events("anthropic");
+    assert_eq!(claude[2]["delta"]["text"], "KIND-TURN-DONE");
+    assert_eq!(claude[4]["delta"]["stop_reason"], "end_turn");
+    assert_eq!(claude.last().unwrap()["type"], "message_stop");
+    let codex = events("openai");
+    let done = codex.last().unwrap();
+    assert_eq!(done["type"], "response.completed");
+    let output = &done["response"]["output"][0]["content"][0]["text"];
+    assert_eq!(output, "KIND-TURN-DONE");
+    let agy = &events("gemini")[0]["candidates"][0];
+    assert_eq!(agy["content"]["parts"][0]["text"], "KIND-TURN-DONE");
+    assert_eq!(agy["finishReason"], "STOP");
+    assert!(said["models"].as_str().unwrap().contains("models/gemini-"));
+    assert_eq!(said["other"], "404");
+}
+
 /// Scenario: `stub` then `stub-delete` on a cluster holding nothing else leaves nothing. With someone's own Service added to the stub's namespace, `stub-delete` deletes the script's objects, keeps that Service and the namespace, and says so. With someone's own ConfigMap under the stub's name, `stub` refuses and changes nothing. (Qodo 4896924979.)
 #[spec("substrate/stub/002")]
 #[test]
@@ -822,6 +874,7 @@ fn stub_002_only_its_own_objects_are_changed_or_deleted() {
         "service/api-github-com",
         "service/api-openai-com",
         "service/docs-example-com",
+        "service/generativelanguage-googleapis-com",
         "service/github-com",
         "service/gitlab-example-com",
         "service/models-example-com",

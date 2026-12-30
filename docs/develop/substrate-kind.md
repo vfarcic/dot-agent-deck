@@ -16,9 +16,9 @@ scripts/substrate-kind.sh helm     # fetch the pinned helm into .substrate-kind/
 scripts/substrate-kind.sh workerpool        # (re)create the WorkerPool agents run on
 scripts/substrate-kind.sh secret   # opt-in: this shell's ANTHROPIC_API_KEY into a Secret in the cluster
 scripts/substrate-kind.sh secret-delete     # delete that Secret and its grant again
-scripts/substrate-kind.sh secret --dummy    # for kind/004: a Secret of fixed DUMMY values (dad-secrets/dad-dummy), never a real key
+scripts/substrate-kind.sh secret --dummy    # for kind/004 and 062 to 066: a Secret of fixed DUMMY values (dad-secrets/dad-dummy), never a real key
 scripts/substrate-kind.sh secret-delete --dummy   # delete the dummy Secret (the grant stays while another Secret is in dad-secrets)
-scripts/substrate-kind.sh stub     # for kind/004: a stub upstream in dad-stub that logs the credential headers it gets
+scripts/substrate-kind.sh stub     # for the same tests: a stub upstream in dad-stub that logs the credential headers it gets and gives canned model replies
 scripts/substrate-kind.sh stub-delete       # delete the stub, and its namespace once nothing else is in it
 scripts/substrate-kind.sh down     # delete the cluster (tools and checkout stay as a cache)
 scripts/substrate-kind.sh down --purge      # also delete the tools and the Substrate checkout
@@ -47,6 +47,7 @@ More KinD tests run an agent in an actor, from the image `up` built:
 
 - `substrate/kind/001` (`tests/e2e_substrate_kind.rs`, lane 1): a shell agent, reached through the router, echoes a typed line, and stopping it deletes its actor. It prints `SKIP:` without the cluster or without `DAD_SUBSTRATE_KIND_IMAGE` in the env file.
 - `substrate/kind/004` (`tests/e2e_substrate_kind.rs`, lane 1, PRD #2662 M5a): credentials and network in a real actor, with no real credential. It needs `image --e2e`, `secret --dummy` and `stub` first, and so do the others in that file that start from the stub's repository (`030`, `036`, `037`, `038`). The daemon it starts carries `DOT_AGENT_DECK_E2E_CREDENTIAL_STUB` (e2e builds only), which gives each egress rule for one host (a wildcard has none) a cleartext twin on the stub's Service for that host (`api-anthropic-com.dad-stub.svc.cluster.local` and so on), so the stub's log shows what the gateway injected; the test reads it with the cluster's `kubectl`. The same variable sends the agent's project clone to the stub (PRD #2662 M5b): `https://github.com/<path>` becomes `http://github-com.<stub>/<path>`, with git's placeholder header set for that address too, and the stub serves a one-commit repository at `fixture.git` over smart HTTP, only to a request that carries the dummy git credential. After a change to the stub, run `stub` again: it replaces the running one.
+- `substrate/kind/062` to `066` (`tests/e2e_substrate_kind.rs`, lane 1, PRD #2662 M7): Claude Code, Codex, OpenCode, Pi and Antigravity, the real program from the image each time, take two tasks by themselves and sleep after each. A request whose path goes through `/model/` gets a canned reply from the stub (`scripts/substrate-stub-model.js`), so a turn ends without a model. They need `image --e2e`, `secret --dummy` and `stub` as `004` does, and fail without them once there is a cluster. Run them with `--no-capture` to see which hosts each agent had blocked, which is what `egress::background_hosts` is checked against, and for `063` what Codex's command sandbox did inside gVisor.
 - `substrate/live/001` (`tests/e2e_substrate_live.rs`, lane 2): Claude Code on Haiku in an actor, driven through the TUI, writes a sentinel file in the actor. It runs `secret` itself and `secret-delete` when it ends, pass or fail, so the key is in the cluster only while the test runs.
 
 ```sh

@@ -1087,6 +1087,13 @@ slow-timeout = { period = "60s", terminate-after = 14 }
 filter = 'test(kind_001_a_shell_agent_runs_in_an_actor_and_stop_deletes_it) | test(kind_002_team_mail_badges_clear_and_actor_cleanup) | test(kind_003_suspension_survives_router_idle_mail_wakes_and_stop_deletes) | test(kind_004_credentials_are_injected_and_a_blocked_host_can_be_allowed)'
 slow-timeout = { period = "60s", terminate-after = 8 }
 
+# PRD #2662 M7: each agent's real program in an actor, two tasks each. The
+# start is bounded at 300s and each of a turn's steps at 90s; kind/063 then
+# starts a second actor. The daemon's explicit lifetime is 840s.
+[[profile.default.overrides]]
+filter = 'binary(e2e_substrate_kind) & test(/_from_the_image_takes_two_tasks$/)'
+slow-timeout = { period = "60s", terminate-after = 13 }
+
 # PRD #2662 M2: `substrate/live/001` (lane 2) runs Claude Code on Haiku in a
 # real actor through the TUI: a first start bounded at 420s, a model turn at
 # 240s, the shell check at 60s and the actor's delete at 90s. Setup and the

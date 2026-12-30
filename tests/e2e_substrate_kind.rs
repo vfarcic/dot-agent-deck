@@ -2125,3 +2125,338 @@ while IFS= read -r line; do sh -c "$line"; done
         );
     }
 }
+
+/// How long each step of a turn may take: the deck handing the task over, the
+/// stub's reply coming back through the gateway, and the sleep after it.
+const TURN_STEP: Duration = Duration::from_secs(90);
+
+/// One agent's real program, in an actor of its own from the deck's image,
+/// which takes its tasks by itself, against the stub's canned model replies.
+struct RealAgent {
+    cluster: KindCluster,
+    // Before the daemon, so a failure is explained while it still answers.
+    pane: &'static str,
+    id: String,
+    nonce: String,
+    actor: String,
+    events: common::EventSub,
+    _cleanup: DeckCleanup,
+    daemon: common::DaemonProc,
+    _log: DaemonLog,
+    rt: tokio::runtime::Runtime,
+}
+
+impl RealAgent {
+    /// Start `command` as an agent of `kind`, given the stub's twin of `host`
+    /// for this run, on a deck whose one model credential is `row`. `None`,
+    /// said as a skip, without a cluster; anything else that is missing fails.
+    fn start(
+        pane: &'static str,
+        kind: &str,
+        row: (&str, &str),
+        host: &str,
+        command: impl Fn(&str) -> String,
+    ) -> Option<Self> {
+        // Dummy credentials only; never the host's own.
+        common::dummy_credentials_only();
+        let Some(cluster) = kind_cluster() else {
+            skip_kind("no KinD Substrate cluster is configured");
+            return None;
+        };
+        let image = cluster.e2e_image.clone().expect(NO_E2E_IMAGE);
+        let (secret, stub) = kind_004_fixture(&cluster).unwrap_or_else(|why| panic!("{why}"));
+        cluster.install_credentials(&[
+            (row.0, format!("{secret}/{}", row.1)),
+            ("git:github.com", secret),
+        ]);
+        let log = DaemonLog::new(pane);
+        let log_env = log.env();
+        let mut env: Vec<(&str, &str)> = log_env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        env.extend([
+            cluster.deck_env(),
+            (STUB_ENV, stub.as_str()),
+            ("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "840"),
+            ("DOT_AGENT_DECK_E2E_SLEEP_AFTER_MS", "5000"),
+            ("DOT_AGENT_DECK_E2E_SLEEP_TICK_MS", "500"),
+        ]);
+        let daemon = common::spawn_cluster_daemon_serve(&env);
+        let _cleanup = cluster.cleanup_deck(&daemon.attach_socket);
+        for (key, value) in settings(&image) {
+            let set = daemon.run_deck_cli(&daemon.home, &["substrate", "set", key, &value]);
+            assert!(set.status.success(), "set {key}: {}", text(&set));
+        }
+        let nonce = format!("{pane}-{}", std::process::id());
+        let twin = dot_agent_deck::substrate::egress::stub_host(host, &stub);
+        let events = daemon.subscribe_events();
+        let reply = repository::approve_and_start(
+            &daemon.attach_socket,
+            serde_json::json!({"op":"start-agent","agent_type":kind,"rows":40,"cols":180,
+                "command":command(&format!("http://{twin}/{nonce}/model")),
+                "env":[["DOT_AGENT_DECK_PANE_ID",pane]],"repository":{"url":STUB_REPOSITORY}}),
+        );
+        assert_eq!(reply["ok"], true, "{pane} starts: {reply}");
+        let actor = actor_of(&cluster, &daemon.attach_socket, pane).expect("its actor");
+        Some(Self {
+            pane,
+            id: reply["id"].as_str().unwrap().into(),
+            nonce,
+            actor,
+            events,
+            _cleanup,
+            daemon,
+            _log: log,
+            rt: tokio::runtime::Runtime::new().expect("runtime"),
+            cluster,
+        })
+    }
+
+    fn client(&self) -> DaemonClient {
+        DaemonClient::new(self.daemon.attach_socket.clone())
+    }
+
+    fn placement(&self) -> Option<dot_agent_deck::agent_pty::PlacementView> {
+        let agents = self.rt.block_on(self.client().list_agents()).ok()?;
+        agents.into_iter().find(|a| a.id == self.id)?.placement
+    }
+
+    fn asleep(&self) -> bool {
+        use dot_agent_deck::substrate::ateapi_v1::ActorState;
+        self.placement().is_some_and(|p| p.link == LinkView::Asleep)
+            && self.rt.block_on(actor_state(&self.cluster, &self.actor))
+                == Some(ActorState::Suspended as i32)
+    }
+
+    /// Give it `task`, and wait for its request to the model, its status
+    /// while it works and once the turn is over, and its sleep.
+    fn takes(&self, task: &str, first: bool) {
+        let started = if first { FIRST_START } else { TURN_STEP };
+        let since = chrono::Utc::now();
+        common::post_message_on(
+            &self.daemon.attach_socket,
+            self.pane,
+            &self.id,
+            &format!("{task}: reply with one word and end your turn. Do not use tools."),
+        )
+        .expect("post the task");
+        assert!(
+            common::wait_until(started, || {
+                let lines = stub_log(&self.cluster, &self.nonce);
+                lines.iter().any(|l| {
+                    l["tasks"]
+                        .as_array()
+                        .is_some_and(|tasks| tasks.iter().any(|t| t == task))
+                })
+            }),
+            "{task} was not taken: no request to the model carries it"
+        );
+        use dot_agent_deck::event::EventType;
+        let working = self.events.wait_for(
+            |e| {
+                e.pane_id.as_deref() == Some(self.pane)
+                    && e.event_type == EventType::Thinking
+                    && e.timestamp >= since
+            },
+            TURN_STEP,
+        );
+        assert!(!working.is_unproven(), "its report keeps its capability");
+        self.events.wait_for(
+            |e| {
+                e.pane_id.as_deref() == Some(self.pane)
+                    && e.event_type == EventType::Idle
+                    && e.timestamp >= working.timestamp
+            },
+            TURN_STEP,
+        );
+        assert!(
+            common::wait_until(TURN_STEP, || self.asleep()),
+            "after {task} it does not fall asleep"
+        );
+    }
+
+    /// Two tasks, the second to a sleeping agent, with `header` as the
+    /// gateway injected it on each request to the model; then its deletion.
+    fn takes_two_tasks(&self, header: (&str, &str)) {
+        self.takes("KIND-TASK-ONE", true);
+        assert!(
+            common::wait_for_pane_text_on(
+                &self.daemon.attach_socket,
+                &self.id,
+                "KIND-TURN-DONE",
+                TURN_STEP
+            ),
+            "the pane does not show the model's reply"
+        );
+        self.takes("KIND-TASK-TWO", false);
+        let lines = stub_log(&self.cluster, &self.nonce);
+        let model: Vec<_> = lines.iter().filter(|l| !l["tasks"].is_null()).collect();
+        for line in &model {
+            assert_eq!(line[header.0].as_str(), Some(header.1), "{line}");
+        }
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.to_string().contains("dad-placeholder")),
+            "a placeholder reached the stub: {lines:?}"
+        );
+        // For the lists of `egress::background_hosts`: `--no-capture` shows it.
+        eprintln!("{} blocked hosts: {:?}", self.pane, self.blocked());
+        self.rt
+            .block_on(self.client().stop_agent(&self.id))
+            .expect("stop");
+        wait_deleted(&self.cluster, &self.actor, DELETED);
+    }
+
+    /// The blocked hosts, each with whether the card leaves it out.
+    fn blocked(&self) -> Vec<(String, bool)> {
+        let hosts = self.placement().and_then(|p| p.blocked).unwrap_or_default();
+        hosts.into_iter().map(|b| (b.host, b.background)).collect()
+    }
+}
+
+impl Drop for RealAgent {
+    /// What a failure needs to be understood from one run.
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        let socket = &self.daemon.attach_socket;
+        eprintln!("---- {}: its record ----", self.pane);
+        eprintln!("{:#?}", self.placement());
+        eprintln!("blocked: {:?}", self.blocked());
+        eprintln!("---- its pane ----");
+        eprintln!(
+            "{}",
+            common::strip_ansi(&common::pane_snapshot_on(socket, &self.id))
+        );
+        eprintln!("---- its cards and mail ----");
+        let status = self
+            .daemon
+            .run_deck_cli(&self.daemon.home, &["daemon", "status", "--json"]);
+        eprintln!("{}", text(&status));
+        eprintln!("---- what the stub was asked ----");
+        for line in stub_log(&self.cluster, &self.nonce) {
+            eprintln!("{line}");
+        }
+        eprintln!("---- the last requests of anyone, should its run be missing above ----");
+        for line in stub_log(&self.cluster, "").iter().rev().take(15) {
+            eprintln!("{line}");
+        }
+    }
+}
+
+/// Scenario: On the developer KinD cluster, start the image's own Claude Code from the stub's repository with a dummy key, and post it a task as it starts. It takes the task by itself, the stub's canned model reply ends its turn and shows in its pane, and its card goes from working to idle to asleep. A second task wakes it and goes the same way.
+#[spec("substrate/kind/062")]
+#[test]
+fn kind_062_claude_code_from_the_image_takes_two_tasks() {
+    let Some(claude) = RealAgent::start(
+        "kind-062",
+        "claude_code",
+        ("anthropic", "anthropic"),
+        "api.anthropic.com",
+        |url| format!("ANTHROPIC_BASE_URL='{url}' claude --model claude-haiku-4-5-20251001"),
+    ) else {
+        return;
+    };
+    claude.takes_two_tasks(("x-api-key", "DUMMY-ANTHROPIC-INJECTED"));
+}
+
+/// Scenario: On the developer KinD cluster, start the image's own Codex from the stub's repository with a dummy key, and post it a task as it starts. It takes the task by itself, the stub's canned model reply ends its turn and shows in its pane, and its card goes from working to idle to asleep; a second task wakes it and goes the same way. Another sandbox then runs one command in Codex's own command sandbox and the test prints what came of it.
+#[spec("substrate/kind/063")]
+#[test]
+fn kind_063_codex_from_the_image_takes_two_tasks() {
+    let Some(codex) = RealAgent::start(
+        "kind-063",
+        "codex",
+        ("openai", "openai"),
+        "api.openai.com",
+        |url| format!("codex -c 'openai_base_url=\"{url}/v1\"'"),
+    ) else {
+        return;
+    };
+    codex.takes_two_tasks(("authorization", "Bearer DUMMY-OPENAI-INJECTED"));
+    // Reported only: whether Codex's own sandbox works inside gVisor.
+    let sandboxed = kind_005_start(
+        &codex.rt,
+        &codex.cluster,
+        &codex.client(),
+        &codex.daemon.attach_socket,
+        "kind-063-sandbox",
+        "codex",
+        r#"codex sandbox -- sh -c 'echo kind63-ran-in-it; touch /etc/kind63' 2>&1 | head -c 3000
+printf 'kind63-done\n'
+while IFS= read -r line; do sh -c "$line"; done"#,
+        "kind63-done",
+        FIRST_START,
+    );
+    eprintln!(
+        "REPORT: codex's command sandbox inside gVisor:\n{}",
+        common::strip_ansi(sandboxed.seen.as_bytes())
+    );
+    codex
+        .rt
+        .block_on(codex.client().stop_agent(&sandboxed.id))
+        .expect("stop");
+    wait_deleted(&codex.cluster, &sandboxed.actor, DELETED);
+}
+
+/// Scenario: On the developer KinD cluster, start the image's own OpenCode from the stub's repository with a dummy key, and post it a task as it starts. It takes the task by itself, the stub's canned model reply ends its turn and shows in its pane, and its card goes from working to idle to asleep. A second task wakes it and goes the same way.
+#[spec("substrate/kind/064")]
+#[test]
+fn kind_064_opencode_from_the_image_takes_two_tasks() {
+    let Some(opencode) = RealAgent::start(
+        "kind-064",
+        "open_code",
+        ("anthropic", "anthropic"),
+        "api.anthropic.com",
+        |url| {
+            let config = serde_json::json!({"model":"anthropic/claude-haiku-4-5",
+                "providers":{"anthropic":{"settings":{"baseURL":format!("{url}/v1")}}}});
+            format!("OPENCODE_CONFIG_CONTENT='{config}' opencode")
+        },
+    ) else {
+        return;
+    };
+    opencode.takes_two_tasks(("x-api-key", "DUMMY-ANTHROPIC-INJECTED"));
+}
+
+/// Scenario: On the developer KinD cluster, start the image's own Pi from the stub's repository with a dummy key, and post it a task as it starts. It takes the task by itself, the stub's canned model reply ends its turn and shows in its pane, and its card goes from working to idle to asleep. A second task wakes it and goes the same way.
+#[spec("substrate/kind/065")]
+#[test]
+fn kind_065_pi_from_the_image_takes_two_tasks() {
+    let Some(pi) = RealAgent::start(
+        "kind-065",
+        "pi",
+        ("anthropic", "anthropic"),
+        "api.anthropic.com",
+        |url| {
+            // Pi takes another endpoint from this file alone.
+            let models = serde_json::json!({"providers":{"anthropic":{"baseUrl":url}}});
+            let script = format!(
+                "printf %s '{models}' >\"$HOME/.pi/agent/models.json\" && exec pi --provider anthropic --model claude-haiku-4-5"
+            );
+            format!("env sh -c {}", shlex::try_quote(&script).unwrap())
+        },
+    ) else {
+        return;
+    };
+    pi.takes_two_tasks(("x-api-key", "DUMMY-ANTHROPIC-INJECTED"));
+}
+
+/// Scenario: On the developer KinD cluster, start the e2e image's own Antigravity from the stub's repository with a dummy Gemini key from a `custom` credential, and post it a task as it starts. It takes the task by itself, the stub's canned model reply ends its turn and shows in its pane, and its card goes from working to idle to asleep. A second task wakes it and goes the same way.
+#[spec("substrate/kind/066")]
+#[test]
+fn kind_066_antigravity_from_the_image_takes_two_tasks() {
+    let Some(agy) = RealAgent::start(
+        "kind-066",
+        "antigravity",
+        (
+            "custom:generativelanguage.googleapis.com",
+            "gemini,env=GEMINI_API_KEY,header=x-goog-api-key,prefix=",
+        ),
+        "generativelanguage.googleapis.com",
+        |url| format!("GOOGLE_GEMINI_BASE_URL='{url}' agy"),
+    ) else {
+        return;
+    };
+    agy.takes_two_tasks(("x-goog-api-key", "DUMMY-GEMINI-INJECTED"));
+}

@@ -155,13 +155,21 @@ impl KindCluster {
     }
 
     /// Install this test's deck with `rows` as its credentials list, each as
-    /// what it is for and its Secret. Before its daemon starts: the list is
-    /// read once.
+    /// what it is for and its Secret, a `custom` one's settings after it as
+    /// `--credential` takes them. Before its daemon starts: the list is read
+    /// once.
     #[allow(dead_code)]
     pub fn install_credentials(&self, rows: &[(&str, String)]) {
         let rows: Vec<String> = rows
             .iter()
-            .map(|(purpose, secret)| format!("{{ for = {purpose:?}, secret = {secret:?} }}"))
+            .map(|(purpose, given)| {
+                let mut parts = given.split(',');
+                let mut row = format!("for = {purpose:?}, secret = {:?}", parts.next().unwrap());
+                for (key, value) in parts.map(|p| p.split_once('=').expect("NAME=value")) {
+                    row.push_str(&format!(", {key} = {value:?}"));
+                }
+                format!("{{ {row} }}")
+            })
             .collect();
         let path = self
             .deck_dir()

@@ -51,15 +51,17 @@
 #   secret --dummy
 #             for the credential tests (substrate/kind/004 and 005): a Secret
 #             of fixed DUMMY values, never a real credential
-#             (dad-secrets/dad-dummy, keys anthropic, openai, basic, token
-#             and claude-token), the same grant, and
+#             (dad-secrets/dad-dummy, keys anthropic, openai, basic, token,
+#             claude-token and gemini), the same grant, and
 #             its name in the env file (DAD_SUBSTRATE_KIND_DUMMY_SECRET)
 #   stub      for the same test: an in-cluster stub upstream (namespace
 #             dad-stub) that logs the credential headers each request
 #             carries and answers 401, except for a one-commit git repository
-#             (fixture.git) it serves to the dummy git credential, with one
-#             Service per credential host
-#             (api-anthropic-com, api-openai-com, github-com, api-github-com),
+#             (fixture.git) it serves to the dummy git credential and, on a
+#             path through /model/, a canned model reply
+#             (scripts/substrate-stub-model.js), with one Service per
+#             credential host (api-anthropic-com, api-openai-com, github-com,
+#             api-github-com, generativelanguage-googleapis-com, …),
 #             run from the agent image; its DNS suffix goes in the env file
 #             (DAD_SUBSTRATE_KIND_STUB). stub-delete removes it
 #   cluster-dir <dir>
@@ -652,12 +654,13 @@ DUMMY_VALUES=(
   "basic=RFVNTVktR0lULUlOSkVDVEVE"
   "token=DUMMY-GH-INJECTED"
   "claude-token=DUMMY-CLAUDE-TOKEN-INJECTED"
+  "gemini=DUMMY-GEMINI-INJECTED"
 )
 DUMMY=0
 STUB_NAMESPACE="dad-stub"
 # A Service for each host a test's agent asks for: those the credentials are
 # for, and docs.example.com, a site a test allows.
-STUB_HOSTS=(api-anthropic-com api-openai-com github-com api-github-com gitlab-example-com models-example-com docs-example-com)
+STUB_HOSTS=(api-anthropic-com api-openai-com github-com api-github-com gitlab-example-com models-example-com docs-example-com generativelanguage-googleapis-com)
 POLICY_CONFIGMAP="k8s-credential-provider-namespace-policy"
 
 # Set NAME=VALUE in the env file, replacing an earlier line of that name.
@@ -1188,11 +1191,20 @@ cmd_secret_delete() {
 
 # The stub upstream's code: logs each request's credential headers (dummy
 # values only) as one JSON line, and answers 401 so nothing mistakes it for a
-# provider. A path through fixture.git is the exception: with the dummy git
+# provider. A path through /model/ gets a canned model reply (model.js beside
+# it, scripts/substrate-stub-model.js), and one through fixture.git: with the dummy git
 # credential it serves a one-commit repository over git's smart HTTP, pushes
 # included, whose commit the test makes again on its side (same content, author and dates).
 STUB_JS='const http = require("http");
 const { execSync, spawn } = require("child_process");
+const zlib = require("zlib");
+const model = require("./model.js");
+// The body as text; one in an encoding this node cannot undo reads as empty.
+const plain = (q, body) => {
+  const undo = { gzip: zlib.gunzipSync, br: zlib.brotliDecompressSync, zstd: zlib.zstdDecompressSync };
+  try { return (q.headers["content-encoding"] ? undo[q.headers["content-encoding"]](body) : body).toString(); }
+  catch { return ""; }
+};
 execSync(`rm -rf /tmp/git && mkdir -p /tmp/git/fixture && cd /tmp/git/fixture &&
   git init -q -b main && echo pushed > pushed.txt && git add pushed.txt && git commit -q -m fixture &&
   git config http.receivepack true`,
@@ -1224,15 +1236,22 @@ http.createServer((q, r) => {
     console.log(JSON.stringify({ method: q.method, host: q.headers.host, url: q.url, authorization: q.headers["authorization"] }));
     return git(q, r, repo[1], repo[2]);
   }
-  q.resume();
+  const parts = [];
+  q.on("data", (d) => parts.push(d));
   q.on("end", () => {
-    const h = q.headers;
+    const h = q.headers, body = plain(q, Buffer.concat(parts));
+    // Which tasks of a test the request carries.
+    const tasks = body.match(/KIND-TASK-[A-Z]+/g);
     console.log(JSON.stringify({ method: q.method, host: h.host, url: q.url,
-      "x-api-key": h["x-api-key"], "api-key": h["api-key"], authorization: h["authorization"], "anthropic-beta": h["anthropic-beta"] }));
+      "x-api-key": h["x-api-key"], "api-key": h["api-key"], authorization: h["authorization"], "anthropic-beta": h["anthropic-beta"],
+      "x-goog-api-key": h["x-goog-api-key"], tasks: tasks ? [...new Set(tasks)] : undefined }));
+    if (q.url.includes("/model/")) return model(q, body, r);
     r.writeHead(401, { "content-type": "application/json" });
     r.end(JSON.stringify({ error: { type: "authentication_error", message: "dot-agent-deck stub: not a provider" } }));
   });
 }).listen(8080, () => console.log("stub listening on 8080"));'
+
+STUB_MODEL_JS="$(dirname "${BASH_SOURCE[0]}")/substrate-stub-model.js"
 
 # The stub's objects, as kind/name.
 stub_objects() {
@@ -1248,7 +1267,7 @@ stub_objects() {
 cmd_stub() {
   require_owned_cluster "deploy the stub in"
   local image ns_state host object state code
-  code="$(sha256sum <<<"${STUB_JS}" | cut -d' ' -f1)"
+  code="$(cat - "${STUB_MODEL_JS}" <<<"${STUB_JS}" | sha256sum | cut -d' ' -f1)"
   # `|| true`: with no such line the message below says what to run.
   image="$(grep '^DAD_SUBSTRATE_KIND_IMAGE=' "${ENV_FILE}" | cut -d= -f2- || true)"
   [[ -n "${image}" ]] || die "the env file names no agent image; run $0 image first"
@@ -1264,7 +1283,7 @@ cmd_stub() {
   kc create namespace "${STUB_NAMESPACE}" --dry-run=client -o yaml |
     kc label --local -f - "${OWNER_LABEL}=${OWNER_VALUE}" -o yaml |
     kc apply -f - >/dev/null
-  kc -n "${STUB_NAMESPACE}" create configmap stub --from-literal=stub.js="${STUB_JS}" --dry-run=client -o yaml |
+  kc -n "${STUB_NAMESPACE}" create configmap stub --from-literal=stub.js="${STUB_JS}" --from-file=model.js="${STUB_MODEL_JS}" --dry-run=client -o yaml |
     kc label --local -f - "${OWNER_LABEL}=${OWNER_VALUE}" -o yaml |
     kc apply -f - >/dev/null
   kc label --local -f - "${OWNER_LABEL}=${OWNER_VALUE}" -o yaml <<YAML | kc apply -f - >/dev/null
