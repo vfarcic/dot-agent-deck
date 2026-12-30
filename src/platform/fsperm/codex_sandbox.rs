@@ -12,7 +12,9 @@
 //! identifier belongs to which folder into `cap_sid` in its home, and only an
 //! entry recorded there for the very folder, or for one above it, is taken for
 //! the sandbox's. `windows.rs` adds what needs the system: the file is one only
-//! this user can write, and Windows knows no account of that identifier.
+//! this user can write, which is what the exception rests on. That Windows finds
+//! no account of the identifier is asked as well, and proves less: a domain that
+//! does not reply in time gives the same answer.
 //!
 //! Codex's *elevated* sandbox also grants the local group `CodexSandboxUsers`,
 //! whose members are accounts of the computer that every user's Codex shares.

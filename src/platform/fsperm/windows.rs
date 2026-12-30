@@ -989,8 +989,8 @@ fn account_name(sid: &str) -> Option<String> {
     look_up_account(sid).ok()
 }
 
-/// Whether Windows says that no account it can ask about has the SID `sid`. Any
-/// other failure of the question, such as a domain that does not answer, is no.
+/// Whether Windows finds no account of the SID `sid`. That is no proof there is
+/// none: Windows gives the same answer when a domain does not reply in time.
 fn names_no_account(sid: &str) -> bool {
     look_up_account(sid).is_err_and(|e| e.raw_os_error() == Some(ERROR_NONE_MAPPED as i32))
 }
@@ -1146,17 +1146,20 @@ pub(crate) fn untrusted_path_writer(path: &Path) -> Option<String> {
 /// `codex_home`, lets nobody in and is passed over (issue #3108,
 /// [`super::codex_sandbox`]).
 pub(crate) fn untrusted_folder_writer(path: &Path, codex_home: Option<&Path>) -> Option<String> {
-    let codex = codex_home.and_then(codex_sandbox_ids);
-    untrusted_writer_on_the_way(path, true, codex.as_ref())
+    untrusted_writer_on_the_way(path, true, codex_home)
 }
 
 /// The identifiers the Codex whose home is `home` recorded for its sandbox, or
-/// `None` when they cannot be read or another account could have written them.
+/// `None` when they cannot be read or another account could have written them. A
+/// home on the network is not opened: it is not trusted, and may not answer.
 fn codex_sandbox_ids(home: &Path) -> Option<SandboxIds> {
     use std::io::Read as _;
 
     const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
+    if is_on_network(home) {
+        return None;
+    }
     let path = home.join(super::codex_sandbox::FILE_NAME);
     let file = std::fs::File::open(&path).ok()?;
     // The file held open is judged and then read; the path says whether another
@@ -1182,7 +1185,7 @@ fn codex_sandbox_ids(home: &Path) -> Option<SandboxIds> {
 fn untrusted_writer_on_the_way(
     path: &Path,
     folder: bool,
-    codex: Option<&SandboxIds>,
+    codex_home: Option<&Path>,
 ) -> Option<String> {
     use std::collections::VecDeque;
     use std::ffi::OsString;
@@ -1210,11 +1213,15 @@ fn untrusted_writer_on_the_way(
         Ok(sid) => sid,
         Err(e) => return Some(format!("the current user's SID cannot be read ({e})")),
     };
+    // Read only when an entry would keep the folder refused.
+    let codex = std::cell::LazyCell::new(|| codex_home.and_then(codex_sandbox_ids));
     let judge = |entry: &Path, file: &std::fs::File, role: Role| {
         let what = format!("`{}`", entry.display());
         match file_security(file.as_raw_handle() as HANDLE) {
             Ok(security) => foreign_writer_except(&security, role, &ours, |ace| {
-                codex.is_some_and(|codex| codex.made(ace, &entry.to_string_lossy(), &ours))
+                codex
+                    .as_ref()
+                    .is_some_and(|codex| codex.made(ace, &entry.to_string_lossy(), &ours))
                     && names_no_account(&ace.sid)
             })
             .map(|foreign| foreign.describe(&what, account_label)),
@@ -1779,6 +1786,13 @@ mod tests {
         assert!(
             untrusted_path_writer(&program_in(&project)).is_some(),
             "a program is judged without the exception"
+        );
+
+        let shared = home.unwrap().to_str().unwrap().replacen(':', "$", 1);
+        let shared = format!(r"\\localhost\{shared}");
+        assert!(
+            untrusted_folder_writer(&project, Some(Path::new(&shared))).is_some(),
+            "a record on the network"
         );
 
         let unrecorded = "S-1-5-21-2391346014-4142345832-1157225024-1054383914";
