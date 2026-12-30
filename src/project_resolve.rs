@@ -944,7 +944,7 @@ where
 // The daemon's own startup cwd
 // ---------------------------------------------------------------------------
 
-static DAEMON_STARTUP_CWD: OnceLock<Option<String>> = OnceLock::new();
+static DAEMON_STARTUP_CWD: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 /// Capture the daemon's own working directory, **once, at startup**.
 ///
@@ -954,12 +954,29 @@ static DAEMON_STARTUP_CWD: OnceLock<Option<String>> = OnceLock::new();
 /// protocol without going through it leaves this unset, and enumeration then
 /// simply contributes no daemon-cwd candidate.
 pub fn capture_daemon_startup_cwd() {
-    let _ = DAEMON_STARTUP_CWD.set(
-        std::env::current_dir()
-            .ok()
-            .and_then(|p| p.to_str().map(str::to_string)),
-    );
+    let _ = DAEMON_STARTUP_CWD.set(std::env::current_dir().ok());
 }
+
+/// The variables that name a file or folder the daemon reads or writes while it
+/// runs, and that a client takes from its own folder when they are relative.
+///
+/// Not here, because the move changes nothing for them: the endpoints, which
+/// are pipe names on Windows; `DOT_AGENT_DECK_LOG`, opened before the move;
+/// `DOT_AGENT_DECK_BIN`, `XDG_CONFIG_HOME` and `OPENCODE_CONFIG_DIR`, whose
+/// relative values are ignored. An agent's own `CODEX_HOME`,
+/// `CLAUDE_CONFIG_DIR` and `PI_CODING_AGENT_DIR` are not here either: the agent
+/// inherits them and takes them from the folder it works in. The daemon's own
+/// look at a relative `CODEX_HOME` goes through [`in_startup_folder`].
+const FOLDER_SETTINGS: &[&str] = &[
+    "DOT_AGENT_DECK_STATE_DIR",
+    "DOT_AGENT_DECK_CONFIG",
+    "DOT_AGENT_DECK_SESSION",
+    "DOT_AGENT_DECK_SCHEDULES",
+    "DOT_AGENT_DECK_CONFIG_GEN_STATE",
+    "DOT_AGENT_DECK_STAR_PROMPT",
+    "DOT_AGENT_DECK_FEATURES_CONFIG",
+    "DOT_AGENT_DECK_LOCK_DIR",
+];
 
 /// On Windows, note the folder the daemon was started in
 /// ([`capture_daemon_startup_cwd`]) and work in the user's home folder from
@@ -970,12 +987,31 @@ pub fn capture_daemon_startup_cwd() {
 /// also looks for programs and DLLs there in some of its searches. A pane
 /// started without a folder already starts in the home folder there.
 pub fn leave_startup_folder() {
-    if !cfg!(windows) {
-        return;
+    if cfg!(windows) {
+        move_to(&crate::platform::paths::home_dir());
     }
+}
+
+/// [`leave_startup_folder`] for the home folder `home`. What
+/// [`FOLDER_SETTINGS`] names is made absolute first, so that the daemon keeps
+/// using the files its clients use.
+fn move_to(home: &Path) {
     capture_daemon_startup_cwd();
-    let home = crate::platform::paths::home_dir();
-    if let Err(error) = std::env::set_current_dir(&home) {
+    for name in FOLDER_SETTINGS {
+        let Some(value) = std::env::var_os(name).filter(|value| !value.is_empty()) else {
+            continue;
+        };
+        if Path::new(&value).is_absolute() {
+            continue;
+        }
+        match std::path::absolute(&value) {
+            // SAFETY: only Windows gets here outside a test, and there
+            // `set_var` is safe with other threads running.
+            Ok(path) => unsafe { std::env::set_var(name, path) },
+            Err(error) => tracing::warn!(%error, name, "a relative setting stays relative"),
+        }
+    }
+    if let Err(error) = std::env::set_current_dir(home) {
         tracing::warn!(%error, home = %home.display(), "the daemon stays in the folder it was started in");
     }
 }
@@ -983,7 +1019,29 @@ pub fn leave_startup_folder() {
 /// The captured startup cwd, or `None` when it was never captured or is not
 /// UTF-8.
 pub fn daemon_startup_cwd() -> Option<String> {
-    DAEMON_STARTUP_CWD.get().cloned().flatten()
+    startup_folder()?.to_str().map(str::to_string)
+}
+
+fn startup_folder() -> Option<&'static Path> {
+    DAEMON_STARTUP_CWD.get()?.as_deref()
+}
+
+/// The folder this process was launched in: the captured one, since a daemon
+/// may have left it ([`leave_startup_folder`]), else the current one.
+pub fn launch_folder() -> std::io::Result<PathBuf> {
+    match startup_folder() {
+        Some(folder) => Ok(folder.to_path_buf()),
+        None => std::env::current_dir(),
+    }
+}
+
+/// `path`, taken from the captured startup folder when it is relative. As it is
+/// in a process that captured none.
+pub fn in_startup_folder(path: PathBuf) -> PathBuf {
+    match startup_folder() {
+        Some(folder) => folder.join(path),
+        None => path,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2557,6 +2615,73 @@ mod tests {
     use super::folder_links::{link_file, link_folder};
     use super::*;
     use std::time::Duration;
+
+    /// Set only on the re-executed child of
+    /// [`moving_home_keeps_what_was_relative_to_the_launch_folder`].
+    const MOVED_CHILD_ENV: &str = "DAD_UNIT_MOVED_FROM_LAUNCH_FOLDER";
+
+    /// Scenario (PRD #2829): A daemon is started in a project with a relative
+    /// state folder and other relative settings, one absolute and one empty,
+    /// and then moves to the home folder. Every relative one still names the
+    /// file in the project, the other two are as they were, and the project's
+    /// configuration is still looked for in the project.
+    #[test]
+    fn moving_home_keeps_what_was_relative_to_the_launch_folder() {
+        if let Some(home) = std::env::var_os(MOVED_CHILD_ENV) {
+            let launch = std::env::current_dir().unwrap();
+            let elsewhere = std::env::var_os("DOT_AGENT_DECK_SESSION").unwrap();
+            for name in FOLDER_SETTINGS {
+                if !["DOT_AGENT_DECK_SESSION", "DOT_AGENT_DECK_SCHEDULES"].contains(name) {
+                    // SAFETY: this process runs this one test.
+                    unsafe { std::env::set_var(name, format!(".deck/{name}")) };
+                }
+            }
+            move_to(Path::new(&home));
+
+            let there = |folder: &Path| folder.canonicalize().unwrap();
+            assert_eq!(
+                there(&std::env::current_dir().unwrap()),
+                there(Path::new(&home))
+            );
+            assert_eq!(
+                crate::platform::paths::state_dir(),
+                launch.join(".deck").join("DOT_AGENT_DECK_STATE_DIR")
+            );
+            for name in FOLDER_SETTINGS {
+                let value = std::env::var_os(name).unwrap();
+                match *name {
+                    "DOT_AGENT_DECK_SESSION" => assert_eq!(value, elsewhere),
+                    "DOT_AGENT_DECK_SCHEDULES" => assert_eq!(value, ""),
+                    _ => assert_eq!(PathBuf::from(value), launch.join(".deck").join(name)),
+                }
+            }
+            assert_eq!(launch_folder().unwrap(), launch);
+            assert_eq!(in_startup_folder("codex".into()), launch.join("codex"));
+            return;
+        }
+        let dir = crate::test_temp::tempdir().unwrap();
+        let (launch, home) = (dir.path().join("project"), dir.path().join("home"));
+        std::fs::create_dir(&launch).unwrap();
+        std::fs::create_dir(&home).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "project_resolve::tests::moving_home_keeps_what_was_relative_to_the_launch_folder",
+                "--test-threads=1",
+            ])
+            .current_dir(&launch)
+            .env(MOVED_CHILD_ENV, &home)
+            .env("DOT_AGENT_DECK_SESSION", dir.path().join("session.toml"))
+            .env("DOT_AGENT_DECK_SCHEDULES", "")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 
     /// A project permit pool of the production size that belongs to one test.
     ///

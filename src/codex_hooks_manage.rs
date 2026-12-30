@@ -147,7 +147,9 @@ const CODEX_HOOK_EVENTS: &[&str] = &[
 /// and deliver nothing. Codex's source settles it: it asks `dirs::home_dir`,
 /// which is what the lookup above asks.
 fn codex_home() -> Option<PathBuf> {
-    codex_home_from(|key| std::env::var_os(key))
+    // PRD #2829: a daemon on Windows has left the folder a relative one is
+    // taken from.
+    codex_home_from(|key| std::env::var_os(key)).map(crate::project_resolve::in_startup_folder)
 }
 
 /// [`codex_home`] in the environment `var` reads.

@@ -4035,7 +4035,7 @@ fn main() -> ExitCode {
 /// launch directory it returns that directory unchanged, which is the
 /// pre-#577 path exactly.
 fn launch_project_dir() -> std::path::PathBuf {
-    let start = std::env::current_dir().unwrap_or_else(|e| {
+    let start = dot_agent_deck::project_resolve::launch_folder().unwrap_or_else(|e| {
         // Not fatal: `.` preserves the pre-#577 fallback, and a deck that
         // cannot resolve its own cwd still starts with the flag OFF.
         tracing::warn!(
