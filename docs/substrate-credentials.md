@@ -1,6 +1,14 @@
-# Credentials and Network for Agents in Substrate
+# Credentials, Network and Isolation
 
-DOT Deck (`dot-agent-deck`) gives an AI coding agent running in Agent Substrate its model and git credentials without the agent ever holding them, and limits which sites it can reach. List the Kubernetes Secrets when you install the deck, with `--credential` on `dot-agent-deck cluster-deck prepare`; when an agent is blocked from a site it needs, allow it from the agent's card or with `dot-agent-deck substrate allow`. Connecting a deck to Substrate is covered in [Run Agents in Agent Substrate](substrate.md).
+What an AI coding agent on a DOT Deck (`dot-agent-deck`) can reach depends on where the deck runs. On your computer or a server, an agent can do what you can. On a deck [in a Kubernetes cluster](remote-kubernetes.md), it works in a sandbox, uses your model and git credentials without holding them, and reaches only the sites you allow. This page says what each means, how to give a deck in a cluster its credentials with `--credential`, and how to allow a site with `dot-agent-deck substrate allow`.
+
+## What an agent on your computer or a server can reach
+
+**An agent of a deck on a laptop or a server runs as you, with everything you have.** It can read the credentials in the deck's environment, other agents' logins, `~/.ssh` and your files, and use your network. DOT Deck does not isolate it. An agent's own permission prompts and sandbox, where it has them, are the agent's, not the deck's.
+
+To isolate agents, run them on a deck in a Kubernetes cluster, where each has a sandbox of its own. Without a cluster, run the deck as another OS user, in a container or in a VM, and give that user only what the agents need.
+
+The rest of this page is about a deck in a cluster.
 
 ## Which credential each agent gets
 
@@ -18,13 +26,7 @@ Each value is sent only to the hosts in its row. Allowing a site for agents adds
 
 The key is never in the sandbox: the agent starts with a placeholder where it would be, such as `ANTHROPIC_API_KEY`, `CODEX_API_KEY` or `GH_TOKEN`, and Substrate swaps it for the Secret's value on requests to that host. An agent whose credential is not listed starts without it. A pane restarted as another agent, such as Codex in place of Claude Code, gets the new agent's credential.
 
-An agent in Substrate does not get your environment variables. To give it one that is not a secret, write it into the **Command** you start it with, as in `RUST_LOG=debug claude`.
-
-The deck's agent image holds Claude Code, Codex, OpenCode and Pi. To run Antigravity, add it to an image of your own.
-
-Antigravity takes its Gemini key as [a `custom` key](#a-key-for-any-other-provider).
-
-Both clients show the list, read-only and marked **set at install**: one line per credential, such as `credentials.anthropic`, with its Secret's name, in **Settings → Substrate** in the desktop app and under `,` in the TUI. `dot-agent-deck substrate show` prints the same. The list holds names, never a key.
+Both clients show the list read-only, one line per credential with its Secret's name, in **Settings → Substrate** in the desktop app and under `,` in the TUI. The list holds names, never a key.
 
 ## Put a key in the cluster
 
@@ -55,7 +57,7 @@ Both clients show the list, read-only and marked **set at install**: one line pe
 
    Pass the same `--credential` options to `dot-agent-deck cluster-deck check` first to see that each Secret is there with the keys it needs. The rows go into the values file, under `credentials`, and from there into the deck when you run the `helm` command `prepare` prints. If you keep the values file in a repository of your own, edit the list there.
 
-3. Once the deck is installed, let it use the Secrets: run `dot-agent-deck cluster-deck owner-commands` with the same `--context`, `--namespace` and `--name`. It prints the commands for a Substrate owner, with the namespaces of the listed Secrets filled in. Afterwards, `dot-agent-deck cluster-deck verify` with the same options says, for each credential, whether its Secret and keys are there and whether the deck may use it. One of them opens the `k8s-credential-provider-namespace-policy` ConfigMap in `ate-system`, where this goes under `namespace-policy.yaml`:
+3. Once the deck is installed, let it use the Secrets: run `dot-agent-deck cluster-deck owner-commands` with the same `--context`, `--namespace` and `--name`. It prints the commands for a Substrate owner, with the namespaces of the listed Secrets filled in. One of them opens the `k8s-credential-provider-namespace-policy` ConfigMap in `ate-system`, where this goes under `namespace-policy.yaml`:
 
    ```yaml
    policies:
@@ -63,9 +65,11 @@ Both clients show the list, read-only and marked **set at install**: one line pe
      allowedNamespaces: [agent-secrets]
    ```
 
+   Afterwards, `dot-agent-deck cluster-deck verify` with the same options says whether each Secret has its keys and whether the deck may use it.
+
 `prepare` and the chart refuse a key or token of a known kind (`sk-ant-…`, `ghp_…`) given in place of a Secret's name, without repeating it.
 
-**To change the list**, run `prepare` again with every credential the deck should have, then the `helm` command it prints. The deck restarts and keeps its agents. Changing or removing a credential does not reach an agent that is already running: it keeps the credentials it started with until you restart it in its pane or close it. If a Secret is in a namespace the deck did not use before, run `owner-commands` again too. Or use **Change credentials**, in **Change install settings** in either client.
+To change the list later, see [Change a deck's credentials](remote-kubernetes.md#change-a-decks-credentials).
 
 ## A key for any other provider
 
@@ -88,7 +92,7 @@ In the values file these are fields beside `for` and `secret`. Two credentials c
 
 Start Claude Code with the **Command** `CLAUDE_CODE_USE_BEDROCK=1 AWS_REGION=us-east-1 claude`. This has not been tested with a real key.
 
-**Antigravity, with a Gemini API key.** Antigravity signs in with it by itself. This has not been tested with a real key:
+**Antigravity, with a Gemini API key.** Antigravity, which you [add to the agent image](substrate.md#add-antigravity), signs in with it by itself. This has not been tested with a real key:
 
 ```bash
 --credential custom:generativelanguage.googleapis.com=agent-secrets/gemini/api-key,env=GEMINI_API_KEY,header=x-goog-api-key,prefix=
@@ -105,7 +109,7 @@ Start Claude Code with the **Command** `CLAUDE_CODE_USE_BEDROCK=1 AWS_REGION=us-
 ## Subscriptions and cloud identities
 
 - **A Claude subscription: Claude Code only.** Run `claude setup-token` on your machine, put the token in a Secret and list it as `claude-subscription` ([Put a key in the cluster](#put-a-key-in-the-cluster)). With `anthropic` listed too, Claude Code uses the subscription and OpenCode the API key. A token sent this way has not been tested with Anthropic: if Claude Code shows `Please run /login`, it was refused, so check the Secret, or list only `anthropic`.
-- **Codex and OpenCode logins: not offered.** They use API keys.
+- **Codex, OpenCode, Pi and Antigravity logins: not offered.** They use API keys.
 - **Cloud identities: not available.** With Substrate 1.0.1, a sandbox cannot use the cluster's workload identity to reach Amazon Bedrock or Google Vertex AI ([substrate#1661](https://github.com/agent-substrate/substrate/issues/1661)). Bedrock also takes [an API key](#a-key-for-any-other-provider).
 
 ## What an agent can reach

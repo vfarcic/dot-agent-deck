@@ -1,6 +1,6 @@
 # The check on the cluster setup agent's command
 
-The agent that adds a deck in a Kubernetes cluster (PRD #2662) holds the user's kubeconfig, and its brief has it ask before each command that writes. So the daemon refuses to start it with a command that lets it run commands without asking, or with one it cannot read. The user's side is in [Connect to a Deck in a Kubernetes Cluster](../remote-kubernetes.md#let-an-agent-add-it); the code is `src/blanket_approval.rs`.
+The agent that adds a deck in a Kubernetes cluster (PRD #2662) holds the user's kubeconfig, and its brief has it ask before each command that writes. So the daemon refuses to start it with a command that lets it run commands without asking, or with one it cannot read. The user's side is in [Run a Deck in a Kubernetes Cluster](../remote-kubernetes.md#let-an-agent-add-it); the code is `src/blanket_approval.rs`.
 
 `in_start` is the one entry point. The daemon calls it for a start of kind `add-cluster-deck` (`src/daemon_protocol.rs`), and the desktop app calls it as the user types (`desktop/src-tauri/src/cluster_setup.rs`). The browser fixture has a smaller stand-in (`desktop/src/lib/clusterSetup.ts`), which refuses every `NAME=value` assignment, among other commands the app allows.
 

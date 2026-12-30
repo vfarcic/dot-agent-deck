@@ -35,7 +35,7 @@ Everything inside the page is the agent's choice: what it shows, how it is laid 
 | **This agent has not sent a page yet.** | No page was asked for, or the request failed; the reason is shown. | Press **Refresh**. |
 | **This deck does not support Brief yet.** | The daemon is from an earlier release. Nothing was sent to the agent. | Upgrade the deck ([a remote one](desktop/daemons.md#upgrade-a-remote-daemon) from the Dashboard). |
 | **This agent has ended or was replaced** | There is no Brief to show, and nothing can be asked. The pane stays open so you can read any warning about a press. | Choose **Terminal** to close the pane. |
-| **This agent did not start** | An agent in [Substrate](substrate.md#when-an-agent-does-not-start) whose start failed. There is nobody to ask. | Read why in its pane, and press **Start again** where it is offered. |
+| **This agent did not start** | An agent in [Substrate](remote-kubernetes-troubleshooting.md#when-an-agent-does-not-start) whose start failed. There is nobody to ask. | Read why in its pane, and press **Start again** where it is offered. |
 | The daemon's name and **is not answering** | The page may be out of date, and the agent cannot be asked. | Wait for the daemon, or see [When a daemon is not there](desktop/dashboard.md#when-a-daemon-is-not-there). |
 | **This may be out of date** | The deck could not read the page again, so the last one stays. | Press **Refresh**. |
 | **This agent has no pane on its deck** | It cannot be asked for a Brief. | Nothing to do here. |

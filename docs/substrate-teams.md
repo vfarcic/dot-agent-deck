@@ -1,6 +1,6 @@
 # Start a Team from a Repository
 
-DOT Deck (`dot-agent-deck`) starts a whole team of AI coding agents from a git repository on a deck installed in an [Agent Substrate](substrate.md) cluster. Every agent works in a sandbox and a clone of its own, and the agents hand their work over through branches that are new for each start. To begin, open **New agent** on such a deck (`Ctrl+n` in the TUI), choose **a team from the repository**, and press **Review**.
+DOT Deck (`dot-agent-deck`) starts a whole team of AI coding agents from a git repository on a deck [in a Kubernetes cluster](remote-kubernetes.md). Every agent works in a sandbox and a clone of its own, and the agents hand their work over through branches that are new for each start. To begin, open **New agent** on such a deck (`Ctrl+n` in the TUI), choose **a team from the repository**, and press **Review**.
 
 ## From click to merged work
 
@@ -38,7 +38,7 @@ role = "team/{run}/{role}"
 
 A name can hold letters, digits, `.`, `_`, `-` and `/`; anything else in a team's or a role's name becomes `-`. A pattern that breaks a rule, or gives two agents the same branch, is refused with the rule it breaks. So is a worker that joins later under a name that gives it another's branch.
 
-**When the branches cannot be created**, for example because the credential may not push, or because the repository already has a branch of that name, the orchestrator does not start: its badge reads `Substrate · start failed`, and its card or row and its pane say why, with what git answered. Fix that and press **Start again** on the orchestrator (`t` in the TUI), which closes the team and starts it with new branches ([When an agent does not start](substrate.md#when-an-agent-does-not-start)). If the connection was lost before the repository answered, the reason says that the deck could not confirm whether the branches were created: look for them in the repository.
+**When the branches cannot be created**, for example because the credential may not push, or because the repository already has a branch of that name, the orchestrator does not start: its badge reads `Substrate · start failed`, and its card or row and its pane say why, with what git answered. Fix that and press **Start again** on the orchestrator (`t` in the TUI), which closes the team and starts it with new branches ([When an agent does not start](remote-kubernetes-troubleshooting.md#when-an-agent-does-not-start)). If the connection was lost before the repository answered, the reason says that the deck could not confirm whether the branches were created: look for them in the repository.
 
 **When you close the team**, the question gives the command that deletes its branches, one line for each; in the TUI, `c` copies the whole command. They stay in the repository until you run it, so take the finished work from the base branch first. Some may be gone already, such as a worker's that was merged; the command works all the same.
 
@@ -63,7 +63,7 @@ When more than one names a number, the first of these counts, for CPU and memory
 4. the role's `size` in the project file;
 5. the deck's default.
 
-Write CPUs as `2` or `500m`, and memory as `8Gi` or `512Mi`. DOT Deck sets no maximum; a sandbox too big for the cluster [does not start](substrate.md#when-an-agent-does-not-start), and its pane says why. A running agent keeps its size, so close it and start a new one to change it; [what it uses of it](substrate.md#when-an-agent-runs-out-of-memory) is shown beside it. A changed `size` is listed in the review and does not ask you again.
+Write CPUs as `2` or `500m`, and memory as `8Gi` or `512Mi`. DOT Deck sets no maximum; a sandbox too big for the cluster [does not start](remote-kubernetes-troubleshooting.md#when-an-agent-does-not-start), and its pane says why. A running agent keeps its size, so close it and start a new one to change it; [what it uses of it](remote-kubernetes-troubleshooting.md#when-an-agent-ran-out-of-memory) is shown beside it. A changed `size` is listed in the review and does not ask you again.
 
 ## Let an agent dispatch work
 

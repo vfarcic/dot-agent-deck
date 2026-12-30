@@ -79,6 +79,8 @@ On startup the deck installs its status hooks for the agents it detects (see [Ag
 
 **Check:** a row (desktop) or card (TUI) appears for the agent, and after you give it a prompt its status moves from **Idle** to **Thinking** or **Working**. If the status never changes while the agent visibly works, its hooks are not reaching the daemon; see [Troubleshooting → Hooks](troubleshooting-agents.md#hooks). If the pane shows a `command not found` error for a bare `claude`, `codex` and so on, see [Troubleshooting](troubleshooting-agents.md#a-bare-command-like-claude-opencode-pi-codex-or-agy-fails-to-spawn).
 
+The agent runs as you, with everything you have on this machine: [What an agent on your computer or a server can reach](substrate-credentials.md#what-an-agent-on-your-computer-or-a-server-can-reach).
+
 ## Step 4: Type into the agent, and come back
 
 **Desktop:** click an agent's row to open its terminal full-window; `Escape` or **Back to dashboard** returns.
@@ -119,6 +121,7 @@ This page stops at one running agent. For more, continue with the page for your 
 | Start isolated background work by asking a dispatcher pane | [Dispatcher Mode](dispatcher-mode.md) |
 | Run a prompt on a cron schedule | [Schedules](scheduled-tasks.md) |
 | Run agents on another machine over ssh | [Remote Environments](remote-environments.md) |
+| Run agents in a Kubernetes cluster, each in a sandbox of its own | [Run a Deck in a Kubernetes Cluster](remote-kubernetes.md) |
 | Understand what each status means, and resume after a reboot | [Session Management](session-management.md) |
 | Set a default command, bells, or other settings | [Configuration](configuration.md) |
 | Fix something that is not working | [Troubleshooting](troubleshooting.md) |
