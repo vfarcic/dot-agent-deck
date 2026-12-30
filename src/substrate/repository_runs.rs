@@ -778,6 +778,7 @@ impl Start {
                     files: may.files.keys().map(|path| shown(path)).collect(),
                     any_change: may.tree.map(|_| format!("its {}", trust::ANY_CHANGE)),
                     size: role_size(size, role),
+                    project_image: may.image,
                 }
             })
             .collect();
@@ -2211,6 +2212,54 @@ mod tests {
             .unwrap();
         assert!(refused.contains("the image of role coder"), "{refused}");
         assert!(refused.contains("not pinned by digest"), "{refused}");
+    }
+
+    /// The review a person reads of `shown`, each role's facts by label.
+    fn facts(shown: &RepositoryStart, role: usize, label: &str) -> Option<String> {
+        use crate::substrate::{repository::ResolvedRepository, repository_review};
+        let of = ResolvedRepository {
+            url: "https://github.com/acme/widgets".into(),
+            branch: None,
+            commit: "a".repeat(40),
+            starts: Vec::new(),
+        };
+        let role = repository_review::review(&of, shown).roles.remove(role);
+        let mut facts = role.facts.into_iter();
+        facts
+            .find(|fact| fact.label == label)
+            .map(|fact| fact.value)
+    }
+
+    /// Scenario: A project file names an image for a team's coder, and a person starts the team with another for this start. The review shows both in full: the image the coder runs, given for this start, and the one the project file names, which the approval grants and an agent may name from then on. Without another image, or with the same one, it shows one.
+    #[spec("substrate/trust/022")]
+    #[test]
+    fn trust_022_the_review_shows_an_approved_image_this_start_does_not_run() {
+        const OTHER: &str = "Image in the project file";
+        let (_dir, deck) = deck();
+        let known = read("both", 'a', &feature(), &coder_runs("tools"), &[]);
+        let given = |name: &str| Given {
+            size: an_image(name).unwrap(),
+            by: GivenBy::Person,
+        };
+        let mut shown = view(&deck, &known, &feature());
+        assert_eq!(facts(&shown, 1, OTHER), None);
+        shown.give(Some(&given("tools")));
+        assert_eq!(facts(&shown, 1, OTHER), None);
+        shown.give(Some(&given("mine")));
+        let runs = format!("{} (given for this start)", image("mine"));
+        assert_eq!(facts(&shown, 1, "Image"), Some(runs));
+        let named = format!(
+            "{} (not run by this start, but approved with it: agents may use it)",
+            image("tools")
+        );
+        assert_eq!(facts(&shown, 1, OTHER), Some(named));
+        assert_eq!(facts(&shown, 0, OTHER), None, "the lead has none");
+
+        let mut ask = ask("both", &known, &feature(), &shown, true);
+        ask.size = an_image("mine");
+        prepared(&deck, ask);
+        let granted = trust::approved_images(&state_dir(&deck).unwrap(), &known.url).unwrap();
+        assert_eq!(granted.into_iter().collect::<Vec<_>>(), [image("tools")]);
     }
 
     /// Scenario: A deck has an image, and a person approved a team whose coder has another. An agent starts one more agent there with an image of its own, and is refused with the two it may name; so is one that names the image a changed project file has, which nobody approved. The deck's and the approved one are taken, and so is any image a person types. A repository nobody approved offers an agent the deck's image alone.

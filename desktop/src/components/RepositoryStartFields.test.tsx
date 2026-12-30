@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { describe, expect, it, vi } from "vitest";
 import { createFixtureSnapshot } from "../data/fixture";
 import { fixtureSubstrateApi } from "../lib/substrate";
-import { APPROVED, APPROVES, fixtureRepositoryStartApi, LOOK_AGAIN, READING_NOTE, READ_ON, revoked, type RepositoryStartApi, type ReviewedRepository } from "../lib/repositoryStart";
+import { APPROVED, APPROVES, FIXTURE_ROLE_IMAGE, fixtureRepositoryStartApi, LOOK_AGAIN, READING_NOTE, READ_ON, revoked, type RepositoryStartApi, type ReviewedRepository } from "../lib/repositoryStart";
 import type { NewAgentDraft } from "../lib/newAgentDraft";
 import type { ConnectionView } from "../types";
 import { NewAgentDialog, type NewAgentRuntime } from "./NewAgentDialog";
@@ -135,6 +135,20 @@ describe("New agent on a deck in a cluster (PRD #2662 M9a)", () => {
     for (const role of roles) expect(role).toHaveTextContent(`Image: ${image} (given for this start)`);
     await press("Start");
     await waitFor(() => expect(start).toHaveBeenCalledWith(CLUSTER, { repository: { url: URL }, size: { image } }, expect.any(String), expect.anything(), true));
+  });
+
+  /** Scenario: Type an image for a team whose coder has another in the project file. The review shows both for the coder, in full: the typed one, and the project file's, which is approved with it. The lead has the typed one alone. */
+  it("substrate/trust/022: an approved image that this start does not run is shown", async () => {
+    const image = `registry.example.com/acme/mine@sha256:${"1a2b3c4d".repeat(8)}`;
+    await open(runtimeWith());
+    type("new-agent-repository", URL);
+    fireEvent.click(screen.getByTestId("new-agent-team"));
+    type("new-agent-image", image);
+    review();
+    const [lead, coder] = await screen.findAllByTestId("repository-review-role");
+    expect(coder).toHaveTextContent(`Image: ${image} (given for this start)`);
+    expect(coder).toHaveTextContent(`Image in the project file: ${FIXTURE_ROLE_IMAGE} (not run by this start, but approved with it: agents may use it)`);
+    expect(lead).not.toHaveTextContent("Image in the project file");
   });
 
   /** Scenario: Review a team, whose base branch and coder's branch are shown. Advanced, opened with b, holds both patterns; Escape leaves them as they are. Enter goes from the first field to the second and uses them there: one without {run} is refused with the rule, and a usable one is what the review shows and Start sends. */

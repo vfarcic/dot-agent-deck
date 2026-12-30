@@ -23803,6 +23803,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the drawing of the review (`substrate/sizes/011`).
 - **Platform coverage:** mac+linux.
 
+##### substrate/trust/022 — The review shows an approved image that this start does not run.
+- **Layer:** fast unit (`src/substrate/repository_runs.rs`), L1 TUI render (`src/ui_repository_form.rs`) and Vitest (`desktop/src/components/RepositoryStartFields.test.tsx`).
+- **Agent:** none.
+- **Asserts:** when a start runs another image than the project file names for a role, the review shows both in full and says that the project file's is approved too, and that is what the approval grants; otherwise it shows one.
+- **Does not assert:** which image a sandbox runs (`substrate/kind/067`).
+- **Platform coverage:** mac+linux.
+
 #### substrate/sizes
 
 ##### substrate/sizes/001 — Each number of a size says who named it.

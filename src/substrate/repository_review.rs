@@ -300,6 +300,17 @@ fn role(role: &RepositoryRole) -> Role {
     if let Some(image) = role.size.image_words() {
         facts.push(fact("Image", &image));
     }
+    // What a person approves, although this start runs another.
+    let runs = role.size.image.as_ref().map(|image| &image.value);
+    if let Some(named) = role
+        .project_image
+        .as_ref()
+        .filter(|named| runs != Some(*named))
+    {
+        let named =
+            format!("{named} (not run by this start, but approved with it: agents may use it)");
+        facts.push(fact("Image in the project file", &named));
+    }
     if let Some(description) = &role.description {
         facts.push(fact("Description", description));
     }
@@ -337,6 +348,7 @@ mod tests {
             files: Vec::new(),
             any_change: None,
             size: Default::default(),
+            project_image: None,
         };
         let start = RepositoryStart {
             orchestration: Some(name.into()),

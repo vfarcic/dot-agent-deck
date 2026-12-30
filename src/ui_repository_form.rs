@@ -1676,6 +1676,7 @@ mod tests {
             files: vec![".claude/settings.json".into()],
             any_change: None,
             size: sized("2", "8Gi", GivenBy::Deck),
+            project_image: None,
         }
     }
 
@@ -1963,6 +1964,32 @@ mod tests {
         let text = flat(&seen(&ui));
         let full = format!("Image: {} (given for this start)", image("mine"));
         assert!(close(&text).contains(&close(&full)), "{text}");
+    }
+
+    /// Scenario: type an image for a team whose project file names another for its coder. The review shows both for the coder, in full: the typed one, given for this start, and the project file's, which is approved with it. The lead has the typed one alone.
+    #[spec("substrate/trust/022")]
+    #[test]
+    fn trust_022_the_review_draws_an_approved_image_this_start_does_not_run() {
+        let image = |name: &str| {
+            let digest = "1a2b3c4d".repeat(8);
+            format!("registry.example.com/acme/{name}@sha256:{digest}")
+        };
+        let mut ui = opened();
+        press(&mut ui, Press::Switch(1));
+        type_into(&mut ui, Field::Repository, URL);
+        type_into(&mut ui, Field::Image, &image("mine"));
+        press(&mut ui, Press::Review);
+        let mut team = team("build", RepositoryTrust::New);
+        team.roles[1].project_image = Some(image("tools"));
+        answered(&mut ui, found(vec![team]));
+        seen(&ui);
+        // Long references are broken over rows.
+        let text = drawn(&ui, 100, 80).0.replace('│', " ");
+        let text = text.split_whitespace().collect::<String>();
+        let runs = format!("Image:{}(givenforthisstart)", image("mine"));
+        assert_eq!(text.matches(&runs).count(), 2, "{text}");
+        let named = format!("Imageintheprojectfile:{}(notrun", image("tools"));
+        assert_eq!(text.matches(&named).count(), 1, "{text}");
     }
 
     /// Scenario: read a trusted repository whose lead's prompt changed, and one whose coder has a new command. The first says what changed without asking, the second what changed since it was approved, and both offer Revoke trust; pressing it leaves the team shown as new, with what a revoke does.

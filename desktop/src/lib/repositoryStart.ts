@@ -244,6 +244,9 @@ export function fixtureRepositoryStartApi(scene: FixtureRepositoryScene = "new",
       { label: "Command", value: command },
       { label: "Size", value: size(asks) },
       { label: "Image", value: image(asks?.image, own) },
+      ...(own === undefined || asks?.image === undefined || asks.image === own
+        ? []
+        : [{ label: "Image in the project file", value: `${own} (not run by this start, but approved with it: agents may use it)` }]),
       ...(description === undefined ? [] : [{ label: "Description", value: description }]),
       { label: "Credential", value: credential },
       { label: "Permissions from", value: ".claude/settings.json" },

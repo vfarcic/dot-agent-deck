@@ -132,6 +132,11 @@ pub struct RepositoryRole {
     /// Its sandbox's, and who named it.
     #[serde(default)]
     pub size: AgentSize,
+    /// The image the project file names for it, which an approval of the
+    /// start grants, whatever image this start runs. Absent when it names
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_image: Option<String>,
 }
 
 impl RepositoryStart {

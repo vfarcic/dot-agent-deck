@@ -76,7 +76,7 @@ command = "claude --model sonnet"
 image = "registry.example.com/acme/tools@sha256:1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b"
 ```
 
-To change it for one start, fill in **Image** in **New agent**; for a team, that is the image of **each agent**. The first in [the list above](#how-big-each-sandbox-is) that names an image counts here too. The review shows each role's image in full and who named it. A running agent whose image is not the deck's shows it in short, such as `Image: tools@sha256:1a2b3c4d5e6f… (from the project file)`: in its pane's header in the desktop app, and on its card in the TUI when there is room.
+To change it for one start, fill in **Image** in **New agent**; for a team, that is the image of **each agent**. The first in [the list above](#how-big-each-sandbox-is) that names an image counts here too. The review shows each role's image in full and who named it. When you start a role with another image than its project file names, the review shows the project file's too, because you approve that one as well. A running agent whose image is not the deck's shows it in short, such as `Image: tools@sha256:1a2b3c4d5e6f… (from the project file)`: in its pane's header in the desktop app, and on its card in the TUI when there is room.
 
 **A new or changed `image` in the project file asks you again**, because everything the role runs comes from its image. Approve only an image you trust as you trust the deck's own.
 
