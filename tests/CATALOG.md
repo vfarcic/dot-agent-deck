@@ -24812,6 +24812,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a deck outside a cluster, which makes the row (`dispatch/return/011`).
 - **Platform coverage:** Unix.
 
+##### substrate/restart/087 — A message the deck owed and saved is kept until it is read.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`), daemon processes in turn on one state directory.
+- **Agent:** none (`cat` stand-ins that keep their ids).
+- **Asserts:** a message of a kind the deck does not keep by its subject, owed to a full inbox, is posted by the next deck, is still there in the one after it although other work was written in between, and is gone once its reader confirmed it.
+- **Does not assert:** a message of such a kind that was never owed over a save.
+- **Platform coverage:** Unix.
+
 ##### substrate/restart/073 — A team from a repository goes on after its deck is killed.
 - **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, with the real CLI in each role's sandbox.
 - **Agent:** none; shells standing in for Pi.
@@ -24826,13 +24833,6 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** Claude Code (Haiku), interactive, in an actor; the key reaches the model through Substrate's egress gateway from a Kubernetes Secret, and the actor holds only a placeholder.
 - **Asserts:** the TUI's New agent form starts Claude Code; the agent's prompt shows in the pane; a directive prompt takes the card through Thinking to Idle; the sentinel file holds the expected nonce, read from inside the actor through the pane; closing the agent deletes the actor; the Secret is deleted when the test ends.
 - **Does not assert:** the desktop app, delegation or mail between agents, suspend, or an agent other than Claude Code.
-##### substrate/restart/087 — A message the deck owed and saved is kept until it is read.
-- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`), daemon processes in turn on one state directory.
-- **Agent:** none (`cat` stand-ins that keep their ids).
-- **Asserts:** a message of a kind the deck does not keep by its subject, owed to a full inbox, is posted by the next deck, is still there in the one after it although other work was written in between, and is gone once its reader confirmed it.
-- **Does not assert:** a message of such a kind that was never owed over a save.
-- **Platform coverage:** Unix.
-
 - **Platform coverage:** linux (Docker Engine).
 
 ##### substrate/live/002 — A real Haiku worker on the direct host completes its orchestrator's delegate.
