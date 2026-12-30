@@ -530,6 +530,17 @@ pub const fn wallclock_kill_secs(ssh_budget_secs: u64) -> u64 {
     ssh_worst_case.saturating_add(WALLCLOCK_KILL_MARGIN_SECS)
 }
 
+/// What an executor does with a session that would go through a jump host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JumpHosts {
+    /// Goes through it, as the ssh config says.
+    Followed,
+    /// See [`SystemSshExecutor::for_app`].
+    AsTheAppDoes,
+    /// See [`SystemSshExecutor::refusing_jump_hosts`].
+    Refused,
+}
+
 /// Production implementation: shells out to the `ssh` binary on the user's
 /// machine. No new dependency on a Rust ssh client — we deliberately reuse
 /// the user's existing ssh config (`~/.ssh/config`, agent, known_hosts).
@@ -570,9 +581,8 @@ pub struct SystemSshExecutor {
     /// host whose key is not already trusted instead of following a permissive
     /// user `Host` block. See [`Self::requiring_known_host_key`].
     require_known_host_key: bool,
-    /// Refuse a session that would go through a jump host. See
-    /// [`Self::refusing_jump_hosts`].
-    refuse_jump_hosts: bool,
+    /// Whether a session that would go through a jump host is refused.
+    jump_hosts: JumpHosts,
     /// The ssh client to run: `ssh`, found on `PATH`. Only a unit test points
     /// it elsewhere, at a stand-in that misbehaves the way a hostile remote
     /// would, so the production executor's own bounds are what get exercised.
@@ -598,7 +608,7 @@ impl SystemSshExecutor {
             observation: false,
             keepalive: None,
             require_known_host_key: false,
-            refuse_jump_hosts: false,
+            jump_hosts: JumpHosts::Followed,
             program: "ssh".into(),
         }
     }
@@ -613,7 +623,7 @@ impl SystemSshExecutor {
             observation: false,
             keepalive: None,
             require_known_host_key: false,
-            refuse_jump_hosts: false,
+            jump_hosts: JumpHosts::Followed,
             program: "ssh".into(),
         }
     }
@@ -634,7 +644,7 @@ impl SystemSshExecutor {
             observation: true,
             keepalive: None,
             require_known_host_key: false,
-            refuse_jump_hosts: false,
+            jump_hosts: JumpHosts::Followed,
             program: "ssh".into(),
         }
     }
@@ -657,7 +667,7 @@ impl SystemSshExecutor {
                 count_max,
             }),
             require_known_host_key: false,
-            refuse_jump_hosts: false,
+            jump_hosts: JumpHosts::Followed,
             program: "ssh".into(),
         }
     }
@@ -707,17 +717,27 @@ impl SystemSshExecutor {
     /// (PRD #2829). Options on the command line do not reach a jump host's own
     /// ssh, and on Windows there is no generated config that would.
     pub fn refusing_jump_hosts(mut self) -> Self {
-        self.refuse_jump_hosts = true;
+        self.jump_hosts = JumpHosts::Refused;
         self
     }
 
     /// [`Self::refusing_jump_hosts`] where the app has no generated ssh config,
-    /// and this executor unchanged elsewhere.
-    pub fn for_app(self) -> Self {
-        if cfg!(unix) {
-            self
-        } else {
-            self.refusing_jump_hosts()
+    /// and no such check elsewhere.
+    pub fn for_app(mut self) -> Self {
+        self.jump_hosts = JumpHosts::AsTheAppDoes;
+        self
+    }
+
+    /// Whether [`Self::for_app`] was called, which on Unix changes nothing else.
+    pub fn is_for_app(&self) -> bool {
+        self.jump_hosts == JumpHosts::AsTheAppDoes
+    }
+
+    fn refuses_jump_hosts(&self) -> bool {
+        match self.jump_hosts {
+            JumpHosts::Followed => false,
+            JumpHosts::AsTheAppDoes => !cfg!(unix),
+            JumpHosts::Refused => true,
         }
     }
 
@@ -757,7 +777,7 @@ impl SystemSshExecutor {
         secs: u64,
     ) -> Result<Command, SshError> {
         let command = self.build_command_with(target, remote_command, input);
-        if !self.refuse_jump_hosts {
+        if !self.refuses_jump_hosts() {
             return Ok(command);
         }
         let mut resolve = Command::new(&self.program);
@@ -1082,7 +1102,7 @@ impl SshExecutor for SystemSshExecutor {
     }
 
     fn min_bounded_run(&self) -> std::time::Duration {
-        if self.refuse_jump_hosts {
+        if self.refuses_jump_hosts() {
             // The check before the session takes its part, and what is left is
             // rounded down.
             MIN_BOUNDED_REMOTE_RUN * 2
@@ -1126,7 +1146,7 @@ impl SystemSshExecutor {
         let mut secs = whole_secs(deadline)?;
         let started = std::time::Instant::now();
         let mut cmd = self.command_to_run(target, command, input.is_some(), secs)?;
-        if self.refuse_jump_hosts {
+        if self.refuses_jump_hosts() {
             secs = whole_secs(deadline.saturating_sub(started.elapsed()))?;
         }
         // Its own process group: a `ProxyCommand` or jump-route helper that

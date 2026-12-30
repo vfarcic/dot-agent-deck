@@ -177,6 +177,11 @@ impl<E: SshExecutor> SshDaemonPort<E> {
         }
     }
 
+    /// What runs this port's commands.
+    pub fn executor(&self) -> &E {
+        &self.executor
+    }
+
     /// Bound each probe and each restart request by these wall-clock deadlines
     /// instead of [`REMOTE_PROBE_DEADLINE`] / [`REMOTE_RESTART_DEADLINE`].
     pub fn with_deadlines(mut self, probe: Duration, restart: Duration) -> Self {

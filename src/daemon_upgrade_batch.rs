@@ -194,6 +194,11 @@ impl RemoteBatchDeck {
         &self.entry
     }
 
+    /// What runs this deck's commands.
+    pub fn ssh_executor(&self) -> SystemSshExecutor {
+        (self.ssh)()
+    }
+
     /// One deck per row of the deck list at `remotes_path`, in its order.
     pub fn from_deck_list(
         remotes_path: &std::path::Path,
@@ -220,7 +225,7 @@ impl BatchDeck for RemoteBatchDeck {
     }
 
     fn check(&self) -> DeckCheck {
-        let port = SshDaemonPort::for_entry((self.ssh)(), &self.entry);
+        let port = SshDaemonPort::for_entry(self.ssh_executor(), &self.entry);
         let probe = <SshDaemonPort<_> as DaemonPort>::probe(&port);
         check_from_probe(CLIENT_VERSION, probe, &|| {
             port.version().map_err(|failure| version_failure(&failure))
@@ -235,10 +240,10 @@ impl BatchDeck for RemoteBatchDeck {
         let installer = SshInstaller::for_entry(
             &self.entry,
             self.remotes_path.clone(),
-            (self.ssh)(),
+            self.ssh_executor(),
             (self.report)(),
         );
-        let port = SshDaemonPort::for_entry((self.ssh)(), &self.entry);
+        let port = SshDaemonPort::for_entry(self.ssh_executor(), &self.entry);
         let plan = UpgradePlan {
             version: CLIENT_VERSION.to_string(),
             successor: RestartSuccessor::Installed,

@@ -1101,6 +1101,14 @@ mod tests {
         }
     }
 
+    /// Scenario (PRD #2829): the deck the app checks and starts, as the app makes
+    /// it, runs its commands with the app's jump-host check.
+    #[test]
+    fn the_deck_the_app_checks_and_starts_has_the_apps_jump_host_check() {
+        let deck = RemoteDeck::for_endpoint(&windows_host(None), None);
+        assert!(deck.port.executor().is_for_app());
+    }
+
     /// Scenario: the same sessions from Windows with no jump host on the way.
     /// Each is asked about first and then runs.
     #[test]

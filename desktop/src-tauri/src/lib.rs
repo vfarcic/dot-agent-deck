@@ -4759,10 +4759,7 @@ async fn desktop_upgrade_daemon(
     attempt_id: String,
 ) -> Result<upgrade::UpgradeOutcomeDto, String> {
     use dot_agent_deck::daemon_upgrade::UpgradeOutcome;
-    use dot_agent_deck::daemon_upgrade::{
-        NoInstall, SshInstaller, UpgradePlan, WireDaemonPort, upgrade_daemon,
-    };
-    use dot_agent_deck::remote_daemon::SshDaemonPort;
+    use dot_agent_deck::daemon_upgrade::{NoInstall, UpgradePlan, WireDaemonPort, upgrade_daemon};
 
     ensure_main_webview(&webview)?;
     let attempt_id = upgrade::validate_attempt_id(&attempt_id)?;
@@ -4822,13 +4819,7 @@ async fn desktop_upgrade_daemon(
                 // the dialog shows the stages and the outcome instead.
                 // The row read once above, for the install as for the port,
                 // so both reach the same machine (Greptile 4208066970).
-                let installer = SshInstaller::for_entry(
-                    &entry,
-                    crate::decks::remotes_path(),
-                    upgrade::ssh_executor(),
-                    Box::new(std::io::sink()),
-                );
-                let port = SshDaemonPort::for_entry(upgrade::ssh_executor(), &entry);
+                let (installer, port) = upgrade::remote_parts(&entry, crate::decks::remotes_path());
                 upgrade_daemon(
                     &deck_name,
                     &plan,

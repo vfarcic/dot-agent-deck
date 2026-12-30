@@ -54,11 +54,16 @@ pub(crate) struct Checked {
     deck_ids: Vec<Option<String>>,
 }
 
+/// The decks on the deck list at `path`, as the app reaches them.
+fn decks_on_list(path: &Path) -> Result<Vec<RemoteBatchDeck>, String> {
+    RemoteBatchDeck::from_deck_list(path, crate::upgrade::ssh_executor, no_report)
+        .map_err(safe_message)
+}
+
 impl Checked {
     /// Read the deck list at `path` and check every deck on it at once.
     pub(crate) fn check(path: &Path) -> Result<Self, String> {
-        let decks = RemoteBatchDeck::from_deck_list(path, crate::upgrade::ssh_executor, no_report)
-            .map_err(safe_message)?;
+        let decks = decks_on_list(path)?;
         let refs: Vec<&dyn BatchDeck> = decks.iter().map(|d| d as &dyn BatchDeck).collect();
         let plan = check_all(&refs);
         let deck_ids = decks.iter().map(|deck| deck_id_of(deck.entry())).collect();
@@ -463,6 +468,23 @@ mod tests {
                 .map(|(_, _, id)| id.map(str::to_string))
                 .collect(),
         }
+    }
+
+    /// Scenario (PRD #2829): each deck that the upgrade of all decks reads from
+    /// the deck list is reached with the app's jump-host check.
+    #[test]
+    fn the_upgrade_of_all_decks_has_the_apps_jump_host_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = dir.path().join("remotes.toml");
+        std::fs::write(
+            &list,
+            "[[remotes]]\nname = \"win\"\ntype = \"ssh\"\nhost = \"build-box\"\nport = 22\n\
+             version = \"1.0.0\"\nadded_at = \"\"\n",
+        )
+        .unwrap();
+        let decks = decks_on_list(&list).unwrap();
+        assert_eq!(decks.len(), 1);
+        assert!(decks[0].ssh_executor().is_for_app());
     }
 
     fn older_check() -> DeckCheck {
