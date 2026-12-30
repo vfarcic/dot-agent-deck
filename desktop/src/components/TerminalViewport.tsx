@@ -5,6 +5,7 @@ import { Terminal, type IDisposable } from "@xterm/xterm";
 import type { SendResult, TerminalBuffer, TerminalFeed } from "../types";
 import { readClipboardText, writeClipboardText } from "../lib/clipboard";
 import { osc52CopyText } from "../lib/osc52";
+import { anchorComposition } from "../lib/terminalComposition";
 import { isSelectionCtrlC, isTerminalCopyChord } from "../lib/terminalCopy";
 import { agentKeySequence, keyPlatform, leavesPasteToWebview } from "../lib/terminalKeys";
 import { registerRefit, registerTerminal, unregisterRefit, unregisterTerminal } from "../lib/terminalRegistry";
@@ -428,6 +429,9 @@ export function TerminalViewport({
     // daemon reshaping this grid; see `keepSelectionAcrossResize`.
     const selectionKeeper = keepSelectionAcrossResize(terminal, host);
 
+    // Issue #3100 — text being composed sits at the prompt, and moves nothing.
+    const compositionAnchor = anchorComposition(terminal, host);
+
     // Issue #1964 — every byte for the agent, typed or pasted, goes through
     // this queue, so a paste that is still reading the clipboard keeps its
     // place ahead of the keys pressed after it. With no paste pending (and
@@ -617,6 +621,7 @@ export function TerminalViewport({
       inputDisposable.dispose();
       for (const listener of scrollbackListeners) listener.dispose();
       selectionKeeper.dispose();
+      compositionAnchor.dispose();
       pasteQueue.dispose();
       wrapper?.removeEventListener("keydown", onCopyKey, true);
       wrapper?.removeEventListener("mousedown", onPress, true);

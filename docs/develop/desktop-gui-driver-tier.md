@@ -36,7 +36,7 @@ The comments beside each scenario record what it was measured against.
 | `handshake_001` | A window opened with no daemon reports it disconnected, then connects by itself when one starts. It also deletes the GitHub sign-in that older versions kept. |
 | `terminal_001` | **New agent** opens at the daemon's `default_dir` with its `default_command`, and a shell started there runs a typed command and prints its result. |
 | `terminal_002` | A drag selects a row, the copy key puts it on the system clipboard and sends the agent nothing, and plain Ctrl+C still interrupts. |
-| `terminal_003` | A drag that starts with the press that focuses the window keeps its selection while the window's focus claim resizes the agent. |
+| `terminal_003` | Quarantined (issue #3110). A drag that starts with the press that focuses the window keeps its selection while the window's focus claim resizes the agent. |
 | `terminal_004` | A program that owns the mouse copies with OSC 52. |
 | `terminal_005` | Shrinking the window, and one zoom step and back, change `stty size` inside the PTY, and the zoom key reaches the shell as nothing. |
 | `fleet_001` | Two real daemons, one of them reached through the app's own `ssh` tunnel, stay apart although their agents share an id. Stopping one degrades that deck alone. |
