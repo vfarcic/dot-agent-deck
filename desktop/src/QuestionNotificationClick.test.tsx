@@ -23,7 +23,7 @@ vi.mock("./components/TerminalViewport", () => ({
 import { DeckShell } from "./App";
 import { createFixtureSnapshot } from "./data/fixture";
 import { DEFAULT_DESKTOP_SETTINGS } from "./lib/bridge";
-import type { AgentSession, DeckRuntimeState, DeckSnapshot } from "./types";
+import type { AgentSession, DeckRuntimeState, DeckSnapshot, DeckView } from "./types";
 
 const FAR = "deck-00000000000000b2";
 const CLICKED = "desktop://question-notification-clicked";
@@ -64,9 +64,9 @@ const getSettings = vi.fn(async () => ({ settings: structuredClone(DEFAULT_DESKT
 const saveSettings = vi.fn(async (next: unknown) => next);
 
 /** Open the app, wait for the question's notification, and return the `extra` it was posted with. */
-async function notified() {
+async function notified(initialView: DeckView = { kind: "overview" }) {
   const fleet = decks();
-  const view = render(<DeckShell runtime={runtimeOf(fleet)} initialView={{ kind: "overview" }} />);
+  const view = render(<DeckShell runtime={runtimeOf(fleet)} initialView={initialView} />);
   const posts = () => invoke.mock.calls.filter(([command]) => command === "plugin:notification|notify");
   await waitFor(() => expect(posts()).toHaveLength(1));
   const { options } = posts()[0][1] as { options: { title: string; extra?: { agent?: unknown } } };
@@ -99,17 +99,21 @@ describe("a click on a question's notification (issue #3099)", () => {
   });
 
   /**
-   * Scenario (question/desktop/039): the agent is gone by the time its
-   * notification is clicked, or its deck restarted and gave its id to another
-   * agent; the click opens no pane.
+   * Scenario (question/desktop/039): with another agent's pane open, the agent
+   * that asked is gone by the time its notification is clicked, or its deck
+   * restarted and gave its id to another agent; the click leaves the open pane
+   * as it was.
    */
   it.each([
     ["has gone", () => undefined],
     ["was replaced under the same id", (asker: AgentSession) => ({ ...asker, incarnation: "process-2" })],
-  ])("question/desktop/039: opens nothing for an agent that %s", async (_what, change) => {
-    const { view, click } = await notified();
+  ])("question/desktop/039: leaves the open pane alone for an agent that %s", async (_what, change) => {
+    const [local] = decks();
+    const open = { kind: "agent", deckId: local.agents[0].daemonId, agentId: local.agents[0].id, from: "overview" } as const;
+    const { view, click } = await notified(open);
     await act(async () => { view.rerender(<DeckShell runtime={runtimeOf(decks(change))} initialView={{ kind: "overview" }} />); });
     await click();
-    expect(document.querySelector(".agent-pane-overlay")).toBeNull();
+    expect(screen.getByTestId(`terminal-${open.deckId}-${open.agentId}`)).toBeTruthy();
+    expect(document.querySelectorAll(".agent-pane-overlay")).toHaveLength(1);
   });
 });

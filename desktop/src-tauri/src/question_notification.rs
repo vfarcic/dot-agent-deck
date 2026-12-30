@@ -75,7 +75,8 @@ async fn bring_forward<R: Runtime>(app: AppHandle<R>) {
     let _ = window.set_focus();
 }
 
-#[cfg(test)]
+// Unix, because the crate enables `tauri`'s `test` feature only there.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::sync::mpsc::channel;

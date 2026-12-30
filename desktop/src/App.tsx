@@ -308,9 +308,13 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     openOverlay: (overlay) => setOverlay(overlay, true),
   }), [setOverlay]);
   /* Issue #3099 — clicking a question's notification opens the agent that
-     asked, as its dashboard row does. The pane closes itself when that agent
-     has gone since, or a restarted daemon gave its id to another. */
-  const openNotifiedAgent = useCallback((target: NotifiedAgent) => openAgentView(railContext, { ...target, from: "overview" }), [railContext]);
+     asked, as its dashboard row does. When that agent has gone since, or a
+     restarted daemon gave its id to another, the view stays as it is: opening
+     it would only replace the pane the user has open and then close itself. */
+  const openNotifiedAgent = useCallback((target: NotifiedAgent) => {
+    const agents = fleetNow.current.find((deck) => deck.connection.deckId === target.deckId)?.agents ?? [];
+    if (viewAgent(agents, { kind: "agent", from: "overview", ...target })) openAgentView(railContext, { ...target, from: "overview" });
+  }, [railContext]);
   useQuestionNotificationClicks(openNotifiedAgent);
   /**
    * Issue #2663 — Add a deck opens over whichever screen is up, as Settings
