@@ -3291,7 +3291,12 @@ mod tests {
         // PRD #220 Phase 2 review (finding A2): the daemon's literal path rides
         // into the prompt, and no placeholder is left for the model to fill in.
         assert!(
-            prompt.contains("'.dot-agent-deck/dispatch-report-verify-pr-99990000.md'"),
+            prompt.contains(if cfg!(windows) {
+                // cmd.exe takes a single quote for part of the name (PRD #2829).
+                r#"".dot-agent-deck/dispatch-report-verify-pr-99990000.md""#
+            } else {
+                "'.dot-agent-deck/dispatch-report-verify-pr-99990000.md'"
+            }),
             "the generated report path must reach the unit as a literal:\n{prompt}"
         );
         assert!(

@@ -3967,7 +3967,7 @@ mod tests {
             .replace('\\', "/");
         assert_eq!(
             resolve_binary_name(Ok(PathBuf::from(r".\bin\dot-agent-deck copy.exe"))),
-            format!("'{expected}'"),
+            windows_word(&expected),
             "a relative current_exe() must be absolutised before spelling, not emitted as-is"
         );
     }
@@ -4164,6 +4164,19 @@ mod tests {
         );
     }
 
+    /// `path`, an absolute one with a drive and `/` separators, as the shells of
+    /// an agent on Windows all read it (PRD #2829): in double quotes from after
+    /// the drive on when it needs any. Spelled out here instead of taken from
+    /// [`any_shell_word`], so that the tests pin what that should give.
+    fn windows_word(path: &str) -> String {
+        if shell_quote_if_needed(path) == path {
+            return path.to_string();
+        }
+        let (drive, rest) = path.split_once('/').expect("a path with a drive");
+        assert!(drive.ends_with(':'), "{path}");
+        format!("{drive}/\"{rest}\"")
+    }
+
     /// Issue #549: now that the command word is always the running executable's
     /// path, Linux's ` (deleted)` marker for a replaced binary must not reach it
     /// — but a file that genuinely has that name must.
@@ -4174,12 +4187,11 @@ mod tests {
         let expected = root.path().join("dot-agent-deck");
         let spelled = |p: &Path| {
             let text = p.to_str().unwrap();
-            let text = if cfg!(windows) {
-                text.replace('\\', "/")
+            if cfg!(windows) {
+                windows_word(&text.replace('\\', "/"))
             } else {
-                text.to_string()
-            };
-            shell_quote_if_needed(&text)
+                shell_quote_if_needed(text)
+            }
         };
         assert_eq!(
             resolve_binary_name(Ok(replaced.clone())),
@@ -4221,14 +4233,13 @@ mod tests {
         // expectation is spelled here rather than taken from the raw path —
         // deriving it through `posix_command_word` would make this agree with
         // whatever that helper does instead of pinning what it should do.
-        let expected_path = if cfg!(windows) {
-            real_candidate.to_str().unwrap().replace('\\', "/")
+        let expected = if cfg!(windows) {
+            windows_word(&real_candidate.to_str().unwrap().replace('\\', "/"))
         } else {
-            real_candidate.to_str().unwrap().to_string()
+            shell_quote_if_needed(real_candidate.to_str().unwrap())
         };
         assert_eq!(
-            word,
-            shell_quote_if_needed(&expected_path),
+            word, expected,
             "the command word must be the running binary's absolute path, never the bare \
              name a consuming shell resolves through its OWN $PATH (issue #549)"
         );

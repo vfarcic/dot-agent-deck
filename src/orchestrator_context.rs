@@ -6095,10 +6095,22 @@ mod tests {
         let mut config = config();
         config.roles[1].clear = true;
         let bin = crate::platform::paths::binary_name();
-        insta::assert_snapshot!(
-            "orchestrator_context_without_on_demand",
-            build_orchestrator_context(&config).replace(&bin, "dot-agent-deck")
-        );
+        let context = build_orchestrator_context(&config).replace(&bin, "dot-agent-deck");
+        if cfg!(windows) {
+            // The same text in the spelling of an agent's shells there
+            // (PRD #2829), which has tests of its own that run on every host.
+            let pinned = include_str!(
+                "snapshots/dot_agent_deck__orchestrator_context__tests__orchestrator_context_without_on_demand.snap"
+            )
+            .replace("\r\n", "\n");
+            let (_, pinned) = pinned[4..].split_once("---\n").expect("a header");
+            assert_eq!(
+                context.trim_end(),
+                crate::platform::paths::for_agent_shells_on(pinned.to_string(), true).trim_end()
+            );
+            return;
+        }
+        insta::assert_snapshot!("orchestrator_context_without_on_demand", context);
     }
 
     /// Issue #2864: an on-demand orchestrator is told that instances of one
