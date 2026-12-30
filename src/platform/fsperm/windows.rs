@@ -41,6 +41,9 @@ use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_NONE_MAPPED, ERROR_SUCCESS, GENERIC_READ,
     GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
+use windows_sys::Win32::NetworkManagement::NetManagement::{
+    NetApiBufferFree, NetGetJoinInformation, NetSetupUnjoined, NetSetupWorkgroupName,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
     ConvertStringSidToSidW, GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT,
@@ -989,10 +992,27 @@ fn account_name(sid: &str) -> Option<String> {
     look_up_account(sid).ok()
 }
 
-/// Whether Windows finds no account of the SID `sid`. That is no proof there is
-/// none: Windows gives the same answer when a domain does not reply in time.
+/// Whether Windows finds no account of the SID `sid`. In a domain that is no
+/// proof there is none: Windows gives the same answer when the domain does not
+/// reply in time. [`knows_every_account`] says where it is one.
 fn names_no_account(sid: &str) -> bool {
     look_up_account(sid).is_err_and(|e| e.raw_os_error() == Some(ERROR_NONE_MAPPED as i32))
+}
+
+/// Whether this computer is in no domain, so that the accounts it can give
+/// rights to are its own and it needs to ask no other computer about them.
+/// `false` when Windows does not say.
+fn knows_every_account() -> bool {
+    let mut name: *mut u16 = ptr::null_mut();
+    let mut status = 0;
+    // SAFETY: a null server is this computer, and the out-pointers are stack
+    // locals that outlive the call.
+    let rc = unsafe { NetGetJoinInformation(ptr::null(), &mut name, &mut status) };
+    if !name.is_null() {
+        // SAFETY: the buffer the call above allocated, not used again.
+        unsafe { NetApiBufferFree(name.cast()) };
+    }
+    rc == 0 && [NetSetupUnjoined, NetSetupWorkgroupName].contains(&status)
 }
 
 fn look_up_account(sid: &str) -> io::Result<String> {
@@ -1137,16 +1157,16 @@ pub(crate) fn keeps_permissions(opened: &std::fs::File) -> io::Result<bool> {
 /// It describes the path at the time of the call: nothing holds it in place
 /// afterwards.
 pub(crate) fn untrusted_path_writer(path: &Path) -> Option<String> {
-    untrusted_writer_on_the_way(path, false, None)
+    untrusted_writer_on_the_way(path, false, None, knows_every_account)
 }
 
 /// [`untrusted_path_writer`] for a project: why someone who is not trusted
 /// could change the folder `path` or what is in it, or put another one in its
 /// place. The entry Codex's own sandbox made there, as recorded in the user's
 /// `codex_home`, lets nobody in and is passed over (issue #3108,
-/// [`super::codex_sandbox`]).
+/// [`super::codex_sandbox`]), on a computer that is in no domain.
 pub(crate) fn untrusted_folder_writer(path: &Path, codex_home: Option<&Path>) -> Option<String> {
-    untrusted_writer_on_the_way(path, true, codex_home)
+    untrusted_writer_on_the_way(path, true, codex_home, knows_every_account)
 }
 
 /// The identifiers the Codex whose home is `home` recorded for its sandbox, or
@@ -1186,6 +1206,7 @@ fn untrusted_writer_on_the_way(
     path: &Path,
     folder: bool,
     codex_home: Option<&Path>,
+    knows_every_account: impl Fn() -> bool,
 ) -> Option<String> {
     use std::collections::VecDeque;
     use std::ffi::OsString;
@@ -1222,6 +1243,7 @@ fn untrusted_writer_on_the_way(
                 codex
                     .as_ref()
                     .is_some_and(|codex| codex.made(ace, &entry.to_string_lossy(), &ours))
+                    && knows_every_account()
                     && names_no_account(&ace.sid)
             })
             .map(|foreign| foreign.describe(&what, account_label)),
@@ -1781,6 +1803,10 @@ mod tests {
         grant_modify(&project, &[SANDBOX]);
         assert_eq!(untrusted_folder_writer(&project, home), None);
         assert_eq!(untrusted_folder_writer(&below, home), None, "handed down");
+        // In a domain that does not reply, Windows finds no account either.
+        let reason = untrusted_writer_on_the_way(&project, true, home, || false)
+            .expect("an answer that proves nothing");
+        assert!(reason.contains(SANDBOX), "{reason}");
         let reason = untrusted_folder_writer(&project, None).expect("without the record");
         assert!(reason.contains(SANDBOX), "{reason}");
         assert!(
