@@ -596,7 +596,7 @@ fn status(pid: u32) -> Option<(String, u32, u64)> {
     let kilobytes = |name| field(name).and_then(|number| number.parse::<u64>().ok());
     // One that ended and was not collected yet has no memory left to report.
     let resident = kilobytes("VmRSS:")?;
-    let bytes = (resident + kilobytes("VmSwap:").unwrap_or(0)) * 1024;
+    let bytes = (resident + kilobytes("VmSwap:")?) * 1024;
     Some((field("Name:")?.into(), field("PPid:")?.parse().ok()?, bytes))
 }
 

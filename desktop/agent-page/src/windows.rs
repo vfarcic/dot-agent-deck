@@ -375,7 +375,7 @@ impl Meter {
 
     /// What the browser process and those it started have committed.
     pub(crate) fn bytes(&self) -> Option<u64> {
-        let mut pids = vec![self.0.pid];
+        let mut children = Vec::new();
         // SAFETY: plain calls, on a snapshot that is closed below and an entry
         // that says how large it is.
         unsafe {
@@ -387,13 +387,16 @@ impl Meter {
             let mut next = Process32FirstW(all, &mut entry);
             while next.is_ok() {
                 if entry.th32ParentProcessID == self.0.pid {
-                    pids.push(entry.th32ProcessID);
+                    children.push(entry.th32ProcessID);
                 }
                 next = Process32NextW(all, &mut entry);
             }
             let _ = CloseHandle(all);
         }
-        Some(pids.into_iter().filter_map(committed).sum())
+        // A child can end between the snapshot and this. Without the browser itself
+        // nothing was measured.
+        let own = committed(self.0.pid)?;
+        Some(own + children.into_iter().filter_map(committed).sum::<u64>())
     }
 
     /// Whether the process is over.

@@ -532,9 +532,17 @@ fn gone_within(stage: &mut Stage, limit: Duration, pid: u32) -> bool {
 }
 
 fn report_memory(of: &str) {
-    if let Some(peak) = processes::peak_of_this() {
-        println!("the app's process took {peak} MiB at most, {of}");
+    match processes::peak_of_this() {
+        Ok(peak) => println!("the app's process took {peak} MiB at most, {of}"),
+        Err(why) => println!("the app's memory could not be read, {of}: {why}"),
     }
+}
+
+/// A measurement for the log. One that never succeeded is not 0 MiB.
+fn in_mib(bytes: Option<u64>) -> String {
+    bytes.map_or("memory that was not read".into(), |bytes| {
+        format!("{} MiB", bytes / MIB)
+    })
 }
 
 // ---- A page that does not end
@@ -730,13 +738,13 @@ const GROW_AND_YIELD: &str =
 
 fn grown(stage: &mut Stage, id: PageId) -> Vec<String> {
     stage.first_message(id);
-    let mut most = 0;
+    let mut most = None;
     let too_much = Event::Ended(End::TooMuchMemory);
     stage.wait(60 * SECOND, |stage| {
-        most = most.max(probe::memory(id).unwrap_or(0));
+        most = most.max(probe::memory(id));
         stage.events(id).contains(&too_much) || stage.messages(id).len() > 1
     });
-    println!("the page was seen with {} MiB", most / MIB);
+    println!("the page was seen with {}", in_mib(most));
     if stage.events(id).contains(&too_much) {
         assert!(stage.app_answers_within(5 * SECOND));
         Vec::new()
@@ -821,23 +829,23 @@ fn hoarding(run: &Run) -> Vec<String> {
              setTimeout(more, 60) }}; more()</script>"
         );
         let id = stage.open(run.off, &html);
-        let mut most = 0;
+        let mut most = None;
         #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-        let mut shared = 0;
+        let mut shared = None;
         stage.wait(50 * SECOND, |stage| {
-            most = most.max(probe::memory(id).unwrap_or(0));
+            most = most.max(probe::memory(id));
             #[cfg(target_os = "macos")]
             {
-                shared = shared.max(probe::shared_drawing(id).unwrap_or(0));
+                shared = shared.max(probe::shared_drawing(id));
             }
             !over(stage, id).is_empty() || !stage.messages(id).is_empty()
         });
         println!(
-            "{kind}: {:?} {:?}; the page took {} MiB, the process that draws for all {} MiB",
+            "{kind}: {:?} {:?}; the page took {}, the process that draws for all {}",
             stage.messages(id),
             over(&stage, id),
-            most / MIB,
-            shared / MIB
+            in_mib(most),
+            in_mib(shared)
         );
         assert!(stage.app_answers_within(10 * SECOND), "the app is stuck");
         // 48 of them are 3 GiB. On macOS what WebKit makes of this is measured only.
@@ -853,16 +861,21 @@ fn hoarding(run: &Run) -> Vec<String> {
 
 /// Draws, and stays, and how much memory that took.
 fn fits(stage: &mut Stage, id: PageId) -> Vec<String> {
-    let mut most = 0;
+    let mut most = None;
     // While it draws, and for a while after.
     for (limit, drawing) in [(40 * SECOND, true), (6 * SECOND, false)] {
         stage.wait(limit, |stage| {
-            most = most.max(probe::memory(id).unwrap_or(0));
+            most = most.max(probe::memory(id));
             !over(stage, id).is_empty() || drawing && !stage.messages(id).is_empty()
         });
     }
-    println!("{}; it took {} MiB", stage.first_message(id), most / MIB);
-    over(stage, id)
+    println!("{}; it took {}", stage.first_message(id), in_mib(most));
+    let over = over(stage, id);
+    assert!(
+        most.is_some() || !over.is_empty(),
+        "the page's memory was never read, so nothing says that it fits"
+    );
+    over
 }
 
 // ---- What the app does with a page beside opening it
@@ -1224,6 +1237,24 @@ fn long_message(run: &Run) -> Vec<String> {
 /// What the app's process may grow by, whatever a page sends it.
 const APP_MAY_GROW: u64 = 48;
 
+/// The most memory the app ever took. Without it there is nothing to compare.
+fn peak() -> u64 {
+    processes::peak_of_this()
+        .unwrap_or_else(|why| panic!("the app's peak memory could not be read: {why}"))
+}
+
+/// What the peak grew by, in MiB. Linux adds it up from counters it keeps for each
+/// CPU and does not bring together first, so a later reading can be a little lower:
+/// by 1.4 MiB at most where it was measured, on 16 CPUs. That is no growth. A fall as large as the growth
+/// this looks for could hide it.
+fn growth(before: u64, after: u64) -> u64 {
+    assert!(
+        after + APP_MAY_GROW >= before,
+        "the app's peak memory fell from {before} to {after} MiB, so it measures nothing"
+    );
+    after.saturating_sub(before)
+}
+
 /// What is too long stays in the page's process. On Windows the engine has it in
 /// the app's before the deck can refuse it, so there this only says what that takes.
 fn large_messages(run: &Run) -> Vec<String> {
@@ -1232,7 +1263,6 @@ fn large_messages(run: &Run) -> Vec<String> {
     let first = stage.open(run.off, "<script>window.ipc.postMessage('up')</script>");
     stage.first_message(first);
     agent_page::close(first);
-    let peak = || processes::peak_of_this().unwrap_or(0);
     let mut before = peak();
     let mut seen = Vec::new();
     // Each larger than the last, as only the most the app ever took is known.
@@ -1263,7 +1293,7 @@ fn large_messages(run: &Run) -> Vec<String> {
         });
         assert!(done, "{what} neither came nor ended the page");
         assert!(stage.app_answers_within(10 * SECOND), "the app is stuck");
-        let grew = peak() - before;
+        let grew = growth(before, peak());
         println!(
             "{what}: {:?}, and the app grew by {grew} MiB",
             over(&stage, id)

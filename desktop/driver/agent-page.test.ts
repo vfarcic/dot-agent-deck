@@ -182,9 +182,11 @@ async function withScriptBrief(name: string, run: (deck: Deck, view: (version: n
     await deck.session.type(input, `${shellQuote(binary)} brief send --file page.json && stty -echo && exec python3 receive.py ${shellQuote(binary)}${ENTER}`);
     await waitFor("the agent stand-in to start", async () => { try { return readFileSync(join(deck.project, "ready"), "utf8") === "ready"; } catch { return false; } });
     await deck.session.click(await deck.element(BRIEF));
-    await deck.element(`${PANE} .agent-page-enter`);
+    // Only a page that has loaded asks. The control that enters the page is not
+    // there while its question is, so it is looked for after the answer.
     assert.equal(await questionText(deck), "Mermaid diagram ready");
     await answerQuestion(deck, "Cancel");
+    await deck.element(`${PANE} .agent-page-enter`, "the page is shown once its question is answered");
     await run(deck, view, receipt);
   });
 }

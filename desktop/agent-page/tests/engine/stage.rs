@@ -394,30 +394,36 @@ pub mod processes {
         unsafe { libc::kill(pid as i32, libc::SIGKILL) };
     }
 
-    /// The most memory this process, the app's stand-in, ever had, in MiB.
+    /// The most memory this process, the app's stand-in, ever had, in MiB, or why
+    /// that could not be read.
     #[cfg(target_os = "linux")]
-    pub fn peak_of_this() -> Option<u64> {
-        let status = std::fs::read_to_string("/proc/self/status").ok()?;
-        let line = status
+    pub fn peak_of_this() -> Result<u64, String> {
+        let status = std::fs::read_to_string("/proc/self/status").map_err(|e| e.to_string())?;
+        let kilobytes = status
             .lines()
-            .find_map(|line| line.strip_prefix("VmHWM:"))?;
-        let kilobytes: u64 = line.split_whitespace().next()?.parse().ok()?;
-        Some(kilobytes / 1024)
+            .find_map(|line| line.strip_prefix("VmHWM:"))
+            .and_then(|line| line.split_whitespace().next()?.parse::<u64>().ok());
+        kilobytes
+            .map(|kilobytes| kilobytes / 1024)
+            .ok_or_else(|| format!("no VmHWM in {status:?}"))
     }
 
     #[cfg(target_os = "macos")]
-    pub fn peak_of_this() -> Option<u64> {
+    pub fn peak_of_this() -> Result<u64, String> {
         // SAFETY: a struct of numbers, of the kind asked for.
         unsafe {
             let mut usage: libc::rusage_info_v4 = std::mem::zeroed();
             let this = std::process::id() as i32;
             let read = libc::proc_pid_rusage(this, libc::RUSAGE_INFO_V4, (&raw mut usage).cast());
-            (read == 0).then_some(usage.ri_lifetime_max_phys_footprint / (1024 * 1024))
+            if read != 0 {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            Ok(usage.ri_lifetime_max_phys_footprint / (1024 * 1024))
         }
     }
 
     #[cfg(windows)]
-    pub fn peak_of_this() -> Option<u64> {
+    pub fn peak_of_this() -> Result<u64, String> {
         let command = format!(
             "(Get-Process -Id {}).PeakPagedMemorySize64",
             std::process::id()
@@ -425,11 +431,11 @@ pub mod processes {
         let output = std::process::Command::new("powershell")
             .args(["-NoProfile", "-Command", &command])
             .output()
-            .ok()?;
+            .map_err(|e| e.to_string())?;
         let bytes: u64 = String::from_utf8_lossy(&output.stdout)
             .trim()
             .parse()
-            .ok()?;
-        Some(bytes / (1024 * 1024))
+            .map_err(|e| format!("{e}: {output:?}"))?;
+        Ok(bytes / (1024 * 1024))
     }
 }
