@@ -42,6 +42,15 @@ describe("desktop/fleet-view — one character policy with the daemon (round 4 o
     expect(fleetTypedProblem("\u{0600}12", false)).toMatch(/U\+0600/);
   });
 
+  /// Scenario: a text to send holds one half of a character that takes two units: the first half, the second, at the end, or the two the wrong way round. Each is refused with the reason; the whole character is sendable.
+  it("a text with half of a character is refused, never repaired", () => {
+    for (const text of ["Ship \uD83D now", "Ship \uDEA2 now", "Ship \uD83D", "\uDEA2\uD83D", "\uD83D\uD83D\uDEA2"]) {
+      expect(fleetTypedProblem(text, true), JSON.stringify(text)).toMatch(/half of a character/);
+      expect(fleetTypedProblem(text, false), JSON.stringify(text)).toMatch(/half of a character/);
+    }
+    expect(fleetTypedProblem("Ship \uD83D\uDEA2 now", true)).toBeUndefined();
+  });
+
   /// Scenario: draw prose holding a tab, a line break, a family emoji and a zero-width space. The tab, the line break and the emoji's joiners are kept; the zero-width space is dropped.
   it("prose keeps tabs, line breaks and joined emoji, and drops what the policy refuses", () => {
     expect(fleetProse("git\tstatus\nthen \u{1F468}\u{200D}\u{1F469}")).toBe("git\tstatus\nthen \u{1F468}\u{200D}\u{1F469}");

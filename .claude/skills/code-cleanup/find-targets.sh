@@ -153,8 +153,8 @@ case "$cmd" in
     done
     [ -n "$file" ] || die "usage: find-targets.sh tests --file <production .rs file> [--re <regex>] -- <nextest args>"
     [ $# -gt 0 ] || die "name the covering tests after \`--\` (a nextest filter such as -E 'test(/^lifecycle_00/)'); an unfiltered run tests every mutant against the whole package"
-    printf '%s\n' "$file" | grep -qE '^(src|desktop/src-tauri/src|xtask/[^/]+/src)/.*\.rs$' \
-      || die "$file is not a production Rust file (src/, desktop/src-tauri/src/ or xtask/*/src/)"
+    printf '%s\n' "$file" | grep -qE '^(src|desktop/(agent-page|src-tauri)/src|xtask/[^/]+/src)/.*\.rs$' \
+      || die "$file is not a production Rust file (src/, desktop/agent-page/src/, desktop/src-tauri/src/ or xtask/*/src/)"
     [ -f "$file" ] || die "$file does not exist"
     git diff --quiet HEAD -- "$file" || die "$file has uncommitted changes; a mutation run must start from a clean file"
     require_cargo_tool cargo-mutants mutants "$CARGO_MUTANTS_VERSION"

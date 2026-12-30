@@ -15,6 +15,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a7de6b57eacbfc41e2b56113b8ddc1e884ec7f65c10f8613d90923444f195bc"
 
 [[package]]
+name = "agent-page"
+version = "0.0.0"
+dependencies = [
+ "agent-page",
+ "block2",
+ "gtk",
+ "javascriptcore-rs",
+ "libc",
+ "objc2",
+ "objc2-foundation",
+ "objc2-web-kit",
+ "tao",
+ "webkit2gtk",
+ "webview2-com",
+ "windows 0.62.2",
+ "wry",
+]
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1245,6 +1264,7 @@ dependencies = [
 name = "dot-agent-deck-desktop"
 version = "0.1.0"
 dependencies = [
+ "agent-page",
  "chrono",
  "dot-agent-deck",
  "libc",

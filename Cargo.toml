@@ -1,6 +1,8 @@
 [workspace]
 members = [
     ".",
+    # PRD #3038: a page with scripts in a webview kept off the network.
+    "desktop/agent-page",
     "desktop/src-tauri",
     "xtask/cross-version",
     "xtask/docs",

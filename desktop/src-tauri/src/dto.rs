@@ -2797,6 +2797,11 @@ pub struct FleetDeliveryDto {
     /// which no component of a view may have, and the revision shown when it
     /// was sent.
     pub revision: u64,
+    /// PRD #3038: the decision the press answers, as the app that made it
+    /// named it; absent for a press that answers none, and from a daemon
+    /// that predates it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
     /// Issue #2620: how the press reached the dispatcher (`typed`, `native`
     /// or `inbox`); absent for a press made with an inbox verb.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3214,10 +3219,21 @@ impl std::io::Write for CappedBytes {
 }
 
 /// Why `messages` is not a view the deck accepts, by the deck's own
-/// validator ([`dot_agent_deck::fleet_view::validate_view`]): the first
-/// reason, bounded; `None` when it passes.
-fn fleet_view_refusal(messages: &serde_json::Value) -> Option<String> {
-    use dot_agent_deck::fleet_view::{MAX_VIEW_BYTES, validate_view};
+/// validator ([`dot_agent_deck::fleet_view::validate_view_at`]): the first
+/// reason, bounded; `None` when it passes. `composed_for` is the catalog
+/// version its agent was held to: a page from before `ScriptPage` may have
+/// scripts, which the frame it is drawn in takes out, so it is held to the
+/// last version that accepts it (PRD #3038).
+fn fleet_view_refusal(messages: &serde_json::Value, composed_for: u32) -> Option<String> {
+    use dot_agent_deck::fleet_view::{
+        CATALOG_VERSION_HTML, CATALOG_VERSION_LATEST, CATALOG_VERSION_SCRIPTS, MAX_VIEW_BYTES,
+        validate_view_at,
+    };
+    let version = if composed_for < CATALOG_VERSION_SCRIPTS {
+        CATALOG_VERSION_HTML
+    } else {
+        CATALOG_VERSION_LATEST
+    };
     let mut bytes = CappedBytes {
         bytes: Vec::new(),
         cap: MAX_VIEW_BYTES,
@@ -3228,7 +3244,7 @@ fn fleet_view_refusal(messages: &serde_json::Value) -> Option<String> {
             MAX_VIEW_BYTES / 1024
         ));
     }
-    match validate_view(&bytes.bytes) {
+    match validate_view_at(&bytes.bytes, version) {
         Ok(_) => None,
         Err(refusals) => Some(fleet_clamp(
             &refusals
@@ -3285,7 +3301,10 @@ impl FleetDispatcherDto {
             ),
             Some(view) => {
                 let tolerated = fleet_tolerate(view.messages);
-                match fleet_view_refusal(tolerated.checked.as_ref().unwrap_or(&tolerated.shown)) {
+                match fleet_view_refusal(
+                    tolerated.checked.as_ref().unwrap_or(&tolerated.shown),
+                    view.catalog_version,
+                ) {
                     Some(reason) => (None, Some(reason)),
                     None => (
                         Some(FleetViewSnapshotDto {
@@ -3354,6 +3373,13 @@ impl FleetDispatcherDto {
                         String::new()
                     },
                     revision: delivery.revision,
+                    // Whole or not at all: one that was cut could read as
+                    // another question's.
+                    decision: delivery.decision.filter(|name| {
+                        !name.is_empty()
+                            && name.chars().count()
+                                <= dot_agent_deck::fleet_view::MAX_BUTTON_NAME_CHARS
+                    }),
                     route: typed_word(&delivery.typed.route),
                     inbox_reason: typed_word(&delivery.typed.inbox_reason),
                     typed_state: typed_word(&delivery.typed.typed_state),
@@ -6635,6 +6661,42 @@ mod fleet_view_dto_tests {
         );
     }
 
+    /// PRD #3038: a listed press names its decision whole, or none: one longer
+    /// than a decision may be is dropped, since cut it could read as another
+    /// question's. A daemon that sends none leaves the field out.
+    #[test]
+    fn a_listed_press_names_its_decision_whole_or_not_at_all() {
+        let most = "é".repeat(dot_agent_deck::fleet_view::MAX_BUTTON_NAME_CHARS);
+        let press = |id: &str, decision: serde_json::Value| {
+            let mut press = json!({
+                "request_id": id, "source_component_id": "page", "text": "Keep 14 days",
+                "sent_at": "2026-12-28T10:00:00Z", "state": "queued", "message_id": id, "revision": 3
+            });
+            if !decision.is_null() {
+                press["decision"] = decision;
+            }
+            press
+        };
+        let row = agent_row(
+            json!({"revision": 3, "view_id": "a1-3-00ff", "composed_at": "2026-12-28T10:00:00Z", "messages": example_view()}),
+            json!([
+                press("r1", json!(null)),
+                press("r2", json!(most)),
+                press("r3", json!(format!("{most}é"))),
+                press("r4", json!("")),
+            ]),
+        );
+        let brief = BriefDto::admit(row, Incarnation::from(None), false).expect("an agent");
+        let wire = serde_json::to_value(&brief).unwrap();
+        let named: Vec<_> = wire["deliveries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|press| press.get("decision").cloned())
+            .collect();
+        assert_eq!(named, [None, Some(json!(most)), None, None]);
+    }
+
     /// PRD #3014: a Brief serialises in camelCase as one flat row, with the
     /// page's messages exactly as the agent sent them and the process that
     /// answered; a changed Brief names its deck and panes.
@@ -6769,6 +6831,44 @@ mod fleet_view_dto_tests {
         assert_eq!(
             shown["root"],
             json!({"id": "root", "component": "Column", "children": ["why"]})
+        );
+    }
+
+    /// PRD #3038: a page with scripts composed as an `HtmlPage` before
+    /// `ScriptPage` existed is drawn as it was, its scripts not run, also from
+    /// a daemon that does not say what it was composed at; one composed at
+    /// version 4 is refused, and a `ScriptPage` is drawn.
+    #[test]
+    fn an_older_page_with_scripts_is_still_drawn() {
+        let row = |component: &str, version: Option<u32>| {
+            let messages = view_of(
+                json!([
+                    {"id": "root", "component": "Column", "children": ["page"]},
+                    {"id": "page", "component": component, "html": "<p>Hi</p><script>run()</script>"}
+                ]),
+                &[],
+            );
+            let mut view = json!({"revision": 1, "view_id": "a1-1-00ff", "composed_at": "2026-11-30T10:00:00Z", "messages": messages});
+            if let Some(version) = version {
+                view["catalog_version"] = json!(version);
+            }
+            admitted(agent_row(view, json!([]))).0
+        };
+        for (component, version) in [
+            ("HtmlPage", None),
+            ("HtmlPage", Some(3)),
+            ("ScriptPage", Some(4)),
+        ] {
+            let row = row(component, version);
+            assert_eq!(row["refused"], serde_json::Value::Null, "{row}");
+            assert_eq!(shown_components(&row)["page"]["component"], component);
+        }
+        let refused = row("HtmlPage", Some(4));
+        assert!(
+            refused["refused"]
+                .as_str()
+                .is_some_and(|why| why.contains("ScriptPage")),
+            "{refused}"
         );
     }
 

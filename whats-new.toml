@@ -47,6 +47,11 @@ kind = "new"
 text = "In the desktop app, every agent has a Brief tab beside its terminal: a page the agent composes about its work, with buttons to answer it."
 page = "brief"
 
+[[release.entry]]
+kind = "new"
+text = "A Brief in the desktop app can have forms, filters, diagrams and charts. An answer from one is sent only after you confirm its text."
+page = "brief"
+
 [[release]]
 version = "0.52.5"
 
