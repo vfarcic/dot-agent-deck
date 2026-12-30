@@ -669,6 +669,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
    chip's shape in the Needs Input colour, since this one is asking for a person. */
 /* PRD #2662 M2 — where an agent runs, when not on its deck's machine. */
 .placement-badge { flex: 0 0 auto; padding: 1px 4px; border-radius: 2px; color: var(--violet); background: var(--violet-soft); font-family: "JetBrains Mono", monospace; font-size: var(--text-base); font-weight: 800; letter-spacing: .04em; white-space: nowrap; }
+button.placement-badge { border: 0; cursor: pointer; }
 .sandbox-use { color: var(--ink-soft, inherit); font-family: "JetBrains Mono", monospace; font-size: var(--text-sm); }
 .sandbox-use.is-close { color: var(--amber); }
 .question-badge { flex: 0 0 auto; padding: 1px 4px; border-radius: 2px; color: var(--amber); background: var(--amber-soft); font-family: "JetBrains Mono", monospace; font-size: var(--text-base); font-weight: 800; letter-spacing: .04em; white-space: nowrap; }

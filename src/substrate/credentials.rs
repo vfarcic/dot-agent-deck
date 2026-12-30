@@ -9,9 +9,9 @@
 //!
 //! | Row of the list | Host | Header | Agents and variables |
 //! | --- | --- | --- | --- |
-//! | `anthropic` | `api.anthropic.com` | `x-api-key` | OpenCode, and Claude Code when no `claude-subscription` row is listed: `ANTHROPIC_API_KEY` |
+//! | `anthropic` | `api.anthropic.com` | `x-api-key` | OpenCode, Pi, and Claude Code when no `claude-subscription` row is listed: `ANTHROPIC_API_KEY` |
 //! | `claude-subscription` | `api.anthropic.com` | `authorization: Bearer` | Claude Code: `CLAUDE_CODE_OAUTH_TOKEN` |
-//! | `openai` | `api.openai.com` | `authorization: Bearer` | Codex: `CODEX_API_KEY`; OpenCode: `OPENAI_API_KEY` |
+//! | `openai` | `api.openai.com` | `authorization: Bearer` | Codex: `CODEX_API_KEY`; OpenCode and Pi: `OPENAI_API_KEY` |
 //! | `git:<host>` (key `basic`) | `<host>` | `authorization: Basic` | every agent, through `GIT_CONFIG_*` |
 //! | `git:github.com` (key `token`) | `api.github.com` | `authorization: token` | every agent: `GH_TOKEN` |
 //! | `custom:<host>` | `<host>` | the row's, `authorization: Bearer` by default | every agent: the row's variable |
@@ -19,7 +19,7 @@
 //! Claude Code is given exactly one of its two credentials (PRD #2662 MD1):
 //! given both variables it sends the API key and not the token, measured on
 //! Claude Code 2.1.346, so with both rows the subscription decides and the
-//! key is left to OpenCode.
+//! key is left to OpenCode and Pi.
 //!
 //! Each placeholder starts with its kind's prefix ([`ANTHROPIC_PLACEHOLDER`],
 //! [`CLAUDE_TOKEN_PLACEHOLDER`], [`OPENAI_PLACEHOLDER`], [`GIT_PLACEHOLDER`],
@@ -134,14 +134,17 @@ impl Credential {
     pub fn vars(&self, agent: Option<&AgentType>) -> Vec<&str> {
         match (self, agent) {
             (Credential::Custom(sent), _) => vec![&sent.env],
-            (Credential::AnthropicKey, Some(AgentType::ClaudeCode | AgentType::OpenCode)) => {
-                vec!["ANTHROPIC_API_KEY"]
-            }
+            (
+                Credential::AnthropicKey,
+                Some(AgentType::ClaudeCode | AgentType::OpenCode | AgentType::Pi),
+            ) => vec!["ANTHROPIC_API_KEY"],
             (Credential::ClaudeToken, Some(AgentType::ClaudeCode)) => {
                 vec!["CLAUDE_CODE_OAUTH_TOKEN"]
             }
             (Credential::OpenAiKey, Some(AgentType::Codex)) => vec!["CODEX_API_KEY"],
-            (Credential::OpenAiKey, Some(AgentType::OpenCode)) => vec!["OPENAI_API_KEY"],
+            (Credential::OpenAiKey, Some(AgentType::OpenCode | AgentType::Pi)) => {
+                vec!["OPENAI_API_KEY"]
+            }
             (Credential::GitToken, _) => vec!["GH_TOKEN"],
             _ => Vec::new(),
         }
@@ -483,7 +486,7 @@ mod tests {
             .map(|(_, v)| v.as_str())
     }
 
-    /// Scenario: Work out the variables each agent is started with in Substrate for different credentials lists. Claude Code gets a placeholder Anthropic key, Codex a placeholder `CODEX_API_KEY`, OpenCode both providers' placeholders, every agent a placeholder `GH_TOKEN` and a `GIT_CONFIG_*` header per git host when the list has one, and nobody gets anything that is not listed.
+    /// Scenario: Work out the variables each agent is started with in Substrate for different credentials lists. Claude Code gets a placeholder Anthropic key, Codex a placeholder `CODEX_API_KEY`, OpenCode and Pi both providers' placeholders, every agent a placeholder `GH_TOKEN` and a `GIT_CONFIG_*` header per git host when the list has one, and nobody gets anything that is not listed.
     #[spec("substrate/creds/001")]
     #[test]
     fn creds_001_each_agent_gets_the_placeholders_it_reads() {
@@ -522,25 +525,25 @@ mod tests {
             vec![Credential::OpenAiKey]
         );
 
-        let opencode = placeholders(Some(&AgentType::OpenCode), &all, 0);
-        assert!(
-            get(&opencode, "ANTHROPIC_API_KEY")
-                .is_some_and(|v| v.starts_with(ANTHROPIC_PLACEHOLDER))
-        );
-        assert!(
-            get(&opencode, "OPENAI_API_KEY").is_some_and(|v| v.starts_with(OPENAI_PLACEHOLDER))
-        );
-        assert_eq!(
-            kinds(Some(&AgentType::OpenCode), &all),
-            vec![Credential::AnthropicKey, Credential::OpenAiKey]
-        );
+        for agent in [AgentType::OpenCode, AgentType::Pi] {
+            let env = placeholders(Some(&agent), &all, 0);
+            for (name, prefix) in [
+                ("ANTHROPIC_API_KEY", ANTHROPIC_PLACEHOLDER),
+                ("OPENAI_API_KEY", OPENAI_PLACEHOLDER),
+            ] {
+                assert!(
+                    get(&env, name).is_some_and(|v| v.starts_with(prefix)),
+                    "{agent:?}: {env:?}"
+                );
+            }
+            assert_eq!(
+                kinds(Some(&agent), &all),
+                vec![Credential::AnthropicKey, Credential::OpenAiKey]
+            );
+        }
 
-        // An agent the deck has not checked, and a shell, get no model key.
-        for agent in [
-            Some(&AgentType::Pi),
-            Some(&AgentType::Antigravity),
-            None::<&AgentType>,
-        ] {
+        // Antigravity reads neither provider's key, and a shell gets none.
+        for agent in [Some(&AgentType::Antigravity), None::<&AgentType>] {
             assert!(placeholders(agent, &all, 0).is_empty(), "{agent:?}");
             assert!(granted(agent, &all).is_empty(), "{agent:?}");
         }
@@ -697,7 +700,7 @@ mod tests {
         assert_eq!(real.len(), 1, "a real token stays");
     }
 
-    /// Scenario: Work out what each agent is started with when the list has an Anthropic key and a Claude subscription. With both, Claude Code gets a placeholder `CLAUDE_CODE_OAUTH_TOKEN` and no `ANTHROPIC_API_KEY`, and OpenCode still gets the API key; with the key alone both get the key; with the subscription alone OpenCode gets nothing; and the token's placeholder is stripped by its prefix while a person's own token stays.
+    /// Scenario: Work out what each agent is started with when the list has an Anthropic key and a Claude subscription. With both, Claude Code gets a placeholder `CLAUDE_CODE_OAUTH_TOKEN` and no `ANTHROPIC_API_KEY`, and OpenCode and Pi still get the API key; with the key alone both get the key; with the subscription alone OpenCode gets nothing; and the token's placeholder is stripped by its prefix while a person's own token stays.
     #[spec("substrate/creds/008")]
     #[test]
     fn creds_008_claude_code_signs_in_with_exactly_one_credential() {
@@ -730,7 +733,11 @@ mod tests {
             let env = placeholders(opencode, &both, 0);
             assert!(get(&env, "ANTHROPIC_API_KEY").is_some());
             assert_eq!(get(&env, "CLAUDE_CODE_OAUTH_TOKEN"), None);
-            for agent in [Some(&AgentType::Codex), Some(&AgentType::Pi), None] {
+            assert_eq!(
+                kinds(Some(&AgentType::Pi), &both),
+                [Credential::AnthropicKey]
+            );
+            for agent in [Some(&AgentType::Codex), None] {
                 assert!(granted(agent, &both).is_empty(), "{agent:?}");
             }
         }

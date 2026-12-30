@@ -162,6 +162,64 @@ fn net_004_the_tui_shows_a_blocked_host_and_allows_it_on_the_deck() {
     rt.block_on(client.stop_agent(&agent)).unwrap();
 }
 
+/// Scenario: Start the TUI with an agent of Pi's kind placed in Substrate (the direct host stand-in), and have its network refuse pi.dev, which Pi looks up by itself. The card and `daemon status` stay as they were, and `b` lists the site. Once pypi.org is refused too, the card names that one alone and the badge says `Substrate · blocked`.
+#[spec("substrate/net/016")]
+#[test]
+fn net_016_a_site_the_agent_looks_up_by_itself_leaves_its_card_alone() {
+    const PANE: &str = "net-016";
+    let deck = common::TuiDeck::builder()
+        .with_pty_size(200, 50)
+        .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
+        .with_env("PATH", directory::path(None))
+        .launch_with_fixture("minimal");
+    deck.wait_for_string("No active agents");
+    let script = deck.workdir().join("net-016.sh");
+    std::fs::write(&script, STAND_IN).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let client = DaemonClient::new(deck.attach_socket_path().into());
+    let agent = start(&deck, PANE, &script);
+    let pointer = deck.workdir().join(format!("state/sd/{PANE}.current"));
+    assert!(common::wait_for_path(&pointer, LIMIT));
+    let host = PathBuf::from(std::fs::read_to_string(&pointer).unwrap().trim());
+    deck.wait_until_grid("the agent's card shows it runs in Substrate", |grid| {
+        grid.contains("Substrate")
+    });
+
+    std::fs::write(host.join(E2E_NET_BLOCKED_FILE), "pi.dev\n").unwrap();
+    let listed = || {
+        let agents = rt.block_on(client.list_agents()).expect("list");
+        let placement = agents.into_iter().find(|a| a.id == agent)?.placement?;
+        placement.blocked.map(|hosts| hosts.len())
+    };
+    assert!(
+        common::wait_until(LIMIT, || listed() == Some(1)),
+        "the deck lists the site: {:?}",
+        listed()
+    );
+    deck.send_keys(b"b");
+    deck.wait_until_grid("b lists the site", |grid| {
+        grid.contains("Blocked hosts") && grid.contains("pi.dev  1 time")
+    });
+    deck.send_keys(b"\x1b");
+    deck.wait_until_grid("the card is as it was", |grid| {
+        !grid.contains("Blocked") && !grid.contains("Substrate · blocked")
+    });
+    let status = deck.run_deck_cli(deck.workdir(), &["daemon", "status"]);
+    let table = String::from_utf8_lossy(&status.stdout);
+    assert!(
+        table.contains("BLOCKED") && !table.contains("pi.dev"),
+        "{table}"
+    );
+
+    std::fs::write(host.join(E2E_NET_BLOCKED_FILE), "pi.dev\npypi.org\n").unwrap();
+    deck.wait_until_grid("another site marks the card, alone", |grid| {
+        grid.contains("Blocked: pypi.org")
+            && !grid.contains("more)")
+            && grid.contains("Substrate · blocked")
+    });
+    rt.block_on(client.stop_agent(&agent)).unwrap();
+}
+
 /// Scenario: Start the TUI with a shell agent placed in Substrate (the direct host stand-in, with the stand-in egress policy), have its network refuse docs.rs, and allow docs.rs on the deck with `d` while the stand-in cluster refuses to write the agent's network. The list says the site was added to the deck's network and the agent was not updated; with the list closed, the running TUI's card says `network not updated` after the blocked site, and `b` shows why. Once the cluster answers again, allowing another site on the deck updates the agent and the card says neither any more.
 #[spec("substrate/net/011")]
 #[test]

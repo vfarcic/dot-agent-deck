@@ -481,17 +481,18 @@ impl CredentialList {
     }
 
     /// Who the credential for `purpose` serves. With both Claude rows,
-    /// Claude Code uses the subscription and leaves the key to OpenCode.
+    /// Claude Code uses the subscription and leaves the key to OpenCode
+    /// and Pi.
     pub fn serves(&self, purpose: &CredentialFor) -> &'static str {
         match purpose {
             CredentialFor::Anthropic
                 if self.secret(&CredentialFor::ClaudeSubscription).is_some() =>
             {
-                "OpenCode"
+                "OpenCode and Pi"
             }
-            CredentialFor::Anthropic => "Claude Code and OpenCode",
+            CredentialFor::Anthropic => "Claude Code, OpenCode and Pi",
             CredentialFor::ClaudeSubscription => "Claude Code",
-            CredentialFor::OpenAi => "Codex and OpenCode",
+            CredentialFor::OpenAi => "Codex, OpenCode and Pi",
             CredentialFor::Git(host) if host == GITHUB_HOST => "every agent's git and gh",
             CredentialFor::Git(_) => "every agent's git",
             CredentialFor::Custom(..) => "every agent",
@@ -1035,7 +1036,7 @@ mod tests {
             .expect("both Anthropic kinds are still one list");
     }
 
-    /// Scenario: Show the list of a deck with no credentials, and of one with a row of each kind. The first is one line saying `none`; the second is one line per row, with the Secret's name, which agents it serves and the only hosts it is sent to, and with both Claude rows the key serves OpenCode alone.
+    /// Scenario: Show the list of a deck with no credentials, and of one with a row of each kind. The first is one line saying `none`; the second is one line per row, with the Secret's name, which agents it serves and the only hosts it is sent to, and with both Claude rows the key serves OpenCode and Pi, not Claude Code.
     #[spec("substrate/creds/021")]
     #[test]
     fn creds_021_the_list_is_shown_row_by_row_with_what_each_reaches() {
@@ -1058,7 +1059,7 @@ mod tests {
             (
                 "credentials.anthropic",
                 "s/anthropic/api-key",
-                ["only to api.anthropic.com", "for OpenCode."].as_slice(),
+                ["only to api.anthropic.com", "for OpenCode and Pi."].as_slice(),
             ),
             (
                 "credentials.claude-subscription",
@@ -1068,7 +1069,7 @@ mod tests {
             (
                 "credentials.openai",
                 "s/openai/api-key",
-                &["only to api.openai.com", "for Codex and OpenCode."],
+                &["only to api.openai.com", "for Codex, OpenCode and Pi."],
             ),
             (
                 "credentials.git:github.com",
@@ -1095,7 +1096,7 @@ mod tests {
         assert!(
             key_alone.entries()[0]
                 .2
-                .contains("for Claude Code and OpenCode.")
+                .contains("for Claude Code, OpenCode and Pi.")
         );
     }
 }

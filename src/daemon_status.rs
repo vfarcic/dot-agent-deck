@@ -261,11 +261,7 @@ fn place_cell(a: &StatusAgent) -> String {
 /// PRD #2662 M5a: the hosts `a`'s network refused, as the card's line names
 /// them.
 fn blocked_cell(a: &StatusAgent) -> String {
-    match a.blocked.as_deref() {
-        Some([first]) => first.host.clone(),
-        Some([first, rest @ ..]) => format!("{} (+{} more)", first.host, rest.len()),
-        _ => DASH.to_string(),
-    }
+    crate::agent_pty::blocked_names(a.blocked.as_deref()).unwrap_or_else(|| DASH.to_string())
 }
 
 /// Render the concise, one-row-per-agent human table. Never includes prompt

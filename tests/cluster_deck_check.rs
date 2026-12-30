@@ -921,7 +921,7 @@ fn install_027_verify_says_what_is_wrong_with_each_listed_credential() {
             Box::new(|_: &Reads| ()),
             0,
             &[
-                "[ok  ] Credentials: anthropic (keys/anthropic/api-key) serves Claude Code and OpenCode: its Secret holds it; the deck may use it",
+                "[ok  ] Credentials: anthropic (keys/anthropic/api-key) serves Claude Code, OpenCode and Pi: its Secret holds it; the deck may use it",
                 "[ok  ] Credentials: git:github.com (keys/github) serves every agent's git and gh: its Secret holds it; the deck may use it",
             ],
         ),
@@ -945,7 +945,7 @@ fn install_027_verify_says_what_is_wrong_with_each_listed_credential() {
             set("policy", "policies: []\n"),
             3,
             &[
-                "[warn] Credentials: anthropic (keys/anthropic/api-key) serves Claude Code and OpenCode: its Secret holds it; the deck may not use Secrets in keys until the Substrate owner's step is done",
+                "[warn] Credentials: anthropic (keys/anthropic/api-key) serves Claude Code, OpenCode and Pi: its Secret holds it; the deck may not use Secrets in keys until the Substrate owner's step is done",
                 "[warn] Credentials: git:github.com",
             ],
         ),
@@ -963,7 +963,7 @@ fn install_027_verify_says_what_is_wrong_with_each_listed_credential() {
             forbidden("policy"),
             0,
             &[
-                "[note] Credentials: anthropic (keys/anthropic/api-key) serves Claude Code and OpenCode: its Secret holds it; whether the deck may use it is not checked",
+                "[note] Credentials: anthropic (keys/anthropic/api-key) serves Claude Code, OpenCode and Pi: its Secret holds it; whether the deck may use it is not checked",
                 "[note] ",
             ],
         ),
@@ -1035,28 +1035,28 @@ fn install_029_verify_honours_the_owners_secret_selector() {
             excluding,
             "there\napi-key\n",
             3,
-            "[warn] Credentials: anthropic (keys/anthropic/api-key) serves Claude Code and OpenCode: its Secret holds it; the deck may not use it: the Substrate owner's grant for keys takes only Secrets whose labels its secretSelector picks, and this one's do not match",
+            "[warn] Credentials: anthropic (keys/anthropic/api-key) serves Claude Code, OpenCode and Pi: its Secret holds it; the deck may not use it: the Substrate owner's grant for keys takes only Secrets whose labels its secretSelector picks, and this one's do not match",
         ),
         (
             "a matching selector",
             matching,
             labelled,
             0,
-            "[ok  ] Credentials: anthropic (keys/anthropic/api-key) serves Claude Code and OpenCode: its Secret holds it; the deck may use it, since it carries the labels",
+            "[ok  ] Credentials: anthropic (keys/anthropic/api-key) serves Claude Code, OpenCode and Pi: its Secret holds it; the deck may use it, since it carries the labels",
         ),
         (
             "a selector not evaluated",
             expressions,
             labelled,
             0,
-            "[note] Credentials: anthropic (keys/anthropic/api-key) serves Claude Code and OpenCode: its Secret holds it; whether the deck may use it is not checked: the grant for keys has a secretSelector this check does not evaluate",
+            "[note] Credentials: anthropic (keys/anthropic/api-key) serves Claude Code, OpenCode and Pi: its Secret holds it; whether the deck may use it is not checked: the grant for keys has a secretSelector this check does not evaluate",
         ),
         (
             "no selector",
             policy(""),
             "there\napi-key\n",
             0,
-            "[ok  ] Credentials: anthropic (keys/anthropic/api-key) serves Claude Code and OpenCode: its Secret holds it; the deck may use it",
+            "[ok  ] Credentials: anthropic (keys/anthropic/api-key) serves Claude Code, OpenCode and Pi: its Secret holds it; the deck may use it",
         ),
     ];
     for (what, planted, secret, exit, says) in cases {
@@ -1105,7 +1105,7 @@ fn install_028_check_looks_at_the_credentials_prepare_would_list() {
     assert_eq!(out.status.code(), Some(3), "{said}");
     assert!(
         line(&said, "ok  ", "Credentials").ends_with(
-            "openai (keys/openai/api-key) serves Codex and OpenCode: its Secret holds it"
+            "openai (keys/openai/api-key) serves Codex, OpenCode and Pi: its Secret holds it"
         ),
         "{said}"
     );

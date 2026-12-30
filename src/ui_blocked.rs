@@ -463,6 +463,7 @@ mod tests {
                         host: (*h).to_string(),
                         count: 1,
                         last: 0,
+                        background: false,
                     })
                     .collect(),
             ),
@@ -860,6 +861,7 @@ mod tests {
                     host: (*host).to_string(),
                     count: 1,
                     last: *last,
+                    background: false,
                 })
                 .collect(),
         );

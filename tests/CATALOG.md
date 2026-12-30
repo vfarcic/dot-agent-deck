@@ -23148,7 +23148,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/creds/001 — Each agent in Substrate is started with placeholders for exactly the credentials it reads.
 - **Layer:** fast unit (`src/substrate/credentials.rs`, `src/agent_host/home.rs`).
 - **Agent:** none (the agent types as data).
-- **Asserts:** Codex's home gets a `~/.codex/auth.json` (mode 0600) that signs it in with its placeholder, replaced on a restart with a new one, while a login made in the sandbox stays and a value that is not the deck's placeholder is never written; with `anthropic` and `openai` rows listed, Claude Code gets a placeholder `ANTHROPIC_API_KEY` only, Codex a placeholder `CODEX_API_KEY` only, OpenCode both `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`, and Pi, Antigravity and a shell no model key; with a `git:github.com` row every agent, a shell included, gets a placeholder `GH_TOKEN` and one `GIT_CONFIG_*` extra-header entry per git row, numbered after the entries its environment already holds, with the count replaced in place; a git row for another host gives no `GH_TOKEN`; nothing is added for a credential that is not listed; each placeholder is fresh and carries its kind's prefix; each grant's host, header, prefix and Secret key are the design's (`x-api-key` on `api.anthropic.com`, `Bearer` on `api.openai.com`, `Basic` from the `basic` of the row's Secret on its host, `token` from the `git:github.com` Secret's `token` on `api.github.com`). A placement's environment joins a respawned pane's own `GIT_CONFIG_*` entries after them, with the count replaced in place.
+- **Asserts:** Codex's home gets a `~/.codex/auth.json` (mode 0600) that signs it in with its placeholder, replaced on a restart with a new one, while a login made in the sandbox stays and a value that is not the deck's placeholder is never written; with `anthropic` and `openai` rows listed, Claude Code gets a placeholder `ANTHROPIC_API_KEY` only, Codex a placeholder `CODEX_API_KEY` only, OpenCode and Pi both `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`, and Antigravity and a shell no model key; with a `git:github.com` row every agent, a shell included, gets a placeholder `GH_TOKEN` and one `GIT_CONFIG_*` extra-header entry per git row, numbered after the entries its environment already holds, with the count replaced in place; a git row for another host gives no `GH_TOKEN`; nothing is added for a credential that is not listed; each placeholder is fresh and carries its kind's prefix; each grant's host, header, prefix and Secret key are the design's (`x-api-key` on `api.anthropic.com`, `Bearer` on `api.openai.com`, `Basic` from the `basic` of the row's Secret on its host, `token` from the `git:github.com` Secret's `token` on `api.github.com`). A placement's environment joins a respawned pane's own `GIT_CONFIG_*` entries after them, with the count replaced in place.
 - **Does not assert:** Codex itself reading that file (measured by hand with codex-cli 0.177.1, not with a real key), the gateway replacing a header (`substrate/kind/004`), the subscription token (`substrate/creds/008`), or the daemon's placement adding them to a real start (`substrate/kind/004`).
 - **Platform coverage:** mac+linux+windows.
 
@@ -23190,7 +23190,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/creds/008 — Claude Code signs in with exactly one credential: the API key or a subscription token.
 - **Layer:** fast unit (`src/substrate/credentials.rs`, `src/substrate/egress.rs`, `src/substrate/actor_env.rs`).
 - **Agent:** none (the agent types as data).
-- **Asserts:** with both an `anthropic` and a `claude-subscription` row, Claude Code is granted the token and not the key, gets a `sk-ant-oat-dad-placeholder-` `CLAUDE_CODE_OAUTH_TOKEN` and no `ANTHROPIC_API_KEY`, while OpenCode keeps the key and no other agent is given the token; with the key alone both get the key; with the subscription alone OpenCode gets no Anthropic credential; the token goes in `authorization` with `Bearer ` on `api.anthropic.com`, and that agent's policy rule carries that header only, its KinD stub twin the same; the placeholder is not an issued token's shape, is stripped by its prefix, and a person's own token stays and is never sent to a sandbox.
+- **Asserts:** with both an `anthropic` and a `claude-subscription` row, Claude Code is granted the token and not the key, gets a `sk-ant-oat-dad-placeholder-` `CLAUDE_CODE_OAUTH_TOKEN` and no `ANTHROPIC_API_KEY`, while OpenCode and Pi keep the key and no other agent is given the token; with the key alone both get the key; with the subscription alone OpenCode gets no Anthropic credential; the token goes in `authorization` with `Bearer ` on `api.anthropic.com`, and that agent's policy rule carries that header only, its KinD stub twin the same; the placeholder is not an issued token's shape, is stripped by its prefix, and a person's own token stays and is never sent to a sandbox.
 - **Does not assert:** a real actor (`substrate/kind/005`), the check's line (`substrate/creds/020`), or Anthropic accepting the token.
 - **Platform coverage:** mac+linux+windows.
 
@@ -23281,7 +23281,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/creds/021 — The list is shown row by row, with what each row reaches.
 - **Layer:** fast unit (`src/substrate/credential_list.rs`).
 - **Agent:** none.
-- **Asserts:** a deck with no credentials shows one entry, `credentials` = `none`; one with a row of each kind shows one entry per row, `credentials.<for>`, with its Secret's name, the agents it serves and the only hosts it is sent to, the key serving OpenCode alone when a subscription is listed too.
+- **Asserts:** a deck with no credentials shows one entry, `credentials` = `none`; one with a row of each kind shows one entry per row, `credentials.<for>`, with its Secret's name, the agents it serves and the only hosts it is sent to, the key serving OpenCode and Pi, not Claude Code, when a subscription is listed too.
 - **Does not assert:** either client's rendering (`substrate/tui/002`, `desktop/src/components/SubstratePanel.test.tsx`).
 - **Platform coverage:** mac+linux+windows.
 
@@ -23483,6 +23483,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** with `network.defaults` or `network.allow` saved as a value that is not valid, a restart is refused naming the setting, writes no policy and numbers no network; an allow for the deck, an allow for one agent and a change to `network.allow` are each refused naming the setting, and the settings file does not change; with both not valid, correcting one is saved but publishes nothing while the other is still not valid, and correcting the last one publishes the deck's network.
 - **Does not assert:** Substrate applying a policy (`substrate/kind/004`).
 - **Platform coverage:** mac+linux.
+
+##### substrate/net/016 — A site an agent looks up by itself is listed but leaves its card alone.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_substrate_net.rs`), real daemon, agent host and TUI on the direct transport; the row and its badge in `desktop/src/components/BlockedHosts.test.tsx`.
+- **Agent:** a shell stand-in started as Pi; the blocked names come from the e2e file in place of the actor's DNS watch.
+- **Asserts:** with `pi.dev` refused, the card and its badge do not say blocked and `daemon status` names no site, while `b` lists it; once `pypi.org` is refused too, the card and the badge say so and name that site alone. In the desktop app the row shows no Blocked line and its placement badge opens the list.
+- **Does not assert:** which hosts a real agent looks up (`substrate/kind/062`–`066` print them), or Substrate refusing them.
+- **Platform coverage:** linux; the desktop half wherever vitest runs.
 
 #### substrate/work
 

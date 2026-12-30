@@ -802,6 +802,7 @@ mod tests {
                         host: host.to_string(),
                         count: 3,
                         last: 100 - i as u64,
+                        background: false,
                     })
                     .collect(),
             ),

@@ -8,9 +8,9 @@ A deck has one list of credentials, fixed when it is installed. Each row says wh
 
 | `FOR` | The Secret, as `REF` | Sent to | Used by |
 | --- | --- | --- | --- |
-| `anthropic` | `namespace/secret/key`, holding an Anthropic API key | `api.anthropic.com` | Claude Code, unless `claude-subscription` is listed too, and OpenCode with Anthropic models |
+| `anthropic` | `namespace/secret/key`, holding an Anthropic API key | `api.anthropic.com` | Claude Code, unless `claude-subscription` is listed too, and OpenCode and Pi with Anthropic models |
 | `claude-subscription` | `namespace/secret/key`, holding a token from `claude setup-token` | `api.anthropic.com` | Claude Code |
-| `openai` | `namespace/secret/key`, holding an OpenAI API key | `api.openai.com` | Codex, and OpenCode with OpenAI models |
+| `openai` | `namespace/secret/key`, holding an OpenAI API key | `api.openai.com` | Codex, and OpenCode and Pi with OpenAI models |
 | `git:<host>`, such as `git:github.com` | `namespace/secret`, with the key `basic`, and `token` for `github.com` | `basic` to that host, for `git` over HTTPS; for `git:github.com`, `token` to `api.github.com`, for `gh` | every agent |
 | `custom:<host>`, any other key sent in a header | `namespace/secret/key`, then the variable the agent reads: see [A key for any other provider](#a-key-for-any-other-provider) | that host | every agent |
 
@@ -22,7 +22,7 @@ An agent in Substrate does not get your environment variables. To give it one th
 
 The deck's agent image holds Claude Code, Codex, OpenCode and Pi. To run Antigravity, add it to an image of your own.
 
-Pi and Antigravity get the git token (`git` and `gh`) and any `custom` key, and no other model key yet.
+Antigravity takes its Gemini key as [a `custom` key](#a-key-for-any-other-provider).
 
 Both clients show the list, read-only and marked **set at install**: one line per credential, such as `credentials.anthropic`, with its Secret's name, in **Settings → Substrate** in the desktop app and under `,` in the TUI. `dot-agent-deck substrate show` prints the same. The list holds names, never a key.
 
@@ -88,6 +88,12 @@ In the values file these are fields beside `for` and `secret`. Two credentials c
 
 Start Claude Code with the **Command** `CLAUDE_CODE_USE_BEDROCK=1 AWS_REGION=us-east-1 claude`. This has not been tested with a real key.
 
+**Antigravity, with a Gemini API key.** Antigravity signs in with it by itself. This has not been tested with a real key:
+
+```bash
+--credential custom:generativelanguage.googleapis.com=agent-secrets/gemini/api-key,env=GEMINI_API_KEY,header=x-goog-api-key,prefix=
+```
+
 **Azure OpenAI**, which takes the key alone, in the header `api-key`:
 
 ```bash
@@ -128,10 +134,12 @@ An agent's list holds at most 256 entries. An agent whose list would be longer d
 
 When an agent looks up a site it may not reach, its card or row says so: `Blocked: pypi.org`, or `Blocked: pypi.org (+1 more)` for several, and its badge reads `Substrate · blocked`. `dot-agent-deck daemon status` names the site in its `BLOCKED` column. The deck notices most blocked sites, not all: a program that connects to an address directly, or looks names up its own way, is blocked without the card saying so.
 
+Each agent also looks up a few sites of its maker by itself, for updates and usage reports, such as `pi.dev` for Pi. They are blocked too, but only the **Blocked hosts** list names them; the card, the row and the `BLOCKED` column do not.
+
 Allow a site in either client or from the CLI:
 
 - **TUI:** select the agent's card and press `b` (the `blocked_hosts` key in [Keyboard Shortcuts](keyboard-shortcuts.md)). **Blocked hosts** lists each site, how many times it was blocked and when last. `Up` / `Down` (or `k` / `j`) choose a site, `a` is **Allow for this agent**, `d` is **Allow on this deck**, and `Escape` closes the list.
-- **Desktop app:** the agent's row on the dashboard shows the same line; click it to open the same list, choose a site, and press **Allow for this agent** or **Allow on this deck**. The agent's open pane shows the line too.
+- **Desktop app:** the agent's row on the dashboard shows the same line; click it to open the same list, or click the `Substrate` badge when only the agent's own sites were blocked. Choose a site, and press **Allow for this agent** or **Allow on this deck**. The agent's open pane shows the line too.
 - **CLI:** `dot-agent-deck substrate allow pypi.org --pane <pane id>` allows it for one agent, and `dot-agent-deck substrate allow pypi.org --all-agents` for every agent on the deck. From your own computer, add `--deck <name>` to say which deck in a cluster.
 
 **Allow for this agent** is for that agent alone; agents started later do not get the site. **Allow on this deck** adds it to `network.allow`, for every agent on this deck, the ones running now included.

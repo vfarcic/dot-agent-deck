@@ -6273,6 +6273,23 @@ pub struct BlockedView {
     pub host: String,
     pub count: u32,
     pub last: u64,
+    /// The agent looks it up by itself, whatever it is asked to do
+    /// ([`crate::substrate::egress::background_hosts`]): the list names it and the
+    /// card does not. An older daemon does not say, and an older client marks
+    /// the card.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
+}
+
+/// The hosts of `blocked` an agent's card names: `pypi.org`, or `pypi.org (+2
+/// more)`; `None` with none but the agent's own ([`BlockedView::background`]).
+pub fn blocked_names(blocked: Option<&[BlockedView]>) -> Option<String> {
+    let mut named = blocked?.iter().filter(|b| !b.background);
+    let first = &named.next()?.host;
+    Some(match named.count() {
+        0 => first.clone(),
+        more => format!("{first} (+{more} more)"),
+    })
 }
 
 /// When what the cluster had no room for can be started again.
@@ -6407,14 +6424,7 @@ impl PlacementView {
     }
 
     pub fn blocked_line(&self) -> Option<String> {
-        let hosts = self
-            .blocked
-            .as_ref()
-            .filter(|b| !b.is_empty())
-            .map(|blocked| match blocked.len() {
-                1 => format!("Blocked: {}", blocked[0].host),
-                n => format!("Blocked: {} (+{} more)", blocked[0].host, n - 1),
-            });
+        let hosts = blocked_names(self.blocked.as_deref()).map(|hosts| format!("Blocked: {hosts}"));
         match (hosts, self.network_note.is_some()) {
             (None, false) => None,
             (Some(hosts), false) => Some(hosts),
@@ -6433,7 +6443,7 @@ impl PlacementView {
             _ if self.out_of_memory => format!("Substrate · {OUT_OF_MEMORY}"),
             Some(word) => format!("Substrate · {word}"),
             // PRD #2662 M5a: a connected agent whose network refused a host.
-            None if self.blocked.as_ref().is_some_and(|b| !b.is_empty()) => {
+            None if blocked_names(self.blocked.as_deref()).is_some() => {
                 "Substrate · blocked".to_string()
             }
             None => "Substrate".to_string(),

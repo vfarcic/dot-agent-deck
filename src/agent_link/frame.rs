@@ -1509,6 +1509,7 @@ mod tests {
             host: "pypi.org".into(),
             count: 1,
             last: 7,
+            background: false,
         }]);
         let with = serde_json::to_value(&placement).unwrap();
         assert_eq!(with["blocked"][0]["host"], "pypi.org");

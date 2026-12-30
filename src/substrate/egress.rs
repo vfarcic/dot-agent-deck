@@ -19,6 +19,7 @@
 use super::ateapi_v1 as api;
 use super::credentials::Grant;
 use super::settings::{NetworkSettings, SubstrateSettings};
+use crate::event::AgentType;
 
 /// The name of the actor's egress policy (Substrate requires `default`).
 pub const EGRESS_POLICY: &str = "default";
@@ -46,6 +47,36 @@ pub const DEFAULT_REGISTRIES: &[&str] = &[
     "ghcr.io",
     "deb.debian.org",
 ];
+
+/// The hosts `agent` looks up by itself, for its updates, usage reports and
+/// its maker's services, whatever it is asked to do: blocked like any other
+/// host, but its card does not say so ([`crate::agent_pty::BlockedView`]).
+/// Only hosts of the agent's maker, or named for the agent: one its work may
+/// need, such as `api.github.com`, is not here even where the agent also
+/// looks it up by itself.
+pub fn background_hosts(agent: Option<&AgentType>) -> &'static [&'static str] {
+    match agent {
+        Some(AgentType::ClaudeCode) => &[
+            "http-intake.logs.us5.datadoghq.com",
+            "browser-intake-us5-datadoghq.com",
+            "downloads.claude.ai",
+            "mcp-proxy.anthropic.com",
+            "claude.ai",
+        ],
+        Some(AgentType::Codex) => &["ab.chatgpt.com", "chatgpt.com"],
+        Some(AgentType::OpenCode) => &["models.opencode.ai", "opencode.ai"],
+        Some(AgentType::Pi) => &["pi.dev"],
+        Some(AgentType::Antigravity) => &[
+            "antigravity-cli-auto-updater-974169037036.us-central1.run.app",
+            "antigravity.google",
+            "cloudcode-pa.googleapis.com",
+            "daily-cloudcode-pa.googleapis.com",
+            "aicode.googleapis.com",
+            "businessaicode.googleapis.com",
+        ],
+        _ => &[],
+    }
+}
 
 /// What one agent's network is built from.
 #[derive(Debug, Clone, Copy)]
@@ -348,7 +379,6 @@ mod tests {
     use super::super::credential_list::listed;
     use super::super::credentials::granted;
     use super::*;
-    use crate::event::AgentType;
     use spec::spec;
 
     fn settings(pairs: &[(&str, &str)]) -> SubstrateSettings {
@@ -767,7 +797,10 @@ mod tests {
                 vec![anthropic("anthropic/api-key"), openai],
             ),
             (Some(AgentType::Codex), vec![openai]),
-            (Some(AgentType::Pi), vec![]),
+            (
+                Some(AgentType::Pi),
+                vec![anthropic("anthropic/api-key"), openai],
+            ),
             (None, vec![]),
         ] {
             let credentials = granted(kind.as_ref(), &list);

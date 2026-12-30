@@ -3970,7 +3970,11 @@ impl Core {
                 Inbound::Control(Frame::ModeReply(reply)) => self.mode.reply(reply),
                 Inbound::Control(Frame::RingKeysReply(reply)) => self.keys.reply(reply),
                 Inbound::Control(Frame::NetBlocked(table)) => {
-                    if self.net.set_blocked(table) {
+                    let agent = self
+                        .identity_of(None)
+                        .and_then(|running| running.agent_type);
+                    let agent = agent.and_then(|t| serde_json::from_value(t.into()).ok());
+                    if self.net.set_blocked(table, agent.as_ref()) {
                         self.poke_watcher();
                     }
                 }

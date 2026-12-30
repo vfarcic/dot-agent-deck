@@ -3619,6 +3619,7 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
   const openPullRequest = useContext(OpenPullRequest);
   const savedTask = useContext(SavedTaskContext);
   const blockedHosts = useContext(BlockedHostsContext);
+  const openBlocked = blockedHosts && (() => blockedHosts.openBlockedHosts({ deckId: agent.daemonId, agentId: agent.id, ...(agent.incarnation ? { incarnation: agent.incarnation } : {}) }));
   /* A row keeps its button, disabled, and its sentence once pressed, after its daemon stops listing the task as held. */
   const savedTaskTarget = savedTask?.target(agent);
   const savedTaskState = savedTask ? (savedTask.state(agent) ?? (savedTaskTarget ? { pending: false, sent: false } : undefined)) : undefined;
@@ -3680,8 +3681,15 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
                 onOpen={openPullRequest && agent.pullRequest.url ? () => openPullRequest({ deckId: agent.daemonId, agentId: agent.id }) : undefined}
               />
             )}
-            {/* PRD #2662 M2 — where the agent runs, in the TUI card's words. A label, so it opens the agent like the rest of the row. */}
-            {agent.placement && <span className="placement-badge" data-testid="overview-placement-badge" title={`Runs in ${agent.placement}${agent.sandboxSize ? `, with ${agent.sandboxSize}` : ""}`}>{agent.placement}</span>}
+            {/*
+              PRD #2662 M2 — where the agent runs, in the TUI card's words. A
+              label, so it opens the agent like the rest of the row; with
+              blocked hosts and no Blocked line (only ones the agent looks up
+              by itself), it opens their list, as `b` does in the TUI.
+            */}
+            {agent.placement && (openBlocked && agent.blockedHosts && !agent.blockedLine
+              ? <button type="button" className="placement-badge" data-testid="overview-placement-badge" title={`Runs in ${agent.placement}${agent.sandboxSize ? `, with ${agent.sandboxSize}` : ""}. Click for its blocked hosts.`} onClick={openBlocked}>{agent.placement}</button>
+              : <span className="placement-badge" data-testid="overview-placement-badge" title={`Runs in ${agent.placement}${agent.sandboxSize ? `, with ${agent.sandboxSize}` : ""}`}>{agent.placement}</span>)}
             {/* PRD #2662 M9i — an agent that has almost used its memory; what the others use, and what to do in words, is in their panes. */}
             {agent.closeToLimit && agent.sandboxUse && <span className="sandbox-use is-close" data-testid="overview-sandbox-use" title={agent.sizeAdvice}>{agent.sandboxUse}</span>}
             {/*
@@ -3698,8 +3706,8 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
               the agent's network refused. It opens the list with the allows,
               as `b` does on the TUI's card.
             */}
-            {agent.blockedLine && (blockedHosts
-              ? <button type="button" className="overview-blocked-line button secondary compact" data-testid="overview-blocked-line" onClick={() => blockedHosts.openBlockedHosts({ deckId: agent.daemonId, agentId: agent.id, ...(agent.incarnation ? { incarnation: agent.incarnation } : {}) })}>{agent.blockedLine}</button>
+            {agent.blockedLine && (openBlocked
+              ? <button type="button" className="overview-blocked-line button secondary compact" data-testid="overview-blocked-line" onClick={openBlocked}>{agent.blockedLine}</button>
               : <span className="overview-blocked-line" data-testid="overview-blocked-line">{agent.blockedLine}</span>)}
             {/*
               PRD #1790 decision D4 — the deck started this unit over after a

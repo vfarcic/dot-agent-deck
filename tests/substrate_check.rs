@@ -446,7 +446,7 @@ fn check_006_the_credentials_line_the_snapshot_note_and_a_later_piece() {
     );
     assert_eq!(granted.state, PieceState::Pass, "{granted:?}");
     for part in [
-        "anthropic (agent-secrets/anthropic/api-key) serves Claude Code and OpenCode",
+        "anthropic (agent-secrets/anthropic/api-key) serves Claude Code, OpenCode and Pi",
         "git:github.com (agent-secrets/github) serves every agent's git and gh",
         "may use Secrets in agent-secrets",
     ] {
@@ -552,7 +552,7 @@ fn creds_020_the_check_says_how_claude_code_signs_in() {
     for part in [
         "claude-subscription (claude-secrets/claude/token) serves Claude Code.",
         "Whether a provider accepts them is not checked",
-        "anthropic (agent-secrets/anthropic/api-key) serves OpenCode;",
+        "anthropic (agent-secrets/anthropic/api-key) serves OpenCode and Pi;",
     ] {
         assert!(pass.message.contains(part), "{part:?} in {pass:?}");
     }

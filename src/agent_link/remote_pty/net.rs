@@ -81,6 +81,7 @@ use tokio::sync::{Notify, oneshot};
 use crate::agent_link::frame::{ListStamp, NetAllow, NetBlocked};
 use crate::agent_link::transport::BoxFuture;
 use crate::agent_pty::BlockedView;
+use crate::event::AgentType;
 use crate::substrate::credentials::Access;
 use crate::substrate::settings::NetworkSettings;
 
@@ -606,9 +607,10 @@ impl NetState {
         self.lock().settled.access.clone()
     }
 
-    /// The host's table, less what the allow list covers. Answers whether
-    /// what the clients show changed.
-    pub fn set_blocked(&self, table: NetBlocked) -> bool {
+    /// The host's table, of an `agent`'s lookups, less what the allow list
+    /// covers. Answers whether what the clients show changed.
+    pub fn set_blocked(&self, table: NetBlocked, agent: Option<&AgentType>) -> bool {
+        let own = crate::substrate::egress::background_hosts(agent);
         // A name that is not a DNS name is not shown: the host reads names
         // from answers the agent's network gave.
         let mut hosts = table.hosts;
@@ -625,6 +627,7 @@ impl NetState {
                 (
                     h.name.clone(),
                     BlockedView {
+                        background: own.contains(&h.name.as_str()),
                         host: h.name,
                         count: h.count,
                         last: h.last,
@@ -1643,14 +1646,17 @@ mod tests {
         let net = NetState::default();
         net.set(vec!["*.github.com".into()], None);
         assert!(net.blocked().is_none());
-        assert!(net.set_blocked(table(&[
-            ("pypi.org", 10),
-            ("api.github.com", 30),
-            ("docs.example.com", 20),
-            ("evil\u{202e}.com", 40),
-            ("", 50),
-            ("files.pythonhosted.org", 5),
-        ])));
+        assert!(net.set_blocked(
+            table(&[
+                ("pypi.org", 10),
+                ("api.github.com", 30),
+                ("docs.example.com", 20),
+                ("evil\u{202e}.com", 40),
+                ("", 50),
+                ("files.pythonhosted.org", 5),
+            ]),
+            None
+        ));
         let shown: Vec<String> = net.blocked().unwrap().into_iter().map(|b| b.host).collect();
         assert_eq!(
             shown,
@@ -1658,11 +1664,14 @@ mod tests {
             "the covered name and the two that are not DNS names are dropped, newest first"
         );
         assert!(
-            !net.set_blocked(table(&[
-                ("pypi.org", 10),
-                ("docs.example.com", 20),
-                ("files.pythonhosted.org", 5),
-            ])),
+            !net.set_blocked(
+                table(&[
+                    ("pypi.org", 10),
+                    ("docs.example.com", 20),
+                    ("files.pythonhosted.org", 5),
+                ]),
+                None
+            ),
             "the same table again changes nothing the clients show"
         );
 
@@ -1693,7 +1702,7 @@ mod tests {
         net.set(Vec::new(), None);
         let names: Vec<String> = (0..5000).map(|i| format!("n{i}.example.com")).collect();
         let rows: Vec<(&str, u64)> = names.iter().map(String::as_str).zip(0u64..).collect();
-        net.set_blocked(table(&rows));
+        net.set_blocked(table(&rows), None);
         let shown = net.blocked().unwrap();
         assert_eq!(shown.len(), 256);
         assert_eq!(shown[0].host, "n4999.example.com", "the most recent first");
@@ -1769,13 +1778,16 @@ mod refused_tests {
             Some(refusing.clone() as Arc<dyn NetworkPolicy>),
         );
         net.start_writer();
-        net.set_blocked(NetBlocked {
-            hosts: vec![BlockedHost {
-                name: "pypi.org".into(),
-                count: 3,
-                last: 10,
-            }],
-        });
+        net.set_blocked(
+            NetBlocked {
+                hosts: vec![BlockedHost {
+                    name: "pypi.org".into(),
+                    count: 3,
+                    last: 10,
+                }],
+            },
+            None,
+        );
         let before = net.allow_list();
 
         let why = net.allow("pypi.org", None).await.unwrap_err();
@@ -2077,7 +2089,7 @@ mod writer_tests {
             }
         }));
         assert!(host.refused("x.example.com", 10));
-        net.set_blocked(host.snapshot());
+        net.set_blocked(host.snapshot(), None);
 
         let change = net
             .begin_as(&["x.example.com"], None, &|| None)
@@ -2098,7 +2110,7 @@ mod writer_tests {
             host.refused("x.example.com", 20),
             "the next refused lookup is counted"
         );
-        net.set_blocked(host.snapshot());
+        net.set_blocked(host.snapshot(), None);
         assert_eq!(shown(&net), [("x.example.com".to_string(), 2)]);
     }
 
