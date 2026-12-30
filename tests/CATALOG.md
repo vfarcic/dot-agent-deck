@@ -13281,6 +13281,13 @@ Under PRD #13's terminal-relative color model there is no baked light/dark palet
 - **Does not assert:** painted cursor-cell styling (covered by `mode/cursor/001`); cursor shape; unfocused panes; modal input cursors outside the terminal-pane path.
 - **Platform coverage:** mac+linux+windows.
 
+##### mode/cursor/003 — The hidden terminal cursor waits where the agent painted its own.
+- **Layer:** L1 (ratatui `TestBackend`, one whole frame through `draw_frame`; no PTY subprocess).
+- **Agent:** none (one in-memory focused pane that hides the cursor and paints one inverse cell, as Claude Code does in a Windows pane).
+- **Asserts:** in `UiMode::PaneInput` the terminal's cursor ends the frame on the painted cell, still hidden, so an input method composes at the agent's prompt (issue #3100).
+- **Does not assert:** a real input method or terminal emulator, which decide where composed text goes; finding the painted cursor in a real recording (`src/painted_cursor.rs`'s own tests); the desktop app, which is `desktop/e2e/terminal-composition.spec.ts`.
+- **Platform coverage:** mac+linux+windows.
+
 #### mode/chip
 
 ##### mode/chip/001 — The bottom bar persistently names the current mode.

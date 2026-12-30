@@ -78,3 +78,11 @@ On macOS, WKWebView's `paste` event could carry older text than the clipboard he
 The read takes time, so `createPasteQueue` (`desktop/src/lib/terminalPaste.ts`) keeps the order: an Enter pressed straight after Cmd+V waits for the paste. A read that fails, or takes longer than `PASTE_READ_TIMEOUT_MS` (2 s), pastes nothing and lets the rest go. Linux, Windows and a plain browser keep the webview's own paste.
 
 This read is the reason the app's capability grants `read_text`. A request from an agent must not reach it.
+
+## Text an input method is composing (issue #3100)
+
+xterm.js draws composed text at the terminal's own cursor. Claude Code in a Windows pane hides that cursor, leaves it where its last draw ended, and paints its own as one inverse cell ([Claude Code's cursor](agent-messaging.md#native-windows-prd-2828)). So while the cursor is hidden, `desktop/src/lib/terminalComposition.ts` puts the text at the painted one, and it keeps the text inside the pane at the end of a line, where the browser would otherwise scroll the pane sideways. It wraps xterm's `updateCompositionElements`, an internal checked against 6.0.0; without it composition is xterm's own again, which `desktop/e2e/terminal-composition.spec.ts` catches.
+
+In the TUI the user's terminal draws the composed text at its cursor, so `draw_frame` leaves the hidden cursor on the painted one (`src/painted_cursor.rs`, `mode/cursor/003`).
+
+On Linux, Claude Code 2.1.358, Codex 0.180.0 and OpenCode showed the terminal's cursor at their prompt, and Pi painted its own over the hidden one (captured 2026-12-30). Antigravity's recorded composer shows the terminal's cursor too. No test here drives a real input method on Windows.
