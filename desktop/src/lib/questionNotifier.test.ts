@@ -160,7 +160,7 @@ describe("the notifier hook (issue #2075)", () => {
     now = RAISED + 10 * MINUTE;
     await vi.advanceTimersByTimeAsync(QUESTION_NOTIFY_TICK_MS);
     expect(post).toHaveBeenCalledTimes(1);
-    expect(post).toHaveBeenCalledWith("Question waiting 10m", "reviewer: Which colour?");
+    expect(post).toHaveBeenCalledWith("Question waiting 10m", "reviewer: Which colour?", { deckId: "deck-a", agentId: "7" });
     now = RAISED + 60 * MINUTE;
     await vi.advanceTimersByTimeAsync(QUESTION_NOTIFY_TICK_MS * 4);
     expect(post).toHaveBeenCalledTimes(1);

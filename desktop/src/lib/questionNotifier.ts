@@ -18,10 +18,19 @@
  */
 import { formatElapsedSeconds, questionAgeSeconds } from "./questionAge";
 
-/** One question waiting on one agent, as the notifier needs it. */
-export interface WaitingQuestion {
+/**
+ * The agent a notification is about, which its click opens: `incarnation` is
+ * the daemon process that listed it, so an id reused after a restart is not
+ * taken for the agent that asked (issue #3099).
+ */
+export interface NotifiedAgent {
   deckId: string;
   agentId: string;
+  incarnation?: string;
+}
+
+/** One question waiting on one agent, as the notifier needs it. */
+export interface WaitingQuestion extends NotifiedAgent {
   questionId: string;
   /** When the agent raised it; a question with no time is never notified. */
   raisedAtMs?: number;
@@ -36,6 +45,7 @@ export interface QuestionNotification {
   key: string;
   title: string;
   body: string;
+  agent: NotifiedAgent;
 }
 
 /** The most keys the ledger keeps before forgetting the oldest. */
@@ -82,6 +92,11 @@ export function dueQuestionNotifications(
       key,
       title: `Question waiting ${formatElapsedSeconds(age)}`,
       body: truncate(`${question.agentName}: ${question.prompt}`, QUESTION_NOTIFY_BODY_LIMIT),
+      agent: {
+        deckId: question.deckId,
+        agentId: question.agentId,
+        ...(question.incarnation !== undefined ? { incarnation: question.incarnation } : {}),
+      },
     });
   }
   // Past the limit, forget the oldest keys of questions no longer waiting. A

@@ -8,6 +8,7 @@ No automated tier reaches macOS's WebKit, a real agent in the packaged app, a se
 | The pane, or the size of a PTY | [The agent pane, and the PTY resize nobody else checks](#the-agent-pane-and-the-pty-resize-nobody-else-checks) |
 | Zoom, or type sizes | [Zoom, at both ends of the ladder](#zoom-at-both-ends-of-the-ladder) |
 | Colours, or the settings store | [Both appearances, and the settings surface](#both-appearances-and-the-settings-surface) |
+| Starting or quitting the app | [Starting the app while it runs](#starting-the-app-while-it-runs) |
 | New agent, or anything for a remote daemon | [The New agent flow, on a local deck and a remote one](#the-new-agent-flow-on-a-local-deck-and-a-remote-one) |
 
 ## A real agent, end to end
@@ -33,6 +34,15 @@ The unit and browser tiers see the size the app **proposes**. [The driver tier](
    - Repeat the switch at 300% zoom.
 5. **Open an agent on a daemon that is not the selected one.** Its row has the same control, and its pane is live. Type into it and confirm that the keys reach that agent and not one with the same id on another daemon. The Daemon selector does not change, and `desktop.toml` is byte for byte the same before and after. Take that daemon away: the pane replaces the terminal with a sentence that names it and gives its failure.
 6. **The pane is modal.** Tab does not leave it, and nothing behind it can be clicked.
+
+## Starting the app while it runs
+
+[The driver tier](desktop-gui-driver-tier.md) starts the app twice on Linux, with no window manager. macOS, Windows and a minimized window are checked here only, with an **installed** app, because a development build takes no part in the check.
+
+1. **Start it again with its window behind another one**: from the desktop shortcut on Windows, and with `open -n "/Applications/Agent Deck.app"` on macOS, where Finder and the Dock bring the app forward without starting it. The window comes to the front, and there is one app.
+2. **Do the same with the window minimized.** It is restored.
+3. **Run `pnpm tauri dev` beside it.** The development build opens its own window.
+4. **Quit it and start it at once.** It opens again.
 
 ## Zoom, at both ends of the ladder
 
