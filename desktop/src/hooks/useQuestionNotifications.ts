@@ -14,8 +14,8 @@ import { useEffect, useRef } from "react";
 import type { DesktopSettingsDto } from "../lib/bridge";
 import { questionNotifyAfterMinutes } from "../lib/bridge";
 import { sanitizeText } from "../lib/displayText";
-import { postOsNotification } from "../lib/osNotification";
-import { dueQuestionNotifications, type QuestionNotifyLedger, type WaitingQuestion } from "../lib/questionNotifier";
+import { onNotificationClick, postOsNotification } from "../lib/osNotification";
+import { dueQuestionNotifications, type NotifiedAgent, type QuestionNotifyLedger, type WaitingQuestion } from "../lib/questionNotifier";
 import type { DeckFleet } from "../types";
 
 /** How often the hook re-reads the clock between fleet changes. */
@@ -34,6 +34,7 @@ export function waitingQuestionsOf(fleet: DeckFleet): WaitingQuestion[] {
       return [{
         deckId: agent.daemonId,
         agentId: agent.id,
+        incarnation: agent.incarnation,
         questionId: question.id,
         raisedAtMs: question.raisedAtMs,
         agentName: sanitizeText(agent.displayName),
@@ -52,7 +53,7 @@ export function useQuestionNotifications(
   fleet: DeckFleet,
   settings: DesktopSettingsDto,
   ready: boolean,
-  post: (title: string, body: string) => boolean | void | Promise<boolean | void> = postOsNotification,
+  post: (title: string, body: string, agent: NotifiedAgent) => boolean | void | Promise<boolean | void> = postOsNotification,
   now: () => number = Date.now,
 ): void {
   const ledger = useRef<QuestionNotifyLedger>(new Set());
@@ -75,7 +76,7 @@ export function useQuestionNotifications(
       for (const notification of due) {
         const forget = () => ledger.current.delete(notification.key);
         Promise.resolve()
-          .then(() => currentPost(notification.title, notification.body))
+          .then(() => currentPost(notification.title, notification.body, notification.agent))
           .then((posted) => {
             if (posted === false) forget();
           }, forget);
@@ -85,4 +86,23 @@ export function useQuestionNotifications(
     const timer = window.setInterval(check, QUESTION_NOTIFY_TICK_MS);
     return () => window.clearInterval(timer);
   }, [fleet, settings, ready]);
+}
+
+/**
+ * Issue #3099 — call `open` with the agent a clicked notification was about.
+ * The crate has already brought the window forward.
+ */
+export function useQuestionNotificationClicks(open: (agent: NotifiedAgent) => void): void {
+  useEffect(() => {
+    let stopped = false;
+    let stop: (() => void) | undefined;
+    onNotificationClick(open).then((unsubscribe) => {
+      if (stopped) unsubscribe();
+      else stop = unsubscribe;
+    }, () => undefined);
+    return () => {
+      stopped = true;
+      stop?.();
+    };
+  }, [open]);
 }

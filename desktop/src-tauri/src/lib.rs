@@ -24,6 +24,7 @@ mod interrupted_work;
 mod github_page;
 mod local_deck;
 mod old_github_sign_in;
+mod question_notification;
 #[cfg(test)]
 mod webview_boundary_tests;
 // Tests only: the counted sweep that keeps `dto::DeckScope` from decaying into
@@ -44,6 +45,7 @@ mod selection_saves;
 // (the app and the CLI beside it) on the root crate's shared core.
 mod self_upgrade;
 mod settings;
+mod single_instance;
 mod star_prompt;
 mod terminal;
 mod trust_review;
@@ -5352,7 +5354,13 @@ pub fn run() {
     // reads a snapshot — `appearance::init()` is the first — so the first
     // snapshot already shows them and `load_snapshot` stays read-only.
     settings::migrate_legacy_decks();
-    let app = tauri::Builder::default()
+    let mut app = tauri::Builder::default();
+    // Issue #3101: a second start hands over to the running app and exits.
+    // First of the plugins, so it does so before the others set anything up.
+    if let Some(single_instance) = single_instance::init() {
+        app = app.plugin(single_instance);
+    }
+    let app = app
         .manage(DesktopState::default())
         // The order settings saves are written and put into force in.
         .manage(SettingsSaves::default())
@@ -5399,6 +5407,7 @@ pub fn run() {
         .setup(|app| {
             init_features();
             old_github_sign_in::delete_in_background(app.handle());
+            question_notification::listen(app.handle());
             let stored = settings::load_snapshot().settings;
             // PRD #741 M7: the stored deck selection goes into force before the
             // first snapshot, so the app connects to the deck the user chose
@@ -5534,6 +5543,7 @@ pub fn run() {
             event,
             tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
         ) {
+            single_instance::release(app_handle);
             let state = app_handle.state::<DesktopState>();
             // PRD #1487 M5: a restart question still open is answered Keep
             // current daemon — nothing is stopped by the app going away.

@@ -9,7 +9,7 @@ import type { Click } from "../lib/pressStarts";
 import { STARTUP_NOTICE_DISMISS, STARTUP_NOTICE_HIDE, STARTUP_NOTICE_TITLE, type NoticeBlock, type NoticeInline, type NoticeRun } from "../lib/startupNotice";
 
 /** How long its keys wait after it is drawn: it opens by itself, like the star reminder. */
-export const STARTUP_NOTICE_KEYS_ARM_MS = 400;
+const STARTUP_NOTICE_KEYS_ARM_MS = 400;
 
 /** PRD #2974 — whether the notice is up: once it is due and `ready`, no overlay is open, and it is its turn, the first of the startup prompts. */
 export function StartupNoticeGate({ blocks, ready, onClose, onOpenLink }: { blocks: NoticeBlock[] | null; ready: boolean; onClose: (hide: boolean) => void; onOpenLink: (href: string) => void }) {

@@ -55,6 +55,6 @@
 ### Tools
 
 - **Copy-paste detection is not wired in.** On 2026-10-22 `jscpd` found three clones in the Rust and TypeScript, 0.09% of the lines.
-- **The first false positives** were the `toml` dependency of `xtask/site`, used through a `#[path]`-shared file that cargo-shear does not follow, and the Playwright and screenshot entry points knip does not find.
+- **The first false positives** were the `toml` dependency of `xtask/site`, used through a `#[path]`-shared file that cargo-shear 1.14.0 did not follow (1.14.1 does, so PR #3096 removed that entry), and the Playwright and screenshot entry points knip does not find.
 - **What a mutation run costs.** On 2026-10-22 one function of `src/osc52.rs` gave 39 mutants, and each of the two runs took about 41 minutes on the dev box. On 2026-10-27 `cargo mutants -j 5` drove the shared box's load to 80, mostly disk wait.
 - **False kills on macOS (issue #2183, PR #2287).** Lib tests that launch fresh executables can time out on the first-launch scan. Deleting an arm of `DashboardConfig::get_field` read as caught by seven `hook_binary` and `opencode_manage` tests and by nothing in `config`. The wrapper took 6 to 10 minutes per mutant there because it built every target, and `cargo mutants … -C --lib` about 70 seconds.

@@ -79,6 +79,10 @@ pub struct DesktopProjectTrustView {
     pub orchestration: String,
     /// `approved`, `never_approved` or `changed`.
     pub state: String,
+    /// `never_approved` because the approval of exactly this text expired
+    /// (issue #3058).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub expired: bool,
     pub roles: Vec<DesktopTrustRole>,
     /// Roles the approval had that the orchestration no longer has.
     pub removed_roles: Vec<String>,
@@ -188,6 +192,7 @@ macro_rules! review_from_view {
             config_dir,
             orchestration: escape_control_and_bidi(&view.orchestration),
             state: view.state.clone(),
+            expired: view.expired,
             roles: view
                 .roles
                 .iter()
@@ -441,6 +446,7 @@ mod tests {
                 "changed",
                 dot_agent_deck::trust_prompt::CHANGED_SINCE_APPROVAL,
             ),
+            ("expired", dot_agent_deck::trust_prompt::APPROVAL_EXPIRED),
             ("start label", dot_agent_deck::trust_prompt::START_LABEL),
             ("start = true", dot_agent_deck::trust_prompt::START_TRUE),
             ("start = false", dot_agent_deck::trust_prompt::START_FALSE),
@@ -533,6 +539,7 @@ mod tests {
         config_dir: String,
         orchestration: String,
         state: String,
+        expired: bool,
         roles: Vec<FakeRole>,
         removed_roles: Vec<String>,
         digest: String,
@@ -563,6 +570,7 @@ mod tests {
             config_dir: "/srv/demo".into(),
             orchestration: "team".into(),
             state: "changed".into(),
+            expired: false,
             roles: vec![
                 role("orchestrator", true, true, None),
                 role("coder", false, false, Some(FakeChange)),

@@ -766,8 +766,9 @@ jobs:
           DAD_DRIVER_NATIVE_DRIVER: /usr/bin/WebKitWebDriver
         # The scenarios add up to 11m25s in runs 52628513135 and 52636152398
         # (2026-12-29), where most waited some 25 s for a desktop portal that
-        # does not answer. `sessionBus` in `driver/harness.ts` spares them that;
-        # the limit also holds where it does not, with about a third more.
+        # does not answer. `driver/harness.ts` spares them that by leaving them
+        # without a session bus; the limit also holds where it does not, with
+        # about a third more.
         timeout-minutes: 15
         run: xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" pnpm test:driver
       # The harness writes a failing scenario's screenshot, page text,
@@ -910,6 +911,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.100.1
+      # `release-lib` restores this entry too, by this job's id (issue #3075).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
@@ -1093,12 +1095,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.100.1
-      # Never saves, `main` included: the repository's caches are already over
-      # GitHub's 10 GB limit (the cache note above `jobs:`), and a release-profile
-      # cache saved here would be one more entry evicting `main`'s others. So
-      # this job builds cold (docs/develop/release-lib-tier.md, "Its cost").
+      # Restores the entry `build-release` saves from `main` and saves none, so it
+      # adds nothing to the repository's 10 GB of caches: that job compiles the
+      # same release-profile dependencies. `shared-key` replaces the job's name in
+      # the cache key, so it has to stay `build-release`'s job id, and a
+      # `CARGO*` or `RUST*` variable in this job's `env:` would change the key and
+      # miss the entry (docs/develop/release-lib-tier.md, "Its cost").
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          shared-key: build-release
           save-if: false
       - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
         with:
@@ -1113,7 +1118,9 @@ jobs:
         with:
           cache-name: desktop-build
           packages: ${{ env.DESKTOP_BUILD_DEBS }}
-      - run: scripts/test-release-lib.sh
+      # Three tests per core (issue #3075): they wait on timers and PTYs far more
+      # than they compute (docs/develop/release-lib-tier.md, "Its cost").
+      - run: scripts/test-release-lib.sh --test-threads 12
       - name: Preserve this attempt's test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -1222,7 +1229,7 @@ jobs:
   # checkout. One test, `lifecycle/version/001`, runs a nested cold
   # `cargo build` (72-370s in CI) and had set the floor of whichever partition
   # drew it, so it runs alone in its own shard and the other four split the
-  # rest with `--partition count:N/4`. The archive holds the fast tier too, and
+  # rest with `--partition slice:N/4`. The archive holds the fast tier too, and
   # the shards skip it: they run the `tests/e2e_*.rs` binaries and the
   # `e2e_only…` modules (`scripts/e2e-shard.sh`, issue #2091). Measured on 2026-10-18 against the
   # single-job layout on the same commits: ~12.6 minutes to a Linux verdict
@@ -1344,8 +1351,8 @@ jobs:
       # provider or credential (that file's header says how each is checked,
       # which is what keeps it in lane 1 under CLAUDE.md rule 5). The pins are
       # scripts/opencode-pins/, installed with `npm ci` against their
-      # lockfiles; Renovate bumps them. Which count shard draws those tests is
-      # nextest's hash, so every count shard installs them; `version` runs one
+      # lockfiles; Renovate bumps them. Which numbered shard draws those tests
+      # changes as tests are added, so all four install them; `version` runs one
       # other test and skips it. DAD_E2E_REQUIRE_PINNED_OPENCODE below turns a
       # missing binary into a failure rather than a skip.
       - if: matrix.shard != 'version'
@@ -2017,8 +2024,13 @@ jobs:
       #
       # The condition runs the tests after a red clippy too, so one run reports
       # both; a step that failed before clippy still skips them.
+      #
+      # Two tests per core (issue #3076): most of them wait on timers and PTYs,
+      # so nextest's one per core left two thirds of the CPU idle. The numbers,
+      # and why not more, are in docs/develop/ci-on-demand.md ("Why
+      # `build-macos` runs six tests at once").
       - if: ${{ !cancelled() && steps.clippy.outcome != 'skipped' }}
-        run: cargo nextest run --workspace
+        run: cargo nextest run --workspace --test-threads 6
       # Issue #564: preserve THIS attempt's test results, so a job-level re-run
       # cannot destroy the evidence from a failing one.
       #

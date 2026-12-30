@@ -28,6 +28,8 @@ export const TRUST_TITLE = "Review project commands";
 export const NOT_APPROVED_BEFORE = "not approved before";
 /** What it says of one whose approved text changed. */
 export const CHANGED_SINCE_APPROVAL = "changed since you approved it";
+/** The state of a text whose approval expired (issue #3058). */
+export const APPROVAL_EXPIRED = "approval expired: no running team used it for 7 days";
 /** The sentence above the roles, the TUI prompt's. */
 export const TRUST_INTRO = "Starting it runs these commands and gives these prompts to its agents. Approve only what you trust.";
 /**
@@ -198,6 +200,8 @@ export interface ProjectTrustView {
   configDir?: string;
   orchestration: string;
   state: "approved" | "never_approved" | "changed";
+  /** `never_approved` because the approval of exactly this text expired (issue #3058). */
+  expired?: boolean;
   roles: ProjectTrustRole[];
   removedRoles: string[];
   /** What changed since the approval. Absent when there is none to compare with, or the deck is too old to send its text. */
@@ -239,8 +243,8 @@ function isTrustTextChanged(message: string): boolean {
 }
 
 /** The state line's words for `view`, the TUI prompt's. */
-export function trustStateWords(view: Pick<ProjectTrustView, "state">): string {
-  if (view.state === "never_approved") return NOT_APPROVED_BEFORE;
+export function trustStateWords(view: Pick<ProjectTrustView, "state" | "expired">): string {
+  if (view.state === "never_approved") return view.expired ? APPROVAL_EXPIRED : NOT_APPROVED_BEFORE;
   if (view.state === "changed") return CHANGED_SINCE_APPROVAL;
   return "approved";
 }

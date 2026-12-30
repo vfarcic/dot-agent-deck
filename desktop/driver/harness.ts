@@ -87,6 +87,8 @@ const paths = {
   nativeDriver: process.env.DAD_DRIVER_NATIVE_DRIVER ?? "WebKitWebDriver",
   xclip: process.env.DAD_DRIVER_XCLIP ?? "xclip",
   xdotool: process.env.DAD_DRIVER_XDOTOOL ?? "xdotool",
+  // Issue #3101 — for a scenario that asks for a session bus of its own.
+  dbusDaemon: process.env.DAD_DRIVER_DBUS_DAEMON ?? "dbus-daemon",
   results: process.env.DAD_DRIVER_RESULTS ?? join(REPO_ROOT, "desktop", "driver-results"),
   // Issue #1356 — what the far deck's loopback `sshd` needs. Resolved when a
   // scenario asks for a far deck, so the others need none of it.
@@ -311,7 +313,7 @@ function request(socketPath: string, payload: unknown, onResponse?: (response: A
  * Issue #1356 — start `command` as an agent on the daemon behind `socketPath`,
  * the way the TUI does, over the attach protocol and not through any window.
  */
-async function startAgent(socketPath: string, command: string, cwd: string, displayName: string): Promise<void> {
+export async function startAgent(socketPath: string, command: string, cwd: string, displayName: string, env: [string, string][] = []): Promise<void> {
   (
     await request(socketPath, {
       op: "start-agent",
@@ -319,7 +321,7 @@ async function startAgent(socketPath: string, command: string, cwd: string, disp
       cwd,
       rows: 24,
       cols: 80,
-      env: [],
+      env,
       display_name: displayName,
     })
   ).destroy();
@@ -361,11 +363,10 @@ export type DeckOptions = {
    */
   farDeck?: boolean;
   /**
-   * Leave the window on the desktop's own session bus, for a scenario that reads
-   * what the window says there (accessibility). The others get a bus address that
-   * nobody listens on: as it opens, the window asks the desktop portal for the
-   * colour theme and waits for the answer, and a portal that cannot start under
-   * xvfb never gives one.
+   * Issue #3101 — give the sandbox a D-Bus session bus of its own, which is
+   * where a second start finds the running app on Linux, and where a scenario
+   * reads what the window says for accessibility. Without it the sandbox has no
+   * session bus at all.
    */
   sessionBus?: boolean;
   /** Opt in before importing a login: redact its values and remove authentication at teardown. */
@@ -384,10 +385,12 @@ export class Deck {
   far?: FarDeck;
   /** What the window runs under: `env`, plus what a far deck adds for the app's `ssh` alone. */
   private windowEnv?: NodeJS.ProcessEnv;
-  /** The session bus address the window gets in place of the desktop's, unless the scenario asked for that. */
-  private readonly noBus: NodeJS.ProcessEnv;
   private daemon?: ChildProcess;
   private driver?: ChildProcess;
+  /** Issue #3101 — the sandbox's own session bus, when the scenario asked for one. */
+  private bus?: ChildProcess;
+  /** Issue #3101 — further starts of the app, beside the window WebDriver drives. */
+  private secondStarts: ChildProcess[] = [];
   /** Issue #1457 — the app window whose focus this page follows, once `setWindowFocus` has found it. */
   private appWindow?: string;
   private credentials?: CredentialEvidence;
@@ -399,7 +402,6 @@ export class Deck {
 
   private constructor(sandbox: string, options: DeckOptions) {
     this.sandbox = sandbox;
-    this.noBus = options.sessionBus ? {} : { DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(sandbox, "no-session-bus")}` };
     this.project = join(sandbox, "driver-project");
     mkdirSync(this.project);
     mkdirSync(join(sandbox, "home"));
@@ -434,6 +436,12 @@ export class Deck {
       DOT_AGENT_DECK_DESKTOP_CONFIG: join(sandbox, "desktop.toml"),
       DOT_AGENT_DECK_CONFIG: join(sandbox, "config.toml"),
       DOT_AGENT_DECK_BINARY: paths.daemon,
+      // Issue #3101: this build takes part in the single-instance check, so on
+      // the operator's own session bus it would hand over to a DOT Deck running
+      // there and exit. Nothing listens here unless `sessionBus` starts a bus.
+      // That also spares a window the wait for the desktop portal, which it asks
+      // for the colour theme as it opens: under xvfb a portal can fail to answer.
+      DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(sandbox, "bus.sock")}`,
       // Pinned rather than read from a config file: the shipped default is
       // what these scenarios are about.
       DOT_AGENT_DECK_EXPERIMENTAL: "0",
@@ -483,6 +491,7 @@ export class Deck {
     }
     const deck = Deck.createSandbox(options);
     try {
+      if (options.sessionBus) await deck.startSessionBus();
       if (options.daemonFirst) await deck.startDaemon();
       if (options.farDeck) {
         deck.far = await FarDeck.start(deck.sandbox, deck.env);
@@ -510,6 +519,50 @@ export class Deck {
     });
   }
 
+  /** Issue #3101 — start `dbus-daemon` on the address the sandbox's processes already carry. */
+  private async startSessionBus(): Promise<void> {
+    this.bus = launch(
+      paths.dbusDaemon,
+      ["--session", "--nofork", "--nopidfile", `--address=${this.env.DBUS_SESSION_BUS_ADDRESS}`],
+      this.env,
+      join(this.sandbox, "bus.out"),
+    );
+    // A bus that cannot start is an answer, not a retry: `waitFor` retries a
+    // probe that throws until its deadline, so the probe returns it.
+    const { failure } = await waitFor("the sandbox's session bus to listen", async () => {
+      try {
+        assertRunning(this.bus, "dbus-daemon");
+      } catch (error) {
+        return { failure: error };
+      }
+      return existsSync(join(this.sandbox, "bus.sock")) && { failure: undefined };
+    });
+    if (failure) throw failure;
+  }
+
+  /**
+   * Issue #3101 — start the app a second time, as a launcher does, and say what
+   * became of it: it exited, with this code, or it opened a window of its own.
+   */
+  async startAppAgain(): Promise<{ exitCode: number } | { ownWindow: string }> {
+    const second = launch(paths.app, [], this.env, join(this.sandbox, "second-start.out"));
+    this.secondStarts.push(second);
+    return waitFor("the second start to exit or to open a window", async () => {
+      const { launchError } = second as ChildProcess & { launchError?: Error };
+      // An outcome rather than a throw, which `waitFor` would retry to its deadline.
+      if (launchError) return { exitCode: -1 };
+      if (second.signalCode !== null) return { exitCode: -1 };
+      if (second.exitCode !== null) return { exitCode: second.exitCode };
+      const { stdout } = await run(
+        paths.xdotool,
+        ["search", "--all", "--onlyvisible", "--pid", String(second.pid), "--name", "(DOT|Agent) Deck"],
+        this.env,
+      );
+      const [ownWindow] = stdout.trim().split("\n").filter(Boolean);
+      return ownWindow ? { ownWindow } : undefined;
+    });
+  }
+
   private async startWindow(): Promise<void> {
     const [port, nativePort] = await freePorts(2);
     if (this.credentials && this.closing) throw new Error("the credentialed driver is already closing");
@@ -519,7 +572,7 @@ export class Deck {
     this.driver = launch(
       paths.tauriDriver,
       ["--port", String(port), "--native-port", String(nativePort), "--native-driver", paths.nativeDriver],
-      { ...(this.windowEnv ?? this.env), ...this.noBus },
+      this.windowEnv ?? this.env,
       driverLog,
     );
     const base = `http://127.0.0.1:${port}`;
@@ -968,6 +1021,7 @@ export class Deck {
       return this.closing;
     }
     if (failure !== undefined) await this.preserve(name, failure);
+    for (const second of this.secondStarts) await stopChild(second);
     try {
       await this.session?.close();
     } catch {
@@ -979,6 +1033,7 @@ export class Deck {
       await stopChild(this.daemon);
     }
     await this.far?.close();
+    await stopChild(this.bus);
     await this.reapSandboxProcesses();
     if (failure === undefined) rmSync(this.sandbox, { recursive: true, force: true });
   }
@@ -996,12 +1051,14 @@ export class Deck {
     try {
       try {
         if (failure !== undefined) await attempt(() => this.preserve(name, failure, captureWindow && !this.interrupted));
+        for (const second of this.secondStarts) await attempt(() => stopChild(second));
         if (!this.interrupted) await attempt(async () => this.session?.close());
         await attempt(() => stopChild(this.driver));
         if (this.daemon) {
           await attempt(() => stopChild(this.daemon));
         }
         await attempt(async () => this.far?.close());
+        await attempt(() => stopChild(this.bus));
       } finally {
         try { await this.reapSandboxProcesses(); }
         finally {

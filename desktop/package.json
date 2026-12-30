@@ -20,7 +20,7 @@
     "test:browser:types": "tsc -p tsconfig.e2e.json",
     "test:driver": "mkdir -p junit && node --test --test-concurrency=1 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/junit-reporter.mjs --test-reporter-destination=junit/driver.xml \"driver/**/*.test.ts\"",
     "test:driver:types": "tsc -p tsconfig.driver.json",
-    "tauri": "tauri"
+    "tauri": "sh ./scripts/tauri.sh"
   },
   "dependencies": {
     "@primer/octicons-react": "^19.40.0",

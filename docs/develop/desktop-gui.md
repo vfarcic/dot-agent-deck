@@ -95,6 +95,10 @@ The `pretauri` script builds the matching `target/debug/dot-agent-deck` first. T
 
 The app does not need a daemon from the same build. It connects when the two builds agree on the protocol and on the declared contract breaks ([how it decides](desktop-gui-connection.md#compatibility-is-classified-from-the-contract-not-from-a-git-tag-801)). If another build's daemon owns the socket, do not stop it until you know that ending its agents is safe.
 
+### Running it beside the installed app
+
+A development build (`tauri dev`, or a plain `cargo build`) takes no part in the single-instance check (`desktop/src-tauri/src/single_instance.rs`), so it opens its own window beside the installed app and beside `tauri dev` in another worktree. `tauri build --debug` does take part: started while the installed app runs, it brings that app forward and exits.
+
 ### Rebuilding the daemon mid-session
 
 This is the detail behind CLAUDE.md rule 15. An ordinary commit needs no daemon rebuild: the app compares the two builds' declared contract breaks and not their build stamps. Two kinds of commit do need one: a commit that **appends a `CONTRACT_BREAKS` entry**, after which the rebuilt app refuses the old daemon, and a commit that **changes daemon behaviour you want to exercise**.

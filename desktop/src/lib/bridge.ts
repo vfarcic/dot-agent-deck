@@ -2605,9 +2605,11 @@ class FixtureDeckBridge implements DeckBridge {
    * PRD #1885 — `?trust=changed` plays the `project-trust` docs scene: the
    * fixture project defines `team` ({@link DOCS_TRUST_ORCHESTRATION}), and its
    * review answers `changed` instead of approved, so starting it opens the
-   * Review project commands dialog. Off by default.
+   * Review project commands dialog. `?trust=expired` plays
+   * `project-trust-expired`: the same text, whose approval expired (issue
+   * #3058). Off by default.
    */
-  private docsTrustReview = false;
+  private docsTrustReview: "changed" | "expired" | undefined;
   /** PRD #2174 — whether the star reminder was answered in this preview. */
   private starAnswered = false;
   /** PRD #2905 — a dismissed What's new list stays dismissed until the preview reloads. */
@@ -2645,7 +2647,8 @@ class FixtureDeckBridge implements DeckBridge {
     else if (older) this.olderDecks = new Set(older.split(",").map((deckId) => deckId.trim()).filter(Boolean));
     const nonUnix = new URLSearchParams(window.location.search).get("nonunix");
     if (nonUnix) this.nonUnixDecks = new Set(nonUnix.split(",").map((deckId) => deckId.trim()).filter(Boolean));
-    this.docsTrustReview = new URLSearchParams(window.location.search).get("trust") === "changed";
+    const trust = new URLSearchParams(window.location.search).get("trust");
+    this.docsTrustReview = trust === "changed" || trust === "expired" ? trust : undefined;
     this.fleet.forEach((deck) => this.markOlderDeck(deck));
     const sample = briefScene();
     if (state === "docs" && sample && !this.isOlderDeck(this.fleet[0].connection.deckId!)) this.offerBriefs(sample);
@@ -3249,6 +3252,18 @@ class FixtureDeckBridge implements DeckBridge {
     await Promise.resolve();
     const home = FIXTURE_HOMES[target.deckId ?? ""] ?? "/home/dev";
     if (this.docsTrustReview && target.path === `${home}/demo-project` && target.orchestration === DOCS_TRUST_ORCHESTRATION.name) {
+      if (this.docsTrustReview === "expired") {
+        return {
+          kind: "review",
+          project: target.path,
+          orchestration: target.orchestration,
+          state: "never_approved",
+          expired: true,
+          roles: DOCS_TRUST_ROLES.map((role) => ({ ...role, change: undefined })),
+          removedRoles: [],
+          digest: "fixture-digest",
+        };
+      }
       return {
         kind: "review",
         project: target.path,
