@@ -764,7 +764,11 @@ jobs:
       - working-directory: desktop
         env:
           DAD_DRIVER_NATIVE_DRIVER: /usr/bin/WebKitWebDriver
-        timeout-minutes: 10
+        # The scenarios add up to 11m25s in runs 52628513135 and 52636152398
+        # (2026-12-29), where most waited some 25 s for a desktop portal that
+        # does not answer. `sessionBus` in `driver/harness.ts` spares them that;
+        # the limit also holds where it does not, with about a third more.
+        timeout-minutes: 15
         run: xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" pnpm test:driver
       # The harness writes a failing scenario's screenshot, page text,
       # terminal text and every sandbox log under `desktop/driver-results/`.
