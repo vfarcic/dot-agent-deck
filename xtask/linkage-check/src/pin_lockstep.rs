@@ -658,7 +658,8 @@ fn renovate_reads(file: &str) -> Vec<(String, String, usize, String)> {
 
 /// PRD #2662: the coding agents of the agent image come from
 /// `images/agents`'s lockfile alone, every package of it with its checksum,
-/// and the Dockerfile installs them no other way.
+/// and the Dockerfile installs them no other way: no package's install script
+/// runs where it could fetch something else.
 #[test]
 fn the_agent_image_installs_its_agents_from_a_lockfile() {
     let dir = "images/agents";
@@ -692,7 +693,18 @@ fn the_agent_image_installs_its_agents_from_a_lockfile() {
         );
     }
     let dockerfile = fs::read_to_string(repo_root().join("images/Dockerfile")).unwrap();
-    assert!(dockerfile.contains("&& npm ci "));
+    assert!(dockerfile.contains("&& npm ci --ignore-scripts "));
+    let steps: Vec<_> = dockerfile
+        .split("\n\n")
+        .flat_map(|part| part.split("\nRUN "))
+        .collect();
+    for script in ["install.cjs", "postinstall.mjs"] {
+        let runs: Vec<_> = steps.iter().filter(|step| step.contains(script)).collect();
+        assert!(!runs.is_empty(), "{script}");
+        for step in runs {
+            assert!(step.starts_with("--network=none "), "{step}");
+        }
+    }
     for unpinned in ["npm install", "npm i ", "npx "] {
         assert!(!dockerfile.contains(unpinned), "{unpinned}");
     }

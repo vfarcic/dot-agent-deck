@@ -59,7 +59,29 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
       && install -m 0755 target/release/dot-agent-deck /usr/local/bin/dot-agent-deck; \
     fi
 
-FROM node:22-trixie-slim@sha256:45721e27b64d8e502e2f73c1662ecc4ec1e21da6c750402cbff7b508b4e42298 AS agent
+FROM node:22-trixie-slim@sha256:45721e27b64d8e502e2f73c1662ecc4ec1e21da6c750402cbff7b508b4e42298 AS node-base
+
+# The coding agents, each at the version its lockfile holds with its checksum.
+# No package's install script runs while it can reach the network. Those of
+# Claude Code and OpenCode, which put the program for this machine in place as
+# a hard link, run after that, with no network: OpenCode's would otherwise fetch
+# a program the lockfile does not hold when its own is missing. No other
+# package needs its script. A stage of its own, so that the packages the
+# programs came from, OpenCode's for other machines among them, are not in the
+# image, whose size they would double.
+FROM node-base AS agents
+WORKDIR /usr/local/lib/agents
+COPY images/agents/package.json images/agents/package-lock.json ./
+RUN --mount=type=tmpfs,target=/tmp arch="$(node -p process.arch)" \
+    && npm ci --ignore-scripts --no-fund --no-audit && npm cache clean --force \
+    && for native in @anthropic-ai/claude-code @openai/codex @opencode/cli; do \
+      [ -d "node_modules/$native-linux-$arch" ] || { echo "the lockfile gave no $native for linux-$arch" >&2; exit 1; }; \
+    done
+RUN --network=none --mount=type=tmpfs,target=/tmp (cd node_modules/@anthropic-ai/claude-code && node install.cjs) \
+    && node node_modules/@opencode/cli/postinstall.mjs \
+    && rm -rf node_modules/@anthropic-ai/claude-code-linux-* node_modules/@opencode/cli-linux-*
+
+FROM node-base AS agent
 # setpriv (util-linux) drops the agent to its own user; procps for the
 # process listing; the rest is what agents work with (the PRD's decision of
 # 2026-12-09), and Pi would download fd and ripgrep itself without them.
@@ -74,16 +96,9 @@ RUN apt-get update \
     && ln -s fdfind /usr/bin/fd \
     && git lfs install --system --skip-smudge \
     && rm -rf /var/lib/apt/lists/*
-# The coding agents, each at the version its lockfile holds with its checksum.
-# They belong to root, so an agent cannot replace its own program. The install
-# scripts of Claude Code and OpenCode put the binary for this machine in
-# place, as a hard link; the packages it came from, OpenCode's for other
-# machines among them, go in the same layer, or they would double its size.
-COPY images/agents/package.json images/agents/package-lock.json /usr/local/lib/agents/
-RUN --mount=type=tmpfs,target=/tmp cd /usr/local/lib/agents \
-    && npm ci --no-fund --no-audit && npm cache clean --force \
-    && rm -rf node_modules/@anthropic-ai/claude-code-linux-* node_modules/@opencode/cli-linux-* \
-    && for agent in claude codex opencode pi; do \
+# The agents belong to root, so an agent cannot replace its own program.
+COPY --from=agents /usr/local/lib/agents /usr/local/lib/agents
+RUN for agent in claude codex opencode pi; do \
       ln -s "../lib/agents/node_modules/.bin/$agent" "/usr/local/bin/$agent" || exit 1; \
     done
 # The agent runs as this user, never as root: Claude Code refuses some flags
