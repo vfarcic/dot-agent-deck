@@ -24208,6 +24208,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a real cluster's image fetch.
 - **Platform coverage:** mac+linux.
 
+##### substrate/start/039 — A waiting start does not wait for the removal lock.
+- **Layer:** fast unit (`src/substrate/actors.rs`), on a stand-in for Substrate's control plane with a paused clock.
+- **Agent:** none.
+- **Asserts:** while another session holds the lock, a start that waits for its image ends at its limit, and at once when its agent is closed.
+- **Does not assert:** a volume that does not answer.
+- **Platform coverage:** mac+linux.
+
 ##### substrate/start/040 — What Substrate says holds no credential.
 - **Layer:** fast unit (`src/substrate/control.rs`).
 - **Agent:** none.

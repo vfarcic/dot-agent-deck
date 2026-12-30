@@ -229,6 +229,17 @@ pub fn is_removing() -> bool {
     gate().removing
 }
 
+/// [`is_removing`] for one that asks again and again and must not stand
+/// still: `false` while another holds the lock, which is held over a write to
+/// the deck's volume.
+pub(super) fn is_seen_removing() -> bool {
+    match GATE.try_lock() {
+        Ok(gate) => gate.removing,
+        Err(std::sync::TryLockError::Poisoned(gate)) => gate.into_inner().removing,
+        Err(std::sync::TryLockError::WouldBlock) => false,
+    }
+}
+
 /// Whether the deck has never asked Substrate to create anything in its
 /// atespace, as its volume says: nothing in the atespace can be its work.
 /// A deck with no state directory is never sure of it.

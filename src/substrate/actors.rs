@@ -746,7 +746,7 @@ async fn run_actor(
                 return Err(not.error.into());
             }
             // Its sandbox is being deleted with the deck.
-            if super::removal::is_removing() {
+            if super::removal::is_seen_removing() {
                 return Err(super::removal::BEING_REMOVED.to_string().into());
             }
             tokio::time::sleep(ASK_AGAIN).await;
@@ -1940,6 +1940,52 @@ mod tests {
         }
         assert_eq!(at.elapsed(), at_once, "told at once");
         assert!(now.elapsed() > RUNNING_LIMIT);
+    }
+
+    /// Scenario: An agent's image takes long to fetch, and meanwhile another start of the deck holds the lock that a removal of the deck uses, because the deck's volume does not answer. The start still ends at its limit, and a person who closes the agent does not wait for that lock either.
+    #[spec("substrate/start/039")]
+    #[test]
+    fn start_039_a_waiting_start_does_not_wait_for_the_removal_lock() {
+        let _held = super::super::removal::hold_the_gate();
+        let (tell, told) = std::sync::mpsc::channel();
+        // In a thread of its own, since what it guards against is a thread
+        // that stands still.
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .start_paused(true)
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let never = || Slow {
+                    answers: vec![(
+                        Some(tonic::Code::Cancelled),
+                        super::super::control::CALL_TIMEOUT,
+                    )],
+                    state: (api::ActorState::Resuming, None),
+                    from: tokio::time::Instant::now(),
+                    asked: 0,
+                };
+                let mut closed = never();
+                let closing = Duration::from_secs(40);
+                let run = run_actor(&mut closed, None, RUNNING_LIMIT, Verb::Start);
+                let _ = tell.send(
+                    tokio::time::timeout(closing, run)
+                        .await
+                        .is_err()
+                        .to_string(),
+                );
+                let mut slow = never();
+                let run = run_actor(&mut slow, None, RUNNING_LIMIT, Verb::Start);
+                let _ = tell.send(run.await.unwrap_err().why);
+            });
+        });
+        let next = || told.recv_timeout(Duration::from_secs(20));
+        assert_eq!(next().as_deref(), Ok("true"), "a close ends the wait");
+        assert_eq!(
+            next().as_deref(),
+            Ok("the agent's actor did not start within 300s")
+        );
     }
 
     const IMAGE: &str = "localhost:5001/dot-agent-deck-agent@sha256:3f9a1c2b7e10aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
