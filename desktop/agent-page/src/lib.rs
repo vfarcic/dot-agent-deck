@@ -20,6 +20,8 @@ mod needs;
 mod once;
 mod policy;
 mod protections;
+#[cfg(any(windows, test))]
+mod shares;
 mod watchdog;
 
 #[cfg_attr(target_os = "linux", path = "linux.rs")]

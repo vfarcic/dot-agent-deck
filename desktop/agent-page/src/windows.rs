@@ -16,7 +16,7 @@ use webview2_com::{
     AcceleratorKeyPressedEventHandler, ExecuteScriptCompletedHandler, FocusChangedEventHandler,
     ProcessFailedEventHandler, WebMessageReceivedEventHandler, take_pwstr,
 };
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, STILL_ACTIVE, WAIT_OBJECT_0, WIN32_ERROR};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -24,8 +24,8 @@ use windows::Win32::System::ProcessStatus::{
     K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+    GetExitCodeProcess, OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VIRTUAL_KEY, VK_0, VK_ADD, VK_CONTROL, VK_F6, VK_MENU, VK_N, VK_NUMPAD0,
@@ -46,6 +46,7 @@ use {
 use crate::keys::Pressed;
 use crate::limits::Said;
 use crate::protections::Boundary;
+use crate::shares::{Read, Share, share, total};
 use crate::{Bounds, Core, End, Live, OpenError, Page, PageId};
 
 /// The window a page is laid over.
@@ -393,10 +394,8 @@ impl Meter {
             }
             let _ = CloseHandle(all);
         }
-        // A child can end between the snapshot and this. Without the browser itself
-        // nothing was measured.
-        let own = committed(self.0.pid)?;
-        Some(own + children.into_iter().filter_map(committed).sum::<u64>())
+        // A child can end between the snapshot and this.
+        total(committed(self.0.pid), children.into_iter().map(committed))
     }
 
     /// Whether the process is over.
@@ -422,21 +421,36 @@ impl Meter {
     }
 }
 
-fn committed(pid: u32) -> Option<u64> {
+fn committed(pid: u32) -> Share {
+    // SAFETY: a plain call. `read` closes the handle.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) };
+    share(match process {
+        Ok(process) => Ok(read(process)),
+        Err(why) => Err(WIN32_ERROR::from_error(&why).map(|code| code.0)),
+    })
+}
+
+/// Reads a process and closes its handle. Whether it ended is asked for with its
+/// exit code, as that takes no right the memory does not take too.
+fn read(process: HANDLE) -> Read {
     let size = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
     let mut counters = PROCESS_MEMORY_COUNTERS_EX {
         cb: size,
         ..Default::default()
     };
-    // SAFETY: a handle closed below, and counters of the size given.
-    let read = unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let counters = (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>();
-        let read = K32GetProcessMemoryInfo(process, counters, size);
+    let mut code = 0;
+    // SAFETY: calls on a handle that is ours and closed last, with counters of the
+    // size given.
+    unsafe {
+        let into = (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>();
+        let read = K32GetProcessMemoryInfo(process, into, size).as_bool();
+        let told = GetExitCodeProcess(process, &mut code).is_ok();
         let _ = CloseHandle(process);
-        read
-    };
-    read.as_bool().then_some(counters.PrivateUsage as u64)
+        Read {
+            bytes: read.then_some(counters.PrivateUsage as u64),
+            ended: told && code != STILL_ACTIVE.0 as u32,
+        }
+    }
 }
 
 /// The browser's data folder, which holds nothing of a private view's page and
@@ -474,5 +488,63 @@ fn rect(bounds: Bounds) -> Rect {
     Rect {
         position: LogicalPosition::new(bounds.x, bounds.y).into(),
         size: LogicalSize::new(bounds.width, bounds.height).into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::{Child, Command, Stdio};
+
+    use super::*;
+
+    /// Runs until its input is closed or it is killed.
+    fn child() -> Child {
+        let mut command = Command::new("cmd");
+        command.stdin(Stdio::piped()).stdout(Stdio::null());
+        command.spawn().expect("cmd starts")
+    }
+
+    fn end(child: &mut Child) {
+        child.kill().expect("a child of ours can be ended");
+        child.wait().expect("its status");
+    }
+
+    #[test]
+    fn a_process_that_ended_counts_as_nothing() {
+        let mut child = child();
+        assert!(matches!(committed(child.id()), Share::Bytes(1..)));
+        end(&mut child);
+        // `child` holds a handle, so the number is still that process's.
+        assert_eq!(committed(child.id()), Share::Ended);
+    }
+
+    #[test]
+    fn a_number_without_a_process_counts_as_nothing() {
+        // Far past any number Windows gives, and a multiple of four as those are.
+        assert_eq!(committed(u32::MAX - 3), Share::Ended);
+    }
+
+    #[test]
+    fn a_running_process_that_cannot_be_read_is_not_nothing() {
+        // SAFETY: a plain call; `read` closes the handle. It lacks the right to read.
+        let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, std::process::id()) };
+        let read = read(process.expect("a handle on this process"));
+        assert_eq!(share(Ok(read)), Share::Unread);
+    }
+
+    #[test]
+    fn a_child_that_ends_does_not_fail_the_measurement() {
+        let pid = std::process::id();
+        // SAFETY: a plain call; the browser closes the handle.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) };
+        let this = Meter(Arc::new(Browser {
+            handle: handle.expect("a handle on this process"),
+            pid,
+            told: AtomicBool::new(false),
+        }));
+        let mut child = child();
+        assert!(this.bytes().is_some());
+        end(&mut child);
+        assert!(this.bytes().is_some());
     }
 }
