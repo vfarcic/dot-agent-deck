@@ -1,6 +1,6 @@
 import { clusterDeckFleet, createFixtureFleet, FIXTURE_CLUSTER_DECK, FIXTURE_SSH_DECK, fixtureClusterScene, briefScene, fixtureBrief, FIXTURE_BRIEF_AGENT, DOCS_TRUST_CHANGE, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_CANNOT_RESUME, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureSubstrateBadge, fixtureSubstrateStart, substrateTeamScene, FIXTURE_LEFT_BRANCH, FIXTURE_LEFT_BRANCHES, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, nextFixtureAgentId, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
 import { fixtureClusterSetupApi, tauriClusterSetupApi, type ClusterSetupApi } from "./clusterSetup";
-import { fixtureRepositoryStartApi, tauriRepositoryStartApi, type DeckRepositoryStart, type FixtureRepositoryScene, type RepositoryStartApi } from "./repositoryStart";
+import { FIXTURE_ROLE_IMAGE, fixtureRepositoryStartApi, shortImage, tauriRepositoryStartApi, type DeckRepositoryStart, type FixtureRepositoryScene, type RepositoryStartApi } from "./repositoryStart";
 import { FIXTURE_CHECK_REPORTS, FIXTURE_NETWORK_WORDS, fixtureSubstrateApi, tauriSubstrateApi, type FixtureCheckReport, type SubstrateApi } from "./substrate";
 import { crowdedNewAgentDirectory, crowdedNewAgentOrchestrations } from "../data/fixtureCrowded";
 import { actionErrorFrom, LaunchCleanupError, startDaemonErrorFrom } from "./actionError";
@@ -520,6 +520,8 @@ export interface DesktopAgentDto {
   placement?: string | null;
   /** PRD #2662 M9g — its sandbox's size, in the crate's words. */
   sandboxSize?: string | null;
+  /** PRD #2662 — its sandbox's image when that is not the deck's, in the crate's words. */
+  sandboxImage?: string | null;
   sandboxUse?: string | null;
   closeToLimit?: boolean | null;
   sizeAdvice?: string | null;
@@ -2304,6 +2306,9 @@ function agentFromDto(agent: DesktopAgentDto, index: number, daemonId: string): 
     ...(typeof agent.sandboxSize === "string" && agent.sandboxSize.trim() !== ""
       ? { sandboxSize: displayText(agent.sandboxSize, DISPLAY_LIMITS.prompt) }
       : {}),
+    ...(typeof agent.sandboxImage === "string" && agent.sandboxImage.trim() !== ""
+      ? { sandboxImage: displayText(agent.sandboxImage, DISPLAY_LIMITS.prompt) }
+      : {}),
     // PRD #2662 M5a — the blocked hosts and the card's line for them.
     ...blockedHostsFromDto(agent.blockedHosts, agent.blockedLine),
     ...networkNoteFromDto(agent.networkNote, agent.blockedLine),
@@ -3135,6 +3140,7 @@ class FixtureDeckBridge implements DeckBridge {
         ...createFixtureStartedAgent({ id: agentId, daemonId: action.deckId, displayName: role.name, command: "claude", cwd: action.projectDir }),
         placement: "Substrate" as const,
         sandboxSize: "2 CPU, 8Gi memory (the deck's default)",
+        ...(role.start ? {} : { sandboxImage: `${shortImage(FIXTURE_ROLE_IMAGE)} (from the project file)` }),
         tab: { kind: "orchestration", orchestrationId, name, displayTitle: action.displayTitle, roleName: role.name, roleIndex, isStartRole: role.start, cwd: action.projectDir },
         inOrchestration: true,
         isStartRole: role.start,

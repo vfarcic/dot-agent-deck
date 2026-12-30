@@ -4,7 +4,7 @@ import { LaunchCleanupError } from "../lib/actionError";
 import { CleanupWarning } from "./CleanupWarning";
 import { ProjectTrustDialog } from "./ProjectTrustDialog";
 import { RepositoryReviewDialog } from "./RepositoryReviewDialog";
-import { replacesWords, stoppedNote, type AskedRepositoryStart, type DeckRepositoryStart, type FailedStart, type PreparedRepositoryStart, type ReviewedRepository } from "../lib/repositoryStart";
+import { replacesWords, shortImage, stoppedNote, type AskedRepositoryStart, type DeckRepositoryStart, type FailedStart, type PreparedRepositoryStart, type ReviewedRepository } from "../lib/repositoryStart";
 import type { StartAgainTarget } from "../lib/startAgain";
 import { EMPTY_REPOSITORY_START, NO_COMMAND, NO_REPOSITORY, REVIEW_FIRST, RepositoryStartFields, repositoryRequest, type DeckSizes } from "./RepositoryStartFields";
 import { Prose } from "./Prose";
@@ -387,7 +387,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, again, onClose, 
   /** PRD #2662 M9f — what the deck reads and the review shows; absent while the form is what is up. */
   const [reviewing, setReviewing] = useState<AskedRepositoryStart>();
   const taskRef = useRef<HTMLInputElement>(null);
-  /** That deck's own CPU and memory, once it has answered. */
+  /** That deck's own CPU, memory and image, once it has answered. */
   const [deckSizes, setDeckSizes] = useState<DeckSizes>({});
   const commandTouched = useRef(false);
   /** Drops an options reply for a directory the user has since left. */
@@ -782,7 +782,9 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, again, onClose, 
       void runtime.substrate?.settings(deckId).then((reply) => {
         if (seq !== optionsSeq.current || reply.state !== "answered") return;
         const size = (key: string) => reply.answer.entries.find((entry) => entry.key === key)?.value;
-        setDeckSizes({ cpu: size("size.cpu"), memory: size("size.memory") });
+        // The setting, or what the deck was installed with.
+        const image = size("image") ?? size("agent_image");
+        setDeckSizes({ cpu: size("size.cpu"), memory: size("size.memory"), image: image && shortImage(image) });
       }, () => undefined);
     } else {
       setListingState("loading");

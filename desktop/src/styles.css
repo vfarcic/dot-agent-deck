@@ -1260,8 +1260,8 @@ button.placement-badge { border: 0; cursor: pointer; }
 .new-agent-field { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center; gap: 9px; font-size: var(--text-base); }
 .new-agent-field > span, .new-agent-field > label { color: var(--muted); font-weight: 650; }
 .new-agent-field > .new-agent-hint { grid-column: 2; }
-/* PRD #2662 M9a — a deck in a cluster: a wider label column for Subdirectory, and each size beside where it comes from. */
-.new-agent-form.is-repository .new-agent-field { grid-template-columns: 92px minmax(0, 1fr); }
+/* PRD #2662 M9a — a deck in a cluster: a wider label column for Subdirectory, and each size beside where it comes from; an image is long, and has that in its field, or under it. */
+.new-agent-form.is-repository .new-agent-field { grid-template-columns: 92px minmax(0, 1fr); row-gap: 3px; }
 .new-agent-form.is-repository .new-agent-field.is-size { grid-template-columns: 92px 96px minmax(0, 1fr); }
 .new-agent-field.is-size > .new-agent-hint { grid-column: 3; }
 .new-agent-start-what { position: relative; margin: 0; padding: 0 0 0 101px; border: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }

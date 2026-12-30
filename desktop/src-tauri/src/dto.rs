@@ -1072,6 +1072,10 @@ pub struct DesktopAgent {
     /// PRD #2662 M9g: its sandbox's size, in the TUI card's words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sandbox_size: Option<String>,
+    /// PRD #2662: its sandbox's image when that is not the deck's, in the TUI
+    /// card's words ([`dot_agent_deck::substrate::sizes::AgentSize::own_image`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox_image: Option<String>,
     /// PRD #2662 M9i: what it uses of that, as the TUI's card says it
     /// ([`dot_agent_deck::agent_pty::SandboxUse::line`]), and whether that is
     /// close to its memory limit.
@@ -2692,6 +2696,7 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
             .as_ref()
             .map(|p| p.size.words())
             .filter(|words| !words.is_empty()),
+        sandbox_image: record.placement.as_ref().and_then(|p| p.size.own_image()),
         sandbox_use: used.map(|used| used.line()),
         close_to_limit: used.is_some_and(|used| used.close_to_limit()),
         size_advice: used.and_then(|used| used.advice()).map(str::to_string),

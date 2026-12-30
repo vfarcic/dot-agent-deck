@@ -1201,6 +1201,8 @@ export interface AgentSession {
   placement?: string;
   /** HONEST. PRD #2662 M9g — its sandbox's size and who named it, as the TUI's card says it. */
   sandboxSize?: string;
+  /** PRD #2662: its sandbox's image and who named it, in the TUI card's words; absent while that is the deck's. */
+  sandboxImage?: string;
   /** PRD #2662 M9i: what it uses of that, in the TUI card's words, and whether that is close to its memory limit. */
   sandboxUse?: string;
   closeToLimit?: boolean;
@@ -1501,6 +1503,7 @@ export interface AgentRepository {
 export interface AgentSize {
   cpu?: string;
   memory?: string;
+  image?: string;
 }
 
 export type DeckAction =

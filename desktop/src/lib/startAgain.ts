@@ -49,6 +49,7 @@ export function startAgainDraft(deckId: string, was: FailedStart): NewAgentDraft
       starts: was.orchestration !== undefined ? "team" : was.dispatcher ? "dispatcher" : "agent",
       cpu: was.size?.cpu ?? "",
       memory: was.size?.memory ?? "",
+      image: was.size?.image ?? "",
       task: was.task ?? "",
     },
   };

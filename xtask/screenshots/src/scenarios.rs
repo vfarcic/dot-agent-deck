@@ -699,6 +699,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "substrate-role-image",
+        description: "A team from a repository whose coder has an image of its own: the coder's card or pane names the image in short.",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "substrate-start-failed",
         description: "An agent in Substrate whose start failed for good: its pane and card read `Substrate · start failed`, with `Did not start:` and the cluster's reason.",
         clients: &[Client::Tui, Client::Desktop],

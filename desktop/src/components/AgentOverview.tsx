@@ -86,7 +86,7 @@ export type OverviewAgent = Pick<
   | "restoreWarning"
   /* PRD #2662 M2 — the row's Substrate badge. */
   | "placement"
-  | "sandboxSize" | "sandboxUse" | "closeToLimit" | "sizeAdvice"
+  | "sandboxSize" | "sandboxImage" | "sandboxUse" | "closeToLimit" | "sizeAdvice"
   /* PRD #2662 M5a — the row's Blocked line, and the list it opens. */
   | "blockedHosts" | "blockedLine"
   /* PRD #2662 M9h — why an agent did not start, or how it ended: the row says it, and it needs the user. */
@@ -149,6 +149,7 @@ export function toOverviewAgent(agent: AgentSession): OverviewAgent {
     ...(agent.restoreWarning ? { restoreWarning: agent.restoreWarning } : {}),
     ...(agent.placement ? { placement: agent.placement } : {}),
     ...(agent.sandboxSize ? { sandboxSize: agent.sandboxSize } : {}),
+    ...(agent.sandboxImage ? { sandboxImage: agent.sandboxImage } : {}),
     ...(agent.sandboxUse ? { sandboxUse: agent.sandboxUse } : {}),
     ...(agent.closeToLimit ? { closeToLimit: true } : {}),
     ...(agent.sizeAdvice ? { sizeAdvice: agent.sizeAdvice } : {}),
@@ -721,6 +722,10 @@ function useOverviewClock(intervalMs: number = OVERVIEW_CLOCK_TICK_MS): number {
   }, [intervalMs]);
   return now;
 }
+
+/** PRD #2662 — what the placement badge's hint says of the agent's sandbox. */
+const sandboxWords = ({ sandboxSize, sandboxImage }: OverviewAgent) =>
+  [sandboxSize, sandboxImage && `the image ${sandboxImage}`].flatMap((words) => (words ? [`, with ${words}`] : [])).join("");
 
 /**
  * What a reported write lease says on hover, in the daemon's own terms — for
@@ -3688,8 +3693,8 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
               by itself), it opens their list, as `b` does in the TUI.
             */}
             {agent.placement && (openBlocked && agent.blockedHosts && !agent.blockedLine
-              ? <button type="button" className="placement-badge" data-testid="overview-placement-badge" title={`Runs in ${agent.placement}${agent.sandboxSize ? `, with ${agent.sandboxSize}` : ""}. Click for its blocked hosts.`} onClick={openBlocked}>{agent.placement}</button>
-              : <span className="placement-badge" data-testid="overview-placement-badge" title={`Runs in ${agent.placement}${agent.sandboxSize ? `, with ${agent.sandboxSize}` : ""}`}>{agent.placement}</span>)}
+              ? <button type="button" className="placement-badge" data-testid="overview-placement-badge" title={`Runs in ${agent.placement}${sandboxWords(agent)}. Click for its blocked hosts.`} onClick={openBlocked}>{agent.placement}</button>
+              : <span className="placement-badge" data-testid="overview-placement-badge" title={`Runs in ${agent.placement}${sandboxWords(agent)}`}>{agent.placement}</span>)}
             {/* PRD #2662 M9i — an agent that has almost used its memory; what the others use, and what to do in words, is in their panes. */}
             {agent.closeToLimit && agent.sandboxUse && <span className="sandbox-use is-close" data-testid="overview-sandbox-use" title={agent.sizeAdvice}>{agent.sandboxUse}</span>}
             {/*

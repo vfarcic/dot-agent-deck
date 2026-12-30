@@ -1996,6 +1996,20 @@ desktopScenario("repository-team-form", async (page) => {
   await expect(page.getByTestId("new-agent-review-first")).toBeVisible();
 });
 
+// That team running: its coder has an image of its own, which its pane's
+// header names.
+desktopScenario("substrate-role-image", async (page) => {
+  await useDomTerminal(page);
+  await teamInNewAgent(page, "new");
+  const review = await reviewStart(page);
+  await expect(review.getByTestId("repository-review-role").nth(1)).toContainText("/tools@sha256:");
+  await review.getByTestId("repository-review-body").evaluate((body) => body.scrollTo(0, body.scrollHeight));
+  await review.getByRole("button", { name: "Start" }).click();
+  // The orchestrator's pane is up first; the coder's is the next one.
+  await page.getByTestId("agent-pane-next").click();
+  await expect(page.getByText(/Image: tools@sha256:1a2b3c4d5e6f… \(from the project file\)/)).toBeVisible();
+});
+
 // And for a dispatcher.
 desktopScenario("repository-dispatcher-form", async (page) => {
   await repositoryInNewAgent(page, "1");

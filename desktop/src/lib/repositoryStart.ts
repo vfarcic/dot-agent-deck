@@ -94,7 +94,7 @@ export interface AskedRepositoryStart {
   /** The orchestrator's task. */
   task?: string;
   /** The size of each agent's sandbox, where it is not the project file's or the deck's. */
-  size?: { cpu?: string; memory?: string };
+  size?: { cpu?: string; memory?: string; image?: string };
   /** What it is to be called, which the deck checks before it prepares anything. */
   name?: string;
   /** The agent whose failed start this one is made in place of: it is closed once this one is prepared. */
@@ -112,7 +112,7 @@ export interface FailedStart {
   task?: string;
   /** How the team's branches were named, when a person named them for that start. */
   branches?: { base: string; role: string };
-  size?: { cpu?: string; memory?: string };
+  size?: { cpu?: string; memory?: string; image?: string };
   /** PRD #2662 M9i: the memory of an agent that used more than it; `size.memory` is then what is suggested. */
   stopped_at?: string;
 }
@@ -210,6 +210,16 @@ export const FIXTURE_WAITING_START: TrustRequest = {
   fromRepository: true,
 };
 
+/** What the preview's coder runs in: its role names an image. */
+export const FIXTURE_ROLE_IMAGE = "registry.example.com/acme/tools@sha256:1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b";
+
+/** An image as it fits a line, `tools@sha256:1a2b3c4d5e6f…`: `short_image` in the deck's crate. */
+export function shortImage(image: string): string {
+  const [name = "", digest] = image.split("@sha256:");
+  const last = name.slice(name.lastIndexOf("/") + 1);
+  return digest === undefined ? last : `${last}@sha256:${digest.slice(0, 12)}…`;
+}
+
 const FIXTURE_COMMIT = "3f1c0e8a5b7d2946c1e0f3a8b6d4297510acbe88";
 
 /** The preview's repository: one team, `build`, whose trust is the scene's, or the one agent that was asked about. */
@@ -223,13 +233,17 @@ export function fixtureRepositoryStartApi(scene: FixtureRepositoryScene = "new",
     : cpu || memory
       ? `${cpu ?? "2"} CPU (${cpu ? "given for this start" : "the deck's default"}), ${memory ?? "8Gi"} memory (${memory ? "given for this start" : "the deck's default"})`
       : "2 CPU, 8Gi memory (the deck's default)");
+  const image = (named?: string, own?: string) => (named === undefined && own !== undefined ? `${own} (from the project file)` : named === undefined
+    ? "ghcr.io/vfarcic/dot-agent-deck/agent@sha256:6a1d6c1e0f4b2c7d8e9f00112233445566778899aabbccddeeff001122334455 (the deck's default)"
+    : `${named} (given for this start)`);
   let asks: AskedRepositoryStart["size"];
-  const role = (title: string, command: string, description?: string) => ({
+  const role = (title: string, command: string, description?: string, own?: string) => ({
     title,
     facts: [
       { label: "Agent", value: "Claude Code" },
       { label: "Command", value: command },
       { label: "Size", value: size(asks) },
+      { label: "Image", value: image(asks?.image, own) },
       ...(description === undefined ? [] : [{ label: "Description", value: description }]),
       { label: "Credential", value: credential },
       { label: "Permissions from", value: ".claude/settings.json" },
@@ -257,7 +271,7 @@ export function fixtureRepositoryStartApi(scene: FixtureRepositoryScene = "new",
           ? { mark: "changed" as const, state: "Changed since a person approved it:", changes: ["role coder's command changed", "role coder's .claude/settings.json changed"] }
           : { mark: "new" as const, state: NEW_STATE, changes: [] }),
       roles: team
-        ? [role("Role lead, the orchestrator", "claude", "Plans the work and hands it out."), role("Role coder", "claude --model sonnet", "Writes the code.")]
+        ? [role("Role lead, the orchestrator", "claude", "Plans the work and hands it out."), role("Role coder", "claude --model sonnet", "Writes the code.", FIXTURE_ROLE_IMAGE)]
         : [role("The agent", asked.command ?? "")],
       can_revoke: trusted || changed,
     };

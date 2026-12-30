@@ -57,6 +57,7 @@ export interface RepositoryStart {
   starts: "agent" | "team" | "dispatcher";
   cpu: string;
   memory: string;
+  image: string;
   /** The team's task. */
   task: string;
 }

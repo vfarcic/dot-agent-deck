@@ -25576,6 +25576,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the deck's own refusals.
 - **Platform coverage:** mac+linux+windows.
 
+##### substrate/sizes/013 — In the desktop app, an image typed for a team is each agent's.
+- **Layer:** Vitest (`desktop/src/components/RepositoryStartFields.test.tsx`, `desktop/src/components/AgentTilePlacement.test.tsx`), on a fake deck.
+- **Agent:** none.
+- **Asserts:** the field says where the image comes from; the review shows it in full for each role and Start sends it; a pane's header names an image that is not the deck's, and only that.
+- **Does not assert:** the deck's own refusals.
+- **Platform coverage:** mac+linux+windows.
+
 ##### substrate/dispatch/006 — In the desktop app, a person starts a dispatcher from a repository.
 - **Layer:** Vitest (`desktop/src/components/RepositoryStartFields.test.tsx`), on a fake deck.
 - **Agent:** none.

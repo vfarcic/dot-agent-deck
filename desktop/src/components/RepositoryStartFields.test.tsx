@@ -116,6 +116,27 @@ describe("New agent on a deck in a cluster (PRD #2662 M9a)", () => {
     await waitFor(() => expect(start).toHaveBeenCalledWith(CLUSTER, { repository: { url: URL }, size: { memory: "16Gi" } }, expect.any(String), expect.anything(), true));
   });
 
+  /** Scenario: Choose a team and type an image. Until one is typed the field says the deck's own in short; then it is each agent's. The review shows it in full for both roles, and Start sends it with what was reviewed. */
+  it("substrate/sizes/013: an image for a team is each agent's", async () => {
+    const image = `registry.example.com/acme/tools@sha256:${"1a2b3c4d".repeat(8)}`;
+    const runtime = runtimeWith();
+    const start = vi.spyOn(runtime.repositoryStart, "start");
+    await open(runtime);
+    const field = screen.getByTestId("new-agent-image");
+    await waitFor(() => expect(field).toHaveAttribute("placeholder", expect.stringMatching(/^the deck's default: agent@sha256:[0-9a-f]{12}…$/)));
+    type("new-agent-repository", URL);
+    fireEvent.click(screen.getByTestId("new-agent-team"));
+    expect(field).toHaveAttribute("placeholder", "each agent: the project file's, or the deck's default");
+    type("new-agent-image", ` ${image} `);
+    expect(screen.getByTestId("new-agent-image-source")).toHaveTextContent("for each agent");
+    review();
+    const roles = await screen.findAllByTestId("repository-review-role");
+    expect(roles).toHaveLength(2);
+    for (const role of roles) expect(role).toHaveTextContent(`Image: ${image} (given for this start)`);
+    await press("Start");
+    await waitFor(() => expect(start).toHaveBeenCalledWith(CLUSTER, { repository: { url: URL }, size: { image } }, expect.any(String), expect.anything(), true));
+  });
+
   /** Scenario: Review a team, whose base branch and coder's branch are shown. Advanced, opened with b, holds both patterns; Escape leaves them as they are. Enter goes from the first field to the second and uses them there: one without {run} is refused with the rule, and a usable one is what the review shows and Start sends. */
   it("substrate/branches/005: Advanced names the branches of one start", async () => {
     const runtime = runtimeWith();
@@ -321,7 +342,7 @@ describe("New agent on a deck in a cluster (PRD #2662 M9a)", () => {
   it("moves on with Enter and does not start from a field above Command", async () => {
     const runtime = runtimeWith();
     await open(runtime);
-    for (const [from, to] of [["new-agent-repository", "new-agent-branch"], ["new-agent-memory", "new-agent-name"]]) {
+    for (const [from, to] of [["new-agent-repository", "new-agent-branch"], ["new-agent-memory", "new-agent-image"], ["new-agent-image", "new-agent-name"]]) {
       fireEvent.keyDown(screen.getByTestId(from), { key: "Enter" });
       expect(screen.getByTestId(to)).toHaveFocus();
     }

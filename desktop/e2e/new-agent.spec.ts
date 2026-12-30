@@ -540,6 +540,28 @@ test.describe("Start again (PRD #2662 M9h)", () => {
     }
   });
 
+  /** Scenario: type an image for a team in New agent, in a wide window and a narrow one. The field takes the form's width with where the image comes from under it, and the review shows the image whole. */
+  test("an image is typed, reviewed and shown", async ({ page }) => {
+    const image = `registry.example.com/acme/mine@sha256:${"0f1e2d3c".repeat(8)}`;
+    for (const [width, height] of [[1600, 1000], [420, 700]]) {
+      await page.setViewportSize({ width, height });
+      await page.goto("/?fixture=1&state=docs&substrate=1");
+      await page.getByTestId("overview-new-agent").click();
+      await page.getByTestId("new-agent-repository").fill("https://github.com/acme/widgets");
+      await page.getByTestId("new-agent-team").check();
+      const [field, source, whole] = ["new-agent-image", "new-agent-image-source", "new-agent-repository"].map((id) => page.getByTestId(id));
+      await expect(field).toHaveAttribute("placeholder", "each agent: the project file's, or the deck's default");
+      expect((await field.boundingBox())?.width).toBe((await whole.boundingBox())?.width);
+      await field.fill(image);
+      await expect(source).toHaveText("for each agent");
+      await page.getByTestId("new-agent-start").click();
+      const roles = page.getByTestId("repository-review-role");
+      await expect(roles).toHaveCount(2);
+      for (const role of await roles.all()) await expect(role).toContainText(`${image} (given for this start)`);
+      expect(await page.getByTestId("repository-review-body").evaluate((body) => body.scrollWidth <= body.clientWidth)).toBe(true);
+    }
+  });
+
   /** Scenario: one agent did not start and its pane is open, where the keyboard is after the start. `t` opens New agent over the pane, filled in with its command, and typing `t` there types it. */
   test("t in the pane of an agent that did not start opens the filled-in form", async ({ page }) => {
     await page.goto("/?fixture=1&state=docs&substrate=start-failed");
@@ -548,6 +570,9 @@ test.describe("Start again (PRD #2662 M9h)", () => {
     await page.getByTestId("new-agent-command").fill("claude");
     await page.getByTestId("new-agent-start").click();
     await expect(page.getByTestId("repository-review")).toHaveAttribute("data-keys-ready", "true");
+    // The window shows part of the review, and Start waits for its end.
+    await page.getByTestId("repository-review-body").evaluate((body) => body.scrollTo(0, body.scrollHeight));
+    await expect(page.getByTestId("repository-review").getByRole("button", { name: "Start" })).toBeEnabled();
     await page.keyboard.press("s");
     await expect(page.getByTestId("agent-pane-overlay").getByRole("button", { name: "Start again" })).toBeVisible();
     await page.keyboard.press("t");

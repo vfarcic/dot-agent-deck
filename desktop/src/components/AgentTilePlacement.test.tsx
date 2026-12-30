@@ -118,3 +118,15 @@ it("substrate/pane: an agent whose start failed reads error, not working", () =>
   expect(label).toHaveTextContent(/^error$/);
   expect(label).not.toHaveTextContent(/working|running/);
 });
+
+/// Scenario: An agent whose role names an image of its own says so in its pane's header, in the TUI card's words, beside its size. One that runs the deck's image has no such line (PRD #2662).
+it("substrate/sizes/013: the header names an image that is not the deck's", () => {
+  const original = createFixtureStartedAgent({ id: "9", daemonId: "deck-2662", displayName: "In the cluster", command: "claude", cwd: "/project" });
+  const tile = (sandboxImage?: string) => <AgentTile agent={{ ...original, placement: "Substrate", sandboxSize: "2 CPU, 8Gi memory (the deck's default)", ...(sandboxImage ? { sandboxImage } : {}) }} mode="live"
+    onTerminalInput={vi.fn(async () => {})} onTerminalResize={vi.fn(async () => {})} />;
+  const { container, rerender } = render(tile());
+  expect(container).toHaveTextContent("2 CPU, 8Gi memory");
+  expect(container).not.toHaveTextContent("Image:");
+  rerender(tile("tools@sha256:1a2b3c4d5e6f… (from the project file)"));
+  expect(container).toHaveTextContent("Image: tools@sha256:1a2b3c4d5e6f… (from the project file)");
+});

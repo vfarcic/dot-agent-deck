@@ -1,12 +1,13 @@
 import { useId, useRef, type RefObject } from "react";
 import type { RepositoryStart } from "../lib/newAgentDraft";
 
-export const EMPTY_REPOSITORY_START: RepositoryStart = { url: "", branch: "", subdirectory: "", starts: "agent", cpu: "", memory: "", task: "" };
+export const EMPTY_REPOSITORY_START: RepositoryStart = { url: "", branch: "", subdirectory: "", starts: "agent", cpu: "", memory: "", image: "", task: "" };
 
-/** The deck's own CPU and memory, as far as it has said. */
+/** The deck's own CPU, memory and image, as far as it has said. */
 export interface DeckSizes {
   cpu?: string;
   memory?: string;
+  image?: string;
 }
 
 /** Under the fields, as the TUI's form says it. */
@@ -23,6 +24,7 @@ const FIELDS: readonly { id: RepositoryField; testId: string; label: string; pla
   { id: "subdirectory", testId: "new-agent-subdirectory", label: "Subdirectory", placeholder: "the top of the repository" },
   { id: "cpu", testId: "new-agent-cpu", label: "CPU" },
   { id: "memory", testId: "new-agent-memory", label: "Memory" },
+  { id: "image", testId: "new-agent-image", label: "Image" },
 ];
 
 /** Where a size comes from: typed here, or the deck's; for a team, each agent's. */
@@ -32,10 +34,16 @@ function sizeSource(typed: string, deckSize: string | undefined, team: boolean):
   return team ? `each agent: the project file's, or ${own}` : own;
 }
 
+/** The same for an image, which is long: whose it is comes first, and a team's review shows each in full. */
+function imageSource(typed: string, deckImage: string | undefined, team: boolean): string {
+  if (typed.trim() || team || deckImage === undefined) return sizeSource(typed, undefined, team);
+  return `the deck's default: ${deckImage}`;
+}
+
 /** What a start of `start` sends: the typed values, trimmed, with the empty ones left out. */
-export function repositoryRequest(start: RepositoryStart): { repository: { url: string; branch?: string; subdirectory?: string }; size?: { cpu?: string; memory?: string } } {
+export function repositoryRequest(start: RepositoryStart): { repository: { url: string; branch?: string; subdirectory?: string }; size?: { cpu?: string; memory?: string; image?: string } } {
   const given = <K extends RepositoryField>(...keys: K[]) => Object.fromEntries(keys.flatMap((key) => (start[key].trim() ? [[key, start[key].trim()]] : []))) as Partial<Record<K, string>>;
-  const size = given("cpu", "memory");
+  const size = given("cpu", "memory", "image");
   return {
     repository: { url: start.url.trim(), ...given("branch", "subdirectory") },
     ...(Object.keys(size).length > 0 ? { size } : {}),
@@ -68,9 +76,13 @@ export function RepositoryStartFields({ value, sizes, disabled, firstRef, onChan
     </fieldset>
   );
   const fields = FIELDS.map(({ id, testId, label, placeholder }, index) => {
-    const source = id === "cpu" || id === "memory" ? sizeSource(value[id], sizes[id], value.starts === "team") : undefined;
+    const team = value.starts === "team";
+    const from = id === "cpu" || id === "memory" ? sizeSource(value[id], sizes[id], team) : id === "image" ? imageSource(value.image, sizes.image, team) : undefined;
+    // An image is long: until one is typed, its field says where it comes from.
+    const inField = id === "image" && value.image.trim() === "" ? from : undefined;
+    const source = inField === undefined ? from : undefined;
     return (
-      <div key={id} className={`new-agent-field${source === undefined ? "" : " is-size"}`}>
+      <div key={id} className={`new-agent-field${id === "cpu" || id === "memory" ? " is-size" : ""}`}>
         <label htmlFor={`${formId}-${id}`}>{label}</label>
         <input
           id={`${formId}-${id}`}
@@ -81,7 +93,7 @@ export function RepositoryStartFields({ value, sizes, disabled, firstRef, onChan
           data-testid={testId}
           value={value[id]}
           disabled={disabled}
-          placeholder={placeholder}
+          placeholder={inField ?? placeholder}
           aria-describedby={source === undefined ? undefined : `${formId}-${id}-source`}
           spellCheck={false}
           autoCapitalize="off"
