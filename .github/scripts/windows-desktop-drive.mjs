@@ -120,6 +120,11 @@ const terminalText = `(() => {
   const buffer = terminal.buffer.active;
   return Array.from({ length: buffer.length }, (_, row) => buffer.getLine(row).translateToString(true)).join("\\n").trimEnd();
 })()`;
+/** The app is given only System32 on its PATH, which PowerShell is not in. */
+const programs = {
+  cmd: "cmd",
+  powershell: String.raw`%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`,
+};
 /** What each shell writes at its start, and its prompt behind it. */
 const shells = {
   cmd: /Microsoft Windows \[[^\]]+\][^]*\n[A-Z]:\\[^\n]*>$/,
@@ -151,7 +156,7 @@ const commands = {
 
     const { connection } = await invoke("desktop_get_snapshot");
     const name = `smoke ${argument}`;
-    const action = { type: "start_agent", deckId: connection.deckId, command: argument, cwd: process.env.USERPROFILE, displayName: name };
+    const action = { type: "start_agent", deckId: connection.deckId, command: programs[argument], cwd: process.env.USERPROFILE, displayName: name };
     const { ok, agentId } = await invoke("desktop_run_action", { action });
     check(ok && agentId, `a pane that runs ${argument} was started (${agentId})`);
     // Its shell has written all it writes by itself, at the size panes start with.

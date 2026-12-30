@@ -129,7 +129,12 @@ fn a_shell_keeps_its_screen(shipped: bool, shell: &str, banner: &str, prompt: &s
 }
 
 const CMD: (&str, &str, &str) = ("cmd.exe /d", "Microsoft Windows [", ">");
-const POWERSHELL: (&str, &str, &str) = ("powershell.exe -NoProfile", "Windows PowerShell", ">");
+// By its path, because the daemon here has only System32 on its `PATH`.
+const POWERSHELL: (&str, &str, &str) = (
+    r"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile",
+    "Windows PowerShell",
+    ">",
+);
 
 /// Scenario: Start `cmd` in a pane on the console the desktop app ships, change the pane's size, and attach a window. The window shows the banner and the prompt, though the console draws nothing after the change, and a command typed there is answered below them.
 #[spec("pane/windows-console/001")]
