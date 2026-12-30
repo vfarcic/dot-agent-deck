@@ -80,7 +80,7 @@ RUN apt-get update \
 # place, as a hard link; the packages it came from, OpenCode's for other
 # machines among them, go in the same layer, or they would double its size.
 COPY images/agents/package.json images/agents/package-lock.json /usr/local/lib/agents/
-RUN cd /usr/local/lib/agents \
+RUN --mount=type=tmpfs,target=/tmp cd /usr/local/lib/agents \
     && npm ci --no-fund --no-audit && npm cache clean --force \
     && rm -rf node_modules/@anthropic-ai/claude-code-linux-* node_modules/@opencode/cli-linux-* \
     && for agent in claude codex opencode pi; do \
