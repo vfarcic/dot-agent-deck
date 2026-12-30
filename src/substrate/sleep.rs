@@ -20,11 +20,18 @@
 //! keeps the agent awake for as long as it runs. A helper the agent starts in
 //! its own session after its first idle keeps it awake too: when unsure,
 //! stay awake.
+//!
+//! OpenCode 2.x keeps two processes outside its own session: a private
+//! server, which the baseline takes with its session, and, from its first
+//! shell command on, a daemon that runs its commands
+//! ([`OPENCODE_PROCESS_DAEMON`]), which is not counted while what it runs is.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use crate::agent_link::frame::{PeerProc, ProcInfo, ProcsReply};
+use crate::opencode_version::opencode_name;
+use crate::platform::proc::OPENCODE_PROCESS_DAEMON;
 use crate::state::SessionStatus;
 
 /// What [`may_sleep`] decides from, collected by the daemon for one pane.
@@ -274,10 +281,21 @@ pub fn baseline(reply: &ProcsReply) -> Option<Baseline> {
         .procs
         .iter()
         .find(|p| i64::from(p.pid) == i64::from(pgid))?;
-    let sid = leader.sid;
-    let members = descendants(reply, host_pid)
-        .into_iter()
-        .filter(|p| p.sid == sid)
+    let below = descendants(reply, host_pid);
+    let opencode = || below.iter().filter(|p| opencode_name(&p.comm));
+    let clients: HashSet<u32> = opencode()
+        .filter(|p| p.sid == leader.sid)
+        .map(|p| p.pid)
+        .collect();
+    // OpenCode's private server: its child, leading a session of its own.
+    let mut sids: HashSet<i32> = opencode()
+        .filter(|p| clients.contains(&p.ppid) && i64::from(p.pid) == i64::from(p.sid))
+        .map(|p| p.sid)
+        .collect();
+    sids.insert(leader.sid);
+    let members = below
+        .iter()
+        .filter(|p| sids.contains(&p.sid))
         .map(|p| (p.pid, p.start_ticks))
         .collect();
     Some(Baseline { host_pid, members })
@@ -287,14 +305,17 @@ pub fn baseline(reply: &ProcsReply) -> Option<Baseline> {
 /// what keeps the agent awake. A zombie is not live. The processes
 /// `deck_waiters` vouch for do not count: the deck's own inbox waiter for the
 /// pane and the processes between it and the agent, which wait for the
-/// agent's mail rather than do its work.
+/// agent's mail rather than do its work. Nor does the daemon OpenCode runs its
+/// commands under, which stays once it ran one; the commands do.
 fn blocking(baseline: &Baseline, reply: &ProcsReply, deck_waiters: &[DeckWaiter]) -> Vec<ProcInfo> {
     let exempt = vouched_for(reply, deck_waiters);
+    let own: HashSet<u32> = baseline.members.iter().map(|(pid, _)| *pid).collect();
     descendants(reply, baseline.host_pid)
         .into_iter()
         .filter(|p| p.state != "Z")
         .filter(|p| !baseline.members.contains(&(p.pid, p.start_ticks)))
         .filter(|p| !exempt.contains(&p.pid))
+        .filter(|p| p.comm != OPENCODE_PROCESS_DAEMON || !own.contains(&p.ppid))
         .cloned()
         .collect()
 }
@@ -1038,5 +1059,40 @@ mod tests {
             blocking_pids(&with(vec![second], &[61, 64]), &named),
             Ok(vec![59, 60, 64])
         );
+    }
+
+    /// Scenario: OpenCode sits idle in Substrate as its real processes do: a private server in a session of its own under the client, with an MCP server beside it, and, from the first shell command on, its process daemon under that server. None of these keeps it awake. A command the process daemon runs does, and so do a program that only carries the daemon's name elsewhere and a server started after the first idle by something else.
+    #[spec("substrate/sleep/031")]
+    #[test]
+    fn sleep_031_opencodes_own_processes_do_not_keep_it_awake() {
+        let table = |extra: Vec<ProcInfo>| {
+            let mut reply = table(vec![
+                proc(20, 10, 20, 20, "S", "opencode.exe"),
+                proc(21, 20, 20, 20, "S", "mcp-server"),
+            ]);
+            reply.procs[1].comm = "opencode".into();
+            reply.procs.extend(extra);
+            reply
+        };
+        let base = baseline(&table(vec![])).expect("a baseline");
+        assert_eq!(blocked_by(&base, &table(vec![])), Vec::<u32>::new());
+        let daemon = proc(30, 20, 30, 30, "S", "opencode-pty");
+        let after_a_command = table(vec![daemon.clone()]);
+        assert_eq!(blocked_by(&base, &after_a_command), Vec::<u32>::new());
+        // The first turn ran one, so it is there at the first idle too.
+        let late = baseline(&after_a_command).expect("a baseline");
+        assert_eq!(blocked_by(&late, &after_a_command), Vec::<u32>::new());
+
+        let command = proc(40, 30, 40, 40, "S", "npm");
+        assert_eq!(blocked_by(&base, &table(vec![daemon, command])), vec![40]);
+        let elsewhere = proc(50, 1, 50, 50, "S", "opencode-pty");
+        assert_eq!(blocked_by(&base, &table(vec![elsewhere])), vec![50]);
+        let another = proc(60, 21, 60, 60, "S", "opencode");
+        assert_eq!(blocked_by(&base, &table(vec![another])), vec![60]);
+    }
+
+    /// The pids that keep an agent with `base` awake in `reply`.
+    fn blocked_by(base: &Baseline, reply: &ProcsReply) -> Vec<u32> {
+        blocking(base, reply, &[]).iter().map(|p| p.pid).collect()
     }
 }

@@ -4663,6 +4663,29 @@ pub fn refresh_for_spawn(
     auto_install_reporting_for(Layout::for_major(major), true)
 }
 
+/// PRD #2662: the files an install into `root` reads or replaces by path, for
+/// a caller that checks them first ([`crate::agent_host::home`]).
+#[cfg(unix)]
+pub(crate) fn sandbox_files(root: &Path) -> Vec<PathBuf> {
+    let mut files = vec![plugin_file(root), tui_plugin_file(root), tui_v2_file(root)];
+    files.extend(TUI_CONFIG_FILES.map(|name| root.join(name)));
+    files.push(root.join(CLI_CONFIG_FILE));
+    files
+}
+
+/// PRD #2662: the automatic install into `root`, the one config root of an
+/// agent's home in a sandbox, naming the deck there, `binary`.
+#[cfg(unix)]
+pub(crate) fn install_in_sandbox(root: &Path, binary: &str) -> Result<(), String> {
+    let mut failed = Vec::new();
+    let roots = [root.to_path_buf()];
+    auto_install_layout(&roots, root, Layout::V2, &mut failed, || Ok(binary.into()));
+    match failed.is_empty() {
+        true => Ok(()),
+        false => Err(failed.join("; ")),
+    }
+}
+
 fn auto_install_reporting() -> (Vec<crate::hook_binary::HookPin>, Vec<String>) {
     auto_install_reporting_for(Layout::for_major(remembered_major_now()), false)
 }

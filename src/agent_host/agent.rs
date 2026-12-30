@@ -684,6 +684,15 @@ fn running_cwd(host: &Host, spec: &StartSpec) -> String {
         .unwrap_or_else(|| host.options.work.to_string_lossy().into_owned())
 }
 
+/// `START`'s environment, after what the agent is told for a sandbox
+/// ([`super::home::switches`]).
+fn own_env(spec: &StartSpec) -> Vec<(String, String)> {
+    let told = super::home::switches(spec).iter();
+    told.map(|(k, v)| (k.to_string(), v.to_string()))
+        .chain(spec.env.iter().cloned())
+        .collect()
+}
+
 /// The variables the host sets itself, which win over `START`'s.
 fn host_env(host: &Host) -> Vec<(String, String)> {
     let lossy = |p: &std::path::Path| p.to_string_lossy().into_owned();
@@ -1007,16 +1016,43 @@ pub(crate) fn chown(path: &std::path::Path, uid: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// How long OpenCode may take to say its version, which starts its whole
+/// program.
+const OPENCODE_VERSION_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// `spec` with OpenCode started with a server of its own, as a local pane
+/// starts it ([`crate::opencode_version::with_standalone`]): the deck's
+/// plugins then run with this pane's environment. An OpenCode that says it is
+/// 1.x, which has no such option, is started as it was asked for.
+fn with_own_server(host: &Host, spec: &StartSpec, cwd: &str) -> Result<StartSpec, String> {
+    use crate::opencode_version::{Major, opencode_program, version_said_by, with_standalone};
+    let mut spec = spec.clone();
+    let command = spec.command.as_deref().unwrap_or_default();
+    if let Some(program) = opencode_program(command)
+        && let Some(standalone) = with_standalone(command)
+    {
+        let asked = vec![program.to_string(), "--version".to_string()];
+        let mut ask = as_agent(host, &spec.env, asked)?;
+        ask.current_dir(cwd);
+        if version_said_by(ask, OPENCODE_VERSION_WAIT).map(Major::of) != Some(Major::V1) {
+            spec.command = Some(standalone);
+        }
+    }
+    Ok(spec)
+}
+
 fn spawn(host: &Arc<Host>, spec: &StartSpec) -> Result<Running, String> {
     prepare_dirs(host)?;
+    let cwd = running_cwd(host, spec);
     super::home::seed(
         &host.options.home,
-        &running_cwd(host, spec),
+        &cwd,
         &host.options.exe,
         host.options.agent_uid,
         spec,
     )
     .map_err(|e| format!("cannot prepare the agent's home: {e}"))?;
+    let spec = &with_own_server(host, spec, &cwd)?;
     let rows = spec.rows.clamp(1, crate::agent_pty::PTY_RESIZE_DIM_MAX);
     let cols = spec.cols.clamp(1, crate::agent_pty::PTY_RESIZE_DIM_MAX);
     let pair = NativePtySystem::default()
@@ -1028,8 +1064,7 @@ fn spawn(host: &Arc<Host>, spec: &StartSpec) -> Result<Running, String> {
         })
         .map_err(|e| format!("cannot open a PTY: {e}"))?;
     let path = std::env::var("PATH").unwrap_or_else(|_| SYSTEM_PATH.to_string());
-    let env = agent_env(&spec.env, &host_env(host), Some(path.clone()));
-    let cwd = running_cwd(host, spec);
+    let env = agent_env(&own_env(spec), &host_env(host), Some(path.clone()));
     let ring_keys = {
         let (env, cwd) = (env.clone(), PathBuf::from(&cwd));
         let of = move |name: &str| {
@@ -1056,7 +1091,7 @@ fn spawn(host: &Arc<Host>, spec: &StartSpec) -> Result<Running, String> {
     host.push(Sequenced::Event(Event::Started {
         generation: spec.generation,
         pid: pgid.map(|p| p as u32),
-        cwd: Some(running_cwd(host, spec)),
+        cwd: Some(cwd.clone()),
         copies: Some(
             super::copies_dir(&host.options.home)
                 .to_string_lossy()

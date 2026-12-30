@@ -3736,6 +3736,38 @@ fn sleep_023_the_end_of_the_decks_own_waiter_is_not_activity() {
     );
 }
 
+/// Scenario: Park and admit an inbox waiter that stays connected, as the one of OpenCode's plugin does, on an agent whose launch can sleep, and have it answer the deck's keepalive with what it holds. The agent's quiet time keeps counting through the answer, and starts again when the waiter says it handed a message over.
+// Linux only, as for `substrate/sleep/015`.
+#[cfg(target_os = "linux")]
+#[spec("substrate/sleep/032")]
+#[test]
+fn sleep_032_a_waiters_answer_to_a_keepalive_is_not_activity() {
+    let rig = waiter_rig();
+    let launch = &rig.launch;
+    let mut waiter = rig.park_waiter();
+    rig.admit_waiter();
+    wait_for("the waiter is admitted", || {
+        launch.deck_waiter_pids().contains(&rig.waiter_pid)
+    });
+    std::thread::sleep(Duration::from_millis(600));
+    let before = launch.quiet_for().expect("running");
+    waiter
+        .write_all(b"{\"possess\":{\"seq\":2,\"seen\":1,\"held\":[]}}\n")
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let after = launch.quiet_for().expect("running");
+    assert!(
+        after >= before + Duration::from_millis(400),
+        "the answer restarted the quiet time: {before:?} then {after:?}"
+    );
+    waiter
+        .write_all(b"{\"handed\":[{\"id\":\"m-1\",\"a\":1,\"e\":1}]}\n")
+        .unwrap();
+    wait_for("a hand-over restarts the quiet time", || {
+        launch.quiet_for().expect("running") < after
+    });
+}
+
 /// A transport whose dial never finishes: the session it serves never
 /// pumps, so nothing but the test drives its sleep.
 #[derive(Debug)]

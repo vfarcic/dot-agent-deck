@@ -238,7 +238,7 @@ If the deck does not start and says `This deck's saved state was written by a ne
 - What an agent used, in [telemetry](telemetry.md): its run is exported without tokens and cost, and an agent it starts in its own terminal, such as `codex exec`, gets no run of its own.
 - The deck's own checks of the pull requests and issues an agent names in its [Brief](brief.md). Ask the agent to use ordinary links there; the rest of Brief works.
 - **Idle** when you interrupt Claude Code with `Esc` or `Ctrl+C`: it keeps the status it had until your next prompt.
-- Status for agents other than Claude Code and Codex: OpenCode gets its API keys, but the deck does not set it up to report its status yet, and another agent gets neither. Such an agent does not take a task sent to it by itself either: ask it in its pane to run `dot-agent-deck inbox fetch`.
+- Status for Antigravity, which the deck does not set up yet. It does not take a task sent to it by itself either: ask it in its pane to run `dot-agent-deck inbox fetch`.
 
 ## What the router identity reaches
 

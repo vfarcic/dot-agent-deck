@@ -33,6 +33,7 @@ use super::{Core, Identity, RELAYS, StatusOwner};
 use crate::agent_link::frame::{CONN_CHUNK, ConnKind, MAX_HOOK_BYTES, Mail, Sequenced};
 use crate::agent_link::mail::RemotePeer;
 use crate::control_plane::BoundCaller;
+use crate::event::InboxStreamControl;
 use crate::substrate::sleep::DeckWaiter;
 
 /// The daemon's AGENT attach endpoint as a service: serve the attach
@@ -55,8 +56,8 @@ const CLOSE_WAIT: Duration = Duration::from_secs(5);
 
 /// The hook messages an agent on an agent host may send the deck: the
 /// orchestration commands, its report, its card and its Brief (PRD #3014), and
-/// [`MAIL_COMMANDS`]. The rest — acknowledgements, the stream waiters, the
-/// input mode, the composer, the seed — are refused for now.
+/// [`MAIL_COMMANDS`]. The rest — acknowledgements, the input mode, the
+/// composer, the seed — are refused for now.
 pub const COMMANDS: &[&str] = &[
     "delegate",
     "delegate_addendum",
@@ -72,19 +73,24 @@ pub const COMMANDS: &[&str] = &[
     "fleet_view_send",
 ];
 
-/// PRD #2662 M3: the inbox's one-shot receiver verbs, which an agent on an
-/// agent host sends once its host keeps a receipt spool beside it: whether the deck serves
-/// receipts, Claude's once-waiter, a fetch, a prompt's commits, and the
-/// agent's own list. After a waiter's or a fetch's line, the connection
-/// carries that receiver's controls ([`crate::event::InboxStreamControl`]),
-/// and only those.
+/// PRD #2662 M3: the inbox's receiver verbs, which an agent on an agent host
+/// sends once its host keeps a receipt spool beside it: whether the deck serves
+/// receipts, Claude's once-waiter, the stream of OpenCode's plugin and Pi's
+/// extension (`inbox_wait`, which the daemon serves to those alone), a fetch, a
+/// prompt's commits, and the agent's own list. After a waiter's or a fetch's
+/// line, the connection carries that receiver's controls
+/// ([`InboxStreamControl`]), and only those.
 pub const MAIL_COMMANDS: &[&str] = &[
     "inbox_receipts",
     "inbox_receipt_wait",
+    "inbox_wait",
     "inbox_receipt_fetch",
     "inbox_committed",
     "inbox_list",
 ];
+
+/// The verbs of [`MAIL_COMMANDS`] that wait for the agent's mail.
+const WAITS: [&str; 2] = ["inbox_receipt_wait", "inbox_wait"];
 
 /// What a refusal of a request naming a folder says.
 pub const LOCAL_PATH_REFUSED: &str = "refused: --dir names a folder on the deck's machine, which an agent in a Substrate actor cannot use";
@@ -116,7 +122,7 @@ pub(super) struct ConnHandle {
     /// The host ended it: the relay does not tell it so.
     by_host: AtomicBool,
     /// PRD #2662 M4: set while the connection carries the deck's own inbox
-    /// waiter for the pane: its request was `inbox_receipt_wait`, the host
+    /// waiter for the pane: its request was one of [`WAITS`], the host
     /// said who opened it, and (review A5-2) the daemon's inbox admitted it
     /// (its answer carried a registration). It names the opener and its
     /// ancestors below the agent, as the host attested them, and is cleared
@@ -401,12 +407,13 @@ impl Core {
     /// is the agent doing something. Not when it is the end (`ConnEof`,
     /// `ConnClose`) of the deck's own admitted waiter, which a connection's
     /// lifetime ends every few minutes whether or not anything happened,
-    /// and not when the connection is no longer open (the frame goes
-    /// nowhere).
-    pub(super) fn conn_frame_is_activity(&self, conn: u32, end: bool) -> bool {
+    /// nor when its `data` only says it holds no message, its answer to each
+    /// of the deck's keepalives, and not when the connection is no longer open
+    /// (the frame goes nowhere).
+    pub(super) fn conn_frame_is_activity(&self, conn: u32, data: Option<&[u8]>) -> bool {
         match self.lock_conns().get(&conn) {
             None => false,
-            Some(open) => !(end && open.handle.waiter().is_some()),
+            Some(open) => open.handle.waiter().is_none() || !data.is_none_or(holds_nothing),
         }
     }
 
@@ -698,7 +705,7 @@ pub(crate) struct LineFilter {
     /// where the daemon would read it without that word.
     opened_with_mail: Option<bool>,
     /// PRD #2662 M4: the receiver's request that went was a waiter's
-    /// (`inbox_receipt_wait`), not a fetch's.
+    /// ([`WAITS`]), not a fetch's.
     waiter: bool,
 }
 
@@ -716,7 +723,7 @@ impl LineFilter {
     }
 
     /// PRD #2662 M4: whether the connection carries an inbox waiter: its
-    /// receiver's request that went was `inbox_receipt_wait`.
+    /// receiver's request that went was one of [`WAITS`].
     pub(crate) fn is_waiter(&self) -> bool {
         self.waiter
     }
@@ -775,7 +782,7 @@ impl LineFilter {
                 Line::Forward(bytes) => {
                     if !self.controls && opens_receiver(&bytes) {
                         self.controls = true;
-                        self.waiter = message_type_is(&bytes, "inbox_receipt_wait");
+                        self.waiter = WAITS.iter().any(|wait| message_type_is(&bytes, wait));
                     }
                     if self.opened_with_mail.is_none() {
                         self.opened_with_mail = Some(opens_with_mail(&bytes));
@@ -819,9 +826,22 @@ fn opens_receiver(bytes: &[u8]) -> bool {
     serde_json::from_slice::<serde_json::Value>(bytes).is_ok_and(|value| {
         matches!(
             value.get("message_type").and_then(|t| t.as_str()),
-            Some("inbox_receipt_wait" | "inbox_receipt_fetch")
+            Some("inbox_receipt_wait" | "inbox_wait" | "inbox_receipt_fetch")
         )
     })
+}
+
+/// Whether `bytes` are whole lines of a waiter's controls that each only say
+/// it holds no message.
+fn holds_nothing(bytes: &[u8]) -> bool {
+    bytes.ends_with(b"\n")
+        && bytes.split(|b| *b == b'\n').all(|line| {
+            line.is_empty()
+                || serde_json::from_slice::<InboxStreamControl>(line).is_ok_and(|mut control| {
+                    control.possess.take().is_some_and(|p| p.held.is_empty())
+                        && control == InboxStreamControl::default()
+                })
+        })
 }
 
 /// Whether the line `bytes` is a message of type `kind`.
@@ -839,7 +859,7 @@ fn control_line(line: &[u8]) -> Line {
     let parsed = serde_json::from_slice::<serde_json::Value>(line)
         .ok()
         .filter(|value| value.is_object() && value.get("message_type").is_none())
-        .and_then(|value| serde_json::from_value::<crate::event::InboxStreamControl>(value).ok());
+        .and_then(|value| serde_json::from_value::<InboxStreamControl>(value).ok());
     match parsed.and_then(|control| serde_json::to_vec(&control).ok()) {
         Some(mut bytes) => {
             bytes.push(b'\n');
@@ -1185,6 +1205,23 @@ mod tests {
         let forwarded = String::from_utf8(out.forward).unwrap();
         assert_eq!(forwarded.lines().count(), 1, "{forwarded}");
         assert!(!forwarded.contains("inbox_list"), "{forwarded}");
+    }
+
+    /// Scenario: From an agent in Substrate, open the connection OpenCode's plugin and Pi's extension keep to the deck for the agent's mail. The deck lets it through as the agent's own waiter, and then the plugin's controls on it, but no other message.
+    #[spec("substrate/mail/022")]
+    #[test]
+    fn mail_022_a_plugins_mail_stream_goes_and_then_only_its_controls() {
+        let wait = br#"{"message_type":"inbox_wait","mode":"stream","component":"pi_extension"}"#;
+        let mut filter = LineFilter::new(owner(), None).mail();
+        let mut input = wait.to_vec();
+        input.extend_from_slice(b"\n{\"possess\":{\"seq\":1,\"seen\":1,\"held\":[]}}\n");
+        let out = filter.feed(&input, false);
+        assert!(out.refusal.is_none(), "{out:?}");
+        assert!(opens_with_mail(&out.forward), "with who opened it");
+        assert_eq!(String::from_utf8_lossy(&out.forward).lines().count(), 2);
+        assert!(filter.is_waiter());
+        let out = filter.feed(b"{\"message_type\":\"inbox_list\"}\n", false);
+        assert!(out.refusal.is_some(), "{out:?}");
     }
 
     /// `substrate/commands/003`: a hook line longer than the deck reads is

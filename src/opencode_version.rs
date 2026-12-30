@@ -287,14 +287,8 @@ fn run_version_within(
     path_env: Option<&std::ffi::OsStr>,
     timeout: Duration,
 ) -> Option<String> {
-    use std::io::Read as _;
     let mut command = std::process::Command::new(path);
-    command
-        .arg("--version")
-        .env_clear()
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null());
+    command.arg("--version").env_clear();
     if let Some(path_env) = path_env {
         command.env("PATH", path_env);
     }
@@ -322,10 +316,31 @@ fn run_version_within(
     }
     crate::platform::shell::skip_working_directory(&mut command);
     #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        command.current_dir("/").process_group(0);
-    }
+    command.current_dir("/");
+    run_probe(command, timeout)
+}
+
+/// PRD #2662: the version `command`, an OpenCode's `--version` as the caller
+/// has it run (the agent host runs it as the agent), says within `timeout`.
+/// Blocking.
+#[cfg(unix)]
+pub(crate) fn version_said_by(
+    command: std::process::Command,
+    timeout: Duration,
+) -> Option<Version> {
+    parse_version(&run_probe(command, timeout)?)
+}
+
+/// Run `command`, as [`run_version`] describes, in a process group of its
+/// own.
+fn run_probe(mut command: std::process::Command, timeout: Duration) -> Option<String> {
+    use std::io::Read as _;
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command.spawn().ok()?;
     // An npm `opencode.cmd` runs Node under `cmd.exe`, which a kill of the
     // direct child alone would leave running. Every return below but the
@@ -509,7 +524,7 @@ pub fn opencode_name(name: &str) -> bool {
 /// that names an OpenCode binary ([`opencode_name`], or a path ending in
 /// one). A quoted or otherwise unusual first word is not one: the deck does
 /// not parse shell syntax here.
-fn opencode_program(command: &str) -> Option<&str> {
+pub(crate) fn opencode_program(command: &str) -> Option<&str> {
     let program = command.split_whitespace().next()?;
     if program.contains(['"', '\'', '$', '`', '\\', '=']) {
         return None;

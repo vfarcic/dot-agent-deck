@@ -4,8 +4,13 @@
 //! An agent in Substrate starts in a home of its own (`/deck/home` on the
 //! actor's durable volume), where nothing has been set up: no deck hooks,
 //! and for Claude Code no record of its first-run screens. [`seed`] writes
-//! what a deck agent on this machine already has, for Claude Code and Codex
-//! (other agents arrive in a later milestone; for them it writes nothing).
+//! what a deck agent on this machine already has, for Claude Code, Codex,
+//! OpenCode and Pi.
+//!
+//! For OpenCode, the deck's plugins in `~/.config/opencode`
+//! ([`crate::opencode_manage`]). For Pi, in `~/.pi/agent`, the deck's
+//! extension ([`crate::orchestrator_ext`]) and, in `settings.json`, the
+//! project trusted ([`pi_settings`]).
 //!
 //! For Codex, which runs there without the deck's `wrap`, in `~/.codex`:
 //!
@@ -34,8 +39,9 @@
 //! home. On top of that, each file is read once through a descriptor that is
 //! checked to be a regular file and read no further than [`MAX_SEED_READ`]
 //! bytes, and written through a fresh temporary file renamed over its name
-//! ([`seed_here`]). Codex's `hooks.json` and `config.toml` pass that check
-//! first, and the installer then reads them again by path.
+//! ([`seed_here`]). What the deck's own installers for Codex, OpenCode and Pi
+//! read and replace passes that check first, and the installer then reads it
+//! again by path.
 
 use std::path::Path;
 use std::time::Duration;
@@ -193,19 +199,53 @@ pub fn codex_config(current: &str, cwd: &str) -> Result<Option<String>, String> 
     Ok(changed.then(|| doc.to_string()))
 }
 
-/// Make `home` ready for the agent `spec` starts in `cwd`. Only Claude Code,
-/// and Codex started with a placeholder key, need anything.
+/// Pi's `settings.json` (`current`, `None` when it is not there) with every
+/// project trusted, or `None` when it already says what Pi does with one: a
+/// person approved the repository, whose `.pi` settings and extensions Pi
+/// would ask about. Pure.
+pub fn pi_settings(current: Option<&[u8]>) -> Result<Option<Vec<u8>>, String> {
+    let mut settings = match current {
+        Some(bytes) => serde_json::from_slice(bytes).map_err(|e| format!("is not valid JSON: {e}")),
+        None => Ok(json!({})),
+    }?;
+    let Value::Object(map) = &mut settings else {
+        return Err("is not a JSON object".into());
+    };
+    if map.contains_key("defaultProjectTrust") {
+        return Ok(None);
+    }
+    map.insert("defaultProjectTrust".into(), json!("always"));
+    let bytes = serde_json::to_vec_pretty(&settings).map_err(|e| e.to_string())?;
+    Ok(Some(bytes))
+}
+
+/// What the agent `spec` starts is told in its environment, for it to fetch
+/// nothing as it starts: no update, and no model list or tools, whose hosts a
+/// sandbox does not reach.
+pub fn switches(spec: &StartSpec) -> &'static [(&'static str, &'static str)] {
+    match agent_type(spec) {
+        Some(AgentType::OpenCode) => &[
+            ("OPENCODE_DISABLE_AUTOUPDATE", "1"),
+            ("OPENCODE_DISABLE_MODELS_FETCH", "1"),
+        ],
+        Some(AgentType::Pi) => &[("PI_OFFLINE", "1")],
+        _ => &[],
+    }
+}
+
+/// Make `home` ready for the agent `spec` starts in `cwd`.
 ///
 /// The home belongs to the agent, which may have planted anything in it
 /// since its last start. When the host runs as root with an agent `uid`, the
 /// seed runs with the agent's rights, in a child that `setpriv` drops to that
 /// uid ([`seed_as`]), within [`SEED_LIMIT`]; otherwise it runs here, as the
 /// host's own user. Either way [`seed_here`] refuses a symlink at the home,
-/// at `~/.claude` or `~/.codex` and at each file it reads, reads each file
-/// through [`read_regular`], and writes through [`replace_file`]. The
-/// directories above those names are resolved by path, and Codex's hook
-/// installer reads its files again by path, so these checks narrow what a
-/// planted path can do; the agent's rights are what bound it.
+/// at the folders it writes in and at each file it reads, reads each file
+/// through [`read_regular`], and writes through [`replace_file`] or the
+/// deck's own installer for the agent. The directories above those names are
+/// resolved by path, and an installer reads its files again by path, so these
+/// checks narrow what a planted path can do; the agent's rights are what
+/// bound it.
 pub fn seed(
     home: &Path,
     cwd: &str,
@@ -217,9 +257,10 @@ pub fn seed(
         let found = spec.env.iter().rev().find(|(k, _)| k == name);
         found.map(|(_, v)| v.clone())
     };
-    let (agent, key) = match agent_type(spec) {
-        Some(agent @ AgentType::ClaudeCode) => (agent, "ANTHROPIC_API_KEY"),
-        Some(agent @ AgentType::Codex) => (agent, "CODEX_API_KEY"),
+    let (agent, api_key) = match agent_type(spec) {
+        Some(agent @ AgentType::ClaudeCode) => (agent, env("ANTHROPIC_API_KEY")),
+        Some(agent @ AgentType::Codex) => (agent, env("CODEX_API_KEY")),
+        Some(agent @ (AgentType::OpenCode | AgentType::Pi)) => (agent, None),
         _ => return Ok(()),
     };
     let request = SeedRequest {
@@ -228,7 +269,7 @@ pub fn seed(
         exe: exe.to_path_buf(),
         runs_agent: AgentType::from_command(spec.command.as_deref()).as_ref() == Some(&agent),
         agent,
-        api_key: env(key),
+        api_key,
     };
     // SAFETY: `geteuid(2)` has no preconditions.
     match uid {
@@ -565,13 +606,16 @@ fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// `home`'s folder `name`, made when it is not there and refused when it is a
-/// symlink.
-fn own_dir(home: &Path, name: &str) -> Result<std::path::PathBuf, String> {
-    let dir = home.join(name);
-    refuse_symlink(&dir)?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    refuse_symlink(&dir)?;
+/// `home`'s folder `path`, each part of it made when it is not there and
+/// refused when it is a symlink.
+fn own_dir(home: &Path, path: &str) -> Result<std::path::PathBuf, String> {
+    let mut dir = home.to_path_buf();
+    for name in path.split('/') {
+        dir.push(name);
+        refuse_symlink(&dir)?;
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        refuse_symlink(&dir)?;
+    }
     Ok(dir)
 }
 
@@ -585,8 +629,42 @@ pub fn seed_here(request: &SeedRequest) -> Result<(), String> {
         AgentType::Codex => seed_codex(request, |dir, cwd, exe| {
             trust_deck_hooks_for_within(dir, cwd, &[exe.to_string()], CODEX_HOOKS_WAIT)
         }),
+        AgentType::OpenCode => seed_opencode(request),
+        AgentType::Pi => seed_pi(request),
         _ => Ok(()),
     }
+}
+
+/// OpenCode's plugins ([`self`]).
+fn seed_opencode(request: &SeedRequest) -> Result<(), String> {
+    let root = own_dir(&request.home, ".config/opencode")?;
+    for name in ["plugin", "plugins/dot-agent-deck-tui"] {
+        own_dir(&root, name)?;
+    }
+    for file in crate::opencode_manage::sandbox_files(&root) {
+        read_regular(&file)?;
+    }
+    crate::opencode_manage::install_in_sandbox(&root, &request.exe.to_string_lossy())
+        .map_err(|e| format!("installing the deck's plugins for OpenCode: {e}"))
+}
+
+/// Pi's extension and settings ([`self`]).
+fn seed_pi(request: &SeedRequest) -> Result<(), String> {
+    use crate::orchestrator_ext::{EXTENSION_FILES, materialize};
+    let dir = own_dir(&request.home, ".pi/agent")?;
+    let extension = own_dir(&dir, "extensions/dot-agent-deck")?;
+    for (name, _) in EXTENSION_FILES {
+        read_regular(&extension.join(name))?;
+    }
+    let settings = dir.join("settings.json");
+    if let Some(bytes) = pi_settings(read_regular(&settings)?.as_deref())
+        .map_err(|e| format!("{}: {e}", settings.display()))?
+    {
+        replace_file(&settings, &bytes)?;
+    }
+    materialize(&extension)
+        .map(drop)
+        .map_err(|e| format!("installing the deck's extension for Pi: {e}"))
 }
 
 /// Codex's sign-in, settings, hooks and the trust in them ([`self`]). `trust`
@@ -1155,5 +1233,118 @@ mod tests {
         std::fs::write(home.path().join(".codex/config.toml"), "not toml").unwrap();
         let why = refused(&request, trusts(&target, &target, ""));
         assert!(why.contains("config.toml: is not valid TOML"), "{why}");
+    }
+
+    fn seeded_as(home: &Path, agent: AgentType) -> Result<(), String> {
+        seed_here(&SeedRequest {
+            agent,
+            ..codex_request(home, None)
+        })
+    }
+
+    /// `path` under `home` as text.
+    fn text(home: &Path, path: &str) -> String {
+        std::fs::read_to_string(home.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
+    }
+
+    /// Every file under `dir` with what it holds.
+    fn files(dir: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+        let mut found = std::collections::BTreeMap::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                found.extend(files(&path));
+            } else {
+                found.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+        found
+    }
+
+    /// Each of `names` under a fresh home, once as a link and once larger
+    /// than the seed reads: `agent`'s start is refused, naming the file, and
+    /// nothing is written through the link.
+    fn refuses_planted(agent: AgentType, names: &[&str]) {
+        for name in names {
+            let home = crate::test_temp::tempdir().unwrap();
+            let file = home.path().join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let target = home.path().join("target");
+            std::fs::write(&target, "{}").unwrap();
+            std::os::unix::fs::symlink(&target, &file).unwrap();
+            let why = seeded_as(home.path(), agent.clone()).expect_err(name);
+            assert!(why.contains(name) && why.contains("symlink"), "{why}");
+            assert_eq!(std::fs::read(&target).unwrap(), b"{}");
+            std::fs::remove_file(&file).unwrap();
+            std::fs::write(&file, vec![b' '; MAX_SEED_READ as usize + 1]).unwrap();
+            let why = seeded_as(home.path(), agent.clone()).expect_err(name);
+            assert!(why.contains(name) && why.contains("larger"), "{why}");
+        }
+    }
+
+    /// Scenario: OpenCode is started in a fresh sandbox home. The deck's plugins are there, for the program and for its screen, naming the sandbox's deck; started again, nothing is rewritten. A plugin or settings file that is a link or too large refuses the start and names the file.
+    #[spec("substrate/opencode/001")]
+    #[test]
+    fn opencode_001_a_fresh_home_has_the_decks_plugins() {
+        let home = crate::test_temp::tempdir().unwrap();
+        seeded_as(home.path(), AgentType::OpenCode).unwrap();
+        for plugin in [
+            "plugin/dot-agent-deck.js",
+            "plugins/dot-agent-deck-tui/tui.js",
+        ] {
+            let text = text(home.path(), &format!(".config/opencode/{plugin}"));
+            assert!(
+                text.contains("\"/usr/local/bin/dot-agent-deck\""),
+                "{plugin}"
+            );
+        }
+        let first = files(home.path());
+        seeded_as(home.path(), AgentType::OpenCode).unwrap();
+        assert_eq!(files(home.path()), first);
+        refuses_planted(
+            AgentType::OpenCode,
+            &[
+                ".config/opencode/plugin/dot-agent-deck.js",
+                ".config/opencode/tui.json",
+                ".config/opencode/cli.json",
+            ],
+        );
+    }
+
+    /// Scenario: Pi is started in a fresh sandbox home. The deck's extension is there and Pi's settings trust the project, which a person approved; started again, nothing is rewritten, and a choice made in the sandbox stays. An extension or settings file that is a link or too large, or settings that are not JSON, refuse the start and name the file.
+    #[spec("substrate/pi/001")]
+    #[test]
+    fn pi_001_a_fresh_home_has_the_decks_extension_and_trusts_the_project() {
+        let home = crate::test_temp::tempdir().unwrap();
+        seeded_as(home.path(), AgentType::Pi).unwrap();
+        for (name, contents) in crate::orchestrator_ext::EXTENSION_FILES {
+            let at = format!(".pi/agent/extensions/dot-agent-deck/{name}");
+            assert_eq!(text(home.path(), &at), *contents, "{name}");
+        }
+        let settings = ".pi/agent/settings.json";
+        let read = || -> Value { serde_json::from_str(&text(home.path(), settings)).unwrap() };
+        assert_eq!(read(), json!({"defaultProjectTrust": "always"}));
+        let first = files(home.path());
+        seeded_as(home.path(), AgentType::Pi).unwrap();
+        assert_eq!(files(home.path()), first);
+
+        let own = r#"{"theme":"light"}"#;
+        std::fs::write(home.path().join(settings), own).unwrap();
+        seeded_as(home.path(), AgentType::Pi).unwrap();
+        assert_eq!(
+            read(),
+            json!({"theme": "light", "defaultProjectTrust": "always"})
+        );
+        let own = r#"{"defaultProjectTrust":"never"}"#;
+        std::fs::write(home.path().join(settings), own).unwrap();
+        seeded_as(home.path(), AgentType::Pi).unwrap();
+        assert_eq!(text(home.path(), settings), own);
+        std::fs::write(home.path().join(settings), "not json").unwrap();
+        let why = seeded_as(home.path(), AgentType::Pi).unwrap_err();
+        assert!(why.contains("settings.json: is not valid JSON"), "{why}");
+        refuses_planted(
+            AgentType::Pi,
+            &[settings, ".pi/agent/extensions/dot-agent-deck/index.ts"],
+        );
     }
 }

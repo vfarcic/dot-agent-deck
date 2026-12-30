@@ -3833,15 +3833,16 @@ impl Core {
 
     /// Review R5-4: whether a frame from the host is the agent doing
     /// something. The end of the deck's own waiter is not (its connection's
-    /// lifetime ends it every few minutes), nor is a frame for a connection
+    /// lifetime ends it every few minutes), nor its answer to a keepalive,
+    /// nor is a frame for a connection
     /// no longer open, nor an unsequenced frame.
     fn frame_is_activity(&self, item: &Inbound) -> bool {
         match item {
             Inbound::Seq(Sequenced::ConnEof { conn } | Sequenced::ConnClose { conn }) => {
-                self.conn_frame_is_activity(*conn, true)
+                self.conn_frame_is_activity(*conn, None)
             }
-            Inbound::Seq(Sequenced::ConnData { conn, .. }) => {
-                self.conn_frame_is_activity(*conn, false)
+            Inbound::Seq(Sequenced::ConnData { conn, bytes }) => {
+                self.conn_frame_is_activity(*conn, Some(bytes))
             }
             Inbound::Seq(_) => true,
             Inbound::Control(_) => false,

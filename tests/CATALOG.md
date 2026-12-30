@@ -22551,6 +22551,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** a real Claude Code.
 - **Platform coverage:** mac+linux.
 
+##### substrate/mail/022 — The mail stream of OpenCode's plugin and Pi's extension reaches the deck from a sandbox.
+- **Layer:** fast unit (`src/agent_link/remote_pty/conns.rs`).
+- **Agent:** none.
+- **Asserts:** an `inbox_wait` stream goes to the deck as a mail verb and as the agent's own waiter, the receiver's controls go after it, and another message on that connection is refused.
+- **Does not assert:** which component the deck serves a stream to, which is the same for a local agent.
+- **Platform coverage:** mac+linux.
+
 #### substrate/doorbell
 
 ##### substrate/doorbell/001 — A stale host answer about the terminal's mode keeps the doorbell shut until a fresh one comes.
@@ -22709,6 +22716,20 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Asserts:** an idle agent whose subshell started `sleep 300` in a session of its own and exited, leaving the command with no parent in the agent, stays awake well past the delay; once that command is killed it sleeps. The orphan is re-parented to the agent host, as it is in an actor, where the host is the sandbox's first process, so the host's process table counts it.
 - **Does not assert:** what the actor's own init does (`substrate/kind/003` runs a real actor).
 - **Platform coverage:** linux (lane 1); not run on macOS.
+
+##### substrate/sleep/031 — OpenCode's own processes do not keep it awake, and what they run does.
+- **Layer:** fast unit (`src/substrate/sleep.rs`).
+- **Agent:** none; a process table shaped as OpenCode 2.x's.
+- **Asserts:** neither OpenCode's private server and its helpers nor the `opencode-pty` it leaves running counts as work, while a command under `opencode-pty`, an `opencode-pty` that is not OpenCode's child, and an `opencode` a helper started later do.
+- **Does not assert:** the table of the real program in gVisor (`substrate/kind`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/032 — A mail stream's answer to a keepalive does not put off sleep.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), an in-process agent host.
+- **Agent:** a shell that opens the connection.
+- **Asserts:** an admitted waiter saying it holds no message leaves the agent's quiet time running, and one saying it handed a message over starts it again.
+- **Does not assert:** the 30-second pace of the deck's keepalives.
+- **Platform coverage:** linux.
 
 ##### substrate/sleep/013 — The TUI shows the daemon the panes it draws and hides the rest.
 - **Layer:** fast unit (`src/embedded_pane.rs`, `focus_claims`), the TUI's pane controller against a real in-process daemon.
@@ -23313,6 +23334,45 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** a `codex` stand-in that lists no hooks.
 - **Asserts:** the deck lists the agent with its start failed and the reason that Codex did not list the deck's hooks, and the agent's command never ran.
 - **Does not assert:** how the clients draw it (`substrate/start/007`).
+- **Platform coverage:** linux.
+
+#### substrate/opencode
+
+##### substrate/opencode/001 — A fresh sandbox home has the deck's OpenCode plugins.
+- **Layer:** fast unit (`src/agent_host/home.rs`).
+- **Agent:** none.
+- **Asserts:** both plugins are in `~/.config/opencode`, name the sandbox's deck, and stay as they are on a second start; a symlink or an over-large file in their place, or in place of OpenCode's own settings files, is refused with nothing written through the link.
+- **Does not assert:** that OpenCode loads them (`substrate/opencode/002`, with a stand-in).
+- **Platform coverage:** mac+linux.
+
+##### substrate/opencode/002 — A fresh OpenCode in a sandbox takes its tasks and sleeps after each.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_sandboxed_agents.rs`), real daemon and agent host on the direct transport, with the stand-in suspend.
+- **Agent:** a scripted OpenCode 2.x host that loads the plugins from the sandbox's home.
+- **Asserts:** it is started with `--standalone` and with the update check and model download off; the plugin hands over a first task; the agent sleeps once that turn is done; and a second task wakes it, is handed over and is followed by sleep too.
+- **Does not assert:** a real OpenCode, a model turn, or a cluster.
+- **Platform coverage:** linux.
+
+##### substrate/opencode/003 — An OpenCode 1.x in a sandbox is started as it was asked for.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_sandboxed_agents.rs`), real daemon and agent host on the direct transport.
+- **Agent:** an `opencode` stand-in that says it is 1.x.
+- **Asserts:** it is started without `--standalone`, which 1.x does not have.
+- **Does not assert:** that the deck's 2.x plugins work in 1.x.
+- **Platform coverage:** linux.
+
+#### substrate/pi
+
+##### substrate/pi/001 — A fresh sandbox home has the deck's Pi extension and trusts the project.
+- **Layer:** fast unit (`src/agent_host/home.rs`).
+- **Agent:** none.
+- **Asserts:** the extension's files are in `~/.pi/agent/extensions/dot-agent-deck`; `settings.json` trusts projects, keeps what else it says and keeps an answer that is there; text that is not JSON, a symlink and an over-large file are refused naming the file.
+- **Does not assert:** that Pi asks nothing (`substrate/pi/002`, with a stand-in).
+- **Platform coverage:** mac+linux.
+
+##### substrate/pi/002 — A fresh Pi in a sandbox takes its tasks and sleeps after each.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_sandboxed_agents.rs`), real daemon and agent host on the direct transport, with the stand-in suspend.
+- **Agent:** a scripted Pi that loads the extension from the sandbox's home, and does not come up when its settings do not trust the project.
+- **Asserts:** it is told to fetch nothing as it starts; the extension hands over a first task; the agent sleeps once that turn is done; and a second task wakes it, is handed over and is followed by sleep too.
+- **Does not assert:** a real Pi, a model turn, or a cluster.
 - **Platform coverage:** linux.
 
 #### substrate/net
