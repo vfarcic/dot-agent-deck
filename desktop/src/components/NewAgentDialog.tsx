@@ -1773,8 +1773,9 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
           }}
         />
       </label>}
-      {titleTaken && <p className="new-agent-error" role="alert" data-testid="new-agent-title-taken">{ORCHESTRATION_TITLE_TAKEN}</p>}
-      {!titleTaken && sameDirectory && <p className="new-agent-hint" data-testid="new-agent-same-directory">{SAME_DIRECTORY_ORCHESTRATION}</p>}
+      {/* PRD #2829 — not once it is starting: the live run that holds the name, and the directory, is then this one. */}
+      {!busy && titleTaken && <p className="new-agent-error" role="alert" data-testid="new-agent-title-taken">{ORCHESTRATION_TITLE_TAKEN}</p>}
+      {!busy && !titleTaken && sameDirectory && <p className="new-agent-hint" data-testid="new-agent-same-directory">{SAME_DIRECTORY_ORCHESTRATION}</p>}
       {!selectedOrchestration && <label className="new-agent-field">
         <span data-testid="new-agent-command-label">{commandCopy.label}</span>
         <input

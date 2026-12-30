@@ -112,6 +112,8 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
    */
   const [reports, setReports] = useState<Record<string, { report: EndpointTestReportDto; holdsFor: RemoteEndpointDto[] }>>({});
   const [testing, setTesting] = useState<string>();
+  /** A daemon just added, until it is in the document and was tested. */
+  const [added, setAdded] = useState<string>();
   /**
    * A daemon being added, held until it is storable (PRD #741, Greptile P2 on
    * #1035) — by {@link useNewDaemon}, the same state and confirmation the
@@ -266,7 +268,10 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
    * {@link useNewDaemon}'s confirmation, which carries the name check and the
    * name-taken-meanwhile recovery for every surface that adds a daemon.
    */
-  const confirmDraft = () => adding.confirm();
+  const confirmDraft = async () => {
+    const id = draft?.id;
+    if ((await adding.confirm()) === "added") setAdded(id);
+  };
 
   /** Rename the stored deck on screen (issue #1426); never through `onSave`. */
   const rename = async (id: string, name: string) => {
@@ -420,6 +425,20 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
       setTesting(undefined);
     }
   };
+  const runTestNow = useRef(runTest);
+  runTestNow.current = runTest;
+
+  /*
+    PRD #2829 — a daemon added without its socket has nothing to connect to
+    until a test has found it. So it is tested once it is in the document,
+    which writes the socket in, and says why where that fails.
+  */
+  const untested = added !== undefined && testing === undefined ? section.remote.find((row) => row.id === added) : undefined;
+  useEffect(() => {
+    if (!untested) return;
+    setAdded(undefined);
+    if (!untested.socket) void runTestNow.current(untested.id);
+  }, [untested]);
 
   return (
     <div className="settings-body" data-testid="endpoints-body">

@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import {
   AlertTriangle,
   BellRing,
@@ -366,6 +366,20 @@ export function AgentTile({
       document.removeEventListener("focusout", onFocusOut);
     };
   }, []);
+  /*
+   * And until then the keyboard stays where the terminal was, on what stands
+   * there now: what the user goes on typing would otherwise be the app's
+   * shortcuts (`n` opens another agent). A layout effect, so that no key comes
+   * in between.
+   */
+  useLayoutEffect(() => {
+    if (takesKeys || !keyboardWasHere.current) return;
+    const active = document.activeElement;
+    const pane = tileRef.current?.closest("[aria-modal='true']");
+    const stack = tileRef.current?.querySelector(".agent-terminal-stack");
+    if (active && active !== document.body && active !== pane && !stack?.contains(active)) return;
+    stack?.querySelector<HTMLElement>(".terminal-absent, .terminal-viewport")?.focus({ preventScroll: true });
+  }, [takesKeys, noTerminal]);
   const tookKeys = useRef(takesKeys);
   useEffect(() => {
     const back = takesKeys && !tookKeys.current;
@@ -781,6 +795,8 @@ export function AgentTile({
             */
             <div
               className="panel-empty terminal-absent"
+              /* Focusable by script only: it holds the keyboard for the terminal it replaced. */
+              tabIndex={-1}
               data-testid={`terminal-absent-${agent.id}`}
               role="status"
               /* The exact instant behind the sentence's relative age, the

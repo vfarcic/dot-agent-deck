@@ -74,6 +74,22 @@ it.each([
   expect(focused.count).toBe(2);
 });
 
+/// Scenario (PRD #2829): The user types into the terminal when its daemon stops answering. The keyboard stays on the notice that takes the terminal's place, inside the part of the pane whose keys are not the app's, and once the terminal is back it has the keyboard again. With the keyboard elsewhere, the notice does not take it.
+it("keeps the keyboard where the terminal was while it is away", () => {
+  const pane = (props = {}) => <div role="dialog" aria-modal="true" tabIndex={-1}><button data-testid="other">Other</button>{tile(props)}</div>;
+  const { rerender, getByTestId } = render(pane());
+  getByTestId("keys-7").focus();
+  rerender(pane({ noTerminal: unreachable }));
+  expect(document.activeElement).toBe(getByTestId("terminal-absent-7"));
+  expect(document.activeElement?.closest(".agent-terminal-stack")).not.toBeNull();
+  rerender(pane());
+  expect(focused.count).toBe(2);
+
+  getByTestId("other").focus();
+  rerender(pane({ noTerminal: unreachable }));
+  expect(document.activeElement).toBe(getByTestId("other"));
+});
+
 /// Scenario (PRD #2829): While the terminal is away the user moves the keyboard to another control. The terminal comes back without taking it.
 it("does not take the keyboard back from what the user went to", () => {
   const pane = (props = {}) => <div role="dialog" aria-modal="true" tabIndex={-1}><button data-testid="other">Other</button>{tile(props)}</div>;

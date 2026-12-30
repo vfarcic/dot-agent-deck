@@ -1997,6 +1997,28 @@ describe("New agent dialog — orchestrations (PRD #1223 M6)", () => {
   });
 
   /**
+   * Scenario (PRD #2829): while the launch is still going on, the daemon
+   * already lists a role of the new run, under the name and in the directory
+   * that were just chosen. The dialog says it is starting, and says neither
+   * that the name is taken nor that the directory runs an orchestration.
+   */
+  it("does not take the run it is starting for another one", async () => {
+    const runtime = fakeRuntime({ newAgentOrchestrations: orchestrationsOf(), runAction: vi.fn(() => new Promise<never>(() => {})) });
+    const { rerenderWith } = renderDialog(runtime);
+    await reachProjectForm();
+    fireEvent.click(await chip());
+    fireEvent.click(screen.getByTestId("new-agent-start"));
+    expect(await screen.findByTestId("new-agent-starting")).toBeVisible();
+
+    const started = { ...orchestrationRole("13", LOCAL, "Alpha-project-orchestrator-1"), cwd: PROJECT };
+    rerenderWith({ ...runtime, fleet: [deck(LOCAL, { deckKind: "local" }, [started]), runtime.fleet[1]] });
+
+    expect(screen.getByTestId("new-agent-starting")).toBeVisible();
+    expect(screen.queryByTestId("new-agent-title-taken")).toBeNull();
+    expect(screen.queryByTestId("new-agent-same-directory")).toBeNull();
+  });
+
+  /**
    * Scenario: a later role is refused mid-launch. The deck's refusal — which
    * names the role that failed and the roles that had started — is shown
    * inline, the dialog stays open, and the chip and the Name are kept.

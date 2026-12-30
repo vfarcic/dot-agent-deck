@@ -208,6 +208,31 @@ describe("EndpointsPanel", () => {
     expect(saved.zoom).toEqual(DEFAULT_DESKTOP_SETTINGS.zoom);
   });
 
+  /// Scenario (PRD #2829): A user adds a daemon without pressing Test connection. Once it is stored it is tested by itself, what the test found (its socket) is saved, so the app can connect to it, and the test's answer is shown. One whose socket was typed in is not tested.
+  it("tests a daemon that was added untested, and saves its socket", async () => {
+    const testEndpoint = vi.fn(async () => report({ ok: true, discoveredSocket: "/run/user/1000/deck.sock" }));
+    let stored: DesktopSettingsDto = DEFAULT_DESKTOP_SETTINGS;
+    const view = renderPanel({}, { testEndpoint, onSave: (next) => { stored = next; return undefined; } });
+    const add = async (socket?: string) => {
+      fireEvent.click(screen.getByTestId("add-deck"));
+      fireEvent.change(screen.getByLabelText("Host"), { target: { value: "build-box" } });
+      if (socket) fireEvent.change(screen.getByLabelText("Daemon socket"), { target: { value: socket } });
+      await waitFor(() => expect(screen.getByLabelText("Daemon name")).toHaveValue("build-box"));
+      await act(async () => { fireEvent.click(screen.getByTestId("save-new-deck")); });
+      await act(async () => { view.update(stored); });
+      return stored.endpoints!.selection;
+    };
+
+    const id = await add();
+    await waitFor(() => expect(stored.endpoints?.remote[0].socket).toBe("/run/user/1000/deck.sock"));
+    expect(testEndpoint).toHaveBeenCalledTimes(1);
+    expect(testEndpoint).toHaveBeenCalledWith(expect.objectContaining({ endpoints: expect.objectContaining({ selection: id }) }), id);
+
+    await act(async () => { view.update(stored); });
+    await add("/run/typed.sock");
+    expect(testEndpoint).toHaveBeenCalledTimes(1);
+  });
+
   /// Scenario: A user replaces the suggested name before saving a new deck; the chosen name reaches the saved row.
   it("saves a user-chosen name for a new deck", async () => {
     const defaultDeckName = vi.fn(async () => "deploy-build-box");
