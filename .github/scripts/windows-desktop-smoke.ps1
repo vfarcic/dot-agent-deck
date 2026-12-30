@@ -193,7 +193,15 @@ Remove-Item -LiteralPath $named, $other -Recurse -Force
 # They open the folder's former name, so the uninstaller left them.
 $shortcuts | Where-Object { Test-Path -LiteralPath $_ } | Remove-Item
 
-Step 'Uninstall with a logon task that runs another copy'
+Step 'Uninstall with hooks that run this copy'
+RunSetup $Installer '/S'
+InstallHooks $cli
+foreach ($file in $hookFiles) { Check (HooksRun $file $cli) "$file runs $cli" }
+RunSetup $uninstaller '/S'
+WaitForFolderGone
+foreach ($file in $hookFiles) { Check (-not (HooksRun $file $cli)) "$file does not run it any more" }
+
+Step 'Uninstall with a logon task and hooks that run another copy'
 RunSetup $Installer '/S'
 $other = Join-Path $env:USERPROFILE 'deck-other'
 New-Item -ItemType Directory -Force $other | Out-Null
@@ -201,9 +209,14 @@ Copy-Item -LiteralPath $cli -Destination $other
 $otherCli = Join-Path $other 'dot-agent-deck.exe'
 & $otherCli daemon install | Out-Host
 Check ((LogonTasks).Count -eq 1) 'a logon task runs the other copy'
+InstallHooks $otherCli
 RunSetup $uninstaller '/S'
 WaitForFolderGone
 Check ((LogonTasks).Count -eq 1) 'the logon task is still there'
+foreach ($file in $hookFiles) { Check (HooksRun $file $otherCli) "$file still runs the other copy" }
+& $otherCli hooks uninstall --only-this-program | Out-Host
+Check ($LASTEXITCODE -eq 0) 'the other copy removes its own hooks'
+foreach ($file in $hookFiles) { Check (-not (HooksRun $file $otherCli)) "$file does not run it any more" }
 & $otherCli daemon uninstall | Out-Host
 Check ((LogonTasks).Count -eq 0) 'the other copy removes it'
 & $otherCli daemon stop | Out-Host

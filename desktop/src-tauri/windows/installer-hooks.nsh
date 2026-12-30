@@ -23,6 +23,8 @@
 ;   may run from is deleted only after DeckCheckInUse.
 ; - Uninstalling removes the logon task `daemon install` registered, when it runs
 ;   the CLI in this folder, and does not end what the task started.
+; - Uninstalling removes the hooks that agents run this folder's CLI with, and
+;   leaves those of another copy.
 ; - Uninstalling asks first. The daemon then keeps its program, which its agents
 ;   run too, and what is left of the folder goes at the next sign-in.
 ; - The command that does so names the folder, and cmd.exe reads part of a name
@@ -294,8 +296,12 @@ FunctionEnd
   !insertmacro DeckDeleteAsides "${DECK_APP_ASIDE}"
 
   ; The CLI knows the task's name and whether it runs this very file. It only
-  ; deletes the task. An uninstall that fails to do so goes on.
+  ; deletes the task. It also knows each agent's hooks, and whose they are: left
+  ; behind, they would name a file that is gone, and the agent would report an
+  ; error for each. An uninstall that fails to do either goes on.
   ${If} $UpdateMode <> 1
+    nsExec::Exec /TIMEOUT=30000 '"$INSTDIR\${DECK_CLI}" hooks uninstall --only-this-program'
+    Pop $0
     nsExec::Exec /TIMEOUT=30000 '"$INSTDIR\${DECK_CLI}" daemon uninstall --only-this-program'
     Pop $0
   ${EndIf}

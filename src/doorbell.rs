@@ -155,11 +155,12 @@ pub fn doorbell_line_naming(id: &str, command: &str) -> String {
 /// A regular expression, in the syntax both Rust's `regex` and JavaScript
 /// share, matching one POSIX shell word as
 /// [`crate::platform::paths::binary_name`] spells it: unquoted characters
-/// other than whitespace, `'` and `\`, single-quoted runs, and
-/// backslash-escaped characters, so `/opt/deck/dot-agent-deck`,
-/// `'/Users/me/My Apps/dot-agent-deck'` and an older deck's bare
+/// other than whitespace, `'`, `"` and `\`, runs in single or double quotes,
+/// and backslash-escaped characters, so `/opt/deck/dot-agent-deck`,
+/// `'/Users/me/My Apps/dot-agent-deck'`,
+/// `C:/"Users/me/DOT Deck/dot-agent-deck.exe"` and an older deck's bare
 /// `dot-agent-deck` all match, and a run of words does not.
-pub const COMMAND_WORD_PATTERN: &str = r"(?:'[^'\r\n]*'|\\.|[^\s'\\])+";
+pub const COMMAND_WORD_PATTERN: &str = r#"(?:'[^'\r\n]*'|"[^"\r\n]*"|\\.|[^\s'"\\])+"#;
 
 /// A regular-expression fragment matching the doorbell line after its id:
 /// [`LINE_WAITING`], one command word ([`COMMAND_WORD_PATTERN`]), then
@@ -1758,6 +1759,31 @@ mod tests {
 
     use super::*;
     use spec::spec;
+
+    /// PRD #2829: every recogniser of a doorbell line takes the deck's path as
+    /// Windows spells it, with the drive outside the quotes and a `'` inside
+    /// them, and still takes no run of words.
+    #[test]
+    fn the_command_word_pattern_takes_a_path_quoted_behind_its_drive() {
+        let tail = regex::Regex::new(&format!("^{}$", line_tail_pattern())).unwrap();
+        for word in [
+            r#"C:/"Users/Jo O'Hara/DOT Deck/dot-agent-deck.exe""#,
+            r#"//"server/my share/dot-agent-deck.exe""#,
+            "'/Users/me/My Apps/dot-agent-deck'",
+            "/opt/deck/dot-agent-deck",
+        ] {
+            assert!(
+                tail.is_match(&format!("{LINE_WAITING}{word}{LINE_FETCH}")),
+                "{word}"
+            );
+        }
+        for words in ["rm -rf", r#"C:/"open deck"#] {
+            assert!(
+                !tail.is_match(&format!("{LINE_WAITING}{words}{LINE_FETCH}")),
+                "{words}"
+            );
+        }
+    }
 
     /// PR #1735 fifth review (R5): the stall clock raises once, after the
     /// oldest queued message has waited past the window with nothing working

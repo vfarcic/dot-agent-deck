@@ -1627,14 +1627,20 @@ struct UninstallOutcome {
 }
 
 fn uninstall_impl(settings: &mut Value) -> UninstallOutcome {
+    uninstall_owned(settings, command_is_ours)
+}
+
+/// Remove the deck's entries whose command `owned` accepts. The others keep the
+/// form they are in.
+fn uninstall_owned(settings: &mut Value, owned: impl Fn(&str) -> bool) -> UninstallOutcome {
     read_exec_form_as_commands(settings);
-    let outcome = uninstall_commands(settings);
+    let outcome = uninstall_commands(settings, owned);
     write_exec_form(settings, |_| None);
     outcome
 }
 
-/// [`uninstall_impl`] with every deck entry spelled as a command line.
-fn uninstall_commands(settings: &mut Value) -> UninstallOutcome {
+/// [`uninstall_owned`] with every deck entry spelled as a command line.
+fn uninstall_commands(settings: &mut Value, owned: impl Fn(&str) -> bool) -> UninstallOutcome {
     let hooks = match settings.get_mut("hooks").and_then(|h| h.as_object_mut()) {
         Some(h) => h,
         None => {
@@ -1650,7 +1656,7 @@ fn uninstall_commands(settings: &mut Value) -> UninstallOutcome {
 
     for hook_type in hook_types_all() {
         if let Some(arr) = hooks.get_mut(hook_type).and_then(|v| v.as_array_mut()) {
-            let removed = strip_deck_commands(arr, command_is_ours);
+            let removed = strip_deck_commands(arr, &owned);
             if removed > 0 {
                 hook_types.push(hook_type);
                 commands_removed += removed;
@@ -2243,6 +2249,37 @@ pub fn uninstall() -> Result<(), String> {
     }
     println!("Settings file: {}", path.display());
     Ok(())
+}
+
+/// Whether `command` runs the deck at `binary_path`, in any form a deck has
+/// written: the current one, the inbox waiter's, or the bare `<path> hook`.
+fn command_runs(command: &str, binary_path: &str) -> bool {
+    current_format_executable(command)
+        .or_else(|| waiter_format_executable(command))
+        .or_else(|| legacy_format_executable(command).filter(|_| is_legacy_deck_rule(command)))
+        .is_some_and(|exe| executables_match(&unquote_if_needed(exe), binary_path))
+}
+
+/// Remove the hooks that run the deck at `binary_path` and leave another copy's
+/// (PRD #2829, `hooks uninstall --only-this-program`). Returns whether there
+/// were any.
+pub fn uninstall_program(binary_path: &str) -> Result<bool, String> {
+    uninstall_program_from(&settings_path(), binary_path).map_err(|e| e.to_string())
+}
+
+fn uninstall_program_from(path: &Path, binary_path: &str) -> io::Result<bool> {
+    // Without a lock, whose file would be left where nothing of the deck's is.
+    if !path.exists() {
+        return Ok(false);
+    }
+    let _guard = lock_settings(path)?;
+    let mut settings = load_settings_or_refuse(path)?;
+    let owned = |command: &str| command_runs(command, binary_path);
+    if uninstall_owned(&mut settings, owned).commands_removed == 0 {
+        return Ok(false);
+    }
+    write_settings(path, &settings)?;
+    Ok(true)
 }
 
 // --- Testable versions that accept a custom path ---
@@ -3043,6 +3080,42 @@ mod tests {
             uninstall_impl(&mut settings);
             assert_eq!(deck_handlers(&settings), []);
         }
+    }
+
+    /// Scenario (PRD #2829): Two copies of the deck and the user have hooks in
+    /// one settings file, in both forms. Removing one copy's takes its status
+    /// hook and its waiter, and leaves the other copy's and the user's as they
+    /// were; asked again, it finds nothing and does not write the file.
+    #[test]
+    fn uninstalling_one_program_leaves_another_copys_hooks() {
+        let gone = crate::test_paths::abs("/opt/DOT Deck/dot-agent-deck");
+        let other = crate::test_paths::abs("/opt/scoop/dot-agent-deck");
+        for exec_form in [false, true] {
+            let dir = crate::test_temp::tempdir().unwrap();
+            let path = dir.path().join("settings.json");
+            let mut settings = serde_json::json!({"hooks": {"PreToolUse": [
+                {"hooks": [{"type": "command", "command": "/usr/bin/my-linter"}]}
+            ]}});
+            install_impl_gated(&mut settings, &other, with_waiter(exec_form));
+            let without = settings.clone();
+            let mut both = serde_json::json!({"hooks": {}});
+            install_impl_gated(&mut both, &gone, with_waiter(exec_form));
+            for (event, rules) in both["hooks"].as_object().unwrap() {
+                let all = settings["hooks"][event].as_array_mut().unwrap();
+                all.extend(rules.as_array().unwrap().iter().cloned());
+            }
+            std::fs::write(&path, settings.to_string()).unwrap();
+
+            assert!(uninstall_program_from(&path, &gone).unwrap());
+            let left = std::fs::read(&path).unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&left).unwrap(), without);
+            assert!(!uninstall_program_from(&path, &gone).unwrap());
+            assert_eq!(std::fs::read(&path).unwrap(), left);
+        }
+        let absent = crate::test_temp::tempdir().unwrap();
+        let path = absent.path().join("settings.json");
+        assert!(!uninstall_program_from(&path, &gone).unwrap());
+        assert_eq!(std::fs::read_dir(absent.path()).unwrap().count(), 0);
     }
 
     /// A handler of the user's own that carries `args`, even for the deck's

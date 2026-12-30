@@ -41,23 +41,15 @@ use serde_json::Value;
 pub(crate) enum HookShell {
     /// The host's native shell: `cmd.exe` on Windows, a POSIX shell elsewhere.
     ///
-    /// **Codex.** Its hooks engine
-    /// (`codex-rs/hooks/src/engine/command_runner.rs`, read at 0.149.0) hands
-    /// the whole command string to `%COMSPEC%` else `cmd.exe` with `/C` on
-    /// Windows, and to `$SHELL` else `/bin/sh` with `-lc` otherwise. **The deck
-    /// writes no per-entry `shell` override**, so that default is what runs
-    /// every deck hook and the interpreter really does follow the host — and
-    /// there would be nothing to gain by writing one: measured on 0.149.0, a
-    /// handler's `shell`, `cwd`, `env` and `timeoutSec` are silently dropped and
-    /// do not even reach `currentHash`. (The load-bearing claim is the first
-    /// one, about this project's own writer, which [`build_command`] below makes
-    /// verifiable here. The measurement is four field names from one version of
-    /// somebody else's schema, and is kept as corroboration only — read as a
-    /// claim about Codex's whole schema it would be an absolute standing on far
-    /// less than it needs, CLAUDE.md rule 17.) `codex_home` honours
-    /// `$CODEX_HOME` on every platform, which is what makes the Windows arm
-    /// reachable rather than theoretical.
+    /// **Antigravity** ([`crate::antigravity_hooks_manage`]).
     Native,
+    /// PowerShell or `cmd.exe` on Windows, a POSIX shell elsewhere.
+    ///
+    /// **Codex** ([`crate::platform::paths::powershell_or_cmd_command_word`]
+    /// says how it picks). **The deck writes no per-entry `shell` override**:
+    /// measured on 0.149.0, a handler's `shell`, `cwd`, `env` and `timeoutSec`
+    /// are silently dropped and do not even reach `currentHash`.
+    NativeOrPowerShell,
     /// A POSIX shell, whatever the host is.
     ///
     /// **Claude Code's shell form** ([`crate::hooks_manage`]).
@@ -69,7 +61,8 @@ pub(crate) enum HookShell {
 /// produces a valid command that the agent parses to the intended argv. A "safe"
 /// path (only path-typical characters) is emitted verbatim so the common case
 /// stays human-readable and stable; anything else is quoted in `shell`'s
-/// dialect — single quotes for a POSIX shell, double quotes for `cmd.exe`.
+/// dialect — single quotes for a POSIX shell, double quotes for `cmd.exe` and
+/// PowerShell.
 ///
 /// `suffix` is the caller's `HOOK_COMMAND_SUFFIX` — the fixed
 /// `hook --agent <agent>` signature that also identifies the resulting command
@@ -104,24 +97,34 @@ fn build_command_for(
     shell: HookShell,
     windows_host: bool,
 ) -> String {
-    let windows_dialect = shell.windows_dialect(windows_host);
     format!(
         "{} {suffix}",
         overridable_command_word(
-            &crate::platform::paths::native_shell_command_word(binary_path, windows_dialect),
-            windows_dialect,
+            &shell.command_word(binary_path, windows_host),
+            shell.windows_dialect(windows_host),
         )
     )
 }
 
 impl HookShell {
-    /// Whether this shell reads a command in `cmd.exe`'s dialect on a host
-    /// that is (`windows_host`) or is not Windows.
+    /// Whether this shell is a Windows one, and no POSIX shell, on a host that
+    /// is (`windows_host`) or is not Windows.
     fn windows_dialect(self, windows_host: bool) -> bool {
         match self {
-            HookShell::Native => windows_host,
+            HookShell::Native | HookShell::NativeOrPowerShell => windows_host,
             HookShell::Posix => false,
         }
+    }
+
+    /// `binary_path` as this shell's command word.
+    fn command_word(self, binary_path: &str, windows_host: bool) -> String {
+        if self == HookShell::NativeOrPowerShell && windows_host {
+            return crate::platform::paths::powershell_or_cmd_command_word(binary_path);
+        }
+        crate::platform::paths::native_shell_command_word(
+            binary_path,
+            self.windows_dialect(windows_host),
+        )
     }
 }
 
@@ -130,10 +133,7 @@ impl HookShell {
 /// it unquoted (or quoted another way) may be split, expanded or run as more
 /// than one command.
 fn executable_needs_quoting(binary_path: &str, shell: HookShell) -> bool {
-    crate::platform::paths::native_shell_command_word(
-        binary_path,
-        shell.windows_dialect(cfg!(windows)),
-    ) != binary_path
+    shell.command_word(binary_path, cfg!(windows)) != binary_path
 }
 
 /// What a POSIX-dialect hook command opens with — see
@@ -167,8 +167,8 @@ pub(crate) const BIN_OVERRIDE_PREFIX: &str = crate::platform::paths::HOOK_BIN_OV
 ///
 /// Not applied on Windows, where every path holds a `\`: Claude Code starts the
 /// program itself there ([`crate::hooks_manage::EXEC_FORM_MIN_CLAUDE_VERSION`]),
-/// and Codex hands the command to `cmd.exe`, which reads `\` as the path
-/// separator.
+/// and Codex and Antigravity hand the command to PowerShell or `cmd.exe`, which
+/// read `\` as the path separator.
 pub(crate) fn ensure_hook_path_is_shell_safe(binary_path: &str) -> io::Result<()> {
     ensure_hook_path_is_shell_safe_for(binary_path, cfg!(windows))
 }
@@ -202,6 +202,8 @@ fn ensure_hook_path_is_shell_safe_for(binary_path: &str, windows_host: bool) -> 
 /// than the deck whose path was checked. Unlike the deck's own `cmd.exe` lines
 /// ([`crate::platform::shell::cmd_exe_path`]), a hook command is run by the
 /// agent, which sets no variable the deck could spell those characters with.
+/// PowerShell does the same to `$NAME` and the backtick, so a path holding one
+/// is refused for [`HookShell::NativeOrPowerShell`] (PRD #2829).
 ///
 /// Each installer calls this before it reads the agent's config, so a refused
 /// install leaves that config as it was.
@@ -217,7 +219,24 @@ fn ensure_hook_path_is_safe_for_host(
     windows_host: bool,
 ) -> io::Result<()> {
     ensure_hook_path_is_shell_safe_for(binary_path, windows_host)?;
-    if !shell.windows_dialect(windows_host) || !binary_path.contains(['%', '!']) {
+    if !shell.windows_dialect(windows_host) {
+        return Ok(());
+    }
+    if shell == HookShell::NativeOrPowerShell
+        && crate::platform::paths::powershell_expands(binary_path)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "refusing to write hook commands for {binary_path:?}: the path contains a \
+                 character, such as `$` or a backtick, which PowerShell, the shell this agent \
+                 runs its hooks in on Windows, does not read as part of a name even inside \
+                 quotes. The existing hook entries are left unchanged. Install dot-agent-deck \
+                 in a folder whose path is without such a character and install the hooks again."
+            ),
+        ));
+    }
+    if !binary_path.contains(['%', '!']) {
         return Ok(());
     }
     Err(io::Error::new(
@@ -1048,8 +1067,10 @@ pub(crate) fn command_executable<'a>(command: &'a str, suffix: &str) -> Option<&
 
 /// Undo the quoting [`build_command`] applies: strip a single- or
 /// double-quoted wrapper and unescape it back to the raw path, or return `exe`
-/// unchanged if it was never quoted. Tries BOTH quoting forms regardless of
-/// platform — not just the one this platform's writer produces — so a config
+/// unchanged if it was never quoted. The double-quoted one may start behind a
+/// Windows root (`C:\"…"`, `\\"…"`,
+/// [`crate::platform::paths::powershell_or_cmd_command_word`]). Tries every
+/// quoting form regardless of platform — not just the one this platform's writer produces — so a config
 /// written on one platform and read on another is not stranded.
 pub(crate) fn unquote_if_needed(exe: &str) -> std::borrow::Cow<'_, str> {
     if let Some(inner) = exe.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
@@ -1057,6 +1078,17 @@ pub(crate) fn unquote_if_needed(exe: &str) -> std::borrow::Cow<'_, str> {
     }
     if let Some(inner) = exe.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
         return std::borrow::Cow::Owned(inner.replace("\\\"", "\""));
+    }
+    let root = match exe.as_bytes() {
+        [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic() => 3,
+        [b'\\', b'\\', ..] => 2,
+        _ => return std::borrow::Cow::Borrowed(exe),
+    };
+    let (root, rest) = exe.split_at(root);
+    if let Some(inner) = rest.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+        && !inner.contains('"')
+    {
+        return std::borrow::Cow::Owned(format!("{root}{inner}"));
     }
     std::borrow::Cow::Borrowed(exe)
 }
@@ -1952,7 +1984,7 @@ mod tests {
 
     /// SEC-2, with the real `cmd.exe`: the Native hook command for a deck under
     /// a folder named `a%OS%b` runs `aWindows_NTb`'s program when `cmd.exe /C`
-    /// runs it, as Codex and Antigravity do, so the Codex and Antigravity
+    /// runs it, as Antigravity and a Codex without PowerShell do, so the Codex and Antigravity
     /// installers refuse that path and leave the `hooks.json` already there
     /// byte for byte as it was.
     #[cfg(windows)]
@@ -4058,9 +4090,8 @@ mod tests {
         assert!(ran_any, "no shell at all could be spawned");
     }
 
-    /// Issue #734. The command written into a Windows Codex user's `hooks.json`
-    /// must be one `cmd.exe` can run — Codex hands the whole string to
-    /// `%COMSPEC%`/`cmd.exe /C` there. The pre-fix output single-quoted the
+    /// Issue #734. A hook command for an agent that runs it in `cmd.exe` on
+    /// Windows must be one `cmd.exe` can run. The pre-fix output single-quoted the
     /// path, which `cmd.exe` does not implement as quoting at all: it looked
     /// for a file whose name literally began with `'`, so every deck hook
     /// silently failed.
@@ -4072,10 +4103,10 @@ mod tests {
     #[test]
     fn build_command_for_a_windows_host_is_runnable_by_cmd_exe() {
         let path = r"C:\Users\somebody\AppData\Local\dot-agent-deck.exe";
-        let command = build_command_for(path, "hook --agent codex", HookShell::Native, true);
+        let command = build_command_for(path, "hook --agent antigravity", HookShell::Native, true);
         assert_eq!(
             command,
-            format!(r"{path} hook --agent codex"),
+            format!(r"{path} hook --agent antigravity"),
             "an ordinary Windows path is emitted verbatim — the safe set has `\\`"
         );
         assert!(
@@ -4086,8 +4117,8 @@ mod tests {
 
         let spaced = r"C:\Program Files\dot-agent-deck\dot-agent-deck.exe";
         assert_eq!(
-            build_command_for(spaced, "hook --agent codex", HookShell::Native, true),
-            format!(r#""{spaced}" hook --agent codex"#),
+            build_command_for(spaced, "hook --agent antigravity", HookShell::Native, true),
+            format!(r#""{spaced}" hook --agent antigravity"#),
             "a spaced Windows path is double-quoted, the form cmd.exe understands"
         );
     }
@@ -4130,7 +4161,11 @@ mod tests {
     #[test]
     fn build_command_ends_with_the_ownership_suffix_in_either_dialect() {
         for windows_host in [true, false] {
-            for shell in [HookShell::Native, HookShell::Posix] {
+            for shell in [
+                HookShell::Native,
+                HookShell::NativeOrPowerShell,
+                HookShell::Posix,
+            ] {
                 for path in [
                     "/home/somebody/bin/dot-agent-deck",
                     r"C:\Program Files\deck\dot-agent-deck.exe",
@@ -5126,6 +5161,44 @@ mod tests {
             "/opt/deck/dot-agent-deck",
             "an unquoted token is returned as it is"
         );
+        // PRD #2829: the form Codex's hooks have on Windows.
+        for path in [
+            r"C:\Users\Jo Doe\DOT Deck\dot-agent-deck.exe",
+            r"\\server\my share\dot-agent-deck.exe",
+            r"C:\deck\dot-agent-deck.exe",
+        ] {
+            let word = crate::platform::paths::powershell_or_cmd_command_word(path);
+            assert_eq!(unquote_if_needed(&word), path, "{word}");
+        }
+    }
+
+    /// PRD #2829: Codex runs its hooks in PowerShell or `cmd.exe` on Windows,
+    /// so its command keeps the drive outside the quotes, and a path either
+    /// shell would expand is refused. Antigravity's `cmd.exe` keeps its own
+    /// form, and nothing changes for a POSIX shell.
+    #[test]
+    fn a_codex_hook_command_is_one_powershell_and_cmd_run() {
+        let installed = r"C:\Users\Jo Doe\AppData\Local\DOT Deck\dot-agent-deck.exe";
+        assert_eq!(
+            build_command_for(installed, CODEX, HookShell::NativeOrPowerShell, true),
+            r#"C:\"Users\Jo Doe\AppData\Local\DOT Deck\dot-agent-deck.exe" hook --agent codex"#
+        );
+        assert_eq!(
+            build_command_for(installed, CODEX, HookShell::Native, true),
+            format!("\"{installed}\" {CODEX}")
+        );
+        let posix = "/opt/my deck/dot-agent-deck";
+        assert_eq!(
+            build_command_for(posix, CODEX, HookShell::NativeOrPowerShell, false),
+            build_command_for(posix, CODEX, HookShell::Posix, false)
+        );
+        for folder in ["a$b", "a`b", "a\u{201D}b", "a%b", "a!b"] {
+            let path = format!(r"C:\{folder}\dot-agent-deck.exe");
+            ensure_hook_path_is_safe_for_host(&path, HookShell::NativeOrPowerShell, true)
+                .expect_err(&path);
+        }
+        ensure_hook_path_is_safe_for_host(installed, HookShell::NativeOrPowerShell, true)
+            .expect("the default folder");
     }
 
     /// Both JSON shapes an agent config can carry, so `strip_deck_commands`

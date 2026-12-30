@@ -131,6 +131,28 @@ function WaitForFolderGone([int] $seconds = 60) {
 
 function LogonTasks { , @(Get-ScheduledTask -TaskName 'dot-agent-deck-daemon*' -ErrorAction SilentlyContinue) }
 
+# The files that hold the hooks of each agent the deck installs hooks for.
+$hookFiles = @(
+    (Join-Path $env:USERPROFILE '.claude\settings.json'),
+    (Join-Path $env:USERPROFILE '.codex\hooks.json'),
+    (Join-Path $env:USERPROFILE '.gemini\config\hooks.json'),
+    (Join-Path $env:USERPROFILE '.config\opencode\plugin\dot-agent-deck.js')
+)
+
+function InstallHooks([string] $program) {
+    foreach ($agent in 'claude-code', 'codex', 'antigravity', 'opencode') {
+        & $program hooks install --agent $agent | Out-Host
+        Check ($LASTEXITCODE -eq 0) "hooks install --agent $agent exits 0"
+    }
+}
+
+# Whether $file names $program, however its backslashes and quotes are written.
+function HooksRun([string] $file, [string] $program) {
+    if (-not (Test-Path -LiteralPath $file)) { return $false }
+    $text = (Get-Content -LiteralPath $file -Raw) -replace '[\\"]+', '\'
+    $text.IndexOf($program, [StringComparison]::OrdinalIgnoreCase) -ge 0
+}
+
 function Asides { @(Get-ChildItem -LiteralPath $dir -Filter 'dot-agent-deck*.old-*.exe' -ErrorAction SilentlyContinue) }
 
 # What is in the folder, and the file the daemon runs from under its name now.

@@ -355,6 +355,32 @@ fn install_to_reporting(
 /// as it is. Returns whether there was one. A missing file is a no-op, and a
 /// file that cannot be parsed is never rewritten.
 pub fn uninstall_from(config_dir: &Path) -> io::Result<bool> {
+    uninstall_when(config_dir, |_| true)
+}
+
+/// Remove the deck key when what it runs is the deck at `binary_path`, and leave
+/// another copy's (PRD #2829, `hooks uninstall --only-this-program`). Returns
+/// whether it was that.
+pub fn uninstall_program(binary_path: &str) -> Result<bool, String> {
+    match antigravity_config_dir() {
+        Some(dir) => uninstall_program_from(&dir, binary_path).map_err(|e| e.to_string()),
+        None => Ok(false),
+    }
+}
+
+fn uninstall_program_from(config_dir: &Path, binary_path: &str) -> io::Result<bool> {
+    uninstall_when(config_dir, |ours| {
+        let mut programs = deck_entry_commands(ours)
+            .into_iter()
+            .filter_map(deck_command_executable)
+            .peekable();
+        programs.peek().is_some()
+            && programs.all(|exe| crate::agent_hook_config::executables_match(&exe, binary_path))
+    })
+}
+
+/// Remove the deck key when `takes` accepts its value.
+fn uninstall_when(config_dir: &Path, takes: impl Fn(&Value) -> bool) -> io::Result<bool> {
     let path = hooks_path(config_dir);
     if !path.exists() {
         return Ok(false);
@@ -363,11 +389,14 @@ pub fn uninstall_from(config_dir: &Path) -> io::Result<bool> {
     let _config_lock = crate::agent_hook_config::lock_config(&path)?;
 
     let mut entries = read_hooks(&path)?;
-    let before = entries.len();
-    entries.retain(|(name, _)| name != HOOK_NAME);
-    if entries.len() == before {
+    let ours = entries.iter().find(|(name, _)| name == HOOK_NAME);
+    let Some((_, raw)) = ours else {
+        return Ok(false);
+    };
+    if !takes(&serde_json::from_str(raw.get())?) {
         return Ok(false);
     }
+    entries.retain(|(name, _)| name != HOOK_NAME);
     crate::agent_hook_config::write_atomic(config_dir, &path, render(&entries)?.as_bytes())?;
     Ok(true)
 }
@@ -498,6 +527,26 @@ mod tests {
     use spec::spec;
 
     const DECK: &str = "/opt/deck/dot-agent-deck";
+
+    /// Scenario (PRD #2829): The deck's hook runs one copy. Removing another
+    /// copy's changes nothing; removing that copy's takes the hook and leaves
+    /// the user's.
+    #[test]
+    fn uninstalling_one_program_leaves_another_copys_hook() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let gone = crate::test_paths::abs("/opt/DOT Deck/dot-agent-deck");
+        let other = crate::test_paths::abs("/opt/scoop/dot-agent-deck");
+        assert!(!uninstall_program_from(dir.path(), &gone).unwrap());
+        let path = hooks_path(dir.path());
+        std::fs::write(&path, r#"{"mine": {"Stop": []}}"#).unwrap();
+        install_to(dir.path(), &other).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(!uninstall_program_from(dir.path(), &gone).unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(uninstall_program_from(dir.path(), &other).unwrap());
+        let left: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(left, json!({"mine": {"Stop": []}}));
+    }
 
     /// Scenario: Read which shell the deck's Antigravity hook command is
     /// quoted for. It must be the host's own shell, which is what `agy` runs a

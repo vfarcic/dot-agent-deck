@@ -1465,6 +1465,10 @@ enum HooksAction {
         /// Agent type
         #[arg(long, value_enum, default_value_t = CliAgent::ClaudeCode)]
         agent: CliAgent,
+        /// Plumbing (PRD #2829): what the Windows app's uninstaller passes.
+        /// Removes every agent's hooks that run this copy, and no other's.
+        #[arg(long, hide = true, conflicts_with = "agent")]
+        only_this_program: bool,
     },
     /// Update every installed agent's hooks to this copy, as the deck does
     /// when it starts, and say what they run now. Another live install the
@@ -2777,7 +2781,27 @@ fn main() -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                 }
-                HooksAction::Uninstall { agent } => {
+                HooksAction::Uninstall {
+                    only_this_program: true,
+                    ..
+                } => {
+                    let this = match std::env::current_exe() {
+                        Ok(this) => this,
+                        Err(e) => {
+                            eprintln!("Could not find this program's own path: {e}");
+                            return ExitCode::FAILURE;
+                        }
+                    };
+                    let (lines, ok) =
+                        agent_registry::uninstall_program_hooks(&this.to_string_lossy());
+                    for line in lines {
+                        println!("{line}");
+                    }
+                    if !ok {
+                        return ExitCode::FAILURE;
+                    }
+                }
+                HooksAction::Uninstall { agent, .. } => {
                     let Some(agent_type) = agent.agent_type() else {
                         if let Err(e) = dot_agent_deck::retired_devin::uninstall() {
                             eprintln!("Failed to uninstall Devin hooks: {e}");

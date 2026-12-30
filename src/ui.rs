@@ -43965,8 +43965,12 @@ mod tests {
             "delegation protocol must require a slug from a strict ASCII allowlist"
         );
         assert!(
-            content.contains("--task-file '.dot-agent-deck/"),
-            "every executable --task-file example must single-quote the path"
+            content.contains(if cfg!(windows) {
+                "--task-file \".dot-agent-deck/"
+            } else {
+                "--task-file '.dot-agent-deck/"
+            }),
+            "every executable --task-file example must quote the path"
         );
         // Auditor findings 4/5 (#329's advice half): the file outlives the handoff.
         assert!(

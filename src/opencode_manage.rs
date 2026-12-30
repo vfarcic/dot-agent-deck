@@ -307,7 +307,7 @@ fn existing_plugin_artifacts() -> Vec<PathBuf> {
 /// file at its pin, so it writes its own template. Only a daemon built with
 /// this check keeps from downgrading: one built before it writes its own
 /// template as it always did.
-const PLUGIN_TEMPLATE_REVISION: u32 = 16;
+const PLUGIN_TEMPLATE_REVISION: u32 = 17;
 
 /// Render the plugin JavaScript with `BINARY_PATH` pinned to `binary_path`.
 ///
@@ -5191,6 +5191,44 @@ pub fn uninstall() -> std::io::Result<()> {
     Ok(())
 }
 
+/// Remove the plugin files that run the deck at `binary_path`, with their
+/// entries in OpenCode's TUI configs, and leave another copy's (PRD #2829,
+/// `hooks uninstall --only-this-program`). Returns whether there were any.
+pub fn uninstall_program(binary_path: &str) -> Result<bool, String> {
+    let cli = cli_roots(&xdg_default_root(), &v2_global_root());
+    uninstall_program_in(&candidate_roots(), &cli, binary_path).map_err(|e| e.to_string())
+}
+
+fn uninstall_program_in(
+    roots: &[PathBuf],
+    cli_roots: &[PathBuf],
+    binary_path: &str,
+) -> std::io::Result<bool> {
+    let runs = |file: &Path| {
+        bounded_module_text(file)
+            .and_then(|js| binary_path_literal(&js))
+            .is_some_and(|exe| crate::agent_hook_config::executables_match(&exe, binary_path))
+    };
+    let mut removed = false;
+    for root in roots {
+        // The TUI half first, as in [`uninstall`].
+        if runs(&tui_plugin_file(root)) {
+            remove_cli_entries_printing(cli_roots)?;
+            uninstall_tui_half(root, &mut |line| println!("{line}"))?;
+            removed = true;
+        }
+        if runs(&tui_v2_file(root)) {
+            uninstall_impl(&tui_v2_dir(root))?;
+            removed = true;
+        }
+        if runs(&plugin_file(root)) {
+            uninstall_impl(&plugin_file(root))?;
+            removed = true;
+        }
+    }
+    Ok(removed)
+}
+
 // --- Testable versions that accept a custom path ---
 
 pub fn uninstall_from(path: &PathBuf) -> std::io::Result<()> {
@@ -5204,6 +5242,46 @@ mod injected_turn_tests;
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Scenario (PRD #2829): One OpenCode root's plugins run the copy of the
+    /// deck that is being uninstalled, another root's run another copy.
+    /// Removing the first copy's takes its three files and its entry in
+    /// `tui.json`, and leaves the other root as it was.
+    #[test]
+    fn uninstalling_one_program_leaves_another_copys_plugins() {
+        let fixture = crate::test_temp::tempdir().unwrap();
+        let roots = vec![fixture.path().join("xdg"), fixture.path().join("legacy")];
+        let gone = crate::test_paths::abs("/opt/DOT Deck/dot-agent-deck");
+        let other = crate::test_paths::abs("/opt/scoop/dot-agent-deck");
+        let files = |root: &Path| [plugin_file(root), tui_plugin_file(root), tui_v2_file(root)];
+        for (root, binary) in roots.iter().zip([&gone, &other]) {
+            let texts = [
+                plugin_template(binary),
+                tui_plugin_template(binary),
+                tui_v2_template(binary),
+            ];
+            for (file, text) in files(root).iter().zip(texts) {
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, text).unwrap();
+            }
+            std::fs::write(
+                root.join("tui.json"),
+                fresh_tui_config(&tui_plugin_file(root)),
+            )
+            .unwrap();
+        }
+
+        assert!(uninstall_program_in(&roots, &[], &gone).unwrap());
+        for file in files(&roots[0]) {
+            assert!(!file.exists(), "{}", file.display());
+        }
+        assert!(!roots[0].join("tui.json").exists());
+        for file in files(&roots[1]) {
+            assert!(file.exists(), "{}", file.display());
+        }
+        assert!(roots[1].join("tui.json").exists());
+        assert!(!uninstall_program_in(&roots, &[], &gone).unwrap());
+    }
 
     /// Scenario (issue #1637): the daemon's pin refresh reads back the
     /// `BINARY_PATH` each root's plugin pins, one pin per binary. No root at
@@ -10848,8 +10926,8 @@ await wait(1500);
     fn the_template_revision_is_bumped_with_the_template() {
         use sha2::Digest;
         const RECORDED: (u32, &str) = (
-            16,
-            "00716d7af8862be7d0f7d6f6f4f816be8837a90ee387f09af42e3ddfbbfac28e",
+            17,
+            "b2a38fa0654a2024ea75dca7edb1b2578dd2cf5f10ca40b4a5198339cc25cb33",
         );
         let digest = sha2::Sha256::digest(plugin_template("/opt/dot-agent-deck").as_bytes());
         let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();

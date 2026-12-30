@@ -94,12 +94,12 @@ use crate::agent_hook_config::{InstallMode, KeptDeckEntry};
 /// (finding #14).
 const HOOK_COMMAND_SUFFIX: &str = "hook --agent codex";
 
-/// The interpreter every Codex hook command is quoted for. It
-/// follows the host: Codex's hooks engine runs the command
-/// through `%COMSPEC%`/`cmd.exe /C` on Windows and `$SHELL`/`/bin/sh -lc`
-/// elsewhere, and `codex_home` honours `$CODEX_HOME` on every platform, so the
-/// Windows arm is reachable. See `agent_hook_config::HookShell`.
-const HOOK_SHELL: crate::agent_hook_config::HookShell = crate::agent_hook_config::HookShell::Native;
+/// The interpreter every Codex hook command is quoted for: the session's own
+/// shell, which on Windows is PowerShell, or `cmd.exe` where Codex finds none
+/// (PRD #2829), and a POSIX shell elsewhere. See
+/// `agent_hook_config::HookShell`.
+const HOOK_SHELL: crate::agent_hook_config::HookShell =
+    crate::agent_hook_config::HookShell::NativeOrPowerShell;
 
 /// Serializes the read-modify-write of `hooks.json` across concurrent in-process
 /// Codex spawns (two panes launching `codex` at once). Combined with the atomic
@@ -805,6 +805,45 @@ pub fn expected_hook_command(binary_path: &str) -> String {
 /// of [`install_to`], backing `dot-agent-deck hooks uninstall --agent codex`
 /// (PRD #20 §4.2.1 — the documented CLI). A missing file is a no-op.
 pub fn uninstall_from(codex_home: &Path) -> std::io::Result<()> {
+    // Wide ownership on purpose: uninstall removes the deck's rules wholesale,
+    // whichever install wrote them.
+    uninstall_owned_from(codex_home, command_is_deck_owned)
+}
+
+/// Remove the hooks in `codex_home` that run the deck at `binary_path`, with the
+/// trust Codex recorded for them, and leave another copy's (PRD #2829, `hooks
+/// uninstall --only-this-program`). Returns whether there were any. Trust that
+/// cannot be dropped is logged: a record without its hook does nothing.
+pub fn uninstall_program_from(codex_home: &Path, binary_path: &str) -> std::io::Result<bool> {
+    let owned = |command: &str| command_is_this_binary(command, binary_path);
+    // Asked first, because dropping the trust starts Codex.
+    let named = match std::fs::read(codex_home.join("hooks.json")) {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
+            .map_err(|e| io::Error::new(ErrorKind::InvalidData, format!("hooks.json: {e}")))?
+            .get("hooks")
+            .and_then(Value::as_object)
+            .is_some_and(|hooks| {
+                hooks
+                    .values()
+                    .filter_map(Value::as_array)
+                    .flat_map(|rules| crate::agent_hook_config::rule_command_strs(rules))
+                    .any(owned)
+            }),
+        Err(e) if e.kind() == ErrorKind::NotFound => false,
+        Err(e) => return Err(e),
+    };
+    if !named {
+        return Ok(false);
+    }
+    if let Err(e) = untrust_matching_hooks_in(codex_home, DeckCommandMatch::Program(binary_path)) {
+        tracing::warn!("codex hooks uninstall: could not drop scoped hook trust: {e}");
+    }
+    uninstall_owned_from(codex_home, owned)?;
+    Ok(true)
+}
+
+/// Remove the rules whose command `owned` accepts from `codex_home`.
+fn uninstall_owned_from(codex_home: &Path, owned: impl Fn(&str) -> bool) -> std::io::Result<()> {
     let path = codex_home.join("hooks.json");
 
     let _guard = INSTALL_LOCK.lock().unwrap_or_else(|p| p.into_inner());
@@ -822,11 +861,9 @@ pub fn uninstall_from(codex_home: &Path) -> std::io::Result<()> {
     if let Some(hooks) = root.get_mut("hooks").and_then(Value::as_object_mut) {
         for value in hooks.values_mut() {
             if let Some(arr) = value.as_array_mut() {
-                // Wide ownership on purpose: uninstall removes the deck's rules
-                // wholesale, whichever install wrote them. Command granularity
-                // is what keeps a user's sibling handler sharing the rule object
-                // from going with them (issue #730).
-                crate::agent_hook_config::strip_deck_commands(arr, command_is_deck_owned);
+                // Command granularity is what keeps a user's sibling handler
+                // sharing the rule object from going with them (issue #730).
+                crate::agent_hook_config::strip_deck_commands(arr, &owned);
             }
         }
         hooks.retain(|_, value| !value.as_array().is_some_and(|arr| arr.is_empty()));
@@ -1568,6 +1605,11 @@ pub enum DeckCommandMatch<'a> {
     /// definition rather than a spelling of ours, and trimming here would widen
     /// a grant to cover it. Liberal for a mutation, exact for a grant.
     Exact(&'a str),
+    /// A command that runs the deck at this path, however it is spelled
+    /// ([`command_is_this_binary`]). For a revocation alone, like
+    /// [`Signature`](DeckCommandMatch::Signature): the one that goes with
+    /// [`uninstall_program_from`].
+    Program(&'a str),
     /// Any command carrying the deck signature, whichever install wrote it and
     /// whatever executable it names ([`command_is_deck_owned`]).
     ///
@@ -1656,6 +1698,9 @@ pub fn deck_owned_entries<'a>(
             // `Option` (see `CodexHookEntry::is_managed`).
             let (command_matches, managed_if_absent) = match how {
                 DeckCommandMatch::Exact(expected) => (entry.command == expected, true),
+                DeckCommandMatch::Program(binary) => {
+                    (command_is_this_binary(&entry.command, binary), false)
+                }
                 DeckCommandMatch::Signature => (command_is_deck_owned(&entry.command), false),
             };
             same_file && command_matches && !entry.is_managed.unwrap_or(managed_if_absent)
@@ -2274,9 +2319,14 @@ fn agreeing_prefix_bytes(a: &str, b: &str) -> usize {
 /// narrow one is: the entry must live in the deck's own `hooks.json` and must
 /// not be managed.
 pub fn untrust_deck_hooks_in(home: &Path) -> std::io::Result<usize> {
+    untrust_matching_hooks_in(home, DeckCommandMatch::Signature)
+}
+
+/// [`untrust_deck_hooks_in`] for the entries `how` picks.
+fn untrust_matching_hooks_in(home: &Path, how: DeckCommandMatch<'_>) -> std::io::Result<usize> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| home.to_path_buf());
     let entries = list_hooks_in(home, &cwd)?.entries;
-    let keys: Vec<String> = deck_owned_entries(&entries, home, DeckCommandMatch::Signature)
+    let keys: Vec<String> = deck_owned_entries(&entries, home, how)
         .into_iter()
         .map(|entry| entry.key.clone())
         .collect();
@@ -3090,7 +3140,8 @@ mod tests {
 
     /// Codex's hook commands are quoted for the HOST's shell — the half of #734
     /// that is a real behaviour change, and the half no test on a POSIX box can
-    /// observe through the emitted string.
+    /// observe through the emitted string. On Windows that shell is PowerShell
+    /// or `cmd.exe` (PRD #2829).
     ///
     /// On Linux both spellings emit identical bytes, so setting this to `Posix`
     /// would revert #734 while every other test in the workspace stayed green.
@@ -3098,9 +3149,9 @@ mod tests {
     fn hook_commands_are_quoted_for_the_shell_codex_will_use() {
         assert_eq!(
             HOOK_SHELL,
-            crate::agent_hook_config::HookShell::Native,
-            "Codex runs its hooks through the host's own shell, so the quoting \
-             must follow the host"
+            crate::agent_hook_config::HookShell::NativeOrPowerShell,
+            "Codex runs its hooks in the session's own shell, so the quoting \
+             must follow the host and suit PowerShell"
         );
     }
 
@@ -3682,6 +3733,36 @@ mod tests {
                 "deck hook present exactly once after re-install ({event})"
             );
         }
+    }
+
+    /// Scenario (PRD #2829): Two copies of the deck and the user have hooks in
+    /// one `hooks.json`. Removing one copy's leaves the other two as they were;
+    /// asked again, it finds nothing.
+    #[test]
+    fn uninstalling_one_program_leaves_another_copys_hooks() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let gone = crate::test_paths::abs("/opt/DOT Deck/dot-agent-deck");
+        let other = crate::test_paths::abs("/opt/scoop/dot-agent-deck");
+        assert!(!uninstall_program_from(dir.path(), &gone).unwrap());
+        let rule = |command: &str| json!({"hooks": [{"type": "command", "command": command}]});
+        let theirs = [
+            rule("/usr/bin/my-linter"),
+            rule(&expected_hook_command(&other)),
+        ];
+        let mut rules = theirs.to_vec();
+        rules.push(rule(&expected_hook_command(&gone)));
+        let path = dir.path().join("hooks.json");
+        std::fs::write(
+            &path,
+            json!({"hooks": {"PreToolUse": rules, "Stop": [rule(&expected_hook_command(&gone))]}})
+                .to_string(),
+        )
+        .unwrap();
+
+        assert!(uninstall_program_from(dir.path(), &gone).unwrap());
+        let left: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(left, json!({"hooks": {"PreToolUse": theirs}}));
+        assert!(!uninstall_program_from(dir.path(), &gone).unwrap());
     }
 
     /// Issue #730, the uninstall half: `hooks uninstall --agent codex` must take

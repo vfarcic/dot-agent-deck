@@ -109,6 +109,7 @@ $held.Dispose()
 CheckUnchanged
 
 Step "Update to $ToVersion"
+InstallHooks $cli
 $started = Get-Date
 Drive 'update' ''
 Write-Host "   it took $([int] ((Get-Date) - $started).TotalSeconds) s"
@@ -116,6 +117,7 @@ CheckUndisturbed
 $Version = $ToVersion
 CheckInstalled
 Check ((Get-FileHash $app).Hash -cne $before.Split(' ')[0]) 'the app is another program than before'
+foreach ($file in $hookFiles) { Check (HooksRun $file $cli) "$file still runs $cli" }
 Check ((& (Join-Path $tools 'dot-agent-deck.exe') --version) -ceq "dot-agent-deck $FromVersion") 'the separate CLI was left alone'
 
 Step 'Relaunch'

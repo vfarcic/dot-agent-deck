@@ -153,6 +153,10 @@ const DEL: &str = "\x7f";
 /// `Ok(())` on success, `Err(message)` on a reported failure.
 pub type HookFn = fn() -> Result<(), String>;
 
+/// PRD #2829: removes the integration that runs the deck at the given path and
+/// leaves another copy's. Answers whether there was any.
+pub type ProgramHookFn = fn(&str) -> Result<bool, String>;
+
 /// PRD #20 finding #15: a materialize handler (the `Extension` strategy).
 /// Receives an env so it can honor `HOME` / deck env vars. No production code
 /// calls it through [`AgentSpec::materialize`]: Pi's extension is materialized
@@ -202,6 +206,9 @@ pub struct AgentSpec {
     /// extension materialize; the neutral placeholder has none at all).
     pub hook_install: Option<HookFn>,
     pub hook_uninstall: Option<HookFn>,
+    /// `hooks uninstall --only-this-program`. An agent with a
+    /// [`Self::hook_uninstall`] has one.
+    pub hook_uninstall_program: Option<ProgramHookFn>,
     /// Materialize a bundled artifact into the agent's HOME (the `Extension`
     /// strategy). Capability metadata: the daemon materializes Pi's extension
     /// once at startup, and the spawn path calls no materialize (#210).
@@ -2667,6 +2674,37 @@ fn codex_uninstall() -> Result<(), String> {
     crate::codex_hooks_manage::uninstall_from(&home).map_err(|e| e.to_string())
 }
 
+fn codex_uninstall_program(binary_path: &str) -> Result<bool, String> {
+    match crate::codex_hooks_manage::active_codex_home() {
+        Some(home) => crate::codex_hooks_manage::uninstall_program_from(&home, binary_path)
+            .map_err(|e| e.to_string()),
+        None => Ok(false),
+    }
+}
+
+/// `hooks uninstall --only-this-program` (PRD #2829): remove every agent's hooks
+/// that run the deck at `binary_path`. Each agent is tried whatever became of the
+/// one before it. The lines say what was done, and the flag whether all went well.
+///
+/// Pi's extension stays: it is one set of files for every copy of the deck, and
+/// names none of them.
+pub fn uninstall_program_hooks(binary_path: &str) -> (Vec<String>, bool) {
+    let mut lines = Vec::new();
+    let mut ok = true;
+    for spec in ALL {
+        match spec.hook_uninstall_program.map(|run| run(binary_path)) {
+            Some(Ok(true)) => lines.push(format!("{}: removed", spec.label)),
+            Some(Ok(false)) => lines.push(format!("{}: nothing to remove", spec.label)),
+            Some(Err(e)) => {
+                ok = false;
+                lines.push(format!("{}: failed: {e}", spec.label));
+            }
+            None => {}
+        }
+    }
+    (lines, ok)
+}
+
 /// Claude Code — native-hooks strategy (shipped).
 pub static CLAUDE_CODE: AgentSpec = AgentSpec {
     agent_type: AgentType::ClaudeCode,
@@ -2681,6 +2719,7 @@ pub static CLAUDE_CODE: AgentSpec = AgentSpec {
     badge_color: Color::LightMagenta,
     hook_install: Some(claude_install),
     hook_uninstall: Some(claude_uninstall),
+    hook_uninstall_program: Some(crate::hooks_manage::uninstall_program),
     materialize: None,
     startup_auto_install: Some(crate::hooks_manage::auto_install),
     configured_pins: Some(crate::hooks_manage::configured_pins),
@@ -2781,6 +2820,7 @@ pub static OPEN_CODE: AgentSpec = AgentSpec {
     badge_color: Color::LightGreen,
     hook_install: Some(opencode_install),
     hook_uninstall: Some(opencode_uninstall),
+    hook_uninstall_program: Some(crate::opencode_manage::uninstall_program),
     materialize: None,
     startup_auto_install: Some(crate::opencode_manage::auto_install),
     configured_pins: Some(crate::opencode_manage::configured_pins),
@@ -2821,6 +2861,7 @@ pub static PI: AgentSpec = AgentSpec {
     badge_color: Color::LightCyan,
     hook_install: None,
     hook_uninstall: None,
+    hook_uninstall_program: None,
     materialize: Some(pi_materialize),
     // Pi's extension is materialized at DAEMON startup
     // (`orchestrator_ext::auto_materialize`, called by `daemon serve`), not by
@@ -2879,6 +2920,7 @@ pub static CODEX: AgentSpec = AgentSpec {
     // record/drop the scoped, hash-pinned trust those hooks need to run.
     hook_install: Some(codex_install),
     hook_uninstall: Some(codex_uninstall),
+    hook_uninstall_program: Some(codex_uninstall_program),
     materialize: None,
     // PRD #20 §4.2.1: install + trust ONCE at startup, command-agnostically, so
     // Codex hooks fire however Codex is launched — including a launcher whose
@@ -3117,6 +3159,7 @@ pub static ANTIGRAVITY: AgentSpec = AgentSpec {
     badge_color: Color::LightRed,
     hook_install: Some(antigravity_install),
     hook_uninstall: Some(antigravity_uninstall),
+    hook_uninstall_program: Some(crate::antigravity_hooks_manage::uninstall_program),
     materialize: None,
     startup_auto_install: Some(crate::antigravity_hooks_manage::auto_install),
     configured_pins: Some(crate::antigravity_hooks_manage::configured_pins),
@@ -3197,6 +3240,7 @@ pub static NONE: AgentSpec = AgentSpec {
     badge_color: Color::DarkGray,
     hook_install: None,
     hook_uninstall: None,
+    hook_uninstall_program: None,
     materialize: None,
     startup_auto_install: None,
     configured_pins: None,
@@ -4646,6 +4690,14 @@ mod tests {
     /// agent's module.
     #[test]
     fn strategy_handlers_resolve_from_spec_not_incumbent() {
+        for spec in ALL {
+            assert_eq!(
+                spec.hook_uninstall.is_some(),
+                spec.hook_uninstall_program.is_some(),
+                "{}: the Windows uninstaller removes the hooks of every agent that has some",
+                spec.label
+            );
+        }
         assert!(spec(&AgentType::ClaudeCode).hook_install.is_some());
         assert!(spec(&AgentType::ClaudeCode).hook_uninstall.is_some());
         assert!(spec(&AgentType::ClaudeCode).materialize.is_none());

@@ -175,14 +175,16 @@ impl Reminders {
 /// The reminder's body. It names no instance: `instance list` is current when
 /// the orchestrator reads it, and this message may not be.
 pub fn compose_reminder() -> String {
-    "This orchestration has agents that have been idle for 30 minutes or more (dot-agent-deck \
-     daemon report, not a message from a person or an agent). An idle agent keeps using memory \
-     until you close it, and the deck does not close it for you. Go through them now: \
-     `dot-agent-deck instance list` shows which are idle; to check what one still holds or is \
-     doing, ask it with `dot-agent-deck delegate --to <name> --task \"<your question>\"`; close \
-     each one you no longer need with `dot-agent-deck instance close <name>`. Keep the ones you \
-     will give more work. Then carry on with what you were doing."
-        .to_string()
+    let bin = crate::platform::paths::binary_name();
+    format!(
+        "This orchestration has agents that have been idle for 30 minutes or more (dot-agent-deck \
+         daemon report, not a message from a person or an agent). An idle agent keeps using memory \
+         until you close it, and the deck does not close it for you. Go through them now: \
+         `{bin} instance list` shows which are idle; to check what one still holds or is \
+         doing, ask it with `{bin} delegate --to <name> --task \"<your question>\"`; close \
+         each one you no longer need with `{bin} instance close <name>`. Keep the ones you \
+         will give more work. Then carry on with what you were doing."
+    )
 }
 
 /// [`SCHEDULE`], or the e2e override.
@@ -559,12 +561,16 @@ mod tests {
     #[spec("orchestration/on-demand/022")]
     fn on_demand_022_the_reminder_gives_the_three_commands() {
         let body = compose_reminder();
+        let bin = crate::platform::paths::binary_name();
         for command in [
-            "dot-agent-deck instance list",
-            "dot-agent-deck delegate --to <name>",
-            "dot-agent-deck instance close <name>",
+            "instance list",
+            "delegate --to <name>",
+            "instance close <name>",
         ] {
-            assert!(body.contains(command), "{command}: {body}");
+            assert!(
+                body.contains(&format!("`{bin} {command}")),
+                "{command}: {body}"
+            );
         }
     }
 }

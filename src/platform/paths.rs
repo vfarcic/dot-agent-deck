@@ -693,14 +693,9 @@ pub const DEFAULT_BINARY_NAME: &str = env!("CARGO_PKG_NAME");
 /// resolve symlinks, so it takes no position on the symlink behaviour above.
 ///
 /// **The emitted word targets a POSIX shell on every platform, including
-/// Windows (issue #561).** That is what the text it lands in already says:
-/// the runnable examples are fenced in ```` ```bash ```` and
-/// `state::work_done_footer` tells the worker to run it "via Bash". `cmd.exe` and PowerShell are
-/// deliberately NOT targeted, and neither could be by quoting alone:
-/// PowerShell needs the `&` call operator before a quoted string for it to be
-/// a command at all. (`hooks_manage`'s `#[cfg(windows)]`
-/// `shell_quote_if_needed` is a `cmd.exe` quoter for a different consumer — a
-/// hook command line Claude Code hands to the *native* shell.) So a Windows
+/// Windows (issue #561)**, and on Windows PowerShell and `cmd.exe` as well,
+/// because an agent's shell there can be any of the three (PRD #2829,
+/// [`any_shell_word`]). A Windows
 /// path is respelled with `/` separators before quoting — lossless, since `/`
 /// is not a legal character in a Windows file name — because a POSIX shell
 /// looks a `/`-free word up in `$PATH` however well it is quoted.
@@ -1768,10 +1763,10 @@ fn strip_replaced_binary_suffix(path: &str) -> &str {
 /// word lands in already promises: `state::work_done_footer` and
 /// `orchestrator_context::build_orchestrator_context` both fence it in
 /// ```` ```bash ```` and the former tells the worker in prose to run it "via
-/// Bash". See [`binary_name`]'s doc for why `cmd.exe` and PowerShell are not
-/// targeted and cannot be reached by quoting anyway.
+/// Bash". On Windows PowerShell and `cmd.exe` have to run it too
+/// ([`any_shell_word`]).
 ///
-/// On a Windows path two things happen before [`shell_quote_if_needed`]:
+/// On a Windows path two things happen before it is quoted:
 ///
 /// - **A verbatim or device path is refused** (`\\?\…`, `\\.\…`). Those
 ///   prefixes are defined to disable all path normalization, so `/` is *not*
@@ -1804,7 +1799,67 @@ fn posix_command_word(path: &str, windows_host: bool) -> Option<String> {
     if !respelled.contains('/') {
         return None;
     }
-    Some(shell_quote_if_needed(&respelled))
+    Some(any_shell_word(&respelled))
+}
+
+/// How the text the deck gives an agent on Windows names the deck at `path`:
+/// [`binary_name`] for a path of the caller's, for the test that runs it in each
+/// of the shells.
+#[doc(hidden)]
+pub fn windows_agent_command_word(path: &str) -> Option<String> {
+    posix_command_word(path, true)
+}
+
+/// `respelled`, a Windows path with `/` separators, as a command word Git Bash,
+/// PowerShell and `cmd.exe` all run (PRD #2829). An agent's shell on Windows is
+/// any of them: Codex's is PowerShell, and Claude Code's is Git Bash, or
+/// PowerShell without it. PowerShell takes a word that starts with a quote for a
+/// string, and `cmd.exe` knows no single quotes, so the drive stays outside
+/// double ones: `C:/"Users/Jo Doe/DOT Deck/dot-agent-deck.exe"`.
+///
+/// A path with a character Bash or PowerShell expands there (`$`, a backtick)
+/// is quoted for a POSIX shell alone, as is one without a root to leave outside.
+fn any_shell_word(respelled: &str) -> String {
+    let posix = shell_quote_if_needed(respelled);
+    let root = match respelled.as_bytes() {
+        [drive, b':', b'/', ..] if drive.is_ascii_alphabetic() => 3,
+        [b'/', b'/', ..] => 2,
+        _ => return posix,
+    };
+    if posix == respelled && !respelled.contains(',') || powershell_expands(respelled) {
+        return posix;
+    }
+    let (root, rest) = respelled.split_at(root);
+    format!("{root}\"{rest}\"")
+}
+
+/// `text`, which the deck wrote for an agent with its commands in Bash's
+/// spelling, for the shells an agent can have on this host (PRD #2829).
+///
+/// On Windows a report's or a task's path goes into double quotes, because
+/// `cmd.exe` takes a single one for part of the name, and nothing says that the
+/// command is one for Bash: Codex runs it in PowerShell. Such a path holds no
+/// character that a shell expands. Free text (`--text '<your reply>'`) keeps its
+/// single quotes, which Bash and PowerShell read literally.
+pub(crate) fn for_agent_shells(text: String) -> String {
+    for_agent_shells_on(text, cfg!(windows))
+}
+
+/// [`for_agent_shells`] with the host as a parameter, so the Windows arm is
+/// asserted from any host.
+pub(crate) fn for_agent_shells_on(text: String, windows_host: bool) -> String {
+    static QUOTED_PATH: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"--task-file '([^'"\n]*)'"#).expect("a valid pattern")
+    });
+    if !windows_host {
+        return text;
+    }
+    QUOTED_PATH
+        .replace_all(&text, r#"--task-file "$1""#)
+        .replace("```bash\n", "```\n")
+        .replace("command via Bash:", "command in your shell:")
+        .replace("whole path single-quoted", "whole path double-quoted")
+        .replace("Single-quote the whole path", "Double-quote the whole path")
 }
 
 /// Whether `name` is safe to interpolate UNQUOTED into a shell command line —
@@ -2621,34 +2676,20 @@ fn cmd_quote_if_needed(path: &str) -> String {
 /// The interpreter is a *measured* fact about each consuming agent, not an
 /// assumption:
 ///
-/// - **Codex** (`codex-rs/hooks/src/engine/command_runner.rs`, read at 0.149.0)
-///   hands the whole command string to a shell. Its `default_shell_command` is
-///   `%COMSPEC%` else `cmd.exe` with `/C` on Windows, and `$SHELL` else
-///   `/bin/sh` with `-lc` otherwise; **the deck writes no `shell` override into
-///   its entries**, so that default is what runs them — and writing one would
-///   buy nothing anyway, since a handler's `shell`, `cwd`, `env` and
-///   `timeoutSec` were measured on 0.149.0 to be silently dropped and not even
-///   hashed into `currentHash`. (The first half is the claim that matters and it
-///   is about this deck's own writer; the measurement corroborates it and is not
-///   a statement about Codex's whole schema — see
-///   [`crate::agent_hook_config::HookShell::Native`].) The Windows arm passes the
-///   line through `raw_arg` wrapped in one extra pair of double quotes, i.e.
-///   `cmd.exe /C ""<our line>""`. That is the standard idiom and it composes
-///   with the quoting here: with four quote characters on the line `cmd.exe`'s
-///   preserve-quotes rule cannot apply, so it strips the leading quote and the
-///   final quote (`cmd /?`, "old behavior"), handing the parser back exactly
-///   the line written here.
+/// - **Antigravity** runs the string through `cmd.exe /c "<string>"` on Windows
+///   and through `sh` elsewhere
+///   (<https://www.antigravity.google/docs/ide/hooks>). The extra pair of
+///   quotes composes with the quoting here: with four quote characters on the
+///   line `cmd.exe`'s preserve-quotes rule cannot apply, so it strips the
+///   leading quote and the final quote (`cmd /?`, "old behavior"), handing the
+///   parser back exactly the line written here.
+/// - **Codex** does not use this selector on Windows: it runs its hooks in
+///   PowerShell there, and only without one in `cmd.exe`. See
+///   [`powershell_or_cmd_command_word`].
 /// - **Claude Code** does not use this selector, and on Windows needs no
 ///   quoting: the deck's entries there name the program and its `args` apart
 ///   ([`crate::hooks_manage::EXEC_FORM_MIN_CLAUDE_VERSION`]). A release older
 ///   than that gets `hooks_manage`'s own `#[cfg(windows)]` spelling.
-///
-/// So the reachable user-visible change is Codex's, and narrowly: `codex_home`
-/// honours `$CODEX_HOME` on every platform, so a Windows user who sets it got a
-/// single-quoted path written into `hooks.json` and every deck hook silently
-/// failed to run. Re-installing repairs it without migration code —
-/// `codex_hooks_manage::install_impl` strips deck-owned entries by the command
-/// SUFFIX, which no quoting scheme touches, before re-adding the fresh one.
 ///
 /// `windows_host` is a parameter rather than a `#[cfg]` for the reason
 /// [`posix_command_word`] gives, and this defect is the evidence for it: the
@@ -2667,6 +2708,26 @@ pub(crate) fn native_shell_command_word(path: &str, windows_host: bool) -> Strin
     } else {
         shell_quote_if_needed(path)
     }
+}
+
+/// Spell `path`, on Windows, as the leading command word of a hook command line
+/// that PowerShell or `cmd.exe` may run (PRD #2829).
+///
+/// **Codex** needs it (`codex-rs/core/src/session/mod.rs`, `build_hooks_config`,
+/// and `codex-rs/hooks/src/engine/command_runner.rs`, `build_command`, read at
+/// 0.149.0, 0.179.0 and 0.180.0). It runs a hook in the session's own shell,
+/// which on Windows is `pwsh` or `powershell` with `-NoProfile -Command <line>`,
+/// and only when it finds neither, `cmd.exe` with `/C ""<line>""`. PowerShell
+/// reads a line that starts with a quoted path as a string followed by
+/// something unexpected, and runs nothing: every deck hook ended with exit code
+/// 1 when the deck's folder had a space, as the installer's default folder has.
+///
+/// So the drive stays outside the quotes ([`pasted_windows_program`]), which
+/// both run. A path without such a form is quoted for `cmd.exe`: an installer
+/// refuses one that PowerShell would expand
+/// ([`crate::agent_hook_config::ensure_hook_path_is_safe_for`]).
+pub(crate) fn powershell_or_cmd_command_word(path: &str) -> String {
+    pasted_windows_program(path).unwrap_or_else(|| cmd_quote_if_needed(path))
 }
 
 /// `word` as one argument of a command the deck prints for a person to paste
@@ -2848,7 +2909,7 @@ pub(crate) fn pasted_windows_program(path: &str) -> Option<String> {
 /// Whether PowerShell reads something in `word` inside double quotes as more
 /// than itself: a variable or `$(…)`, its escape character, or a character it
 /// takes for the closing quote, the typographic ones included.
-fn powershell_expands(word: &str) -> bool {
+pub(crate) fn powershell_expands(word: &str) -> bool {
     word.contains(POWERSHELL_EXPANDS)
 }
 
@@ -3820,13 +3881,13 @@ mod tests {
             resolve_binary_name(Ok(PathBuf::from(
                 r"C:\Program Files\deck\dot-agent-deck (1).exe"
             ))),
-            "'C:/Program Files/deck/dot-agent-deck (1).exe'",
+            r#"C:/"Program Files/deck/dot-agent-deck (1).exe""#,
             "a name containing shell metacharacters must fall back to the absolute path, \
              respelled with '/' and quoted for the space"
         );
         assert_eq!(
             resolve_binary_name(Ok(PathBuf::from(r"C:\deck\dot-agent-deck copy.exe"))),
-            "'C:/deck/dot-agent-deck copy.exe'",
+            r#"C:/"deck/dot-agent-deck copy.exe""#,
             "a name containing whitespace must fall back to the respelled, quoted path"
         );
         assert_eq!(
@@ -4549,10 +4610,11 @@ mod tests {
     /// unterminated quote, or leaves a byte unquoted that a real shell would
     /// treat as anything other than a literal.
     ///
-    /// Deliberately narrow: it understands exactly the two constructs
-    /// [`shell_quote_if_needed`] can emit — bare safe bytes, and single-quoted
-    /// runs spliced together with `'\''` — so anything else is reported as
-    /// unsafe rather than quietly accepted. Pure data: no shell is spawned.
+    /// Deliberately narrow: it understands exactly the constructs
+    /// [`shell_quote_if_needed`] and [`any_shell_word`] can emit — bare safe
+    /// bytes, single-quoted runs spliced together with `'\''`, and a
+    /// double-quoted run in which nothing is expanded — so anything else is
+    /// reported as unsafe rather than quietly accepted. Pure data: no shell is spawned.
     fn parse_as_one_shell_word(s: &str) -> Option<String> {
         let mut out = String::new();
         let mut chars = s.chars();
@@ -4566,6 +4628,15 @@ mod tests {
                         Some(inner) => out.push(inner),
                         // Unterminated quote — the shell would keep reading.
                         None => return None,
+                    }
+                },
+                // Double-quoted run: literal but for the characters that
+                // expand or escape in one, which the deck puts in none.
+                '"' => loop {
+                    match chars.next()? {
+                        '"' => break,
+                        '$' | '`' | '\\' => return None,
+                        inner => out.push(inner),
                     }
                 },
                 // Outside quotes a backslash escapes exactly the next byte;
@@ -4848,8 +4919,8 @@ mod tests {
         c.is_ascii_alphanumeric() || EXPECTED_CMD_SAFE_PUNCTUATION.contains(&c)
     }
 
-    /// The command line `cmd.exe` is left holding after Codex's Windows arm
-    /// hands it `/C ""<line>""` — i.e. the model of the one composition step
+    /// The command line `cmd.exe` is left holding after Antigravity, or a Codex
+    /// that found no PowerShell, hands it `/C ""<line>""` — i.e. the model of the one composition step
     /// between what [`native_shell_command_word`] emits and what actually runs.
     ///
     /// `cmd /?` documents two rules. The first PRESERVES the quotes, but needs
@@ -4863,7 +4934,9 @@ mod tests {
     /// the rule these inputs reach, not a general `cmd.exe` parser.
     fn cmd_c_line(deck_line: &str) -> String {
         let wrapped = format!("\"{deck_line}\"");
-        let stripped = wrapped.strip_prefix('"').expect("codex wraps in quotes");
+        let stripped = wrapped
+            .strip_prefix('"')
+            .expect("the agent wraps in quotes");
         let last = stripped.rfind('"').expect("the wrap adds a closing quote");
         format!("{}{}", &stripped[..last], &stripped[last + 1..])
     }
@@ -4933,8 +5006,10 @@ mod tests {
 
     /// A Windows path containing a space — `C:\Program Files\…` is the ordinary
     /// case, not an exotic one — is DOUBLE-quoted, and the result still names
-    /// exactly that binary once Codex's outer wrap and `cmd /C`'s quote
-    /// stripping have both been applied.
+    /// exactly that binary once Antigravity's outer wrap and `cmd /C`'s quote
+    /// stripping have both been applied. It is `cmd.exe`'s form alone: Codex
+    /// runs its hooks in PowerShell, which takes this one for a string
+    /// ([`powershell_or_cmd_command_word`]).
     #[test]
     fn cmd_quote_if_needed_double_quotes_a_path_containing_a_space() {
         let path = r"C:\Program Files\dot-agent-deck\dot-agent-deck.exe";
@@ -4945,10 +5020,46 @@ mod tests {
             "a spaced path is double-quoted"
         );
         assert_eq!(
-            parse_as_one_cmd_word(&cmd_c_line(&format!("{word} hook --agent codex"))).as_deref(),
+            parse_as_one_cmd_word(&cmd_c_line(&format!("{word} hook --agent antigravity")))
+                .as_deref(),
             Some(path),
             "the quoted path survives the wrap and names one binary, not two words"
         );
+    }
+
+    /// PRD #2829: the word Codex's hooks are written with. A path PowerShell
+    /// takes as it stands stays as it is. One with a space keeps its drive, or
+    /// its `\\`, outside the quotes: a line that starts with a quote is a
+    /// string to PowerShell and not a program. `cmd.exe` still finds exactly
+    /// that file.
+    #[test]
+    fn a_codex_hook_word_never_starts_with_a_quote_on_windows() {
+        for (path, expected) in [
+            (
+                r"C:\Users\deck\bin\dot-agent-deck.exe",
+                r"C:\Users\deck\bin\dot-agent-deck.exe",
+            ),
+            (
+                r"C:\Users\deck\AppData\Local\DOT Deck\dot-agent-deck.exe",
+                r#"C:\"Users\deck\AppData\Local\DOT Deck\dot-agent-deck.exe""#,
+            ),
+            (
+                r"C:\Users\Jo O'Hara\r&d (x)\dot-agent-deck.exe",
+                r#"C:\"Users\Jo O'Hara\r&d (x)\dot-agent-deck.exe""#,
+            ),
+            (
+                r"\\server\my share\dot-agent-deck.exe",
+                r#"\\"server\my share\dot-agent-deck.exe""#,
+            ),
+        ] {
+            let word = powershell_or_cmd_command_word(path);
+            assert_eq!(word, expected);
+            assert_eq!(
+                parse_as_one_cmd_word(&cmd_c_line(&format!("{word} hook --agent codex")))
+                    .as_deref(),
+                Some(path)
+            );
+        }
     }
 
     /// `%` and `!` fall outside the Windows safe set and therefore force
@@ -5081,8 +5192,18 @@ mod tests {
         );
         assert_eq!(
             posix_command_word(r"C:\Program Files\deck\dot-agent-deck.exe", true).as_deref(),
-            Some("'C:/Program Files/deck/dot-agent-deck.exe'"),
-            "a respelled path containing a space is still single-quoted"
+            Some(r#"C:/"Program Files/deck/dot-agent-deck.exe""#),
+            "a respelled path containing a space is quoted behind its drive, which is the one \
+             form PowerShell runs as well (PRD #2829)"
+        );
+        assert_eq!(
+            posix_command_word(r"\\server\my share\dot-agent-deck.exe", true).as_deref(),
+            Some(r#"//"server/my share/dot-agent-deck.exe""#),
+        );
+        assert_eq!(
+            posix_command_word(r"C:\a $b\dot-agent-deck.exe", true).as_deref(),
+            Some("'C:/a $b/dot-agent-deck.exe'"),
+            "Bash and PowerShell would expand it in double quotes"
         );
 
         // Every emitted word is one shell word whose literal value contains a
@@ -5200,7 +5321,7 @@ mod tests {
         let windows = r"C:\Program Files\o'brien\50%\dot-agent-deck.exe";
         assert_eq!(
             posix_command_word(windows, true).as_deref(),
-            Some(r"'C:/Program Files/o'\''brien/50%/dot-agent-deck.exe'"),
+            Some(r#"C:/"Program Files/o'brien/50%/dot-agent-deck.exe""#),
             "on Windows: separators become '/', space and quote force quoting, % is inert"
         );
         assert_eq!(
