@@ -308,7 +308,7 @@ function request(socketPath: string, payload: unknown, onResponse?: (response: A
  * Issue #1356 — start `command` as an agent on the daemon behind `socketPath`,
  * the way the TUI does, over the attach protocol and not through any window.
  */
-async function startAgent(socketPath: string, command: string, cwd: string, displayName: string): Promise<void> {
+export async function startAgent(socketPath: string, command: string, cwd: string, displayName: string, env: [string, string][] = []): Promise<void> {
   (
     await request(socketPath, {
       op: "start-agent",
@@ -316,7 +316,7 @@ async function startAgent(socketPath: string, command: string, cwd: string, disp
       cwd,
       rows: 24,
       cols: 80,
-      env: [],
+      env,
       display_name: displayName,
     })
   ).destroy();

@@ -23,6 +23,7 @@ mod interrupted_work;
 mod github_page;
 mod local_deck;
 mod old_github_sign_in;
+mod question_notification;
 #[cfg(test)]
 mod webview_boundary_tests;
 // Tests only: the counted sweep that keeps `dto::DeckScope` from decaying into
@@ -5378,6 +5379,7 @@ pub fn run() {
         .setup(|app| {
             init_features();
             old_github_sign_in::delete_in_background(app.handle());
+            question_notification::listen(app.handle());
             let stored = settings::load_snapshot().settings;
             // PRD #741 M7: the stored deck selection goes into force before the
             // first snapshot, so the app connects to the deck the user chose
