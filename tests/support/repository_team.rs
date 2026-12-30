@@ -134,6 +134,22 @@ impl Pane {
         });
     }
 
+    /// Read on until the pane of an agent that ended has no more, and say
+    /// what it showed.
+    #[allow(dead_code)]
+    pub fn until_its_end(&mut self, limit: Duration) -> &str {
+        let (attached, seen) = (&mut self.attached, &mut self.seen);
+        let read = async {
+            while let Some(bytes) = attached.next_output().await.unwrap() {
+                seen.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        };
+        self.runtime
+            .block_on(async { tokio::time::timeout(limit, read).await })
+            .expect("the pane goes on");
+        seen
+    }
+
     /// Run `line` in the role's shell, which has to succeed; `mark` names
     /// this call.
     pub fn runs(&mut self, line: &str, mark: &str) {

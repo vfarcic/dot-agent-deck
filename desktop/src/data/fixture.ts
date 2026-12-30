@@ -626,6 +626,9 @@ export function fixtureSubstrateBadge(): string | undefined {
  */
 export const FIXTURE_NO_ROOM = "the cluster has no room for the agent: no worker has room for the actor";
 
+/** What the pane of an agent a person started says after that: `NO_ROOM_ADVICE` in the deck's crate. */
+const FIXTURE_NO_ROOM_ADVICE = "Close an agent you no longer need, then start again. Or ask a dispatcher that already runs to start this work, and to try again if there is no room.";
+
 /**
  * PRD #2662 M9a — the deck message the preview's agent had not confirmed when
  * the deck restarted (`?substrate=restarted`).
@@ -647,7 +650,7 @@ export function fixtureSubstrateStart(): Pick<AgentSession, "transcript"> & Part
   if (requested === "start-failed") {
     // The daemon's status for a start that failed for good (`map_agent` in
     // `desktop/src-tauri/src/dto.rs`): Error, as the TUI's card reads it.
-    return { transcript: line(FIXTURE_NO_ROOM), startFailedLine: `Did not start: ${FIXTURE_NO_ROOM}`, startAgain: true, status: "failed", daemonStatus: "error" };
+    return { transcript: line(FIXTURE_NO_ROOM) + line(FIXTURE_NO_ROOM_ADVICE), startFailedLine: `Did not start: ${FIXTURE_NO_ROOM}`, startAgain: true, status: "failed", daemonStatus: "error" };
   }
   if (requested === "ended") {
     // PRD #2662 M9b: an agent that exited by itself, its sandbox kept until
@@ -1125,7 +1128,7 @@ function substrateTeamEndedRoles(): EndedRole[] {
 function substrateTeamNotStarted(): EndedRole[] {
   const [seat] = substrateTeamEndedRoles();
   const reason = `Did not start: ${FIXTURE_NO_ROOM}`;
-  return [{ ...seat, reason, headline: `${seat.roleName}: ${reason}`, lastOutput: [`[dot-agent-deck] ${FIXTURE_NO_ROOM}`], placement: "Substrate · start failed", startAgain: true }];
+  return [{ ...seat, reason, headline: `${seat.roleName}: ${reason}`, lastOutput: [`[dot-agent-deck] ${FIXTURE_NO_ROOM}`, `[dot-agent-deck] ${FIXTURE_NO_ROOM_ADVICE}`], placement: "Substrate · start failed", startAgain: true }];
 }
 
 const SUBSTRATE_TEAM_ROLES = [

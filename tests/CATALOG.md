@@ -24166,6 +24166,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** an agent stopped at its memory limit, or the clients' forms.
 - **Platform coverage:** linux.
 
+##### substrate/start/038 — A person is told what to do when there is no room.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_dispatch.rs`), on the direct host stand-in, with a stand-in for a cluster that has no room.
+- **Agent:** none: shells.
+- **Asserts:** the pane of an agent a person started says why it did not start and then what they can do, also after a restart of the deck; a dispatcher's own pane and the message about a dispatched unit do not say it.
+- **Does not assert:** the clients' drawing of the pane, which shows it as any output.
+- **Platform coverage:** linux.
+
 ##### substrate/start/033 — An orchestrator hears why a worker had no room, and starts one again itself.
 - **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, with a stand-in for a cluster that has no room.
 - **Agent:** none: shells.

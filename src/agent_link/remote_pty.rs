@@ -359,6 +359,9 @@ struct Fate {
     why: Mutex<Option<String>>,
     /// Told why the agent never started ([`RemoteLaunch::on_start_failed`]).
     start_failed: Mutex<Option<StartFailedSaver>>,
+    /// What a person can do about a start that failed, for its pane
+    /// ([`RemoteLaunch::advise`]).
+    advice: Mutex<Option<&'static str>>,
     /// PRD #2662 M9i: how the host ended, when that is what ended the session:
     /// nothing in it can be read any more.
     lost: Mutex<Option<HostEnd>>,
@@ -376,8 +379,9 @@ impl std::fmt::Debug for LostTeller {
     }
 }
 
-/// Keeps why an agent did not start, and whether the cluster had no room.
-type SaveStartFailed = Box<dyn Fn(&str, bool) + Send + Sync>;
+/// Keeps why an agent did not start, and whether the cluster had no room, and
+/// answers with what a person can do about it ([`RemoteLaunch::advise`]).
+type SaveStartFailed = Box<dyn Fn(&str, bool) -> Option<&'static str> + Send + Sync>;
 
 /// PRD #2662 M9h: keeps why an agent never started.
 struct StartFailedSaver(SaveStartFailed);
@@ -407,8 +411,21 @@ impl Fate {
     fn start_failed(&self, why: &Reason, no_room: bool) {
         let saver = self.start_failed.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(StartFailedSaver(save)) = &*saver {
-            save(&why.0, no_room);
+            self.advise(save(&why.0, no_room));
         }
+    }
+
+    fn advise(&self, advice: Option<&'static str>) {
+        *self.advice.lock().unwrap_or_else(|e| e.into_inner()) = advice;
+    }
+
+    /// The pane's last lines for `why`: it, then the advice there is.
+    fn last_lines(&self, why: &Reason) -> PaneText {
+        let mut lines = pane_line(&why.0);
+        if let Some(advice) = *self.advice.lock().unwrap_or_else(|e| e.into_inner()) {
+            lines.push_str(&pane_line(advice));
+        }
+        PaneText::LastLine(lines.into_bytes())
     }
 
     fn lost(&self) -> Option<HostEnd> {
@@ -647,6 +664,13 @@ impl RemoteLaunch {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         *saver = Some(StartFailedSaver(save));
+    }
+
+    /// What a person can do about the start that failed, which the agent's
+    /// pane says after why it did. In the pane alone: a message to an agent
+    /// about it says what that agent can do.
+    pub fn advise(&self, advice: Option<&'static str>) {
+        self.fate.advise(advice);
     }
 
     /// PRD #2662 M9i: told how the host ended, once that is known, before
@@ -2404,7 +2428,7 @@ impl LinkSession {
             self.core.finish(
                 generation,
                 ExitStatus::with_exit_code(1),
-                Some(why.last_line("")),
+                Some(self.core.fate.last_lines(&why)),
             );
         }
         Ok(RemoteReader {
@@ -3182,7 +3206,7 @@ impl Core {
             self.finish(
                 generation,
                 ExitStatus::with_exit_code(1),
-                Some(why.last_line("")),
+                Some(self.fate.last_lines(why)),
             );
         }
     }
@@ -3388,7 +3412,7 @@ impl Core {
                     Some(_) => ExitStatus::with_exit_code(1),
                     None => ExitStatus::with_signal("the agent link was closed"),
                 },
-                why.as_ref().map(|why| why.last_line("")),
+                why.as_ref().map(|why| self.fate.last_lines(why)),
             );
         }
         #[cfg(test)]

@@ -342,6 +342,47 @@ fn dispatch_010_an_agent_dispatches_with_an_approved_image_alone() {
     unit(&deck, &boss);
 }
 
+/// Scenario: The cluster has no room for an agent a person starts. Its pane says why, and then what the person can do: close an agent and start again, or ask a dispatcher that already runs. It says so again after the deck was killed and started. The pane of a dispatcher that had no room says why and does not send the person to a dispatcher, and neither does anything an agent is told.
+#[spec("substrate/start/038")]
+#[test]
+fn start_038_a_person_is_told_what_to_do_when_there_is_no_room() {
+    const ASK: &str = "ask a dispatcher that already runs";
+    let (mut deck, boss) = deck_with(None, Some("dispatcher"));
+    std::fs::write(deck.root.join(FULL), "no worker at all").unwrap();
+    let person = |deck: &DeckProcess, pane: &str, kind: Option<&str>| {
+        let mut body = start_request(&format!("sh {ROLE}"), pane, URL);
+        body["repository"]
+            .as_object_mut()
+            .unwrap()
+            .remove("subdirectory");
+        body.as_object_mut().unwrap().remove("size");
+        body["authoring_kind"] = kind.into();
+        let reply = approve_and_start(&deck.socket, body);
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply["id"].as_str().unwrap().to_string()
+    };
+    let one = person(&deck, "one", None);
+    for restarted in [false, true] {
+        if restarted {
+            deck.replace(libc::SIGKILL, false);
+        }
+        let mut pane = Pane::of(&deck.socket, &one);
+        pane.shows("no worker at all", LIMIT);
+        pane.shows("then start again. Or ", LIMIT);
+        pane.shows("to try again if there is no room.", LIMIT);
+    }
+    let other = person(&deck, "other", Some("dispatcher"));
+    let mut pane = Pane::of(&deck.socket, &other);
+    pane.shows("no worker at all", LIMIT);
+    let shown = pane.until_its_end(LIMIT);
+    assert!(!shown.contains(ASK), "{shown}");
+
+    let line = format!("dispatch widget {FROM} --single --task 'FIX-2662'");
+    cli(&deck, &boss, &line, "SENT");
+    let said = told(&deck, "boss", "no worker at all");
+    assert!(!said.contains(ASK), "{said}");
+}
+
 /// Scenario: A client asks a cluster deck what it can start, and is offered the dispatcher and no other mode. A person then asks an agent there for a project file: the request is about the agent's own clone, and says to push the file, as the deck starts a team from what is pushed.
 #[spec("substrate/dispatch/007")]
 #[test]

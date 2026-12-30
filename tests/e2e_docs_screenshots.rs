@@ -8096,6 +8096,7 @@ fn docs_screenshot_substrate_start_failed() {
         words.contains("Did not start:")
             && words.contains("start failed — disconnected")
             && words.contains("no worker has room")
+            && words.contains("Or ask a dispatcher that already runs")
     });
 }
 

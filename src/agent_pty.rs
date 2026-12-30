@@ -2454,8 +2454,24 @@ fn settle_in_map(
             crate::substrate::repository_runs::can_start_again(failed.dir(), saved, ran)
         })
     };
+    // Whether a person may start it again, noted, and what its pane says of it.
+    let offer = {
+        let (again, may) = (Arc::clone(&again), may.clone());
+        let (state, key) = (Arc::clone(state), key.to_string());
+        move |no_room: bool| {
+            let offered = may(false);
+            again.store(offered, Ordering::SeqCst);
+            let dispatcher = || {
+                let agents = state.agents();
+                let saved = agents.iter().find(|saved| saved.session_key == key);
+                saved.and_then(|saved| saved.authoring_kind)
+                    == Some(crate::authoring_seeds::AuthoringKind::Dispatcher)
+            };
+            (offered && no_room && !dispatcher()).then_some(NO_ROOM_ADVICE)
+        }
+    };
     if launch.never_started_before() {
-        again.store(may(false), Ordering::SeqCst);
+        launch.advise(offer(launch.no_room()));
     }
     let (lost, lost_key) = (Arc::clone(state), key.to_string());
     let (again_larger, may_larger) = (Arc::clone(&again), may.clone());
@@ -2480,7 +2496,7 @@ fn settle_in_map(
         if let Err(e) = failed.start_failed(&failed_key, why, no_room) {
             tracing::warn!(error = %e, "cluster state: why an agent did not start could not be kept");
         }
-        again.store(may(false), Ordering::SeqCst);
+        offer(no_room)
     }));
     let kept = Arc::clone(state);
     let kept_key = key.to_string();
@@ -6296,6 +6312,13 @@ pub fn blocked_names(blocked: Option<&[BlockedView]>) -> Option<String> {
 #[cfg(unix)]
 const WHEN_THERE_IS_ROOM: &str = "once another agent has finished or was closed, or now with a \
                                   smaller size (`--cpu`, `--memory`)";
+
+/// What a person who started an agent the cluster had no room for can do, in
+/// its pane. Nothing tells them when there is room.
+#[cfg(unix)]
+const NO_ROOM_ADVICE: &str = "Close an agent you no longer need, then start again. Or ask a \
+                              dispatcher that already runs to start this work, and to try again if \
+                              there is no room.";
 
 impl PlacementView {
     /// PRD #2662 M5a: the line both clients show on the agent's card while

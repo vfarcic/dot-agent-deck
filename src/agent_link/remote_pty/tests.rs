@@ -5522,7 +5522,8 @@ fn start_031_an_agent_that_ran_before_a_pane_restart_is_no_failed_start() {
         let failed = Arc::new(std::sync::Mutex::new(Vec::new()));
         let saved = Arc::clone(&failed);
         next.on_start_failed(Box::new(move |why, _| {
-            saved.lock().unwrap().push(why.to_string())
+            saved.lock().unwrap().push(why.to_string());
+            None
         }));
         next.keep_unless_closed(Box::new(|_| {}));
         let mut pty = next

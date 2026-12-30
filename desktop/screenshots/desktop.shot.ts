@@ -2107,6 +2107,7 @@ desktopScenario("substrate-start-failed", async (page) => {
   await expect(page.locator(".placement-badge").first()).toHaveText("Substrate · start failed");
   await expect(page.locator("[data-testid^='start-failed-line-']").first()).toContainText("Did not start: the cluster has no room for the agent");
   await expect(page.getByTestId("agent-pane-overlay").locator(".xterm-rows")).toContainText("no worker has room for the actor");
+  await expect(page.getByTestId("agent-pane-overlay").locator(".xterm-rows")).toContainText("Or ask a dispatcher that already runs");
 });
 
 // PRD #2662 M9h — a team whose orchestrator did not start: its row says why,
