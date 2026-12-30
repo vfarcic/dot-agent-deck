@@ -66,7 +66,7 @@ impl Sandboxed {
         let reply = directory::start(
             &daemon.attach_socket,
             json!({"op":"start-agent","command":program,"agent_type":agent_type,"cwd":folder,
-                "rows":40,"cols":140,"env":[["DOT_AGENT_DECK_PANE_ID",pane]]}),
+                "rows":40,"cols":180,"env":[["DOT_AGENT_DECK_PANE_ID",pane]]}),
         );
         assert_eq!(reply["ok"], true, "start {program}: {reply}");
         let host = substrate::host_dir(&daemon.home, pane);
@@ -227,4 +227,39 @@ fn pi_002_a_fresh_sandboxed_pi_takes_its_tasks_and_sleeps() {
         });
     });
     assert_eq!(pi.read("started"), "1\n");
+}
+
+/// Scenario: On a deck whose agents run in Substrate (the direct host stand-in), start `agy` in a fresh sandbox. It comes up at its prompt with its first-run screens answered, its project trusted and its update check off, and the deck types a line into it for a first task, which its hook then hands over. Once that turn is done the agent goes to sleep, and a second task wakes it and is handed over too.
+#[spec("substrate/antigravity/002")]
+#[test]
+fn antigravity_002_a_fresh_sandboxed_antigravity_takes_its_tasks_and_sleeps() {
+    let agy = Sandboxed::start(
+        "agy",
+        "antigravity",
+        "sandboxed-antigravity",
+        &format!(
+            "echo \"$AGY_CLI_DISABLE_AUTO_UPDATE $AGY_CLI_OSC7501\" >$FILES/started\n\
+             cli=$HOME/.gemini/antigravity-cli\n\
+             grep -q '\"onboardingComplete\": *true' $cli/cache/onboarding.json || exec sleep 600\n\
+             grep -q \"\\\"$PWD\\\"\" $cli/settings.json || exec sleep 600\n\
+             export AGY_TEST_DECK_BIN=$(grep -o '/[^\" \\]*/dot-agent-deck' $HOME/.gemini/config/hooks.json | head -1)\n\
+             cp {}/*.json $FILES && cd $FILES\n\
+             echo '[{{\"osc\":\"idle\"}}]' >request-0.json\n\
+             exec {}/agy",
+            fixture("antigravity"),
+            fixture("antigravity")
+        ),
+    );
+    let turn = std::cell::Cell::new(0);
+    agy.takes_two_tasks(|_, body| {
+        agy.wait(&format!("{body:?} is handed over"), || {
+            agy.read("doorbell-answer.json").contains(body)
+        });
+        turn.set(turn.get() + 1);
+        let next = agy.files.path().join("next.tmp");
+        std::fs::write(&next, r#"[{"hook":"stop.json"},{"osc":"idle"}]"#).unwrap();
+        let request = format!("request-{}.json", turn.get());
+        std::fs::rename(&next, agy.files.path().join(request)).unwrap();
+    });
+    assert_eq!(agy.read("started"), "true on\n");
 }

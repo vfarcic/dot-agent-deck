@@ -5,12 +5,13 @@
 //! actor's durable volume), where nothing has been set up: no deck hooks,
 //! and for Claude Code no record of its first-run screens. [`seed`] writes
 //! what a deck agent on this machine already has, for Claude Code, Codex,
-//! OpenCode and Pi.
+//! OpenCode, Pi and Antigravity.
 //!
 //! For OpenCode, the deck's plugins in `~/.config/opencode`
 //! ([`crate::opencode_manage`]). For Pi, in `~/.pi/agent`, the deck's
 //! extension ([`crate::orchestrator_ext`]) and, in `settings.json`, the
-//! project trusted ([`pi_settings`]).
+//! projects trusted ([`seed_pi`]). For Antigravity, in `~/.gemini`, the answers
+//! to its first-run screens and the deck's hooks ([`seed_antigravity`]).
 //!
 //! For Codex, which runs there without the deck's `wrap`, in `~/.codex`:
 //!
@@ -39,7 +40,7 @@
 //! home. On top of that, each file is read once through a descriptor that is
 //! checked to be a regular file and read no further than [`MAX_SEED_READ`]
 //! bytes, and written through a fresh temporary file renamed over its name
-//! ([`seed_here`]). What the deck's own installers for Codex, OpenCode and Pi
+//! ([`seed_here`]). What the deck's own installers for the other agents
 //! read and replace passes that check first, and the installer then reads it
 //! again by path.
 
@@ -147,8 +148,8 @@ pub struct SeedRequest {
     /// Claude Code when the request names none.
     #[serde(default = "claude_code")]
     pub agent: AgentType,
-    /// The model key the agent starts with (`ANTHROPIC_API_KEY`, or Codex's
-    /// `CODEX_API_KEY`): in Substrate a placeholder the egress gateway
+    /// The model key the agent starts with (`ANTHROPIC_API_KEY`, Codex's
+    /// `CODEX_API_KEY` or Antigravity's `GEMINI_API_KEY`): in Substrate a placeholder the egress gateway
     /// replaces.
     pub api_key: Option<String>,
     /// Whether the start's command itself runs the agent, so that its program
@@ -199,26 +200,6 @@ pub fn codex_config(current: &str, cwd: &str) -> Result<Option<String>, String> 
     Ok(changed.then(|| doc.to_string()))
 }
 
-/// Pi's `settings.json` (`current`, `None` when it is not there) with every
-/// project trusted, or `None` when it already says what Pi does with one: a
-/// person approved the repository, whose `.pi` settings and extensions Pi
-/// would ask about. Pure.
-pub fn pi_settings(current: Option<&[u8]>) -> Result<Option<Vec<u8>>, String> {
-    let mut settings = match current {
-        Some(bytes) => serde_json::from_slice(bytes).map_err(|e| format!("is not valid JSON: {e}")),
-        None => Ok(json!({})),
-    }?;
-    let Value::Object(map) = &mut settings else {
-        return Err("is not a JSON object".into());
-    };
-    if map.contains_key("defaultProjectTrust") {
-        return Ok(None);
-    }
-    map.insert("defaultProjectTrust".into(), json!("always"));
-    let bytes = serde_json::to_vec_pretty(&settings).map_err(|e| e.to_string())?;
-    Ok(Some(bytes))
-}
-
 /// What the agent `spec` starts is told in its environment, for it to fetch
 /// nothing as it starts: no update, and no model list or tools, whose hosts a
 /// sandbox does not reach.
@@ -229,6 +210,7 @@ pub fn switches(spec: &StartSpec) -> &'static [(&'static str, &'static str)] {
             ("OPENCODE_DISABLE_MODELS_FETCH", "1"),
         ],
         Some(AgentType::Pi) => &[("PI_OFFLINE", "1")],
+        Some(AgentType::Antigravity) => &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")],
         _ => &[],
     }
 }
@@ -260,6 +242,7 @@ pub fn seed(
     let (agent, api_key) = match agent_type(spec) {
         Some(agent @ AgentType::ClaudeCode) => (agent, env("ANTHROPIC_API_KEY")),
         Some(agent @ AgentType::Codex) => (agent, env("CODEX_API_KEY")),
+        Some(agent @ AgentType::Antigravity) => (agent, env("GEMINI_API_KEY")),
         Some(agent @ (AgentType::OpenCode | AgentType::Pi)) => (agent, None),
         _ => return Ok(()),
     };
@@ -631,6 +614,7 @@ pub fn seed_here(request: &SeedRequest) -> Result<(), String> {
         }),
         AgentType::OpenCode => seed_opencode(request),
         AgentType::Pi => seed_pi(request),
+        AgentType::Antigravity => seed_antigravity(request),
         _ => Ok(()),
     }
 }
@@ -648,7 +632,74 @@ fn seed_opencode(request: &SeedRequest) -> Result<(), String> {
         .map_err(|e| format!("installing the deck's plugins for OpenCode: {e}"))
 }
 
-/// Pi's extension and settings ([`self`]).
+/// Have `edit` change the JSON object in the file at `path`, `{}` when it is
+/// not there, and write it when that changed it.
+fn edit_json(
+    path: &Path,
+    edit: impl FnOnce(&mut serde_json::Map<String, Value>),
+) -> Result<(), String> {
+    let held: Value = match read_regular(path)? {
+        Some(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|e| format!("{}: is not valid JSON: {e}", path.display()))?,
+        None => json!({}),
+    };
+    let mut new = held.clone();
+    edit(
+        new.as_object_mut()
+            .ok_or_else(|| format!("{}: is not a JSON object", path.display()))?,
+    );
+    if new == held {
+        return Ok(());
+    }
+    replace_file(
+        path,
+        &serde_json::to_vec_pretty(&new).map_err(|e| e.to_string())?,
+    )
+}
+
+/// Antigravity's hooks and the answers to its first-run screens ([`self`]):
+/// its welcome done, the project trusted, since a person approved it, and
+/// its sign-in with `GEMINI_API_KEY`, which it needs told: it asks for a login
+/// with the variable alone, and does not start with that setting and no key.
+fn seed_antigravity(request: &SeedRequest) -> Result<(), String> {
+    let cli = own_dir(&request.home, ".gemini/antigravity-cli")?;
+    let config = own_dir(&request.home, ".gemini/config")?;
+    read_regular(&config.join("hooks.json"))?;
+    edit_json(
+        &own_dir(&cli, "cache")?.join("onboarding.json"),
+        |welcome| {
+            for done in ["onboardingComplete", "consumerOnboardingComplete"] {
+                welcome.insert(done.into(), json!(true));
+            }
+        },
+    )?;
+    let mut folders = vec![json!(request.cwd)];
+    folders.extend(std::fs::canonicalize(&request.cwd).map(|dir| json!(dir)));
+    edit_json(&cli.join("settings.json"), |settings| {
+        let trusted = settings
+            .entry("trustedWorkspaces")
+            .or_insert_with(|| json!([]));
+        if let Value::Array(trusted) = trusted {
+            for folder in folders {
+                if !trusted.contains(&folder) {
+                    trusted.push(folder);
+                }
+            }
+        }
+        let gemini = json!("gemini");
+        if request.api_key.is_some() {
+            settings.entry("modelProvider").or_insert(gemini);
+        } else if settings.get("modelProvider") == Some(&gemini) {
+            settings.remove("modelProvider");
+        }
+    })?;
+    crate::antigravity_hooks_manage::install_to(&config, &request.exe.to_string_lossy())
+        .map_err(|e| format!("installing the deck's hooks for Antigravity: {e}"))
+}
+
+/// Pi's extension, and every project trusted in its settings unless they say
+/// something of it ([`self`]): a person approved the repository, whose `.pi`
+/// settings and extensions Pi would ask about.
 fn seed_pi(request: &SeedRequest) -> Result<(), String> {
     use crate::orchestrator_ext::{EXTENSION_FILES, materialize};
     let dir = own_dir(&request.home, ".pi/agent")?;
@@ -656,12 +707,11 @@ fn seed_pi(request: &SeedRequest) -> Result<(), String> {
     for (name, _) in EXTENSION_FILES {
         read_regular(&extension.join(name))?;
     }
-    let settings = dir.join("settings.json");
-    if let Some(bytes) = pi_settings(read_regular(&settings)?.as_deref())
-        .map_err(|e| format!("{}: {e}", settings.display()))?
-    {
-        replace_file(&settings, &bytes)?;
-    }
+    edit_json(&dir.join("settings.json"), |settings| {
+        settings
+            .entry("defaultProjectTrust")
+            .or_insert_with(|| json!("always"));
+    })?;
     materialize(&extension)
         .map(drop)
         .map_err(|e| format!("installing the deck's extension for Pi: {e}"))
@@ -1345,6 +1395,58 @@ mod tests {
         refuses_planted(
             AgentType::Pi,
             &[settings, ".pi/agent/extensions/dot-agent-deck/index.ts"],
+        );
+    }
+
+    /// Scenario: Start Antigravity in a fresh sandbox home with a Gemini key's placeholder. Its first-run screens are answered, the project is trusted, it is set to use the key, and the deck's hooks are in its config. A start without the key takes that last setting back, what a person set stays, and a planted link is refused.
+    #[spec("substrate/antigravity/001")]
+    #[test]
+    fn antigravity_001_a_fresh_home_needs_no_answer_and_has_the_decks_hooks() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let request = |api_key: Option<&str>| SeedRequest {
+            home: home.clone(),
+            cwd: "/deck/work".into(),
+            exe: "/usr/local/bin/dot-agent-deck".into(),
+            agent: AgentType::Antigravity,
+            api_key: api_key.map(str::to_string),
+            runs_agent: true,
+        };
+        let json = |name: &str| -> Value {
+            serde_json::from_slice(&std::fs::read(home.join(".gemini").join(name)).unwrap())
+                .unwrap()
+        };
+        let settings = "antigravity-cli/settings.json";
+        seed_here(&request(Some("dad-placeholder-x"))).unwrap();
+        assert_eq!(
+            json(settings),
+            json!({"trustedWorkspaces": ["/deck/work"], "modelProvider": "gemini"})
+        );
+        assert_eq!(
+            json("antigravity-cli/cache/onboarding.json"),
+            json!({"onboardingComplete": true, "consumerOnboardingComplete": true})
+        );
+        let hooks = json("config/hooks.json").to_string();
+        assert!(hooks.contains("/usr/local/bin/dot-agent-deck"), "{hooks}");
+
+        std::fs::write(
+            home.join(".gemini").join(settings),
+            r#"{"trustedWorkspaces":["/mine"],"modelProvider":"gemini","theme":"dark"}"#,
+        )
+        .unwrap();
+        seed_here(&request(None)).unwrap();
+        assert_eq!(
+            json(settings),
+            json!({"trustedWorkspaces": ["/mine", "/deck/work"], "theme": "dark"})
+        );
+        refuses_planted(
+            AgentType::Antigravity,
+            &[
+                ".gemini/antigravity-cli/settings.json",
+                ".gemini/antigravity-cli/cache/onboarding.json",
+                ".gemini/config/hooks.json",
+            ],
         );
     }
 }

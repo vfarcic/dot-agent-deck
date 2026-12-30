@@ -23336,6 +23336,22 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** how the clients draw it (`substrate/start/007`).
 - **Platform coverage:** linux.
 
+#### substrate/antigravity
+
+##### substrate/antigravity/001 — A fresh sandbox home needs no answer from a person for Antigravity.
+- **Layer:** fast unit (`src/agent_host/home.rs`).
+- **Agent:** none.
+- **Asserts:** its welcome is done, the folder it starts in is trusted, it signs in with the Gemini key when it starts with one and a later start without the key takes that setting back, a person's own settings stay, and the deck's hooks name the sandbox's deck; a symlink and an over-large file in place of each file are refused naming it.
+- **Does not assert:** that Antigravity reads those settings that way (`tests/support/antigravity_live.rs` seeds the same for the real one).
+- **Platform coverage:** mac+linux.
+
+##### substrate/antigravity/002 — A fresh Antigravity in a sandbox takes its tasks and sleeps after each.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_sandboxed_agents.rs`), real daemon and agent host on the direct transport, with the stand-in suspend.
+- **Agent:** the scripted `agy`, which does not come up when its welcome is not done or its folder not trusted, and runs the deck named by the sandbox's hooks.
+- **Asserts:** it is started with its update check off and its status reports on; the deck rings for a first task and the hook hands it over; the agent sleeps once that turn is done; and a second task wakes it, is handed over and is followed by sleep too.
+- **Does not assert:** a real Antigravity, a model turn, or a cluster.
+- **Platform coverage:** linux.
+
 #### substrate/opencode
 
 ##### substrate/opencode/001 — A fresh sandbox home has the deck's OpenCode plugins.
