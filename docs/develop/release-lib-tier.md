@@ -8,7 +8,9 @@ Issue #2134. Until this tier, CI built no test in the release profile: its test 
 scripts/test-release-lib.sh            # any extra arguments go to nextest
 ```
 
-The script runs `cargo build --release --bin dot-agent-deck`, then `cargo nextest run --release --lib` with `OTEL_SDK_DISABLED=true` as the `test-fast` alias sets it. A release build is the heaviest compile in the repository.
+The script runs `cargo nextest run --release --lib --test inbox_adapter_floor` with `OTEL_SDK_DISABLED=true` as the `test-fast` alias sets it. A release build is the heaviest compile in the repository.
+
+**The integration test is there for the bin.** Cargo builds a package's bins for any of its integration tests, and `inbox_adapter_floor` is a single test, of the bin itself. A separate `cargo build --release --bin dot-agent-deck` in front gives the same bin for much more work: dev-dependencies add tokio's `test-util` feature, so a build without them compiles the deck's library, and the dependencies above tokio, a second time (issue #3075).
 
 **The bin build is not optional.** `--lib` builds no bin target, and the lib tests that spawn a Wrapper-strategy agent (Codex) run `dot-agent-deck wrap` from the build beside the test binary, `target/release/dot-agent-deck`. Without it they fall back to whatever `dot-agent-deck` `$PATH` names. On a runner that is nothing, so the wrapper never starts, the `/bin/cat` stand-in agent counts as exited at once, and five tests fail with "no live owner" (`quota_block_cleared_before_the_notice_is_not_reported`, `quota_publish_does_not_wait_on_a_busy_orchestrator_writer`, `raw_oversized_codex_rollout_frames_are_bounded_at_admission`, `a_codex_failure_superseded_by_a_newer_turn_does_not_repaint_the_card`, `dispatch_one_owned_reports_an_already_published_block_to_the_new_delegation`). On a developer's machine it would be the installed deck. `cargo test-fast` never meets this, because the integration tests make it build the bin. The same holds for a debug `cargo nextest run --lib` (measured in a cloud sandbox, 2026-11-08: the same five fail in a debug build without the bin, and pass in a release one with it).
 
@@ -43,10 +45,10 @@ Issue #2134 listed two tests that failed in a release build only: `retained_stor
 
 ## Its cost
 
-Measured on 2026-11-08 on the branch that added it, each from a cold `target/`. Most of each wall time is the release build in front of the 5328 tests, whose run took 175 seconds on GitHub's 4 CPUs.
+Issue #3075 shortened the job, which most pull requests waited for. Before it, the job took a median of 20.8 minutes: about 80 seconds of dependencies, a build of the library and the bin (about 4 minutes), a second build of the library beside the test binary (10 to 11 minutes) and 4.4 minutes of tests. Three things changed, and none of them changes what is tested or the profile it is built with:
 
-| where | wall | measured |
-| --- | --- | --- |
-| GitHub Actions `release-lib`, `ubuntu-latest`, no cache | 13m58s | run [`42454635091`](https://github.com/vfarcic/dot-agent-deck/actions/runs/42454635091) |
+- **One cargo command**, so the library is compiled once ([Running it](#running-it)).
+- **`build-release`'s cache.** The job restores the entry that job saves from `main` (`shared-key: build-release`) and saves none, so it adds nothing to the repository's 10 GB of caches. Cargo then compiled 33 crates instead of 281. The key also holds a hash of the `CARGO*` and `RUST*` variables, so setting one of those in either job's `env:` makes this job build cold again. The log of its cache step says whether an entry was restored.
+- **Twelve tests at once** on the runner's four cores. The tests wait on timers and PTYs: a run used about 150 seconds of CPU whatever the count, and took about 268 seconds at four, 145 at eight and 104 at twelve. All 12 runs at twelve passed. The job passes the count, not the script, so a local run keeps nextest's default.
 
-The GitHub job never saves a Rust cache, on `main` included (`save-if: false`), so it has none of its own to restore and builds cold every time. The repository's caches were already over GitHub's 10 GB limit when it was added (10.56 GB, 2026-11-08), and one more release-profile cache saved from `main` would evict `main`'s other entries (the cache note above `jobs:` in `ci.yml`). Sharing `build-release`'s cache was not taken: that job builds neither the lib's test target nor the dev-dependencies, so this job would still build those cold.
+**What is left is the size of the main crate.** The library takes about 180 seconds, and the test binary, which links it and so cannot start before it ends, about 446. No compiler setting tried shortens that: on one machine (run [`52633163853`](https://github.com/vfarcic/dot-agent-deck/actions/runs/52633163853)) the release profile as shipped built in 625 and 628 seconds, `opt-level=2` in 631, 64 codegen units in 663 and 256 in 693. Compare settings inside one job only, because the same build took 625 to 832 seconds on different runners.

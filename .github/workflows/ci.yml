@@ -906,6 +906,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.100.1
+      # `release-lib` restores this entry too, by this job's id (issue #3075).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
@@ -1067,12 +1068,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.100.1
-      # Never saves, `main` included: the repository's caches are already over
-      # GitHub's 10 GB limit (the cache note above `jobs:`), and a release-profile
-      # cache saved here would be one more entry evicting `main`'s others. So
-      # this job builds cold (docs/develop/release-lib-tier.md, "Its cost").
+      # Restores the entry `build-release` saves from `main` and saves none, so it
+      # adds nothing to the repository's 10 GB of caches: that job compiles the
+      # same release-profile dependencies. `shared-key` replaces the job's name in
+      # the cache key, so it has to stay `build-release`'s job id, and a
+      # `CARGO*` or `RUST*` variable in this job's `env:` would change the key and
+      # miss the entry (docs/develop/release-lib-tier.md, "Its cost").
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          shared-key: build-release
           save-if: false
       - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
         with:
@@ -1087,7 +1091,9 @@ jobs:
         with:
           cache-name: desktop-build
           packages: ${{ env.DESKTOP_BUILD_DEBS }}
-      - run: scripts/test-release-lib.sh
+      # Three tests per core (issue #3075): they wait on timers and PTYs far more
+      # than they compute (docs/develop/release-lib-tier.md, "Its cost").
+      - run: scripts/test-release-lib.sh --test-threads 12
       - name: Preserve this attempt's test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -1095,67 +1101,6 @@ jobs:
           name: nextest-release-lib-attempt-${{ github.run_attempt }}
           path: target/nextest/default/junit.xml
           if-no-files-found: warn
-
-  # TEMPORARY (issue #3075): measures release-lib variants; removed before the PR.
-  release-lib-lab:
-    needs: changes
-    if: github.event_name == 'workflow_dispatch' && !inputs.linux_jobs
-    runs-on: ubuntu-latest
-    timeout-minutes: 150
-    strategy:
-      fail-fast: false
-      matrix:
-        rep: [1]
-        variant: [sequence]
-    env:
-      DAD_VERSION: ${{ needs.changes.outputs.dad_version }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: 1.100.1
-      - if: matrix.variant != 'old'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: build-release
-          save-if: false
-      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
-        with:
-          tool: cargo-nextest@0.9.152
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: 26
-      - uses: ./.github/actions/apt-install
-        with:
-          cache-name: desktop-build
-          packages: ${{ env.DESKTOP_BUILD_DEBS }}
-      - name: Build
-        run: |
-          lscpu | grep 'Model name'
-          build() {
-            local label=$1; shift
-            touch src/lib.rs
-            local start=$SECONDS
-            cargo nextest run --release --lib --test inbox_adapter_floor --no-run --timings "$@"
-            echo "LAB build $label $((SECONDS - start))s"
-            grep -h -A100000 'UNIT_DATA = ' target/cargo-timings/cargo-timing.html | sed -n '/UNIT_DATA/,/^];/p' | sed 's/.*UNIT_DATA = //; s/^];/]/' | jq -r '.[] | select(.name=="dot-agent-deck") | "LAB unit \(.target) \(.mode // "") start \(.start) dur \(.duration)"' || true
-            df -h / | tail -1
-          }
-          p=profile.release.package.dot-agent-deck
-          build warmup
-          build default
-          build cgu64 --config "$p.codegen-units=64"
-          build cgu256 --config "$p.codegen-units=256"
-          build opt2 --config "$p.opt-level=2"
-          build default-again
-      - name: Test
-        run: |
-          for n in 12 12 12 12 12 12; do
-            cargo nextest run --release --lib --test inbox_adapter_floor --test-threads "$n" --status-level fail --final-status-level slow --config "env.OTEL_SDK_DISABLED='true'" && rc=0 || rc=$?
-            echo "LAB test threads $n rc $rc"
-          done
 
   # The required `build` context: green only when every part in its `needs:`
   # is (not `release-lib`, which is advisory). A part
