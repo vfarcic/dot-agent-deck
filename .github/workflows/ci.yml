@@ -942,6 +942,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.100.1
+      # `release-lib` restores this entry too, by this job's id (issue #3075).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
@@ -1103,12 +1104,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.100.1
-      # Never saves, `main` included: the repository's caches are already over
-      # GitHub's 10 GB limit (the cache note above `jobs:`), and a release-profile
-      # cache saved here would be one more entry evicting `main`'s others. So
-      # this job builds cold (docs/develop/release-lib-tier.md, "Its cost").
+      # Restores the entry `build-release` saves from `main` and saves none, so it
+      # adds nothing to the repository's 10 GB of caches: that job compiles the
+      # same release-profile dependencies. `shared-key` replaces the job's name in
+      # the cache key, so it has to stay `build-release`'s job id, and a
+      # `CARGO*` or `RUST*` variable in this job's `env:` would change the key and
+      # miss the entry (docs/develop/release-lib-tier.md, "Its cost").
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          shared-key: build-release
           save-if: false
       - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
         with:
@@ -1123,7 +1127,9 @@ jobs:
         with:
           cache-name: desktop-build
           packages: ${{ env.DESKTOP_BUILD_DEBS }}
-      - run: scripts/test-release-lib.sh
+      # Three tests per core (issue #3075): they wait on timers and PTYs far more
+      # than they compute (docs/develop/release-lib-tier.md, "Its cost").
+      - run: scripts/test-release-lib.sh --test-threads 12
       - name: Preserve this attempt's test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

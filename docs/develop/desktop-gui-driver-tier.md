@@ -41,6 +41,7 @@ The comments beside each scenario record what it was measured against.
 | `terminal_005` | Shrinking the window, and one zoom step and back, change `stty size` inside the PTY, and the zoom key reaches the shell as nothing. |
 | `fleet_001` | Two real daemons, one of them reached through the app's own `ssh` tunnel, stay apart although their agents share an id. Stopping one degrades that deck alone. |
 | `add_deck_012_1` to `add_deck_012_5` | **Add a deck** starts an agent and opens its pane, or says why it could not. |
+| `notification_001` | A click on a question's system notification gives the window the focus and opens the agent that asked. The notification server is a stand-in on a private session bus (`notification-server.ts`), which needs `dbus-daemon`. |
 | `icons_001` | Zooming to 250% with the zoom keys enlarges the line icons without thickening their strokes. |
 | `single_instance_001` | Starting the app a second time opens no window, exits, and gives the running app's window the focus. |
 | `ports_001` | The two ports given to `tauri-driver` always differ. It opens no window. |

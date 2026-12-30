@@ -18695,6 +18695,7 @@ The desktop's question age and its notification. These tests live in the webview
 - **question/desktop/036** — vitest `question/desktop/036: …`, five tests (`desktop/src/lib/questionNotifier.test.ts`, issue #2075): with the setting at 10 minutes, nothing before ten minutes, one notification at ten and none after; a question answered sooner never notifies and the same question never twice; the setting at 0 posts nothing and a question with no time is skipped; the record of what was notified names the daemon and the pane, and the body is cut at 120 characters; the hook, on a fake timer at the default, posts once, and never when the setting is Off; a question still waiting keeps its record when more than the ledger's 1,000 other questions have been notified, so it never notifies twice; and nothing is posted before the saved settings are read, so a fleet that arrives first cannot notify at the default when the saved setting is Off; a question on a deck the app is not connected to is not waiting; a post the system refuses is tried again on the next check and, once posted, never again (PR #2208 review). Does not assert that the OS shows the notification.
 - **question/desktop/037** — vitest `question/desktop/037: …`, two tests (`desktop/src/components/AgentTileQuestion.test.tsx`, issue #2075): the tile reads `QUESTION 12m` and `QUESTION 13m` a minute later; a tile with no question has no badge, and an untimed question shows `QUESTION` alone.
 - **question/desktop/038** — vitest `question/desktop/038: defaults to ten minutes, saves the choice, and keeps an absent section absent` (`desktop/src/components/AgentTileQuestion.test.tsx`, issue #2075): Settings → Notifications reads "After 10 minutes", choosing Off saves `questions.notify = 0`; the bridge keeps an absent `[questions]` section absent, keeps and offers a hand-edited 7, and reads -1 as 10.
+- **question/desktop/039** — vitest `question/desktop/039: …`, three tests (`desktop/src/QuestionNotificationClick.test.tsx`, issue #3099): with two decks whose agents share ids, the notification posted for a question on the second deck names that agent, and its click opens that agent's pane there; with another agent's pane open, a click for an agent that has gone since, or whose id a restarted daemon gave to another agent, leaves that pane open. The click is the crate's event, played back with what the notification was posted with. Does not assert the plugin, the crate's half (`question_notification.rs`'s own unit test) or the window coming forward (`desktop/notification/001`).
 
 #### question/hold
 
@@ -20504,6 +20505,15 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Asserts:** the agent is on the dashboard under the Windows deck; its Terminal attaches while a live `daemon proxy-stdio` ssh client and no socket tunnel is open; a prompt typed in the terminal reaches Claude once and whole; the pane shows `working`; the terminal then shows `TOTAL=` with the sum of two random numbers that only a script on that deck prints, so neither the prompt nor the script's output contains it; and the pane shows `idle` again.
 - **Does not assert:** a real Windows host, OpenSSH server or named pipe, Windows WebView2, New agent on the far deck, or another agent CLI.
 - **Platform coverage:** Linux WebKitGTK only, with the prerequisites of `desktop/fleet/001`.
+
+##### desktop/notification/001 — Clicking a question's system notification brings the window forward on the agent that asked.
+
+- **Test:** `desktop/driver/notification.test.ts`, `notification_001`.
+- **Layer:** native Tauri/WebKitGTK driver (`tauri-driver` and `WebKitWebDriver` under Xvfb) against a real `daemon serve`, with a stand-in `org.freedesktop.Notifications` server on a private `dbus-daemon`. The page's clock runs eleven minutes ahead, so the question is due at once.
+- **Agent:** none; a `bash` that runs the real `dot-agent-deck hook` on a Claude Code permission payload, beside a second idle shell. No credential.
+- **Asserts:** one notification is posted, naming the agent that asked; after the window loses the focus, a click on the notification, which the server reports only if the app offered the click action, opens that agent's pane and gives the window the focus.
+- **Does not assert:** restoring a minimised window (Xvfb runs no window manager), a real desktop's notification server or its focus rules, or Windows and macOS, whose clicks reach the app through other code in the plugin.
+- **Platform coverage:** Linux WebKitGTK only.
 
 ##### desktop/add-deck/012 — Add a deck in the real window: the agent's pane opens, or the dialog goes back to the picker saying why.
 
