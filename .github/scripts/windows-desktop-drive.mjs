@@ -6,6 +6,10 @@
 //
 //   start-daemon         press Start daemon and wait until the deck is connected
 //   start-pane <command> start a pane that runs <command>
+//   console-pane <shell> start a pane that runs cmd or powershell, open it in the
+//                        window at two sizes, and check that it shows what the
+//                        shell wrote at its start each time, and that a right click
+//                        in it is about its text; then end it
 //   zoom <level>         save a zoom level in the settings
 //   expect-zoom <level>  check the settings the app reads back
 //   offers               check what the app offers: itself through its installer, and
@@ -50,11 +54,15 @@ socket.onmessage = ({ data }) => {
   pending.delete(message.id);
 };
 
-async function evaluate(expression) {
+function send(method, params = {}) {
   const id = ++nextId;
   const answer = new Promise((resolve) => pending.set(id, resolve));
-  socket.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, returnByValue: true, awaitPromise: true } }));
-  const { result, error } = await answer;
+  socket.send(JSON.stringify({ id, method, params }));
+  return answer;
+}
+
+async function evaluate(expression) {
+  const { result, error } = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
   if (error || result.exceptionDetails) throw new Error(JSON.stringify(error ?? result.exceptionDetails));
   return result.result.value;
 }
@@ -93,6 +101,31 @@ function check(condition, what) {
   console.log(`   ok: ${what}`);
 }
 
+/**
+ * Runs in the page before the app does. A terminal is drawn on a canvas, so its
+ * text is read from xterm.js, which the app puts into a Map of its own.
+ */
+const captureTerminals = `(() => {
+  const set = Map.prototype.set;
+  const terminals = (window.__smokeTerminals = []);
+  Map.prototype.set = function (key, value) {
+    if (value?.element instanceof HTMLElement && typeof value.onData === "function") terminals.push(value);
+    return set.call(this, key, value);
+  };
+})()`;
+/** The text of the terminal on screen, or "" while there is none. */
+const terminalText = `(() => {
+  const terminal = window.__smokeTerminals?.findLast((candidate) => candidate.element.isConnected);
+  if (!terminal) return "";
+  const buffer = terminal.buffer.active;
+  return Array.from({ length: buffer.length }, (_, row) => buffer.getLine(row).translateToString(true)).join("\\n").trimEnd();
+})()`;
+/** What each shell writes at its start, and its prompt behind it. */
+const shells = {
+  cmd: /Microsoft Windows \[[^\]]+\][^]*\n[A-Z]:\\[^\n]*>$/,
+  powershell: /Windows PowerShell[^]*\nPS [A-Z]:\\[^\n]*>$/,
+};
+
 const commands = {
   async "start-daemon"() {
     await until("the window offers Start daemon, and it was pressed", press("main", "Start daemon"));
@@ -108,6 +141,47 @@ const commands = {
     const action = { type: "start_agent", deckId: connection.deckId, command: argument, cwd: process.env.USERPROFILE, displayName: "update test" };
     const { ok, agentId } = await invoke("desktop_run_action", { action });
     check(ok && agentId, `a pane was started (${agentId})`);
+  },
+  async "console-pane"() {
+    const connected = `document.querySelector('[data-testid="daemon-stop"]:not(:disabled)') !== null`;
+    await send("Page.enable");
+    await send("Page.addScriptToEvaluateOnNewDocument", { source: captureTerminals });
+    await send("Page.reload");
+    await until("the window was loaded again", `window.__smokeTerminals !== undefined && ${connected}`);
+
+    const { connection } = await invoke("desktop_get_snapshot");
+    const name = `smoke ${argument}`;
+    const action = { type: "start_agent", deckId: connection.deckId, command: argument, cwd: process.env.USERPROFILE, displayName: name };
+    const { ok, agentId } = await invoke("desktop_run_action", { action });
+    check(ok && agentId, `a pane that runs ${argument} was started (${agentId})`);
+    // Its shell has written all it writes by itself, at the size panes start with.
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+
+    for (const [width, height] of [[1100, 760], [1400, 900]]) {
+      await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+      await until("the pane was opened", `(() => {
+        const row = [...document.querySelectorAll("[role=row]")].find((candidate) => candidate.getAttribute("aria-label") === ${JSON.stringify(`Open ${name} agent`)});
+        row?.click();
+        return row !== undefined;
+      })()`);
+      const end = Date.now() + 20_000;
+      let text = "";
+      while (!shells[argument].test(text) && Date.now() < end) {
+        await pause();
+        text = await evaluate(terminalText);
+      }
+      check(shells[argument].test(text), `at ${width}x${height} it shows the shell's first lines and its prompt:\n${text}\n  `);
+      if (width === 1100) await rightClick();
+      await until("the pane was closed", `(() => {
+        const button = document.querySelector('[data-testid="agent-pane-overlay"] [aria-label="Back to dashboard"]');
+        button?.click();
+        return button !== null;
+      })()`);
+      await until("the dashboard is back", `!(${shown("agent-pane-overlay")})`);
+    }
+    await send("Emulation.clearDeviceMetricsOverride");
+    const ended = await invoke("desktop_run_action", { action: { type: "stop_agent", deckId: connection.deckId, agentId } });
+    check(ended.ok, "the pane was ended");
   },
   async zoom() {
     const { settings } = await invoke("desktop_get_settings");
@@ -175,6 +249,28 @@ const commands = {
     await until("the dialog closed", pressId("upgrade-close"));
   },
 };
+
+/** Right-clicks into the open terminal while its program writes, and checks what the menu is about. */
+async function rightClick() {
+  const at = await evaluate(`(() => {
+    const box = document.querySelector(".terminal-host").getBoundingClientRect();
+    window.addEventListener("contextmenu", (event) => {
+      window.__smokeMenu = { field: event.target.matches(".xterm-helper-textarea"), kept: !event.defaultPrevented };
+      // The menu itself would wait for somebody.
+      event.preventDefault();
+    });
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  })()`);
+  const mouse = { ...at, button: "right", clickCount: 1 };
+  await send("Input.dispatchMouseEvent", { ...mouse, type: "mousePressed", buttons: 2 });
+  // As output does, it moves the text field to where the program writes.
+  await evaluate(`new Promise((resolve) => window.__smokeTerminals.findLast((candidate) => candidate.element.isConnected).write("\\x1b7\\x1b[H\\x1b8", resolve))`);
+  await pause();
+  await send("Input.dispatchMouseEvent", { ...mouse, type: "mouseReleased", buttons: 0 });
+  await until("a right click in the terminal asked for a menu", "window.__smokeMenu !== undefined");
+  const { field, kept } = await evaluate("window.__smokeMenu");
+  check(field && kept, `the menu is the text field's, and is not held back (${field}, ${kept})`);
+}
 
 try {
   if (!commands[command]) throw new Error(`no such command: ${command}`);

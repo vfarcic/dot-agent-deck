@@ -24,7 +24,9 @@
 ; - Uninstalling removes the logon task `daemon install` registered, when it runs
 ;   the CLI in this folder, and does not end what the task started.
 ; - Uninstalling removes the hooks that agents run this folder's CLI with, and
-;   leaves those of another copy.
+;   leaves those of another copy. It does so after the last question, so that
+;   Cancel leaves them. When it cannot remove them all, it goes on and says so at
+;   its end.
 ; - Uninstalling asks first. The daemon then keeps its program, which its agents
 ;   run too, and what is left of the folder goes at the next sign-in.
 ; - The command that does so names the folder, and cmd.exe reads part of a name
@@ -85,6 +87,10 @@ Var DeckKept
 
 ; 1 when the uninstaller found a daemon that runs from this folder.
 Var DeckRunning
+
+; What the uninstaller has to say at its end, each part after an empty line, or
+; empty when that is nothing.
+Var DeckSay
 
 ; Set ${result} to the command that deletes ${files}, names in this folder, and
 ; then the folder when nothing else is in it, provided that ${guard} holds. It
@@ -311,6 +317,7 @@ FunctionEnd
 
 !macro NSIS_HOOK_PREUNINSTALL
   StrCpy $DeckRunning 0
+  StrCpy $DeckSay ""
   Push $0
   Push $1
   !insertmacro DeckDeleteAsides "${DECK_CLI_ASIDE}"
@@ -350,6 +357,10 @@ FunctionEnd
   Pop $4
   !insertmacro DeckDeleteAsides "${DECK_APP_ASIDE}"
 
+  ; Tauri does this right after the hook. Done here first, because Cancel ends the
+  ; uninstaller, and what comes next cannot be undone.
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+
   ; The CLI knows the task's name and whether it runs this very file. It only
   ; deletes the task. It also knows each agent's hooks, and whose they are: left
   ; behind, they would name a file that is gone, and the agent would report an
@@ -357,6 +368,10 @@ FunctionEnd
   ${If} $UpdateMode <> 1
     nsExec::Exec /TIMEOUT=30000 '"$INSTDIR\${DECK_CLI}" hooks uninstall --only-this-program'
     Pop $0
+    ${If} $0 != 0
+    ${AndIfNot} ${Silent}
+      StrCpy $DeckSay "$\n$\nSome of the hooks that ${PRODUCTNAME} added to your agents' settings could not be removed, and those agents may now report an error for each. In the settings files of Claude Code, OpenCode, Codex and Antigravity, delete the entries that run $INSTDIR\${DECK_CLI}."
+    ${EndIf}
     nsExec::Exec /TIMEOUT=30000 '"$INSTDIR\${DECK_CLI}" daemon uninstall --only-this-program'
     Pop $0
   ${EndIf}
@@ -461,13 +476,14 @@ FunctionEnd
     ${Else}
       ; The folder was moved to such a place after the installation.
       DeleteRegValue HKCU "${DECK_RUNONCE}" "${DECK_RUNONCE_VALUE}"
-      !define DECK_LEFT "${PRODUCTNAME} is uninstalled, but some of its files are still in use and stay in $INSTDIR. Delete that folder yourself after you sign in the next time."
-      ${If} ${Silent}
-        !insertmacro WriteErrorToConsole "${DECK_LEFT}$\n"
-      ${ElseIf} $PassiveMode <> 1
-        MessageBox MB_OK|MB_ICONEXCLAMATION "${DECK_LEFT}"
-      ${EndIf}
-      !undef DECK_LEFT
+      StrCpy $DeckSay "$DeckSay$\n$\nSome of its files are still in use and stay in $INSTDIR. Delete that folder yourself after you sign in the next time."
+    ${EndIf}
+  ${EndIf}
+  ${If} $DeckSay != ""
+    ${If} ${Silent}
+      !insertmacro WriteErrorToConsole "${PRODUCTNAME} is uninstalled.$DeckSay$\n"
+    ${ElseIf} $PassiveMode <> 1
+      MessageBox MB_OK|MB_ICONEXCLAMATION "${PRODUCTNAME} is uninstalled.$DeckSay"
     ${EndIf}
   ${EndIf}
   Pop $5

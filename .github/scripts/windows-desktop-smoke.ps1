@@ -201,6 +201,36 @@ RunSetup $uninstaller '/S'
 WaitForFolderGone
 foreach ($file in $hookFiles) { Check (-not (HooksRun $file $cli)) "$file does not run it any more" }
 
+Step 'Terminals in the app show what their shells wrote'
+RunSetup $Installer '/S'
+$running, $daemon = StartDaemonFromApp
+Drive 'console-pane' 'cmd'
+Drive 'console-pane' 'powershell'
+& $cli daemon stop | Out-Host
+WaitFor 'the daemon is gone' { -not (Alive $daemon) }
+
+Step 'Cancel the uninstaller at its last question'
+InstallHooks $cli
+# The daemon is stopped, so the open app is all it asks about.
+UninstallByHand @('Uninstall', 'Uninstall'), @('is running', 'Cancel')
+Check (Alive $running) 'the app is still open'
+CheckInstalled
+foreach ($file in $hookFiles) { Check (HooksRun $file $cli) "$file still runs $cli" }
+CloseApp $running
+
+Step 'Uninstall with a linked settings file'
+$linked = $hookFiles[1]
+$target = Join-Path $env:USERPROFILE 'linked-hooks.json'
+Move-Item -LiteralPath $linked -Destination $target
+New-Item -ItemType SymbolicLink -Path $linked -Target $target | Out-Null
+RunSetup $uninstaller '/S'
+WaitForFolderGone
+Check (HooksRun $target $cli) 'the linked file is as it was'
+RunSetup $Installer '/S'
+UninstallByHand @('Uninstall', 'Uninstall'), @('could not be removed', 'OK')
+WaitForFolderGone
+Remove-Item -LiteralPath $linked, $target
+
 Step 'Uninstall with a logon task and hooks that run another copy'
 RunSetup $Installer '/S'
 $other = Join-Path $env:USERPROFILE 'deck-other'

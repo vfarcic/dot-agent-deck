@@ -69,6 +69,97 @@ function RunSetup([string] $file, [string[]] $arguments, [int] $code = 0) {
     }
 }
 
+# The questions and messages an uninstaller that is not silent shows, and the
+# buttons in them. A test answers them through Windows' own messages, as nobody
+# sits at the runner.
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class Dialogs {
+    delegate bool Visit(IntPtr window, IntPtr parameter);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Visit visit, IntPtr parameter);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, Visit visit, IntPtr parameter);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr window, StringBuilder name, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr window, StringBuilder text, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeoutW(IntPtr window, uint message, IntPtr w, StringBuilder l, uint flags, uint wait, out IntPtr result);
+    [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr window);
+    [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr window, uint message, IntPtr w, IntPtr l);
+
+    static string Text(IntPtr window) {
+        var text = new StringBuilder(4096);
+        IntPtr result;
+        SendMessageTimeoutW(window, 0x000D, (IntPtr) text.Capacity, text, 2, 2000, out result);
+        return text.ToString();
+    }
+    static string Class(IntPtr window) {
+        var name = new StringBuilder(256);
+        GetClassNameW(window, name, name.Capacity);
+        return name.ToString();
+    }
+    // The dialogs of these processes that take input, each with all its text.
+    public static Dictionary<IntPtr, string> Of(uint[] processes) {
+        var found = new Dictionary<IntPtr, string>();
+        EnumWindows((window, _) => {
+            uint process;
+            GetWindowThreadProcessId(window, out process);
+            if (Array.IndexOf(processes, process) < 0 || !IsWindowVisible(window) || !IsWindowEnabled(window) || Class(window) != "#32770") return true;
+            var text = new StringBuilder(Text(window));
+            EnumChildWindows(window, (child, __) => { if (IsWindowVisible(child)) text.Append("\n").Append(Text(child)); return true; }, IntPtr.Zero);
+            found[window] = text.ToString();
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+    // Presses, as a click does, the visible button labelled `label`, whatever its access key is.
+    public static bool Press(IntPtr window, string label) {
+        bool pressed = false;
+        EnumChildWindows(window, (child, _) => {
+            if (!pressed && IsWindowVisible(child) && IsWindowEnabled(child) && Class(child) == "Button" && Text(child).Replace("&", "") == label)
+                pressed = PostMessageW(window, 0x0111, (IntPtr) GetDlgCtrlID(child), child);
+            return true;
+        }, IntPtr.Zero);
+        return pressed;
+    }
+}
+'@
+
+# Runs the uninstaller as a person does. $answers says, in turn, which words a
+# dialog has and which button to press in it.
+function UninstallByHand([object[]] $answers) {
+    $process = Start-Process -FilePath $uninstaller -PassThru
+    foreach ($answer in $answers) {
+        $words, $label = $answer
+        $end = (Get-Date).AddSeconds(60)
+        $said = $null
+        while (-not $said -and (Get-Date) -lt $end) {
+            Start-Sleep -Milliseconds 300
+            $ids = [uint32[]] @(@($process.Id) + @(UninstallerCopies | ForEach-Object ProcessId))
+            $dialogs = [Dialogs]::Of($ids)
+            foreach ($window in $dialogs.Keys) {
+                if ($dialogs[$window].Contains($words) -and [Dialogs]::Press($window, $label)) { $said = $dialogs[$window] }
+            }
+        }
+        if (-not $said) {
+            foreach ($text in $dialogs.Values) { Write-Host "   on screen: $text" }
+            Check $false "the uninstaller shows '$words' with $label"
+            @($process) + @(UninstallerCopies | ForEach-Object { Get-Process -Id $_.ProcessId }) | Where-Object { Alive $_ } | ForEach-Object { $_.Kill() }
+            return
+        }
+        Check $true "$label was pressed in: $($said -replace '\s+', ' ')"
+    }
+    # Its own window can stay with a Close button.
+    WaitFor 'the uninstaller has ended' {
+        $ids = [uint32[]] @(@($process.Id) + @(UninstallerCopies | ForEach-Object ProcessId))
+        foreach ($window in [Dialogs]::Of($ids).Keys) { [void] [Dialogs]::Press($window, 'Close') }
+        -not (Alive $process) -and @(UninstallerCopies).Count -eq 0
+    }
+}
+
 # Windows' Restart Manager knows which programs have a file open. It does not
 # answer for a folder.
 Add-Type -TypeDefinition @'
