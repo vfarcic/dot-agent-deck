@@ -36,9 +36,9 @@ export const STOP_REFUSED_TITLE = "Stop refused";
  */
 export const STOP_ANYWAY_HINT = "To stop anyway, run: dot-agent-deck daemon stop --force";
 
-/** {@link STOP_ANYWAY_HINT} for a daemon on another machine, named by its deck. */
-function stopAnywayHintOn(deck: string): string {
-  return `This daemon is not on this machine, so run the command on ${deck}. ${STOP_ANYWAY_HINT}`;
+/** `hint` for a daemon on another machine, named by its deck. */
+function hintOn(deck: string, hint: string): string {
+  return `This daemon is not on this machine, so run the command on ${deck}. ${hint}`;
 }
 
 /** Where a Stop daemon confirmation says the daemon runs: this machine, or the deck's name. */
@@ -64,11 +64,12 @@ export function stopDaemonConfirmCopy(connection: ConnectionView): { title: stri
  * {@link STOP_ANYWAY_HINT} or the crate's own hint. `undefined` for any other failure, which the
  * caller reports as it did. For `deckId`'s own machine the hint's command is
  * spelled so that it runs there (`cliProgram.ts`). For a deck on another machine,
- * called `remote`, it says where to run it (PRD #2829): run here, it would stop
+ * called `remote`, either hint says where to run it (PRD #2829): run here, it would stop
  * this machine's daemon.
  */
 export function stopRefusalFrom(cause: unknown, deckId?: string, remote?: string): ConfirmRefusal | undefined {
   if (!(cause instanceof StopRefusedError)) return undefined;
-  const hint = cause.hint ?? (remote === undefined ? STOP_ANYWAY_HINT : stopAnywayHintOn(remote));
+  const said = cause.hint ?? STOP_ANYWAY_HINT;
+  const hint = remote === undefined ? said : hintOn(remote, said);
   return { title: STOP_REFUSED_TITLE, summary: cause.summary, lines: cause.heldBy, hint: commandsOnDeck(hint, deckId) };
 }
