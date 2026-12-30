@@ -15,6 +15,9 @@
 //! `tauri::is_dev()` is what `tauri dev` and a plain `cargo build` have in
 //! common; `tauri build --debug`, which the driver tier runs, is not one.
 
+#[cfg(any(target_os = "macos", all(test, unix)))]
+use std::path::Path;
+
 use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -24,9 +27,29 @@ pub(crate) fn init<R: Runtime>() -> Option<TauriPlugin<R>> {
     if tauri::is_dev() {
         return None;
     }
+    #[cfg(target_os = "macos")]
+    if is_another_users(Path::new(MACOS_SOCKET)) {
+        return None;
+    }
     Some(tauri_plugin_single_instance::init(|app, _args, _cwd| {
         bring_to_front(app)
     }))
+}
+
+/// Where the plugin looks for the running app on macOS: `/tmp/<identifier with
+/// `.` and `-` as `_`>_si.sock`, the same path for every account on the Mac.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+const MACOS_SOCKET: &str = "/tmp/ai_devopstoolkit_agentdeck_desktop_si.sock";
+
+/// Whether another account owns what is at `socket`. The plugin hands over to
+/// whoever listens there and exits, so on a shared Mac another user could keep
+/// this app from opening. The app then starts without the check instead.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn is_another_users(socket: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // Not following a link, whose target could be a file of this user's.
+    std::fs::symlink_metadata(socket)
+        .is_ok_and(|found| found.uid() != dot_agent_deck::platform::paths::current_uid())
 }
 
 /// Restore the window if it is minimized, then focus it: `set_focus` alone
@@ -56,5 +79,25 @@ mod tests {
     fn single_instance_002_a_development_build_takes_no_part() {
         assert!(tauri::is_dev());
         assert!(super::init::<tauri::test::MockRuntime>().is_none());
+    }
+
+    #[test]
+    fn single_instance_003_a_socket_of_another_account_is_not_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = dir.path().join("own.sock");
+        assert!(!super::is_another_users(&own), "nothing there yet");
+        let _listener = std::os::unix::net::UnixListener::bind(&own).unwrap();
+        assert!(!super::is_another_users(&own), "this user's own app");
+        // `/` is root's, which stands in for another account.
+        if dot_agent_deck::platform::paths::current_uid() != 0 {
+            assert!(super::is_another_users(std::path::Path::new("/")));
+        }
+    }
+
+    #[test]
+    fn single_instance_004_the_macos_socket_is_named_after_the_identifier() {
+        let context = crate::app_context::<tauri::test::MockRuntime>();
+        let identifier = context.config().identifier.replace(['.', '-'], "_");
+        assert_eq!(super::MACOS_SOCKET, format!("/tmp/{identifier}_si.sock"));
     }
 }

@@ -521,10 +521,17 @@ export class Deck {
       this.env,
       join(this.sandbox, "bus.out"),
     );
-    await waitFor("the sandbox's session bus to listen", async () => {
-      assertRunning(this.bus, "dbus-daemon");
-      return existsSync(join(this.sandbox, "bus.sock"));
+    // A bus that cannot start is an answer, not a retry: `waitFor` retries a
+    // probe that throws until its deadline, so the probe returns it.
+    const { failure } = await waitFor("the sandbox's session bus to listen", async () => {
+      try {
+        assertRunning(this.bus, "dbus-daemon");
+      } catch (error) {
+        return { failure: error };
+      }
+      return existsSync(join(this.sandbox, "bus.sock")) && { failure: undefined };
     });
+    if (failure) throw failure;
   }
 
   /**
