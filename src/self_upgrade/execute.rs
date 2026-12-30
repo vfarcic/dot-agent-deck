@@ -1576,13 +1576,21 @@ pub fn run_installer(
         .iter()
         .filter_map(|(path, previous)| replace_running::put_back(path, previous.as_deref()?).err())
         .collect();
-    if let Some(listed) = listed
-        && listed_windows_version(host).as_ref() != Some(&listed)
-        && let Err(error) = host.set_registry_string(WINDOWS_UNINSTALL_KEY, LISTED_VERSION, &listed)
+    let now_listed = listed_windows_version(host);
+    if now_listed != listed
+        && let Err(error) =
+            host.set_registry_string(WINDOWS_UNINSTALL_KEY, LISTED_VERSION, listed.as_deref())
     {
-        problems.push(format!(
-            "Windows' list of installed apps does not say v{listed} any more: {error}"
-        ));
+        problems.push(match (listed, now_listed) {
+            (None, Some(now)) => format!(
+                "Windows' list of installed apps says v{now} now, and gave no version before: \
+                 {error}"
+            ),
+            (listed, _) => format!(
+                "Windows' list of installed apps does not say v{} any more: {error}",
+                listed.unwrap_or_default()
+            ),
+        });
     }
     Err(UpgradeError::InstallerFailed {
         version: version.to_string(),

@@ -211,7 +211,12 @@ impl Host for CliHost {
     fn registry_string(&self, key: &str, name: &str) -> Option<String> {
         self.inner.registry_string(key, name)
     }
-    fn set_registry_string(&self, key: &str, name: &str, text: &str) -> std::io::Result<()> {
+    fn set_registry_string(
+        &self,
+        key: &str,
+        name: &str,
+        text: Option<&str>,
+    ) -> std::io::Result<()> {
         self.inner.set_registry_string(key, name, text)
     }
     fn find_program(&self, name: &str) -> Option<PathBuf> {

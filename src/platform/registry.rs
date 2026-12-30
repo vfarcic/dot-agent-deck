@@ -2,8 +2,8 @@
 
 use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegGetValueW,
-    RegOpenKeyExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteKeyValueW,
+    RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 
 /// The most a value read here may hold, in UTF-16 units: a Windows path's limit.
@@ -13,13 +13,16 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
 }
 
+fn checked(status: u32) -> std::io::Result<()> {
+    match status {
+        ERROR_SUCCESS => Ok(()),
+        error => Err(std::io::Error::from_raw_os_error(error as i32)),
+    }
+}
+
 /// Make `text` the `REG_SZ` value `name` in `key` under `HKEY_CURRENT_USER`. The
 /// key has to exist.
 pub(crate) fn set_current_user_string(key: &str, name: &str, text: &str) -> std::io::Result<()> {
-    let checked = |status| match status {
-        ERROR_SUCCESS => Ok(()),
-        error => Err(std::io::Error::from_raw_os_error(error as i32)),
-    };
     let (key, name, text) = (wide(key), wide(name), wide(text));
     let bytes = u32::try_from(text.len() * 2).map_err(std::io::Error::other)?;
     let mut opened: HKEY = std::ptr::null_mut();
@@ -49,6 +52,13 @@ pub(crate) fn set_current_user_string(key: &str, name: &str, text: &str) -> std:
     // SAFETY: `opened` was opened above and is closed once.
     unsafe { RegCloseKey(opened) };
     checked(set)
+}
+
+/// Delete the value `name` in `key` under `HKEY_CURRENT_USER`.
+pub(crate) fn delete_current_user_value(key: &str, name: &str) -> std::io::Result<()> {
+    let (key, name) = (wide(key), wide(name));
+    // SAFETY: both names are NUL-terminated and outlive the call.
+    checked(unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) })
 }
 
 /// The text of the `REG_SZ` value `name` in `key` under `HKEY_CURRENT_USER`, or
@@ -99,8 +109,8 @@ mod tests {
     }
 
     /// Scenario: writes a value longer than the first buffer with `reg.exe`,
-    /// reads it back whole, writes another over it, and removes it. A key that
-    /// does not exist is not made.
+    /// reads it back whole, writes another over it, and deletes it, the key
+    /// staying. A key that does not exist is not made.
     #[test]
     fn a_long_value_is_read_whole() {
         struct Remove(String);
@@ -129,6 +139,10 @@ mod tests {
             current_user_string(&key, "long").as_deref(),
             Some("0.45.0 é")
         );
+        delete_current_user_value(&key, "long").unwrap();
+        assert_eq!(current_user_string(&key, "long"), None);
+        assert!(delete_current_user_value(&key, "long").is_err());
+        assert!(reg(&["query", &full]), "the key is still there");
         let missing = format!(r"{key}\none");
         assert!(set_current_user_string(&missing, "x", "y").is_err());
     }

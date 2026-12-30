@@ -233,9 +233,14 @@ pub trait Host: Send + Sync {
         None
     }
     /// Make `text` the registry value `name` in the key `key` under
-    /// `HKEY_CURRENT_USER`, to undo what an installer that was stopped wrote
-    /// there. An error off Windows.
-    fn set_registry_string(&self, _key: &str, _name: &str, _text: &str) -> std::io::Result<()> {
+    /// `HKEY_CURRENT_USER`, or delete that value when `text` is `None`, to undo
+    /// what an installer that was stopped wrote there. An error off Windows.
+    fn set_registry_string(
+        &self,
+        _key: &str,
+        _name: &str,
+        _text: Option<&str>,
+    ) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
     /// Whether this is Linux running under WSL.
@@ -391,8 +396,16 @@ impl Host for SystemHost {
     }
 
     #[cfg(windows)]
-    fn set_registry_string(&self, key: &str, name: &str, text: &str) -> std::io::Result<()> {
-        crate::platform::registry::set_current_user_string(key, name, text)
+    fn set_registry_string(
+        &self,
+        key: &str,
+        name: &str,
+        text: Option<&str>,
+    ) -> std::io::Result<()> {
+        match text {
+            Some(text) => crate::platform::registry::set_current_user_string(key, name, text),
+            None => crate::platform::registry::delete_current_user_value(key, name),
+        }
     }
 
     fn is_wsl(&self) -> bool {
@@ -1892,11 +1905,18 @@ pub(crate) mod test_host {
                 .cloned()
         }
 
-        fn set_registry_string(&self, key: &str, name: &str, text: &str) -> std::io::Result<()> {
-            self.registry
-                .lock()
-                .unwrap()
-                .insert((key.to_string(), name.to_string()), text.to_string());
+        fn set_registry_string(
+            &self,
+            key: &str,
+            name: &str,
+            text: Option<&str>,
+        ) -> std::io::Result<()> {
+            let mut registry = self.registry.lock().unwrap();
+            let value = (key.to_string(), name.to_string());
+            match text {
+                Some(text) => registry.insert(value, text.to_string()),
+                None => registry.remove(&value),
+            };
             Ok(())
         }
 

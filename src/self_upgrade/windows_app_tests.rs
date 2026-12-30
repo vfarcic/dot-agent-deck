@@ -311,6 +311,15 @@ impl Machine {
         );
     }
 
+    /// Leave Windows' list of apps without a version for the app.
+    fn unregister_version(&self) {
+        self.inner
+            .registry
+            .lock()
+            .unwrap()
+            .remove(&(WINDOWS_UNINSTALL_KEY.into(), "DisplayVersion".into()));
+    }
+
     /// Update the app from a release whose installer hashes to what `manifest`
     /// says, as both clients do.
     fn update(&self, root: &Path, manifest: &str) -> Result<Outcome, UpgradeError> {
@@ -374,7 +383,12 @@ impl Host for Machine {
     fn registry_string(&self, key: &str, name: &str) -> Option<String> {
         self.inner.registry_string(key, name)
     }
-    fn set_registry_string(&self, key: &str, name: &str, text: &str) -> std::io::Result<()> {
+    fn set_registry_string(
+        &self,
+        key: &str,
+        name: &str,
+        text: Option<&str>,
+    ) -> std::io::Result<()> {
         if self.registry_is_read_only {
             return Err(std::io::ErrorKind::PermissionDenied.into());
         }
@@ -602,14 +616,17 @@ fn a_refused_or_failed_installer_leaves_the_old_app_and_says_why() {
 
 /// Scenario: the installer is ended half way, once with one program replaced and
 /// the other missing, once with a half-written one, each time after it wrote the
-/// new version to Windows' list of apps. The programs it had set aside and the
-/// listed version are put back, and an older file set aside before is not taken
-/// for them.
+/// new version to Windows' list of apps, which had listed the old version or
+/// none. The programs it had set aside and what the list said are put back, and
+/// an older file set aside before is not taken for them.
 #[test]
 fn an_installer_ended_half_way_is_undone() {
-    for half_written in [false, true] {
+    for (half_written, listed) in [(false, Some(OLD)), (true, Some(OLD)), (false, None)] {
         let root = tempfile::tempdir().unwrap();
         let mut machine = Machine::new(root.path(), |_| unreachable!());
+        if listed.is_none() {
+            machine.unregister_version();
+        }
         let registry = machine.inner.registry.clone();
         machine.setup = Box::new(move |dir| {
             std::fs::write(aside(dir, WINDOWS_CLI_EXE, 'b'), "0.44.0").unwrap();
@@ -633,37 +650,51 @@ fn an_installer_ended_half_way_is_undone() {
         );
         assert_eq!(machine.holds(), [OLD, OLD]);
         assert_eq!(
-            machine.registry_string(WINDOWS_UNINSTALL_KEY, "DisplayVersion"),
-            Some(OLD.to_string())
+            machine
+                .registry_string(WINDOWS_UNINSTALL_KEY, "DisplayVersion")
+                .as_deref(),
+            listed
         );
     }
 }
 
 /// Scenario: the installer is ended after it wrote the new version to Windows'
 /// list of apps, which then cannot be written. The message says what the list has
-/// wrong, not that nothing was changed.
+/// wrong, not that nothing was changed, whether the list named the old version
+/// before or none.
 #[test]
 fn a_listed_version_that_cannot_be_put_back_is_named() {
-    let root = tempfile::tempdir().unwrap();
-    let mut machine = Machine::new(root.path(), |_| unreachable!());
-    machine.registry_is_read_only = true;
-    let registry = machine.inner.registry.clone();
-    machine.setup = Box::new(move |dir| {
-        replace_both(dir, NEW);
-        registry.lock().unwrap().insert(
-            (WINDOWS_UNINSTALL_KEY.into(), "DisplayVersion".into()),
-            NEW.into(),
-        );
-        Err(timed_out(Duration::from_secs(900), true))
-    });
-    let error = machine.update(root.path(), &good_manifest()).unwrap_err();
-    let text = error.to_string();
-    assert!(
-        text.contains("Windows' list of installed apps does not say v0.45.0 any more"),
-        "{text}"
-    );
-    assert!(!text.contains("Nothing was changed"), "{text}");
-    assert_eq!(machine.holds(), [OLD, OLD]);
+    for (listed, said) in [
+        (
+            true,
+            "Windows' list of installed apps does not say v0.45.0 any more",
+        ),
+        (
+            false,
+            "Windows' list of installed apps says v0.46.0 now, and gave no version before",
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let mut machine = Machine::new(root.path(), |_| unreachable!());
+        machine.registry_is_read_only = true;
+        if !listed {
+            machine.unregister_version();
+        }
+        let registry = machine.inner.registry.clone();
+        machine.setup = Box::new(move |dir| {
+            replace_both(dir, NEW);
+            registry.lock().unwrap().insert(
+                (WINDOWS_UNINSTALL_KEY.into(), "DisplayVersion".into()),
+                NEW.into(),
+            );
+            Err(timed_out(Duration::from_secs(900), true))
+        });
+        let error = machine.update(root.path(), &good_manifest()).unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains(said), "{text}");
+        assert!(!text.contains("Nothing was changed"), "{text}");
+        assert_eq!(machine.holds(), [OLD, OLD]);
+    }
 }
 
 /// Scenario: the installer's failure leaves no copy of the old CLI. The message
