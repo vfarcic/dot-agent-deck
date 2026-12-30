@@ -256,7 +256,8 @@ const ADMIT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 /// Which generation the peer of `fd` belongs to, read once from the slot
 /// and checked against that same read (audit M1, review SF1): `Some(None)`
 /// before any generation has started (nothing to check it against),
-/// `Some(Some(id))` when the peer is `id`'s leader or descends from it, and
+/// `Some(Some(id))` when the peer is `id`'s leader, descends from it or was
+/// left behind by a process that did ([`left_by`]), and
 /// `None` — refused — otherwise, including once a generation has started
 /// and none has a process to check against within [`ADMIT_WAIT`].
 async fn admit(host: &Host, fd: std::os::fd::RawFd) -> Option<Option<super::agent::RunningId>> {
@@ -265,7 +266,10 @@ async fn admit(host: &Host, fd: std::os::fd::RawFd) -> Option<Option<super::agen
         let admission = host.agent.admission();
         match admission.running {
             _ if !admission.started_any => return Some(None),
-            Some(id) => return descends_from(fd, id.leader).then_some(Some(id)),
+            Some(id) => {
+                let member = descends_from(fd, id.leader) || left_by(host, fd, id.generation);
+                return member.then_some(Some(id));
+            }
             None if Instant::now() >= deadline => return None,
             None => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
         }
@@ -365,6 +369,29 @@ pub(crate) fn descends_from(fd: std::os::fd::RawFd, leader: u32) -> bool {
         }
     }
     false
+}
+
+/// Whether the process at the other end of `fd` was started by `generation`,
+/// though its own parent has exited: the one a prompt hook leaves to confirm
+/// that its message was taken ([`crate::inbox_witness`]), in a session of its
+/// own as a hook is. It has the generation's hook capability in its
+/// environment, which an earlier generation's processes do not.
+fn left_by(host: &Host, fd: std::os::fd::RawFd, generation: u32) -> bool {
+    let (Ok(pid), Some(capability)) = (
+        crate::platform::peercred::peer_pid_raw(fd),
+        host.agent.capability(generation),
+    ) else {
+        return false;
+    };
+    let own = format!(
+        "{}={capability}",
+        crate::hook_provenance::DOT_AGENT_DECK_PANE_CAPABILITY
+    );
+    super::procs::as_agent(host.options.agent_uid, move || {
+        std::fs::read(format!("/proc/{pid}/environ"))
+            .is_ok_and(|env| env.split(|b| *b == 0).any(|var| var == own.as_bytes()))
+    })
+    .unwrap_or(false)
 }
 
 /// Relay a hook connection no daemon carries as a whole connection: its
@@ -480,7 +507,7 @@ mod tests {
         let exited_before_the_check = exited_rx.recv_timeout(EXIT_WAIT).is_ok();
         let fd = stream.as_raw_fd();
         let admitted = super::descends_from(fd, std::process::id());
-        let evidence = super::super::mail::peer_evidence(fd, Some(std::process::id()));
+        let evidence = super::super::mail::peer_evidence(fd, Some(std::process::id()), None);
         drop(stream);
         let status = reaper.join().expect("the reaper thread");
         assert!(

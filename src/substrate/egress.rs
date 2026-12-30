@@ -63,9 +63,10 @@ pub fn background_hosts(agent: Option<&AgentType>) -> &'static [&'static str] {
         ],
         Some(AgentType::Codex) => &["ab.chatgpt.com"],
         Some(AgentType::OpenCode) => &["models.opencode.ai"],
-        Some(AgentType::Antigravity) => {
-            &["antigravity-cli-auto-updater-974169037036.us-central1.run.app"]
-        }
+        Some(AgentType::Antigravity) => &[
+            "antigravity-cli-auto-updater-974169037036.us-central1.run.app",
+            "play.googleapis.com",
+        ],
         _ => &[],
     }
 }

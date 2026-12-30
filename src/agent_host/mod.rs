@@ -275,6 +275,9 @@ impl Host {
                  may not be reported"
             );
         }
+        if let Ok(text) = std::fs::read_to_string(dns::RESOLV_CONF) {
+            self.net.set_search(dns::search_domains(&text));
+        }
     }
 
     /// Whether a daemon is attached right now.

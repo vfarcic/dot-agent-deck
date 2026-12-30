@@ -77,7 +77,8 @@ pub const COMMANDS: &[&str] = &[
 /// sends once its host keeps a receipt spool beside it: whether the deck serves
 /// receipts, Claude's once-waiter, the stream of OpenCode's plugin and Pi's
 /// extension (`inbox_wait`, which the daemon serves to those alone), a fetch, a
-/// prompt's commits, and the agent's own list. After a waiter's or a fetch's
+/// prompt's commits, the agent's own list, and the word of its hooks or plugin
+/// that they are about to take its messages. After a waiter's or a fetch's
 /// line, the connection carries that receiver's controls
 /// ([`InboxStreamControl`]), and only those.
 pub const MAIL_COMMANDS: &[&str] = &[
@@ -87,6 +88,7 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "inbox_receipt_fetch",
     "inbox_committed",
     "inbox_list",
+    "inbox_announce",
 ];
 
 /// The verbs of [`MAIL_COMMANDS`] that wait for the agent's mail.
@@ -1224,6 +1226,17 @@ mod tests {
         assert!(out.refusal.is_some(), "{out:?}");
     }
 
+    /// Scenario: From an agent in Substrate, say that its own plugin or hook is about to take its messages, as each does when it starts. The deck hears it, with who said it.
+    #[spec("substrate/mail/023")]
+    #[test]
+    fn mail_023_an_agents_announcement_of_its_receiver_goes() {
+        let announce = br#"{"message_type":"inbox_announce","component":"opencode_plugin","wake":"native","pid":12}"#;
+        let mut filter = LineFilter::new(owner(), None).mail();
+        let out = filter.feed(announce, true);
+        assert!(out.refusal.is_none(), "{out:?}");
+        assert!(opens_with_mail(&out.forward), "with who said it");
+    }
+
     /// `substrate/commands/003`: a hook line longer than the deck reads is
     /// refused whether or not its newline came in the same chunk (review N3).
     ///
@@ -1258,6 +1271,7 @@ mod tests {
                     ppid,
                     exe: None,
                     start_ticks: Some(u64::from(pid) * 10),
+                    opencode_server: false,
                 })
                 .collect::<Vec<_>>()
         };

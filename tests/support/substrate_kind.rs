@@ -314,6 +314,7 @@ impl Drop for DaemonLog {
                     || l.contains("agent link")
                     || l.contains("agent_link")
                     || l.contains("hook")
+                    || l.contains("inbox")
                     || l.contains("Received event")
             }) {
                 eprintln!("{line}");

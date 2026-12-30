@@ -112,6 +112,8 @@ struct Running {
     done: Arc<std::sync::atomic::AtomicBool>,
     /// What a Codex it runs binds its keys to, for the daemon's doorbell.
     ring_keys: Arc<CodexRingKeys>,
+    /// The hook capability it was started with, this generation's alone.
+    capability: Option<String>,
 }
 
 /// The running generation's keystroke queue, bounded to [`INPUT_BYTES`]:
@@ -309,6 +311,17 @@ impl AgentSlot {
             started_any: inner.started_any,
             running,
         }
+    }
+
+    /// The hook capability `generation` was started with, while it is the one
+    /// in the slot.
+    pub(super) fn capability(&self, generation: u32) -> Option<String> {
+        let inner = self.lock();
+        let running = inner.running.as_ref();
+        running
+            .filter(|r| r.generation == generation)?
+            .capability
+            .clone()
     }
 
     /// Mark `generation` as started and still spawning its process, as
@@ -1202,6 +1215,11 @@ fn spawn(host: &Arc<Host>, spec: &StartSpec) -> Result<Running, String> {
         report_exit(&waiter_host, generation, code, signal, error);
     });
 
+    let capability = spec
+        .env
+        .iter()
+        .find(|(name, _)| name == crate::hook_provenance::DOT_AGENT_DECK_PANE_CAPABILITY)
+        .map(|(_, value)| value.clone());
     Ok(Running {
         generation,
         pgid,
@@ -1209,6 +1227,7 @@ fn spawn(host: &Arc<Host>, spec: &StartSpec) -> Result<Running, String> {
         input,
         done,
         ring_keys: Arc::new(ring_keys),
+        capability,
     })
 }
 
@@ -1745,5 +1764,101 @@ mod tests {
             signal_group(pgid, libc::SIGKILL);
         }
         assert_eq!(tagged, Some(2));
+    }
+
+    /// Scenario: An agent in a sandbox runs a hook that leaves a process of its own behind, in a session of its own, and exits; the process then connects to the deck, as the one that confirms a message was taken does. It is served as the running agent's. One the agent before this one left behind, which connects now, is refused.
+    #[cfg(target_os = "linux")]
+    #[spec("substrate/host/020")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn host_020_what_a_hook_leaves_behind_is_still_its_agents() {
+        let Some(python) = super::super::test_support::python3() else {
+            eprintln!("SKIP: no python3 to connect from a process left behind");
+            return;
+        };
+        let dir = crate::test_temp::tempdir().expect("a scratch dir");
+        let options = super::super::HostOptions {
+            listen: super::super::Listen::Tcp("127.0.0.1:0".parse().unwrap()),
+            state: dir.path().join("state"),
+            hook_socket: dir.path().join("run").join("h.sock"),
+            home: dir.path().join("home"),
+            work: dir.path().join("work"),
+            agent_uid: None,
+            exe: std::env::current_exe().unwrap(),
+            exit_with_parent: false,
+            claim_file: None,
+        };
+        let listeners = super::super::Listeners::bind(&options).unwrap();
+        let socket = options.hook_socket.clone();
+        let (host, _rx) = Host::new(options);
+        super::super::hooks::listen(&host, listeners.hook).unwrap();
+        let script = dir.path().join("left.py");
+        std::fs::write(
+            &script,
+            "import os,socket,sys,time\n\
+             if os.fork(): sys.exit()\n\
+             os.setsid()\n\
+             sock, name, here = sys.argv[1:]\n\
+             while os.getppid() == 0 or not os.path.exists(here + '/go'): time.sleep(0.02)\n\
+             s = socket.socket(socket.AF_UNIX); s.settimeout(20); s.connect(sock)\n\
+             try:\n    s.sendall((name + '\\n').encode()); s.shutdown(1); s.recv(1)\n\
+             except OSError: pass\n\
+             open(here + '/' + name, 'w').close()\n",
+        )
+        .unwrap();
+        for (generation, name) in [(1, "LEFT-ONE"), (2, "LEFT-TWO")] {
+            let mut next = spec(Some(&format!(
+                "'{}' '{}' '{}' {name} '{}'; exec sleep 60",
+                python.display(),
+                script.display(),
+                socket.display(),
+                dir.path().display()
+            )));
+            next.generation = generation;
+            next.env.push((
+                crate::hook_provenance::DOT_AGENT_DECK_PANE_CAPABILITY.into(),
+                format!("capability-{generation}"),
+            ));
+            host.agent.start(&host, next);
+            // The hook is done, and what it left behind is on its own.
+            let leader = host.agent.pgid().expect("the agent runs");
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while std::fs::read_to_string(format!("/proc/{leader}/comm"))
+                .map_or(true, |comm| comm.trim() != "sleep")
+            {
+                assert!(std::time::Instant::now() < deadline, "the hook hangs");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            if generation == 1 {
+                signal_group(leader, libc::SIGKILL);
+                while host.agent.admission().running.is_some_and(|r| r.live) {
+                    assert!(std::time::Instant::now() < deadline, "it does not stop");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        }
+        std::fs::write(dir.path().join("go"), "").unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while ["LEFT-ONE", "LEFT-TWO"]
+            .iter()
+            .any(|name| !dir.path().join(name).exists())
+        {
+            assert!(std::time::Instant::now() < deadline, "one did not finish");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if let Some(pgid) = host.agent.pgid() {
+            signal_group(pgid, libc::SIGKILL);
+        }
+        let hooks: Vec<(String, Option<u32>)> = host.link.with_out(|log| {
+            log.after(0)
+                .filter_map(|(_, body)| match body {
+                    Sequenced::Event(event @ Event::Hook { generation, .. }) => Some((
+                        String::from_utf8_lossy(&event.hook_bytes()?).trim().into(),
+                        *generation,
+                    )),
+                    _ => None,
+                })
+                .collect()
+        });
+        assert_eq!(hooks, vec![("LEFT-TWO".to_string(), Some(2))]);
     }
 }

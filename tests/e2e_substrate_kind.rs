@@ -2226,6 +2226,17 @@ impl RealAgent {
                 == Some(ActorState::Suspended as i32)
     }
 
+    /// Its terminal as it reads now: a program may paint a word in pieces.
+    fn screen(&self) -> String {
+        let size = |n| std::num::NonZeroU16::new(n).unwrap();
+        let mut screen = vt100::Parser::new(size(40), size(180), 0);
+        screen.process(&common::pane_snapshot_on(
+            &self.daemon.attach_socket,
+            &self.id,
+        ));
+        screen.screen().contents()
+    }
+
     /// Give it `task`, and wait for its request to the model, its status
     /// while it works and once the turn is over, its sleep, and `reply` in its
     /// pane.
@@ -2273,7 +2284,7 @@ impl RealAgent {
             "after {task} it does not fall asleep"
         );
         assert!(
-            common::wait_for_pane_text_on(&self.daemon.attach_socket, &self.id, reply, TURN_STEP),
+            common::wait_until(TURN_STEP, || self.screen().contains(reply)),
             "the pane does not show the model's reply to {task}"
         );
     }
@@ -2325,10 +2336,10 @@ impl Drop for RealAgent {
         eprintln!("{:#?}", self.placement());
         eprintln!("blocked: {:?}", self.blocked());
         eprintln!("---- its pane ----");
-        eprintln!(
-            "{}",
-            common::strip_ansi(&common::pane_snapshot_on(socket, &self.id))
-        );
+        eprintln!("{}", self.screen());
+        let raw = common::pane_snapshot_on(socket, &self.id);
+        eprintln!("---- how what it wrote starts ----");
+        eprintln!("{}", raw[..raw.len().min(3000)].escape_ascii());
         eprintln!("---- its cards and mail ----");
         let status = self
             .daemon

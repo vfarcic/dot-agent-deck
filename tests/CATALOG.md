@@ -22336,6 +22336,13 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Does not assert:** the git child being killed (`substrate/restart/056`).
 - **Platform coverage:** mac+linux.
 
+##### substrate/host/020 — A process a hook left behind is still served as its agent's, and an earlier agent's is not.
+- **Layer:** fast unit (`src/agent_host/agent.rs`), the host's hook socket with two generations of a real shell, Linux only.
+- **Agent:** none; a python process that leaves its parent and its session.
+- **Asserts:** after its parent exited, the running generation's process is served and its hook carries that generation; the one the generation before left behind is refused.
+- **Does not assert:** a real agent's hook (`substrate/kind/062`, `063`), or reading another user's processes in an actor.
+- **Platform coverage:** linux.
+
 #### substrate/commands
 
 ##### substrate/commands/001 — Unanswered actor commands fail within a bounded wait.
@@ -22565,6 +22572,20 @@ Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `s
 - **Agent:** none.
 - **Asserts:** an `inbox_wait` stream goes to the deck as a mail verb and as the agent's own waiter, the receiver's controls go after it, and another message on that connection is refused.
 - **Does not assert:** which component the deck serves a stream to, which is the same for a local agent.
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/023 — An agent's word that its receiver is about to start reaches the deck from a sandbox.
+- **Layer:** fast unit (`src/agent_link/remote_pty/conns.rs`).
+- **Agent:** none.
+- **Asserts:** an `inbox_announce` goes to the deck as a mail verb, after the host's word on who sent it.
+- **Does not assert:** what the deck does with it, which is the same for a local agent.
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/024 — OpenCode's private server and its client are one receiver in a sandbox too.
+- **Layer:** fast unit (`src/agent_host/mail.rs`, on real processes of a stand-in `opencode`, Linux only; `src/daemon.rs`).
+- **Agent:** none.
+- **Asserts:** the host says that an `opencode serve --stdio` on sockets is a private server and one on pipes is not; the deck admits such a server as the client above it, and any other process as itself.
+- **Does not assert:** a real OpenCode (`substrate/kind/064`).
 - **Platform coverage:** mac+linux.
 
 #### substrate/doorbell
@@ -23468,7 +23489,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/net/002 — The host's DNS stub forwards answers unchanged and counts a refusal only for a name outside the allow list.
 - **Layer:** fast unit (`src/agent_host/dns.rs`, `src/agent_host/link_tests.rs`).
 - **Agent:** none.
-- **Asserts:** against a stand-in upstream on loopback, over UDP and over TCP (two length-framed queries on one connection), an answer reaches the asker byte for byte, a refusal still reaches it, an `NXDOMAIN` for a name outside the allow list is counted with its count and last time, one inside it is not; allowing a host clears its names and stops counting them; the list the daemon sends after a change replaces the host's, so a name it no longer covers is counted again, and a list older than the host's is dropped, whether a start or a later frame brought either (a list queued while the link was down and delivered after a restart's start, over a real link, leaves the restart's list in place); a response's question name and code are read, a query or a short message is not; pointing a resolver file at the stub keeps its other lines, records the upstream it named, does nothing when it already names the stub, and finds the upstream again after a rewrite or in a host process that starts with the file already pointed; a file with no nameserver is left alone and reported; a burst of 600 UDP queries to a silent upstream opens at most 128 sockets, and of 100 open TCP connections at most 32 reach the upstream, with new ones served once those end.
+- **Asserts:** against a stand-in upstream on loopback, over UDP and over TCP (two length-framed queries on one connection), an answer reaches the asker byte for byte, a refusal still reaches it, an `NXDOMAIN` for a name outside the allow list is counted with its count and last time, one inside it is not; a name tried in the resolver's search domains is not counted there, and one asked for by its whole name in such a domain is; allowing a host clears its names and stops counting them; the list the daemon sends after a change replaces the host's, so a name it no longer covers is counted again, and a list older than the host's is dropped, whether a start or a later frame brought either (a list queued while the link was down and delivered after a restart's start, over a real link, leaves the restart's list in place); a response's question name and code are read, a query or a short message is not; pointing a resolver file at the stub keeps its other lines, records the upstream it named, does nothing when it already names the stub, and finds the upstream again after a rewrite or in a host process that starts with the file already pointed; a file with no nameserver is left alone and reported; a burst of 600 UDP queries to a silent upstream opens at most 128 sockets, and of 100 open TCP connections at most 32 reach the upstream, with new ones served once those end.
 - **Does not assert:** the stub on port 53 as root in a real actor, or Substrate's own `NXDOMAIN` (`substrate/kind/004`).
 - **Platform coverage:** mac+linux+windows.
 

@@ -77,13 +77,35 @@ pub fn start_ticks_of(pid: u32) -> Option<u64> {
     }
 }
 
+/// What `read` finds in `/proc`, read as `agent_uid` when the host runs as
+/// root with one, on a thread of its own: the agent's processes are its own,
+/// and root in an actor may not read another user's without
+/// `CAP_SYS_PTRACE`. `None` when the agent's uid could not be taken.
+pub(super) fn as_agent<T: Send + 'static>(
+    agent_uid: Option<u32>,
+    read: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    // SAFETY: `geteuid(2)` has no preconditions.
+    let root = unsafe { libc::geteuid() } == 0;
+    match agent_uid {
+        Some(uid) if root && uid != 0 => std::thread::Builder::new()
+            .name("agent-host-procs".into())
+            .spawn(move || {
+                super::mail::become_agent(Some(uid)).ok()?;
+                Some(read())
+            })
+            .ok()?
+            .join()
+            .ok()?,
+        _ => Some(read()),
+    }
+}
+
 /// PRD #2662 M4 (review A5-2): which of the host's descendants in `procs`
 /// run the deck's own binary now: the same file (device and inode) as one
 /// of `deck_exes`, read through `/proc/<pid>/exe`, so a process that
-/// `exec`s something else is no longer one. Read as `agent_uid` when the
-/// host runs as root with one: the agent's processes are its own, and
-/// root in an actor may not read another user's `/proc/<pid>/exe` without
-/// `CAP_SYS_PTRACE`. `None` when it cannot tell: no `/proc` (macOS), no
+/// `exec`s something else is no longer one. Read as the agent
+/// ([`as_agent`]). `None` when it cannot tell: no `/proc` (macOS), no
 /// deck binary to compare with, or the agent's uid could not be taken.
 pub fn deck_pids(
     procs: &[ProcInfo],
@@ -110,20 +132,7 @@ pub fn deck_pids(
                 })
                 .collect()
         };
-        // SAFETY: `geteuid(2)` has no preconditions.
-        let root = unsafe { libc::geteuid() } == 0;
-        match agent_uid {
-            Some(uid) if root && uid != 0 => std::thread::Builder::new()
-                .name("agent-host-deck-pids".into())
-                .spawn(move || {
-                    super::mail::become_agent(Some(uid)).ok()?;
-                    Some(read())
-                })
-                .ok()?
-                .join()
-                .ok()?,
-            _ => Some(read()),
-        }
+        as_agent(agent_uid, read)
     }
     #[cfg(not(target_os = "linux"))]
     {

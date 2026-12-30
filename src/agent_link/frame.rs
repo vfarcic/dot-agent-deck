@@ -508,6 +508,11 @@ pub struct PeerProc {
     /// connection for a command, not the deck's own waiter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_ticks: Option<u64>,
+    /// Whether it is an OpenCode 2 private server
+    /// ([`crate::opencode_mode::is_private_server`]), which is one receiver
+    /// with the client above it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opencode_server: bool,
 }
 
 /// What a `MAIL` entry other than a peer's evidence or a copy weighs in the
@@ -1410,6 +1415,7 @@ mod tests {
                         ppid: 10,
                         exe: Some("/bin/sh".into()),
                         start_ticks: Some(4242),
+                        opencode_server: false,
                     }],
                     nested: Some(true),
                 }),

@@ -7092,7 +7092,9 @@ enum Evidence {
 /// machine's process table, whose pids mean nothing for it, and the agent's
 /// own process is the one the host runs. The host admits only the agent's
 /// uid on its socket, so the peer runs as the agent's user. The rules are
-/// [`admit_component`]'s, unchanged. Without `remote`, the local admission.
+/// [`admit_component`]'s, unchanged, and an OpenCode private server, which
+/// the host tells apart, stands for its client ([`opencode_server_client`]).
+/// Without `remote`, the local admission.
 fn admit_inbox_component_from(
     peer: Option<AcceptedPeer>,
     remote: Option<&crate::agent_link::mail::RemotePeer>,
@@ -7114,7 +7116,8 @@ fn admit_inbox_component_from(
         return Err(ComponentRefusal::Unidentified);
     };
     let parent_of = |p: u32| remote.parent_of(p);
-    admit_component(
+    let descends = |a, b| crate::platform::proc::descends_from_with(a, b, parent_of);
+    let admitted = admit_component(
         Some(AcceptedPeer {
             pid,
             started: None,
@@ -7124,10 +7127,27 @@ fn admit_inbox_component_from(
         remote.root,
         used_as,
         evidence,
-        |a, b| crate::platform::proc::descends_from_with(a, b, parent_of),
+        descends,
         parent_of,
         |p: u32| remote.executable_of(p),
-    )
+    )?;
+    if used_as != ComponentUse::Receiver {
+        return Ok(admitted);
+    }
+    Ok(admitted.map(|instance| {
+        opencode_server_client(
+            instance,
+            remote.root,
+            descends,
+            parent_of,
+            |p| remote.executable_of(p),
+            |p| {
+                let said = remote.chain.iter().any(|q| q.pid == p && q.opencode_server);
+                said.then(|| ["opencode", "serve", "--stdio"].map(String::from).to_vec())
+            },
+            |_| true,
+        )
+    }))
 }
 
 fn admit_inbox_component(
@@ -11907,18 +11927,21 @@ mod remote_admission_tests {
                     ppid: hook_shell,
                     exe: Some("/usr/local/bin/dot-agent-deck".into()),
                     start_ticks: None,
+                    opencode_server: false,
                 },
                 PeerProc {
                     pid: hook_shell,
                     ppid: root,
                     exe: Some("/bin/sh".into()),
                     start_ticks: None,
+                    opencode_server: false,
                 },
                 PeerProc {
                     pid: root,
                     ppid: 1,
                     exe: Some("/usr/local/bin/claude".into()),
                     start_ticks: None,
+                    opencode_server: false,
                 },
             ],
         };
@@ -11942,6 +11965,40 @@ mod remote_admission_tests {
             Evidence::BestEffort,
         );
         assert_eq!(local, Err(ComponentRefusal::Unidentified));
+    }
+
+    /// Scenario: In a sandbox, OpenCode's private server and then the client that draws its terminal each ask the deck for the agent's messages, as the deck's two OpenCode plugins do. The deck takes both for one receiver, the client, as it does on its own machine; a program the host does not call OpenCode's server stands for itself.
+    #[spec("substrate/mail/024")]
+    #[test]
+    fn mail_024_opencodes_server_and_client_are_one_receiver_in_a_sandbox() {
+        use crate::agent_link::frame::PeerProc;
+        let proc = |pid, ppid, exe: &str, opencode_server| PeerProc {
+            pid,
+            ppid,
+            exe: Some(exe.into()),
+            start_ticks: None,
+            opencode_server,
+        };
+        let opencode = "/usr/local/bin/opencode";
+        let admitted = |pid, server| {
+            let chain = vec![proc(21, 20, opencode, server), proc(20, 1, opencode, false)];
+            let remote = crate::agent_link::mail::RemotePeer {
+                root: Some(20),
+                chain: chain.into_iter().filter(|p| p.pid <= pid).collect(),
+                nested: None,
+            };
+            admit_inbox_component_from(
+                None,
+                Some(&remote),
+                Some(pid),
+                Some(20),
+                ComponentUse::Receiver,
+                Evidence::Required,
+            )
+        };
+        assert_eq!(admitted(20, true), Ok(Some(20)), "the client");
+        assert_eq!(admitted(21, true), Ok(Some(20)), "its private server");
+        assert_eq!(admitted(21, false), Ok(Some(21)), "another program");
     }
 
     /// Scenario: The host of a sandbox says that a prompt came from an agent nested in the pane's own, then that it did not, then nothing, as a host too old to be asked. Only the second prompt may take the pane's waiting messages.

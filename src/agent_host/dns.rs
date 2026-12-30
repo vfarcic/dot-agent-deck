@@ -19,7 +19,7 @@
 //! host shares the developer's machine, and its tests drive the table
 //! through a file instead.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -69,6 +69,33 @@ struct Watch {
     /// Where `allow` stands among the lists the daemon gave.
     stamp: ListStamp,
     table: BTreeMap<String, (u32, u64)>,
+    /// The resolver's search domains ([`search_domains`]).
+    search: Vec<String>,
+    /// The names it is trying in them ([`Watch::is_a_step`]).
+    stepping: BTreeSet<String>,
+}
+
+impl Watch {
+    /// Whether asking for `name` is only a step on the way to another: in a
+    /// cluster a resolver tries nearly every name in each of its search
+    /// domains (`github.com.cluster.local`), from the first domain on, and
+    /// those are not hosts of their own. A service asked for by its whole
+    /// name was not tried in the first domain, and is no step.
+    fn is_a_step(&mut self, name: &str) -> bool {
+        let tried = |domain: &String| {
+            let name = name.strip_suffix(domain.as_str())?.strip_suffix('.')?;
+            name.contains('.').then(|| name.to_string())
+        };
+        if let Some(name) = self.search.first().and_then(tried) {
+            if self.stepping.len() >= MAX_NAMES {
+                self.stepping.clear();
+            }
+            self.stepping.insert(name);
+            return true;
+        }
+        let mut rest = self.search.iter().skip(1).filter_map(tried);
+        rest.any(|name| self.stepping.contains(&name))
+    }
 }
 
 impl NetWatch {
@@ -108,14 +135,15 @@ impl NetWatch {
 
     /// Count a refused lookup of `name` at `now` (Unix seconds), unless the
     /// allow list covers it (a name the network allows but that does not
-    /// exist is not a block). Answers whether it was counted.
+    /// exist is not a block) or it is a step to another
+    /// ([`Watch::is_a_step`]). Answers whether it was counted.
     pub fn refused(&self, name: &str, now: u64) -> bool {
         let name = name.trim_end_matches('.').to_ascii_lowercase();
         if name.is_empty() {
             return false;
         }
         let mut watch = self.lock();
-        if crate::substrate::egress::allowed_by(&watch.allow, &name) {
+        if crate::substrate::egress::allowed_by(&watch.allow, &name) || watch.is_a_step(&name) {
             return false;
         }
         if !watch.table.contains_key(&name) && watch.table.len() >= MAX_NAMES {
@@ -127,6 +155,11 @@ impl NetWatch {
         drop(watch);
         self.changed.notify_one();
         true
+    }
+
+    /// The search domains the agent's resolver tries a name in.
+    pub fn set_search(&self, domains: Vec<String>) {
+        self.lock().search = domains;
     }
 
     /// The table, as the daemon is sent it.
@@ -191,6 +224,18 @@ pub fn first_nameserver(text: &str) -> Option<IpAddr> {
             .then(|| words.next()?.parse().ok())
             .flatten()
     })
+}
+
+/// The search domains of a `resolv.conf` text: its last `search` line's.
+pub fn search_domains(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| line.trim().strip_prefix("search"))
+        .rfind(|rest| rest.starts_with(char::is_whitespace))
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(|domain| domain.trim_end_matches('.').to_ascii_lowercase())
+        .filter(|domain| !domain.is_empty())
+        .collect()
 }
 
 /// How the line that records the relay in a resolver file pointed at the
@@ -535,6 +580,29 @@ mod tests {
         assert_eq!(table.hosts[0].name, "pypi.blocked.test");
         assert_eq!(table.hosts[0].count, 2);
         assert!(table.hosts[0].last > 0);
+
+        // In a cluster the resolver tries a name in its search domains first:
+        // an allowed host leaves nothing, nor does a lookup given up on the
+        // way, a blocked one is listed once, and a service asked for by its
+        // whole name stays.
+        watch.set_search(search_domains(
+            "search old\nsearch svc.test cluster.test.\n",
+        ));
+        for name in [
+            "ok.example.test.svc.test",
+            "ok.example.test.cluster.test",
+            "ok.example.test",
+            "pypi.blocked.test.svc.test",
+            "pypi.blocked.test.cluster.test",
+            "pypi.blocked.test",
+            "db.blocked.cluster.test",
+            "given-up.blocked.svc.test",
+            "given-up.blocked.cluster.test",
+        ] {
+            ask(name).await;
+        }
+        let names: Vec<_> = watch.snapshot().hosts.into_iter().map(|h| h.name).collect();
+        assert_eq!(names, ["db.blocked.cluster.test", "pypi.blocked.test"]);
 
         // Reading responses: a query is not one; a refusal names its name.
         assert_eq!(read_response(&message("x.test", None)), None);

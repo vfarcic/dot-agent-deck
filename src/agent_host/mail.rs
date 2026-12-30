@@ -700,8 +700,14 @@ pub(crate) fn become_agent(agent_uid: Option<u32>) -> Result<(), String> {
 /// table reads them now. `root` is the running agent's own process.
 /// `None` when no peer can be read: on macOS that includes a peer that has
 /// already closed its end, whose pid `LOCAL_PEERPID` no longer gives.
-pub fn peer_evidence(fd: std::os::fd::RawFd, root: Option<u32>) -> Option<Mail> {
-    evidence_of(crate::platform::peercred::peer_pid_raw(fd).ok()?, root)
+/// Read as `agent_uid`, whose processes they are ([`super::procs::as_agent`]).
+pub fn peer_evidence(
+    fd: std::os::fd::RawFd,
+    root: Option<u32>,
+    agent_uid: Option<u32>,
+) -> Option<Mail> {
+    let pid = crate::platform::peercred::peer_pid_raw(fd).ok()?;
+    super::procs::as_agent(agent_uid, move || evidence_of(pid, root))?
 }
 
 /// [`peer_evidence`] of the peer `pid`.
@@ -718,6 +724,7 @@ fn evidence_of(pid: u32, root: Option<u32>) -> Option<Mail> {
             exe: crate::platform::proc::executable_of(current)
                 .map(|p| p.to_string_lossy().into_owned()),
             start_ticks: super::procs::start_ticks_of(current),
+            opencode_server: crate::opencode_mode::is_private_server(current),
         });
         if ppid <= 1 || ppid == current {
             break;
@@ -807,6 +814,42 @@ mod tests {
             for (local, sandbox, expected) in read {
                 assert_eq!((local, sandbox), (expected, Some(expected)), "{script:?}");
             }
+        }
+    }
+
+    /// Scenario: In a sandbox, run a program named `opencode` with the arguments of OpenCode's private server, once with sockets for its input and output, as OpenCode gives its server, and once without. What the host tells the deck of who opened a connection says so of the first alone.
+    #[cfg(target_os = "linux")]
+    #[spec("substrate/mail/024")]
+    #[test]
+    fn mail_024_the_host_says_which_process_is_opencodes_private_server() {
+        use std::process::Stdio;
+        let dir = crate::test_temp::tempdir().unwrap();
+        let program = dir.path().join("opencode");
+        std::fs::copy("/bin/sh", &program).unwrap();
+        crate::test_isolation::write_script(dir.path().join("serve"), "exec 3>&-; read x\n")
+            .unwrap();
+        let (_ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let socket = || Stdio::from(std::os::fd::OwnedFd::from(theirs.try_clone().unwrap()));
+        for (stdin, stdout, server) in [
+            (socket(), socket(), true),
+            (Stdio::piped(), Stdio::piped(), false),
+        ] {
+            let mut child = std::process::Command::new(&program)
+                .args(["serve", "--stdio"])
+                .current_dir(dir.path())
+                .stdin(stdin)
+                .stdout(stdout)
+                .spawn()
+                .unwrap();
+            let evidence = evidence_of(child.id(), None);
+            let _ = child.kill();
+            let _ = child.wait();
+            let Some(Mail::Peer { chain, .. }) = evidence else {
+                panic!("no evidence");
+            };
+            let said: Vec<bool> = chain.iter().map(|p| p.opencode_server).collect();
+            assert_eq!(said[0], server, "{chain:?}");
+            assert!(!said[1..].contains(&true), "{chain:?}");
         }
     }
 

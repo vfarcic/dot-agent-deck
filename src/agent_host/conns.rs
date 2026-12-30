@@ -230,7 +230,11 @@ pub(crate) async fn serve(
     // to admit the agent's receivers with.
     let peer = (kind == ConnKind::Hook)
         .then(|| {
-            super::mail::peer_evidence(std::os::fd::AsRawFd::as_raw_fd(&stream), Some(id.leader))
+            super::mail::peer_evidence(
+                std::os::fd::AsRawFd::as_raw_fd(&stream),
+                Some(id.leader),
+                host.options.agent_uid,
+            )
         })
         .flatten();
     // Re-audit N1: a connection's open, its peer evidence and its end wait
