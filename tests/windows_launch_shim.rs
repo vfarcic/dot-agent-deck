@@ -73,7 +73,8 @@ fn main() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     let stops = STOPS.load(Ordering::SeqCst).to_string();
-    std::fs::write(std::path::PathBuf::from(&record).with_extension("ended"), stops).unwrap();
+    std::fs::write(&part, stops).unwrap();
+    std::fs::rename(&part, std::path::PathBuf::from(&record).with_extension("ended")).unwrap();
     std::process::exit(after("--exit").map_or(0, |code| code.parse().unwrap()));
 }
 "#;
