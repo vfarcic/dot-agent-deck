@@ -736,16 +736,32 @@ export function TerminalViewport({
   // never through React state, so output volume cannot cause re-renders.
   useEffect(() => {
     if (!terminalFeed) return;
-    const apply = (buffer: TerminalBuffer) => {
+    const apply = (buffer: TerminalBuffer, remount = false) => {
       const terminal = terminalRef.current;
       const replay = replayRef.current;
       if (!terminal || !replay) return;
       const previous = lastStreamRef.current;
       // Issue #1705 — every write here is `replay` (history: no OSC 52 copy is
-      // honoured) except the contiguous suffix past the daemon's replay, which
-      // is the only output the agent produced while this pane was watching.
+      // honoured) except what follows the daemon's replay in bytes this pane is
+      // given as they arrive, which is the only output the agent produced while
+      // the pane was watching.
+      //
+      // PRD #2829: `from` is the absolute offset of the first byte to write.
+      // The daemon's replay can arrive after the attach that announced it, in
+      // chunks of its own, and live output can arrive in the chunk that
+      // replaces the buffer. The announced end tells them apart in both.
+      const write = (from: number, replayEnd: number) => {
+        const unseen = buffer.data.subarray(from - buffer.baseOffset);
+        const history = unseen.subarray(0, Math.max(0, replayEnd - from));
+        const live = unseen.subarray(history.byteLength);
+        if (history.byteLength) replay(history);
+        if (live.byteLength) terminal.write(live);
+      };
+      // A remount draws again what was already here, and a daemon that
+      // announces no end leaves nothing to tell by: all of it is history.
+      const writeReplacement = () => write(buffer.baseOffset, remount ? Infinity : buffer.replayEnd ?? Infinity);
       if (!previous) {
-        if (buffer.data.byteLength) replay(buffer.data);
+        writeReplacement();
       } else if (buffer !== previous && buffer.generation === previous.generation) {
         // Compare absolute stream offsets, not array lengths: when the rolling
         // buffer trims its head, baseOffset advances while the tail stays
@@ -755,13 +771,7 @@ export function TerminalViewport({
         const previousEnd = previous.baseOffset + previous.data.byteLength;
         const nextEnd = buffer.baseOffset + buffer.data.byteLength;
         if (nextEnd >= previousEnd && buffer.baseOffset <= previousEnd) {
-          const unseen = buffer.data.subarray(buffer.data.byteLength - (nextEnd - previousEnd));
-          // PRD #2829: the daemon's replay can arrive after the attach that
-          // announced it, in chunks of its own. It is history all the same.
-          const history = unseen.subarray(0, Math.max(0, (buffer.replayEnd ?? 0) - previousEnd));
-          const live = unseen.subarray(history.byteLength);
-          if (history.byteLength) replay(history);
-          if (live.byteLength) terminal.write(live);
+          write(previousEnd, buffer.replayEnd ?? 0);
         } else {
           // Non-contiguous jump (daemon restart, missed chunks): rebuild.
           terminal.reset();
@@ -772,13 +782,13 @@ export function TerminalViewport({
         // Generation changed: the PTY was respawned — a rebuild is correct.
         terminal.reset();
         replay(transcriptRef.current);
-        if (buffer.data.byteLength) replay(buffer.data);
+        writeReplacement();
       }
       lastStreamRef.current = buffer;
     };
     const backlog = terminalFeed.get(deckId, agentId, incarnation);
-    if (backlog) apply(backlog);
-    return terminalFeed.subscribe(deckId, agentId, incarnation, apply);
+    if (backlog) apply(backlog, true);
+    return terminalFeed.subscribe(deckId, agentId, incarnation, (buffer) => apply(buffer));
   }, [agentId, deckId, incarnation, terminalFeed]);
 
   return (
