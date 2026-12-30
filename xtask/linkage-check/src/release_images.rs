@@ -91,23 +91,39 @@ fn pushed(dir: &Path) -> PathBuf {
     out
 }
 
+/// Stands in for GNU `timeout`, which macOS lacks and the script's Linux
+/// runners have: notes the limit and the command, then runs the command.
+const TIMEOUT: &str = r#"echo "$*" >> "$DIR/limits"; shift; exec "$@""#;
+
 /// Scenario: signs with a `cosign` that fails twice and then works, and with
 /// one that never works. The first signs all three by digest and attaches
-/// every SBOM; the second gives up after five tries and fails.
+/// every SBOM; the second gives up after five tries and fails. Each try is
+/// given a limit of 300 seconds.
 #[test]
 fn release_images_002_signing_is_retried_and_bounded() {
     let dir = tempfile::tempdir().unwrap();
     let out = pushed(dir.path());
     let out = out.to_str().unwrap();
+    // Every try of the last run, which each went through `timeout 300`.
+    let tries = || {
+        let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
+        let limits = fs::read_to_string(dir.path().join("limits")).unwrap_or_default();
+        let limited: String = calls
+            .lines()
+            .map(|call| format!("300 cosign {call}\n"))
+            .collect();
+        assert_eq!(limits, limited, "each try is given a limit");
+        calls
+    };
     let flaky = r#"echo "$*" >> "$DIR/calls"; [ "$(wc -l < "$DIR/calls")" -gt 2 ]"#;
     let done = script(
         dir.path(),
         &["sign", "1.2.3", out],
-        &[("cosign", flaky)],
+        &[("cosign", flaky), ("timeout", TIMEOUT)],
         &[],
     );
     assert!(done.status.success(), "{}", complained(&done));
-    let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
+    let calls = tries();
     for (repo, c) in [
         ("dot-agent-deck/deck", "d"),
         ("dot-agent-deck/agent", "a"),
@@ -125,16 +141,18 @@ fn release_images_002_signing_is_retried_and_bounded() {
         "{calls}"
     );
 
-    fs::remove_file(dir.path().join("calls")).unwrap();
+    for file in ["calls", "limits"] {
+        fs::remove_file(dir.path().join(file)).unwrap();
+    }
     let down = r#"echo "$*" >> "$DIR/calls"; exit 1"#;
     let failed = script(
         dir.path(),
         &["sign", "1.2.3", out],
-        &[("cosign", down)],
+        &[("cosign", down), ("timeout", TIMEOUT)],
         &[],
     );
     assert_eq!(failed.status.code(), Some(1));
-    let calls = fs::read_to_string(dir.path().join("calls")).unwrap();
+    let calls = tries();
     assert_eq!(calls.lines().count(), 5, "{calls}");
 }
 
