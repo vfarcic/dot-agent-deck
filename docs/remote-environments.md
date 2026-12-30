@@ -7,6 +7,8 @@ A **remote environment** is a host that runs the daemon of DOT Deck (`dot-agent-
 - **Desktop app:** opens an ssh tunnel to the host's daemon and shows its agents beside your local ones. Its **Add a deck** button has an agent install the deck on the host and add it ([Let an agent add the host](#let-an-agent-add-the-host)); a host you add by hand needs DOT Deck installed first ([Using a remote from the desktop app](#using-a-remote-from-the-desktop-app)).
 - **TUI:** `dot-agent-deck connect <name>` opens an ssh session and runs the TUI **on the host**, attached to the host's daemon.
 
+Agents on the host run as the user you connect as, with everything that user has there: [What an agent on your computer or a server can reach](substrate-credentials.md#what-an-agent-on-your-computer-or-a-server-can-reach).
+
 Check the host against [Remote Environment Requirements](remote-requirements.md) first; [Remote Recipes](remote-recipes.md) has bootstrap commands and the reverse-tunnel setup. On the host, `~/.local/bin/dot-agent-deck docs <topic>` prints these pages for the version installed there.
 
 ## Let an agent add the host
