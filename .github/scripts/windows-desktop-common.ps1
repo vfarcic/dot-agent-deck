@@ -152,10 +152,13 @@ function UninstallByHand([object[]] $answers) {
         }
         Check $true "$label was pressed in: $($said -replace '\s+', ' ')"
     }
-    # Its own window can stay with a Close button.
+    # Its own window can stay with a Close button, or after an abort with Cancel.
     WaitFor 'the uninstaller has ended' {
         $ids = [uint32[]] @(@($process.Id) + @(UninstallerCopies | ForEach-Object ProcessId))
-        foreach ($window in [Dialogs]::Of($ids).Keys) { [void] [Dialogs]::Press($window, 'Close') }
+        $dialogs = [Dialogs]::Of($ids)
+        foreach ($window in $dialogs.Keys) {
+            if (-not [Dialogs]::Press($window, 'Close') -and $dialogs[$window].Contains('Aborted')) { [void] [Dialogs]::Press($window, 'Cancel') }
+        }
         -not (Alive $process) -and @(UninstallerCopies).Count -eq 0
     }
 }

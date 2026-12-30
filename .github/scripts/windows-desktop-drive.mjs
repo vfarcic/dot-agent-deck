@@ -157,7 +157,7 @@ const commands = {
     const { connection } = await invoke("desktop_get_snapshot");
     const name = `smoke ${argument}`;
     const action = { type: "start_agent", deckId: connection.deckId, command: programs[argument], cwd: process.env.USERPROFILE, displayName: name };
-    const { ok, agentId } = await invoke("desktop_run_action", { action });
+    const { ok, agentId, agentIncarnation: incarnation } = await invoke("desktop_run_action", { action });
     check(ok && agentId, `a pane that runs ${argument} was started (${agentId})`);
     // Its shell has written all it writes by itself, at the size panes start with.
     await new Promise((resolve) => setTimeout(resolve, 5000));
@@ -185,7 +185,7 @@ const commands = {
       await until("the dashboard is back", `!(${shown("agent-pane-overlay")})`);
     }
     await send("Emulation.clearDeviceMetricsOverride");
-    const ended = await invoke("desktop_run_action", { action: { type: "stop_agent", deckId: connection.deckId, agentId } });
+    const ended = await invoke("desktop_run_action", { action: { type: "stop_agent", deckId: connection.deckId, agentId, incarnation } });
     check(ended.ok, "the pane was ended");
   },
   async zoom() {
