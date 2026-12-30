@@ -292,7 +292,6 @@ async fn start_unit(
     if let Some(size) = &size {
         its.over(size, GivenBy::Starter);
     }
-    let first_agent = first.map(|role| role.agent.as_str()).unwrap_or_default();
     let message = said(Said {
         name,
         found: &found,
@@ -300,7 +299,6 @@ async fn start_unit(
         branch: &branch,
         size: &its,
         news: &run.news,
-        agent: first_agent,
     });
     Ok((message, handle.unit_id))
 }
@@ -312,7 +310,6 @@ struct Said<'a> {
     branch: &'a str,
     size: &'a AgentSize,
     news: &'a [String],
-    agent: &'a str,
 }
 
 /// What the dispatcher is answered about a unit that started.
@@ -340,23 +337,7 @@ fn said(of: Said<'_>) -> String {
         let news = of.news.join("; ");
         said.push_str(&format!(" Changed since its last start: {news}."));
     }
-    if let Some(waits) = takes_no_task_alone(of.agent) {
-        said.push_str(&format!(" {waits}"));
-    }
     said
-}
-
-/// Until every agent's hooks are in the sandbox's image (M7 of PRD #2662),
-/// the deck rings only Claude Code there.
-fn takes_no_task_alone(agent: &str) -> Option<String> {
-    if agent == AgentType::ClaudeCode.to_string() {
-        return None;
-    }
-    let bin = crate::platform::paths::binary_name();
-    Some(format!(
-        "Only Claude Code takes its task by itself in this deck's sandboxes so far: ask the user \
-         to have this agent run `{bin} inbox fetch` in its pane."
-    ))
 }
 
 fn place(found: &ResolvedRepository) -> String {
