@@ -134,8 +134,8 @@ const sent = (deck: Deck) => deck.session.execute<string[]>("return window.__sen
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /// Scenario: the actual Brief has a native page when the app receives its page-still-running notice. A tall toast stack overlaps that slot: the page must give up that height while leaving both the notice and a usable page visible.
-test("agent_page_peers a native Brief leaves room for its real toast (desktop/agent-page/010, desktop/agent-page/031)", async () => {
-  await withScriptBrief("agent-page-peers", async (deck) => {
+test("agent_page_004 a native Brief leaves room for its real toast (desktop/agent-page/010, desktop/agent-page/031)", async () => {
+  await withScriptBrief("agent_page_004", async (deck) => {
     await deck.session.execute("return window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event:'desktop://agent-page', payload:{pageId:'closed-other-page',kind:'still-running'} })");
     await deck.textOf(".toast-stack", text => text.includes("may still be running"), "the app's actual page-left notice");
     // A tall stack is a layout fixture; the assertion reads the engine's
@@ -190,8 +190,8 @@ async function withScriptBrief(name: string, run: (deck: Deck, view: (version: n
 }
 
 /// Scenario: a shell agent started through New agent publishes ScriptPage with a form and Mermaid in its actual Brief. Display keys enter a value that survives a new version and Terminal; a real pointer confirms its exact text, the agent receives it once and the receipt under the native view is visible. Cancel sends nothing, and components beside the page scroll independently of the slot and dock.
-test("agent_page_brief a scripted form and diagram in the real Brief send through the deck (desktop/agent-page/028)", async () => {
-  await withScriptBrief("agent-page-brief", async (deck, view, receipt) => {
+test("agent_page_003 a scripted form and diagram in the real Brief send through the deck (desktop/agent-page/028)", async () => {
+  await withScriptBrief("agent_page_003", async (deck, view, receipt) => {
     await focusPage(deck);
     await deck.onScreen({ keys: "ctrl+a" }); await deck.onScreen({ keys: "2" }); await deck.onScreen({ keys: "5" });
     // A compatible version arrives while the form is filled in.
@@ -235,8 +235,8 @@ const EXTENT = (zoom: number) => `<!doctype html><style>body{margin:0;background
 </script>`;
 
 /// Scenario: a Brief with a page of its own, receipts in its dock and warnings above it is open in the app's smallest window, and the app is zoomed step by step to 300%. At each step a press of the display's pointer has the page say where the engine drew it: that is inside what is to be seen of the Brief, so it covers none of the deck's lines around it. Where too little is left, the page is hidden and the deck says so; at 100% it is back.
-test("agent_page_small the native page stays inside a small, zoomed Brief (desktop/agent-page/010)", async () => {
-  await withScriptBrief("agent-page-small", async (deck, view) => {
+test("agent_page_005 the native page stays inside a small, zoomed Brief (desktop/agent-page/010)", async () => {
+  await withScriptBrief("agent_page_005", async (deck, view) => {
     const zoom = (to: number) => deck.session.execute("return window.__TAURI_INTERNALS__.invoke('desktop_set_zoom', { level: arguments[0] })", [to]);
     const cancel = async () => {
       await deck.session.execute("Array.from(document.querySelectorAll(arguments[0] + ' button')).find((button) => button.textContent.trim() === 'Cancel').click()", [`${PANE} .agent-page-question`]);

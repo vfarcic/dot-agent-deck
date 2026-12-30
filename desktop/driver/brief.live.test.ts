@@ -172,7 +172,7 @@ async function seed(deck: Deck, auth: Auth, extraTools: string[] = []): Promise<
 }
 
 /// Scenario: a real interactive Haiku starts through New agent and reads the requested catalog to compose a ScriptPage with a percentage form and Mermaid, without supplied HTML. Accessibility must expose the drawn diagram and form; the user points at the field, types with display keys and confirms its exact text once outside the page, then the agent writes a unique proof file and the receipt stays visible.
-test("brief_scripted_live Haiku composes its own form and Mermaid and acts on the confirmed answer (desktop/fleet-view/016, desktop/agent-page/028)", { skip: !enabled, timeout: 900_000 }, async (t) => {
+test("brief_017 Haiku composes its own form and Mermaid and acts on the confirmed answer (desktop/fleet-view/016, desktop/agent-page/028)", { skip: !enabled, timeout: 900_000 }, async (t) => {
   assert.ok(!process.env.CI, "real agents never run in CI");
   let auth: Auth; let claude: string;
   try { auth = authForRun(); claude = realClaude(); } catch (error) {

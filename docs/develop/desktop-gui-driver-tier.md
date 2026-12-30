@@ -25,7 +25,7 @@ The script's header says how it finds each tool and which `DAD_DRIVER_*` variabl
 
 **The Rust gates replace the binary that `--no-build` runs.** They rebuild the desktop crate with plain `cargo`, and that binary loads the dev server's address instead of the embedded bundle. The harness refuses such a window and names the cause. After running the gates, run the script without `--no-build`.
 
-`pull_request_001` is off unless you set `DAD_DRIVER_REAL_GITHUB=1`, because it uses the network and your own `gh` sign-in. `brief_016` is off unless you set `DAD_DRIVER_REAL_CLAUDE=1` or `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`, because it runs a real Claude agent on your own login. CI leaves both off.
+`pull_request_001` is off unless you set `DAD_DRIVER_REAL_GITHUB=1`, because it uses the network and your own `gh` sign-in. `brief_016` and `brief_017` are off unless you set `DAD_DRIVER_REAL_CLAUDE=1` or `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`, because they run a real Claude agent on your own login. CI leaves all three off.
 
 ## The scenarios
 
@@ -43,10 +43,14 @@ The comments beside each scenario record what it was measured against.
 | `add_deck_012_1` to `add_deck_012_5` | **Add a deck** starts an agent and opens its pane, or says why it could not. |
 | `agent_page_001` | A page with scripts, in a native view over the app's own, sends a text the deck asks about and hears the answer. The display's own pointer and keys reach it at 100% and 150% zoom. Reloading the app ends the page's process. The scenario mounts the app's host component in the window itself, not through the Brief tab ([agent-page.md](agent-page.md)). |
 | `agent_page_002` | Such a page neither covers the deck's question nor answers it, and its messages change nothing in the app. |
+| `agent_page_003` | A shell agent's Brief with a form and a Mermaid diagram: what the user types survives a new version and a look at **Terminal**, and one press on Send delivers it once. |
+| `agent_page_004` | The page in a Brief gives up the place that the app's own notice needs. |
+| `agent_page_005` | In the smallest window, zoomed up to 300%, the page stays inside its Brief, or is hidden with the reason in its place. |
 | `icons_001` | Zooming to 250% with the zoom keys enlarges the line icons without thickening their strokes. |
 | `ports_001` | The two ports given to `tauri-driver` always differ. It opens no window. |
 | `pull_request_001` | A real pull request badge opens the system browser. |
 | `brief_016` | A real Haiku agent composes its Brief, acts on a press in the page, and marks **Terminal** when it needs a permission. |
+| `brief_017` | A real Haiku agent writes a page with a form and a Mermaid diagram of its own, and acts on the answer the user confirms. |
 | `brief_credentials_001` to `brief_credentials_008` | A run that copied a login removes it afterwards and keeps it out of the evidence it saves. They open no window. |
 
 ## Writing a scenario
@@ -72,7 +76,7 @@ These traps read as bugs in the app until you know them:
 ## What it does not cover
 
 - **macOS.** `tauri-driver` does not support it, because an embedded WKWebView has no WebDriver, so WKWebView is reached only [by hand](desktop-gui-manual-checks.md). `tauri-driver` supports Windows, which is not wired here.
-- **A real agent in CI.** Except in `brief_016`, the agent is a shell or a stand-in, and no agent credential belongs in this job (CLAUDE.md rule 5).
+- **A real agent in CI.** Except in `brief_016` and `brief_017`, the agent is a shell or a stand-in, and no agent credential belongs in this job (CLAUDE.md rule 5).
 - **Most of resize and zoom**: growing the window, what a zoom past 110% does to the PTY, a zoom with the pane closed, opening or closing a pane while watching the PTY, and a real TUI's own view of a resize.
 - **Most of a fleet**: three or more decks, a deck that waits or is not configured, one that comes back after a stop, and a pane on the far deck. The far deck shares this machine's filesystem, so nothing here shows a window drawing a far host's paths.
 - **The sidecar and Replace daemon**: a debug binary carries no sidecar. Settings and orchestration launches are not reached either.
