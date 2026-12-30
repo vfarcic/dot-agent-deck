@@ -856,6 +856,9 @@ fn observe_002_a_remote_deck_is_reached_over_a_real_ssh_tunnel() {
 /// with eight shown terminals, three warm ones and the event stream.
 const HELD_STREAMS: usize = 12;
 
+/// How many short requests are timed while those streams are held.
+const TIMED_REQUESTS: usize = 20;
+
 /// Scenario: run a private `sshd` with its default `MaxStartups` and
 /// `MaxSessions`, start one real daemon with a stand-in agent, and reach it the
 /// way the desktop app reaches a deck when either side is Windows, with one
@@ -965,21 +968,22 @@ fn observe_003_many_proxied_streams_fit_a_default_sshd() {
             connector.live() >= HELD_STREAMS,
             "each stream has an ssh child"
         );
-        let mut requests = Vec::new();
-        for _ in 0..20 {
+        // One latency sample per request, sent one after the other.
+        let mut requests = [Duration::ZERO; TIMED_REQUESTS];
+        for latency in &mut requests {
             let started = Instant::now();
             client
                 .list_agents()
                 .await
                 .expect("a short request beside the held streams");
-            requests.push(started.elapsed());
+            *latency = started.elapsed();
         }
         requests.sort();
 
         drop((held, events));
         let (held, events, reopened) = open_all().await;
         println!(
-            "{HELD_STREAMS} streams opened in {opened:?}; 20 requests beside them: median {:?}, \
+            "{HELD_STREAMS} streams opened in {opened:?}; {TIMED_REQUESTS} requests beside them: median {:?}, \
              slowest {:?}; all streams dropped and reopened in {reopened:?}",
             requests[requests.len() / 2],
             requests[requests.len() - 1],
