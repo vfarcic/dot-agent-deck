@@ -789,9 +789,9 @@ fn release_gate_009_nothing_is_published_before_every_upload_and_attestation() {
     }
     assert_eq!(
         s(&publish["if"]),
-        "${{ !cancelled() && needs.finalize.result == 'success' }}",
-        "`publish` must run whenever the draft exists, so a failed desktop leg ends in \
-         the gate's REFUSE line rather than a skipped job"
+        "${{ !cancelled() && needs.finalize.result == 'success' && needs.images.result == 'success' }}",
+        "`publish` must run whenever the draft exists and the images were pushed, so a failed \
+         desktop leg ends in the gate's REFUSE line rather than a skipped job"
     );
     assert!(
         publish["secrets"].as_hash().is_some(),
