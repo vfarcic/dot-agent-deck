@@ -14,6 +14,8 @@
  * `tauri.conf.json` turns the same keys off for it too.
  */
 
+import { keyPlatform, type KeyPlatform } from "./terminalKeys";
+
 /** What this reads of a `KeyboardEvent`. */
 interface BrowserKey {
   key: string;
@@ -36,10 +38,12 @@ const TEXT_INPUT = "input:not([type]), input[type=text], input[type=search], inp
  * Whether a right click at `target` keeps the webview's menu. A text field
  * does, for Cut, Copy and Paste. So does an agent's terminal: xterm puts its
  * own text field under the pointer on a right click, with the selection in it,
- * so that the menu is the editing one there too.
+ * so that the menu is the editing one there too. On Windows it is under the
+ * pointer before the menu opens (`TerminalViewport`): with anything else there
+ * the menu would be the one of a picture, "Save image as".
  */
-export function keepsMenu(target: EventTarget | null): boolean {
-  return target instanceof Element && target.closest(`${TEXT_INPUT}, .terminal-host`) !== null;
+export function keepsMenu(target: EventTarget | null, platform: KeyPlatform = keyPlatform()): boolean {
+  return target instanceof Element && target.closest(platform === "windows" ? TEXT_INPUT : `${TEXT_INPUT}, .terminal-host`) !== null;
 }
 
 /** Turn the webview's browser behaviour off in `target`. Returns how to undo it. */

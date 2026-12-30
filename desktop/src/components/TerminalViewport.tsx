@@ -492,12 +492,19 @@ export function TerminalViewport({
       // because xterm puts its text field under the pointer. It does so when
       // the menu opens, which is too late for WebView2: that chose the menu of
       // the canvas, "Save image as". So on Windows the field is there from the
-      // press on; xterm's own handler then puts the selection in it.
+      // press on; xterm's own handler then puts the selection in it. A class
+      // holds it there: xterm moves the field back to the cursor whenever the
+      // agent writes, which is often before the button is up.
       const field = terminal.textarea;
       const screenBox = field?.closest(".xterm-screen")?.getBoundingClientRect();
       if (platform !== "windows" || event.button !== 2 || !field || !screenBox) return;
-      Object.assign(field.style, { width: "20px", height: "20px", left: `${event.clientX - screenBox.left - 10}px`, top: `${event.clientY - screenBox.top - 10}px`, zIndex: "1000" });
+      host.style.setProperty("--menu-x", `${event.clientX - screenBox.left - 10}px`);
+      host.style.setProperty("--menu-y", `${event.clientY - screenBox.top - 10}px`);
+      host.classList.add("holds-menu-field");
     };
+    // The menu has been chosen by the time this has run, or no menu came.
+    const onMenuDone = () => { window.setTimeout(() => host.classList.remove("holds-menu-field")); };
+
     // Issue #1964 — on macOS, inside the app, a paste reads the operating
     // system's clipboard itself rather than the text WKWebView's paste event
     // carries. There the event was seen carrying OLDER text after a copy made
@@ -529,6 +536,8 @@ export function TerminalViewport({
     };
     wrapper?.addEventListener("keydown", onCopyKey, true);
     wrapper?.addEventListener("mousedown", onPress, true);
+    wrapper?.addEventListener("contextmenu", onMenuDone);
+    window.addEventListener("blur", onMenuDone);
     if (readsPasteItself) wrapper?.addEventListener("paste", onPaste, true);
     // Issue #1422 — the keys xterm would encode differently from the TUI
     // (Ctrl+Enter and Shift+Enter above all: xterm sends the submitting CR for
@@ -629,6 +638,8 @@ export function TerminalViewport({
       pasteQueue.dispose();
       wrapper?.removeEventListener("keydown", onCopyKey, true);
       wrapper?.removeEventListener("mousedown", onPress, true);
+      wrapper?.removeEventListener("contextmenu", onMenuDone);
+      window.removeEventListener("blur", onMenuDone);
       wrapper?.removeEventListener("paste", onPaste, true);
       unregisterRefit(deckId, agentId, fit, incarnation);
       unregisterTerminal(deckId, agentId, terminal, incarnation);
@@ -731,8 +742,8 @@ export function TerminalViewport({
       if (!terminal || !replay) return;
       const previous = lastStreamRef.current;
       // Issue #1705 — every write here is `replay` (history: no OSC 52 copy is
-      // honoured) except the contiguous suffix, which is the only output the
-      // agent produced while this pane was watching.
+      // honoured) except the contiguous suffix past the daemon's replay, which
+      // is the only output the agent produced while this pane was watching.
       if (!previous) {
         if (buffer.data.byteLength) replay(buffer.data);
       } else if (buffer !== previous && buffer.generation === previous.generation) {
@@ -744,8 +755,13 @@ export function TerminalViewport({
         const previousEnd = previous.baseOffset + previous.data.byteLength;
         const nextEnd = buffer.baseOffset + buffer.data.byteLength;
         if (nextEnd >= previousEnd && buffer.baseOffset <= previousEnd) {
-          const unseen = nextEnd - previousEnd;
-          if (unseen > 0) terminal.write(buffer.data.subarray(buffer.data.byteLength - unseen));
+          const unseen = buffer.data.subarray(buffer.data.byteLength - (nextEnd - previousEnd));
+          // PRD #2829: the daemon's replay can arrive after the attach that
+          // announced it, in chunks of its own. It is history all the same.
+          const history = unseen.subarray(0, Math.max(0, (buffer.replayEnd ?? 0) - previousEnd));
+          const live = unseen.subarray(history.byteLength);
+          if (history.byteLength) replay(history);
+          if (live.byteLength) terminal.write(live);
         } else {
           // Non-contiguous jump (daemon restart, missed chunks): rebuild.
           terminal.reset();

@@ -1770,6 +1770,11 @@ pub struct TerminalAttachResult {
     pub applied_rows: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub applied_cols: Option<u16>,
+    /// PRD #2829 — how many bytes of the output, from its first, are the
+    /// daemon's replay, whose questions the terminal must not answer again.
+    /// Absent from a daemon that does not say, and on a reused session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replay_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]

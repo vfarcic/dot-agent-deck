@@ -4552,6 +4552,13 @@ pub struct AttachResponse {
     /// Absent for a legacy attach and on every unrelated response.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewer: Option<String>,
+    /// PRD #2829 — on an `AttachStream` response, how many bytes of the output
+    /// that follows are the replay of what the agent wrote before, `0` when
+    /// there is none. The replay is a `KIND_STREAM_OUT` like the live output
+    /// after it, and a client that answers an agent's questions must not answer
+    /// those in it. Absent from an older daemon, which says nothing of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_bytes: Option<u64>,
     /// PRD #882 — the geometry the daemon ACTUALLY applied, on an `AttachStream`
     /// or `Resize` response.
     ///
@@ -11416,6 +11423,7 @@ async fn handle_attach_stream(
     ok.viewer = handle.viewer.clone();
     ok.applied_rows = Some(handle.pty_rows);
     ok.applied_cols = Some(handle.pty_cols);
+    ok.replay_bytes = Some(handle.snapshot.len() as u64);
     write_resp(&mut wr, &ok).await?;
     // 2. Replay the consistent scrollback snapshot before live bytes start
     //    flowing. `subscribe()` guarantees no overlap or gap with the bytes

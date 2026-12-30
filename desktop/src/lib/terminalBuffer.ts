@@ -6,12 +6,13 @@ import type { TerminalBuffer, TerminalChunk } from "../types";
 // buffer trim every few seconds under TUI repaint traffic.
 const MAX_TERMINAL_BUFFER_BYTES = 1024 * 1024;
 
-function boundedReplacement(data: Uint8Array, generation: number | undefined, maxBytes: number): TerminalBuffer {
+function boundedReplacement(data: Uint8Array, generation: number | undefined, maxBytes: number, replayEnd: number | undefined): TerminalBuffer {
   const dropped = Math.max(0, data.byteLength - maxBytes);
   return {
     data: data.slice(dropped),
     baseOffset: dropped,
     generation,
+    ...(replayEnd === undefined ? {} : { replayEnd }),
   };
 }
 
@@ -21,7 +22,7 @@ export function applyTerminalChunk(
   maxBytes = MAX_TERMINAL_BUFFER_BYTES,
 ): TerminalBuffer {
   if (event.operation === "replace") {
-    return boundedReplacement(event.data, event.generation, maxBytes);
+    return boundedReplacement(event.data, event.generation, maxBytes, event.replayBytes);
   }
 
   const current = previous ?? { data: new Uint8Array(), baseOffset: 0, generation: event.generation };
@@ -46,5 +47,6 @@ export function applyTerminalChunk(
     data: combined,
     baseOffset: current.baseOffset + dropped,
     generation: current.generation ?? event.generation,
+    ...(current.replayEnd === undefined ? {} : { replayEnd: current.replayEnd }),
   };
 }

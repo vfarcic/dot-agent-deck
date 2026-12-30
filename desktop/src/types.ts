@@ -1529,6 +1529,8 @@ export interface TerminalChunk {
   data: Uint8Array;
   stream: "output" | "end" | "error";
   operation: "append" | "replace";
+  /** PRD #2829 — how many bytes of the stream this chunk starts are the daemon's replay; not all of them need to be in it. With `replace` only. */
+  replayBytes?: number;
   generation?: number;
   message?: string;
 }
@@ -1537,6 +1539,12 @@ export interface TerminalBuffer {
   data: Uint8Array;
   baseOffset: number;
   generation?: number;
+  /**
+   * PRD #2829 — where in the stream, counted as `baseOffset` is, the daemon's
+   * replay ends and what the agent writes now begins. Absent when the daemon
+   * did not say.
+   */
+  replayEnd?: number;
 }
 
 /**

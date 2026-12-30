@@ -4,10 +4,10 @@ import { blockBrowserDefaults } from "./browserDefaults";
 
 let undo: () => void;
 beforeEach(() => {
-  document.body.innerHTML = '<main><p id="text">Dashboard</p><input id="name"><input id="box" type="checkbox"><textarea id="prompt"></textarea><div class="terminal-host"><canvas id="screen"></canvas></div></main>';
+  document.body.innerHTML = '<main><p id="text">Dashboard</p><input id="name"><input id="box" type="checkbox"><textarea id="prompt"></textarea><div class="terminal-host"><canvas id="screen"></canvas><textarea id="keys"></textarea></div></main>';
   undo = blockBrowserDefaults();
 });
-afterEach(() => { undo(); document.body.innerHTML = ""; });
+afterEach(() => { undo(); document.body.innerHTML = ""; vi.restoreAllMocks(); });
 
 /** Whether the webview would still do its own thing for `event` at `id`. */
 function left(id: string, event: Event): boolean {
@@ -48,5 +48,14 @@ describe("the webview's browser behaviour", () => {
     expect(left("name", menu())).toBe(true);
     expect(left("prompt", menu())).toBe(true);
     expect(left("screen", menu())).toBe(true);
+  });
+
+  /** Scenario (PRD #2829): on Windows a right click lands on the picture a terminal is drawn on: no menu opens, because it would be a picture's, with "Save image as". On the terminal's text field, which a press puts under the pointer, the editing menu opens. */
+  it("offers no picture's menu in a terminal on Windows", () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    const menu = () => new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    expect(left("screen", menu())).toBe(false);
+    expect(left("keys", menu())).toBe(true);
+    expect(left("name", menu())).toBe(true);
   });
 });

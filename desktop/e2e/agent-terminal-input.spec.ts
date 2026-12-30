@@ -234,6 +234,61 @@ test.describe("agent terminal input", () => {
   });
 
   /**
+   * Scenario (PRD #2829): in the light theme, open a pane with a notice under
+   * its terminal. Its words can be read on their ground (at least 4.5:1), in
+   * the colour of a notice about a cut connection and in that of one that
+   * says the terminal takes no input.
+   */
+  test("shows the notice under a terminal readably in the light theme", async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "light" });
+    await openOverview(page, "crowded");
+    await openPane(page, "Second opinion");
+    const contrast = await page.getByTestId("terminal-input-status-11").evaluate((notice) => {
+      const pen = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true })!;
+      const light = (colour: string) => {
+        pen.fillStyle = colour;
+        pen.fillRect(0, 0, 1, 1);
+        return [...pen.getImageData(0, 0, 1, 1).data].slice(0, 3).map((c) => c / 255)
+          .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+          .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+      };
+      const read = () => {
+        const { color, backgroundColor } = getComputedStyle(notice);
+        const [low, high] = [light(color), light(backgroundColor)].sort((a, b) => a - b);
+        return (high + 0.05) / (low + 0.05);
+      };
+      const blocked = read();
+      notice.classList.remove("is-blocked");
+      return { blocked, cut: read() };
+    });
+    expect(contrast.cut).toBeGreaterThanOrEqual(4.5);
+    expect(contrast.blocked).toBeGreaterThanOrEqual(4.5);
+  });
+
+  /**
+   * Scenario (PRD #2829): on Windows, press the right button in the middle of
+   * the writable agent's terminal, and let its program write while the button
+   * is down. What is under the pointer, and so what the menu that opens at the
+   * release is about, is the terminal's text field and not the picture it is
+   * drawn on. Once the menu was asked for, the picture is there again.
+   */
+  test("keeps the terminal's text field under a right click on Windows", async ({ page }) => {
+    await reportPlatform(page, "Win32");
+    const { programWrites } = await openWritableTerminalAndOutput(page);
+    const viewport = page.getByTestId("terminal-2");
+    const box = (await viewport.boundingBox())!;
+    const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    const under = () => page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.matches(".xterm-helper-textarea"), at);
+    // The engines here open the menu at the press; Windows does at the release.
+    await viewport.dispatchEvent("mousedown", { button: 2, clientX: at.x, clientY: at.y, bubbles: true });
+    await programWrites("\x1b[2;2Hstill writing");
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(await under()).toBe(true);
+    await viewport.locator("textarea.xterm-helper-textarea").dispatchEvent("contextmenu", { button: 2, clientX: at.x, clientY: at.y, bubbles: true });
+    await expect.poll(under).toBe(false);
+  });
+
+  /**
    * Scenario: open the coder's pane on the crowded dashboard, click into its terminal
    * and press Enter, Shift+Enter, Ctrl+Enter and Ctrl+/ with the browser's own
    * key events. Each reaches the agent as the TUI sends it: Enter as the

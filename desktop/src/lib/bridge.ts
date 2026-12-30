@@ -566,6 +566,8 @@ export interface TerminalAttachResult {
    */
   appliedRows?: number;
   appliedCols?: number;
+  /** PRD #2829 — how many bytes of output the daemon replays first. Absent against a daemon that does not say, and on a reused session. */
+  replayBytes?: number;
 }
 
 /**
@@ -4252,6 +4254,8 @@ export class TauriDeckBridge implements DeckBridge {
           stream: "output",
           operation: "replace",
           generation: session.generation,
+          // PRD #2829: the replay is still on its way as often as not.
+          ...(session.replayBytes === undefined ? {} : { replayBytes: session.replayBytes }),
         });
         attempt.activated = true;
         attempt.stateEvents.forEach((event) => this.handleTerminalState(event));

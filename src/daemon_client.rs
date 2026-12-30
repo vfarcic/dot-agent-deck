@@ -5926,6 +5926,7 @@ impl DaemonClient {
             wr,
             viewer: resp.viewer,
             applied,
+            replay_bytes: resp.replay_bytes,
             incarnation,
         })
     }
@@ -6106,6 +6107,8 @@ pub struct AttachConnection {
     /// `KIND_GEOMETRY` frame, so a caller polling this after each read always
     /// has the grid the bytes it just received were written for.
     applied: Option<(u16, u16)>,
+    /// PRD #2829: see [`Self::replay_bytes`].
+    replay_bytes: Option<u64>,
     /// PRD #1666 part 2 (G-fix4): the daemon process that accepted this attach
     /// and issued [`Self::viewer`], from the `Hello` on its connection — what a
     /// later resize with that token, or an action on the attached agent, is
@@ -6156,6 +6159,13 @@ impl AttachConnection {
     /// last frame read through [`AttachConnection::next_output`].
     pub fn applied(&self) -> Option<(u16, u16)> {
         self.applied
+    }
+
+    /// PRD #2829 — how many bytes of the output, from its first, are the
+    /// daemon's replay of what the agent wrote before this attach. `None` from
+    /// a daemon that does not say.
+    pub fn replay_bytes(&self) -> Option<u64> {
+        self.replay_bytes
     }
 
     /// PRD #1666 part 2 (G-fix4): the daemon process that accepted this attach
@@ -6209,6 +6219,7 @@ impl AttachConnection {
                 wr,
                 viewer: None,
                 applied: None,
+                replay_bytes: None,
                 incarnation: None,
             },
             peer,
@@ -10544,6 +10555,48 @@ start = true
             "expected marker in stream; got {:?}",
             String::from_utf8_lossy(&acc)
         );
+
+        registry.close_agent(&id).unwrap();
+    }
+
+    /// PRD #2829: an attach says how much of the output is the replay of what
+    /// the agent wrote before, and what the agent writes next is behind it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_attach_says_where_its_replay_ends() {
+        async fn output_until(conn: &mut AttachConnection, marker: &str) -> Vec<u8> {
+            let mut output = Vec::new();
+            while !String::from_utf8_lossy(&output).contains(marker) {
+                let next =
+                    tokio::time::timeout(std::time::Duration::from_secs(10), conn.next_output());
+                match next.await {
+                    Ok(Ok(Some(bytes))) => output.extend_from_slice(&bytes),
+                    other => panic!("no {marker} in {output:?}: {other:?}"),
+                }
+            }
+            output
+        }
+        let (_dir, path, registry) = spawn_test_server().await;
+        let client = DaemonClient::new(path);
+        let id = client
+            .start_agent(StartAgentOptions {
+                command: Some("stty -echo; echo BEFORE; cat".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let mut first = client.attach(&id).await.expect("attach");
+        output_until(&mut first, "BEFORE").await;
+
+        let mut second = client.attach(&id).await.expect("attach again");
+        let replay = second.replay_bytes().expect("the daemon says") as usize;
+        second.write_input(b"AFTER\n").await.unwrap();
+        let output = output_until(&mut second, "AFTER").await;
+        let (history, live) = output.split_at(replay);
+        assert!(String::from_utf8_lossy(history).contains("BEFORE"));
+        assert!(!String::from_utf8_lossy(history).contains("AFTER"));
+        assert!(String::from_utf8_lossy(live).contains("AFTER"));
+        assert!(!String::from_utf8_lossy(live).contains("BEFORE"));
 
         registry.close_agent(&id).unwrap();
     }

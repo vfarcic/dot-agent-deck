@@ -843,6 +843,7 @@ async fn establish(
                 // A reused session keeps whatever geometry it already has; the
                 // frontend's grid is already sized to it and no attach happened.
                 applied_rows: None,
+                replay_bytes: None,
                 applied_cols: None,
             },
             stream: None,
@@ -902,6 +903,7 @@ async fn establish(
     let viewer = connection.viewer().map(|v| v.to_string());
     let incarnation = connection.incarnation().cloned();
     let applied = connection.applied();
+    let replay_bytes = connection.replay_bytes();
     let (reader, writer) = connection.into_split();
     let generation = state.next_generation.fetch_add(1, Ordering::Relaxed);
     let session_id = session_id(generation);
@@ -961,6 +963,7 @@ async fn establish(
             // measure.
             applied_rows: applied.map(|(rows, _)| rows),
             applied_cols: applied.map(|(_, cols)| cols),
+            replay_bytes,
         },
         stream: Some(reader),
     })
