@@ -8,15 +8,19 @@
 #
 # Usage: scripts/test-release-lib.sh [extra nextest args…]
 #
-# The bin is built first because `--lib` does not build it, and the lib tests
-# that spawn a Wrapper-strategy agent (Codex) run `dot-agent-deck wrap` from
-# the build beside the test binary (`target/release/dot-agent-deck`). Without
-# it they fall back to whatever `dot-agent-deck` `$PATH` names, which on a
-# runner is nothing (five of them then fail: the stand-in agent exits at once)
-# and on a developer's machine is the installed deck.
+# `--test inbox_adapter_floor` is there for the bin. `--lib` alone does not build
+# `target/release/dot-agent-deck`, which the lib tests that spawn a
+# Wrapper-strategy agent (Codex) run as `dot-agent-deck wrap`; without it they
+# use whatever `dot-agent-deck` `$PATH` names, which on a runner is nothing (five
+# of them then fail: the stand-in agent exits at once) and on a developer's
+# machine is the installed deck. Cargo builds the package's bins for any
+# integration test, and this one is a single test, of that bin.
+#
+# One command, not a `cargo build --bin` first (issue #3075): dev-dependencies
+# add a tokio feature, so a bin built without them compiles the deck's library
+# and part of its dependencies a second time.
 #
 # `OTEL_SDK_DISABLED` as the `test-fast` alias sets it (.cargo/config.toml).
 set -euo pipefail
 
-cargo build --release --bin dot-agent-deck
-exec cargo nextest run --release --lib --config "env.OTEL_SDK_DISABLED='true'" "$@"
+exec cargo nextest run --release --lib --test inbox_adapter_floor --config "env.OTEL_SDK_DISABLED='true'" "$@"
