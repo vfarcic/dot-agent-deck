@@ -547,7 +547,6 @@ async fn delegate_with(fx: &Fixture, task: &str, supersede: bool) -> DelegateRes
 /// role registration that still routes the NEXT delegate.
 #[tokio::test(flavor = "multi_thread")]
 #[spec("orchestration/delegate/022")]
-#[ignore = "quarantined: vfarcic, #3071"]
 async fn delegate_022_delegate_during_an_in_flight_close_brings_the_role_back() {
     use std::os::unix::fs::PermissionsExt;
 

@@ -170,8 +170,10 @@ done
 # and never changes the result.
 busy=213
 
-deadline=$(( $(date +%s) + wait_budget ))
+began=$(date +%s)
+deadline=$(( began + wait_budget ))
 offset=$(( RANDOM % jobs ))
+recorded=""
 
 while :; do
     k=0
@@ -182,6 +184,16 @@ while :; do
         [ "$rc" -ne "$busy" ] && exit "$rc"
         k=$((k + 1))
     done
+
+    # The first full pass found no free slot, so this command waits. When the
+    # caller asked for a record (`affected-checks --run` does, issue #3074), the
+    # command writes `<pool> <start> <end>` once it holds a slot, or gives up on
+    # one, and then becomes itself.
+    if [ -n "${DAD_GATE_WAIT_LOG:-}" ] && [ -z "$recorded" ]; then
+        recorded=1
+        set -- bash -c '{ printf "%s %s %s\n" "$1" "$2" "$(date +%s)" >>"$DAD_GATE_WAIT_LOG"; } 2>/dev/null
+            shift 2; exec "$@"' build-gate "$pool" "$began" "$@"
+    fi
 
     if [ "$(date +%s)" -ge "$deadline" ]; then
         echo "build-gate.sh: no '$pool' slot after ${wait_budget}s; running ungated" >&2
