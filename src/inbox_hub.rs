@@ -626,6 +626,13 @@ struct HubState {
     /// stays here until it is posted or its recipient is gone (PR #1735 fifth
     /// review, N3).
     unposted: Vec<team_work::UnreadMessage>,
+    /// PRD #2662 M9h: the ids of those that count something as told, on a deck
+    /// that keeps its team's work, until a save with them was tried: not
+    /// posted before that.
+    unsaved: std::collections::HashSet<String>,
+    /// PRD #2662 M9h: the ids of the deck's own messages the last save had,
+    /// which every later one has until they are read.
+    saved_own: std::collections::HashSet<String>,
     /// PRD #2662 M9f: whether this deck keeps its open tasks and unread
     /// reports ([`InboxHub::restore_team_work`]).
     keeps_team_work: bool,
@@ -1093,6 +1100,8 @@ impl InboxHub {
                 keeps_team_work: false,
                 told_failures: Default::default(),
                 unposted: Vec::new(),
+                unsaved: Default::default(),
+                saved_own: Default::default(),
                 coming_tasks: Vec::new(),
                 owed_retry_at: None,
                 copy_poll_at: None,
@@ -3425,12 +3434,16 @@ impl InboxHub {
             st.spills.restore(failed);
             self.record_spills(st);
         }
+        let stopping = self.stopping.load(std::sync::atomic::Ordering::SeqCst);
+        if !stopping && !self.lock().unsaved.is_empty() {
+            off_the_executor(|| self.keep_team_work());
+        }
         self.post_owed_notices();
         let owes = {
             let st = self.lock();
             st.keeps_team_work && !st.unposted.is_empty()
         };
-        if owes && !self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+        if owes && !stopping {
             off_the_executor(|| self.keep_team_work());
         }
         self.dispatch_all();

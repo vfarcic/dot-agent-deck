@@ -250,7 +250,7 @@ async fn restart_075_an_unreadable_task_file_is_kept_and_the_orchestrator_told()
     let next = process(dir.path());
     let open = next.registry().inbox().open_tasks_of(&next.worker_pane);
     assert_eq!(open, [task]);
-    assert_eq!(waiting(&next, &next.orch_pane), []);
+    assert_eq!(waiting(&next, &next.orch_pane), told, "not read yet");
 }
 
 /// The dispatcher's pane in the tests of a dispatched unit.
@@ -979,7 +979,7 @@ async fn start_032_a_failed_worker_counts_as_told_only_with_its_message_saved() 
     assert_eq!(tell(&fourth), 0, "it was");
 }
 
-/// Scenario: A dispatched unit did not start, and the deck's volume is slow as its dispatcher is about to be told. The dispatcher's inbox does not have the message until the deck has written it, so a deck killed at any moment has every such message an agent could have read, and posts it again under its id. Once the volume answers, the message is there.
+/// Scenario: A dispatched unit did not start, and the deck's volume is slow as its dispatcher is about to be told. The dispatcher's inbox does not have the message until the deck has written it, also when agents use the inbox meanwhile; once the volume answers, the message is there. When the volume refuses the next such message, the dispatcher gets it all the same.
 #[spec("substrate/start/035")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn start_035_a_failed_start_is_told_only_once_the_message_is_written() {
@@ -1006,10 +1006,50 @@ async fn start_035_a_failed_start_is_told_only_once_the_message_is_written() {
     });
     let moment = std::time::Instant::now() + std::time::Duration::from_millis(500);
     while std::time::Instant::now() < moment {
+        // As when an agent reads another message meanwhile.
+        inbox.post_owed_notices();
         assert_eq!(told(), 0, "not written yet");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     drop(writing);
     assert!(telling.join().unwrap());
     assert_eq!(told(), 1);
+
+    // A folder where the file goes: it cannot be written.
+    let file = dir.path().join("team-work.json");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir_all(file.join("x")).unwrap();
+    let to = crate::inbox::Recipient::bound(&team.orch_pane, &team.orch);
+    let tells = vec![crate::inbox_hub::Told::Lost("78".into())];
+    let body = "It did not start.".to_string();
+    assert!(inbox.owe_telling(to, crate::inbox_hub::UNIT_NOT_STARTED, body, tells, true));
+    assert_eq!(told(), 2, "a repeat is better than silence");
+}
+
+/// Scenario: A deck owes an orchestrator a message, of a kind it does not keep by its subject, when the inbox is full, and restarts. The next deck posts the message once there is room, and restarts again before the orchestrator read it, with other work written in between. The message is there after that restart too, and gone from the one after the orchestrator confirmed it.
+#[spec("substrate/restart/087")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_087_an_owed_message_once_saved_is_kept_until_it_is_read() {
+    const SUBJECT: &str = "worker cannot take its messages";
+    let dir = crate::test_temp::tempdir().unwrap();
+    let first = process(dir.path());
+    let to = crate::inbox::Recipient::bound(&first.orch_pane, &first.orch);
+    fill(first.registry(), &first.orch_pane, &first.orch);
+    let inbox = first.registry().inbox();
+    inbox.owe_telling(to, SUBJECT, "x".into(), Vec::new(), false);
+    assert_eq!(count(first.registry(), &first.orch_pane, SUBJECT), 0);
+    drop(first);
+    for _ in 0..2 {
+        let next = process(dir.path());
+        assert_eq!(count(next.registry(), &next.orch_pane, SUBJECT), 1);
+        next.delegate_saved("write it");
+        next.delegate_saved("write it again");
+    }
+    let last = process(dir.path());
+    let inbox = last.registry().inbox();
+    inbox.test_take_acked(&last.orch_pane, &last.orch);
+    inbox.keep_team_work();
+    drop(last);
+    let next = process(dir.path());
+    assert_eq!(count(next.registry(), &next.orch_pane, SUBJECT), 0);
 }

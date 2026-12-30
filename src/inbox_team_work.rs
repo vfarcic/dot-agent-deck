@@ -49,6 +49,7 @@ pub(crate) const BLOCKED: &str = "worker blocked by a usage limit";
 pub(crate) const OUT_OF_MEMORY: &str = "agent stopped at its memory limit";
 
 /// The deck's own messages that are kept, by subject: nothing says them again.
+/// One of another subject is kept once it was saved as a notice the deck owes.
 const KEPT: [&str; 7] = [
     FIRST_PROMPT,
     NOT_STARTED,
@@ -185,6 +186,9 @@ impl HubState {
         tells: Vec<Told>,
     ) {
         let id = MessageId::generate(self.inbox.deck());
+        if self.keeps_team_work && !tells.is_empty() {
+            self.unsaved.insert(id.to_string());
+        }
         self.unposted.push(UnreadMessage {
             message_id: id.to_string(),
             to,
@@ -335,11 +339,21 @@ impl InboxHub {
             return Ok(());
         };
         let id = coming.as_ref().map(|task| task.id.clone());
-        self.lock().coming_tasks.extend(coming);
+        let tried = {
+            let mut st = self.lock();
+            st.coming_tasks.extend(coming);
+            st.unsaved.clone()
+        };
         let saved = match self.team_work_now() {
-            Some(work) => file.save(work).map_err(|e| e.to_string()),
+            Some(work) => {
+                let own = work.unread.iter().filter(|m| m.report.is_none());
+                self.lock().saved_own = own.map(|m| m.message_id.clone()).collect();
+                file.save(work).map_err(|e| e.to_string())
+            }
             None => Err("the deck's record of its tasks is damaged, until it restarts".into()),
         };
+        // Also when it failed: a repeat after a restart is better than silence.
+        self.lock().unsaved.retain(|id| !tried.contains(id));
         if let (Err(_), Some(id)) = (&saved, id) {
             self.lock().coming_tasks.retain(|task| !task.is(&id));
         }
@@ -432,7 +446,8 @@ impl InboxHub {
             });
             let own = st.inbox.messages().filter(|message| {
                 matches!(message.from, crate::inbox::Sender::Deck { .. })
-                    && KEPT.contains(&message.subject.as_str())
+                    && (KEPT.contains(&message.subject.as_str())
+                        || st.saved_own.contains(message.id.as_str()))
             });
             // A unit that ended without a report is kept as ended, or the
             // next start would tell its dispatcher again. A closed unit's
@@ -546,6 +561,8 @@ impl InboxHub {
         let unread = left.unread.iter().filter(|message| lives(&message.to));
         let mut st = self.lock();
         st.unposted.extend(unread.cloned());
+        let ids = st.unposted.iter().map(|m| m.message_id.clone());
+        st.saved_own = ids.collect();
         st.told_failures = left.told_failures.clone();
         st.keeps_team_work = true;
         drop(st);
@@ -634,7 +651,7 @@ impl InboxHub {
         let ids: Vec<String> = {
             let st = self.lock();
             let ids = st.unposted.iter().map(|unread| unread.message_id.clone());
-            ids.collect()
+            ids.filter(|id| !st.unsaved.contains(id)).collect()
         };
         for id in ids {
             self.post_again(&id);

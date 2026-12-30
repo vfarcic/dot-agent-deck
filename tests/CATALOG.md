@@ -24052,7 +24052,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/start/035 — A failed start is told only once the message is written.
 - **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`).
 - **Agent:** none (`cat` stand-ins).
-- **Asserts:** while the deck cannot write its file yet, the dispatcher's inbox does not have the message; once it can, it does.
+- **Asserts:** while the deck cannot write its file yet, the dispatcher's inbox does not have the message, also when the inbox's owed messages are posted meanwhile; once it can, it does. When the write fails, the dispatcher has the message all the same.
 - **Does not assert:** the notices of a worker or a unit that exited, or the message's words (`start/022`).
 - **Platform coverage:** Unix.
 
@@ -24717,7 +24717,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/restart/075 — An unreadable task file is kept, and the orchestrators are told.
 - **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`).
 - **Agent:** none (`cat` stand-ins that keep their ids).
-- **Asserts:** the file is kept as it was under another name; the orchestrator gets one message that open tasks may be lost; tasks are saved again from then on.
+- **Asserts:** the file is kept as it was under another name; the orchestrator gets one message that open tasks may be lost, which waits for it over another restart; tasks are saved again from then on.
 - **Does not assert:** which adopted agents are orchestrators (`src/team_restore.rs`).
 - **Platform coverage:** mac+linux.
 
@@ -24812,6 +24812,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Agent:** Claude Code (Haiku), interactive, in an actor; the key reaches the model through Substrate's egress gateway from a Kubernetes Secret, and the actor holds only a placeholder.
 - **Asserts:** the TUI's New agent form starts Claude Code; the agent's prompt shows in the pane; a directive prompt takes the card through Thinking to Idle; the sentinel file holds the expected nonce, read from inside the actor through the pane; closing the agent deletes the actor; the Secret is deleted when the test ends.
 - **Does not assert:** the desktop app, delegation or mail between agents, suspend, or an agent other than Claude Code.
+##### substrate/restart/087 — A message the deck owed and saved is kept until it is read.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`), daemon processes in turn on one state directory.
+- **Agent:** none (`cat` stand-ins that keep their ids).
+- **Asserts:** a message of a kind the deck does not keep by its subject, owed to a full inbox, is posted by the next deck, is still there in the one after it although other work was written in between, and is gone once its reader confirmed it.
+- **Does not assert:** a message of such a kind that was never owed over a save.
+- **Platform coverage:** Unix.
+
 - **Platform coverage:** linux (Docker Engine).
 
 ##### substrate/live/002 — A real Haiku worker on the direct host completes its orchestrator's delegate.
