@@ -227,6 +227,26 @@ impl Daemon {
         Self::start_in(dir, program, how, &more)
     }
 
+    /// [`Self::start_installed`] with the console the desktop app ships beside
+    /// the program, as in an installed copy, or `None` where `DAD_SHIPPED_CONSOLE`
+    /// does not name the folder it is in. CI fetches it for these tests
+    /// (`.github/actions/windows-console`).
+    pub fn start_with_shipped_console(how: Start, more: &[(&str, &str)]) -> Option<Self> {
+        let Some(from) = std::env::var_os("DAD_SHIPPED_CONSOLE").map(PathBuf::from) else {
+            assert!(
+                std::env::var_os("GITHUB_ACTIONS").is_none(),
+                "CI has to fetch the shipped console"
+            );
+            println!("SKIP: DAD_SHIPPED_CONSOLE names no folder with the shipped console");
+            return None;
+        };
+        Some(Self::start_installed_with(how, more, &[], |bin| {
+            for file in ["conpty.dll", "OpenConsole.exe"] {
+                std::fs::copy(from.join(file), bin.join(file)).expect("install the console");
+            }
+        }))
+    }
+
     /// Start `program` as the daemon whose files are in `dir`.
     fn start_in(
         dir: tempfile::TempDir,

@@ -1101,3 +1101,9 @@ success-output = "final"
 [[profile.default.overrides]]
 filter = 'test(windows_doorbell_017_the_deck_goes_by_what_this_windows_says_of_pastes)'
 success-output = "final"
+
+# PRD #2829: the same for the console the desktop app ships, and what each
+# console writes after a pane's size changed.
+[[profile.default.overrides]]
+filter = 'test(windows_doorbell_019_codex_gets_the_notice_on_the_shipped_console) | binary(windows_shipped_console)'
+success-output = "final"

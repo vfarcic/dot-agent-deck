@@ -12613,6 +12613,31 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 - **Does not assert:** the re-create leg, where the pane has no record left (`a_prepared_pane_is_not_re_created_in_a_replaced_directory` in `src/agent_pty.rs` covers it and is what pins the spawn-time check rather than the pre-check); a replacement made after the check, which on Linux the held descriptor makes harmless and elsewhere the trampoline refuses (#1396 item 1, `spawn_in_never_runs_the_agent_in_a_directory_swapped_in_after_its_check` in `src/agent_pty.rs`); the CLI/socket layer.
 - **Platform coverage:** mac+linux (unix-only).
 
+#### pane/windows-console
+
+A shell's screen in a pane after the pane's size changed, on the console the desktop app ships and on the one in Windows (PRD #2829). `build-windows` sets `DAD_SHIPPED_CONSOLE` to a folder with the shipped one; without it `/001` and `/002` print `SKIP:`, and fail on GitHub Actions.
+
+##### pane/windows-console/001 — `cmd` on the shipped console keeps its screen for a window that attaches after a size change.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_shipped_console.rs`, Windows only): the real daemon with `conpty.dll` and `OpenConsole.exe` beside its program, a real `cmd.exe`, and two viewers that answer where their cursor is, as a terminal does.
+- **Agent:** none (no agent executable or credential).
+- **Asserts:** after the size change the console writes the banner to the viewer that is attached no second time, so what a later viewer shows is the deck's doing; that viewer shows the banner and the prompt within 5 s, and a command typed into it is answered below them, with the banner there once.
+- **Does not assert:** colours, a program that redraws its own screen, or the desktop app's window, which `.github/scripts/windows-desktop-smoke.ps1` opens.
+- **Platform coverage:** windows.
+
+##### pane/windows-console/002 — Windows PowerShell on the shipped console keeps its first lines.
+- **Layer:** as `/001`, with a real `powershell.exe`, whose line editor asks the terminal where its cursor is and goes on from there.
+- **Agent:** none (no agent executable or credential).
+- **Asserts:** as `/001`.
+- **Does not assert:** as `/001`; PowerShell 7.
+- **Platform coverage:** windows.
+
+##### pane/windows-console/003 — On Windows' own console, which draws its screen again after a size change, nothing shows twice.
+- **Layer:** as `/001`, with nothing beside the daemon's program.
+- **Agent:** none (no agent executable or credential).
+- **Asserts:** for `cmd` and for Windows PowerShell, a viewer attached after the size change shows the banner once and the prompt, and a typed command is answered below them. What the console wrote after the change is printed into the log of a passing run.
+- **Does not assert:** that this Windows' console does draw again.
+- **Platform coverage:** windows.
+
 #### pane/spawn
 
 ##### pane/spawn/001 — Spawning a configured-but-unspawned role succeeds and it becomes reachable (issue #868).
@@ -16145,6 +16170,13 @@ S-21 re-oracles the attached draft/no-cap and empty-navigation functions in `tes
 - **Agent:** none (a stand-in; no agent executable or credential).
 - **Asserts:** once a person answered the question with Enter, the deck types nothing for a posted message, the card holds with `cannot_type` and no detail, and a prompt typed in the pane hands the message over once, from the turn-end hook, and a second turn brings nothing more.
 - **Does not assert:** the real Codex's trust question.
+- **Platform coverage:** windows.
+
+##### inbox/windows-doorbell/019 — On the console the desktop app ships, Codex gets the notice too.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_doorbell.rs`, Windows only): as `/017`, with `conpty.dll` and `OpenConsole.exe` beside the daemon's program (`DAD_SHIPPED_CONSOLE`; without it the test prints `SKIP:`, and fails on GitHub Actions). That console leaves Codex's two questions to the terminal.
+- **Agent:** none (a stand-in; no agent executable or credential).
+- **Asserts:** both questions are answered within the 250 ms Codex 0.179 waits, with no viewer attached, and the notice then arrives as in `/013`. How long the answers took is printed into the log of a passing run.
+- **Does not assert:** the real Codex, or a start on a machine so busy that the answers take longer.
 - **Platform coverage:** windows.
 
 #### inbox/probe

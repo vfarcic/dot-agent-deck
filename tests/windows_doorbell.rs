@@ -871,6 +871,28 @@ fn windows_doorbell_017_the_deck_goes_by_what_this_windows_says_of_pastes() {
     }
 }
 
+/// Scenario: The same Codex stand-in in a pane of the console the desktop app ships, which leaves the questions to its terminal, and with no window attached. It is answered in time, and a message's notice arrives as a paste.
+#[spec("inbox/windows-doorbell/019")]
+#[test]
+fn windows_doorbell_019_codex_gets_the_notice_on_the_shipped_console() {
+    let Some(daemon) = Daemon::start_with_shipped_console(Start::Detached, DOORBELL) else {
+        return;
+    };
+    let agent = Agent::start(
+        &daemon,
+        "codex-asks-shipped",
+        Plays::Codex,
+        Input::AsksAboutPastes,
+    );
+    let answer = agent.file("pastes-answer");
+    println!("the shipped console: {answer}");
+    assert!(answer.starts_with("true"), "{}", agent.state());
+    let body = "WINDOWS-CODEX-SHIPPED-TASK-91c4";
+    let id = agent.post(body);
+    agent.assert_delivered(&id, body);
+    assert_pasted(&agent, &id);
+}
+
 /// The processes `parent` started that run the deck's program.
 fn decks_started_by(parent: Process) -> Vec<Process> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};

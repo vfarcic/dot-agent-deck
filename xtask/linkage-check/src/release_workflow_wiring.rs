@@ -4566,6 +4566,7 @@ fn the_windows_release_guards_reject_mutations() {
 }
 
 const WINDOWS_DESKTOP_ACTION: &str = ".github/actions/windows-desktop-build/action.yml";
+const WINDOWS_CONSOLE_ACTION: &str = ".github/actions/windows-console/action.yml";
 const USES_WINDOWS_DESKTOP: &str = "./.github/actions/windows-desktop-build";
 
 /// The checks on the Windows installer's build action, over its text so the
@@ -4580,11 +4581,10 @@ fn assert_windows_desktop_action(text: &str) {
     };
     let compiler_at = find("| sha256sum --check --strict");
     let webview_at = find("$signature.Status -ne 'Valid' -or $signer -cne 'Microsoft Corporation'");
-    let console_at =
-        find("$signature.Status -ne 'Valid' -or $signedBy -cne 'Microsoft Corporation'");
+    let console_at = find("uses: ./.github/actions/windows-console");
     assert!(
-        all_steps[console_at].contains("if ($hash -ne $env:CONPTY_SHA256) { throw"),
-        "the console package must be the pinned one"
+        all_steps[console_at].contains("into: desktop/src-tauri/binaries/conpty"),
+        "the console must be fetched to where the build takes it from"
     );
     let build_at = find("pnpm exec tauri build");
     let baked_at = find("verify-baked-version.sh \"$cli\" \"$DAD_VERSION\" \"$sha\"");
@@ -4652,6 +4652,25 @@ fn assert_windows_desktop_action(text: &str) {
     }
 }
 
+/// The checks on the action that fetches Microsoft's console, over its text.
+fn assert_windows_console_action(text: &str) {
+    let steps = action_steps(text);
+    let [fetch] = steps.as_slice() else {
+        panic!("{WINDOWS_CONSOLE_ACTION} is one step");
+    };
+    assert!(
+        fetch.contains("if ($hash -ne $env:CONPTY_SHA256) { throw"),
+        "the console package must be the pinned one"
+    );
+    assert!(
+        fetch.contains("$signature.Status -ne 'Valid' -or $signedBy -cne 'Microsoft Corporation'"),
+        "the console files must be Microsoft's"
+    );
+    for key in ["if:", "continue-on-error:"] {
+        assert!(!fetch.lines().any(|l| l.trim().starts_with(key)));
+    }
+}
+
 /// The checks on `ci.yml`'s `build-windows-desktop`, over the workflow's text.
 fn assert_windows_desktop_job(ci: &str) {
     let all = jobs(ci);
@@ -4714,6 +4733,14 @@ fn assert_windows_desktop_job(ci: &str) {
 #[test]
 fn the_windows_installer_build_checks_what_it_downloads_and_the_version() {
     assert_windows_desktop_action(&read_repo_file(WINDOWS_DESKTOP_ACTION));
+}
+
+/// Scenario: Reads the action that fetches Microsoft's console and checks it
+/// takes the pinned package and only files Microsoft signed, in a step that
+/// cannot be skipped or ignored.
+#[test]
+fn the_windows_console_is_the_pinned_one_and_signed() {
+    assert_windows_console_action(&read_repo_file(WINDOWS_CONSOLE_ACTION));
 }
 
 /// Scenario: Reads ci.yml and checks `build-windows-desktop` builds the
@@ -4800,6 +4827,8 @@ fn the_windows_installer_guards_reject_mutations() {
     let ci = read_repo_file(".github/workflows/ci.yml");
     let build: &dyn Fn(&str) = &assert_windows_desktop_action;
     let job: &dyn Fn(&str) = &assert_windows_desktop_job;
+    let console = read_repo_file(WINDOWS_CONSOLE_ACTION);
+    let fetch: &dyn Fn(&str) = &assert_windows_console_action;
     let smoke = "      - name: Install, use, reinstall and uninstall it\n";
     let cases = [
         (
@@ -4828,13 +4857,13 @@ fn the_windows_installer_guards_reject_mutations() {
         ),
         (
             "console package unchecked",
-            replace_once(&action, "$hash -ne $env:CONPTY_SHA256", "$false"),
-            build,
+            replace_once(&console, "$hash -ne $env:CONPTY_SHA256", "$false"),
+            fetch,
         ),
         (
             "console files unsigned",
-            replace_once(&action, "$signedBy -cne 'Microsoft Corporation'", "$false"),
-            build,
+            replace_once(&console, "$signedBy -cne 'Microsoft Corporation'", "$false"),
+            fetch,
         ),
         (
             "console without its licence",

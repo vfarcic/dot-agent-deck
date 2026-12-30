@@ -1,0 +1,40 @@
+name: Fetch Microsoft's console for Windows
+description: >-
+  Puts conpty.dll and OpenConsole.exe, the console that the desktop app's
+  installer carries, into a folder. No binary of it is committed: the package is
+  pinned by its hash, and what is taken from it by its signature as well.
+
+inputs:
+  into:
+    description: The folder to put the two files in, made when it is not there.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Fetch the ConPTY package and check it
+      shell: pwsh
+      env:
+        INTO: ${{ inputs.into }}
+        CONPTY_VERSION: "1.25.261218001"
+        CONPTY_SHA256: 86e2d70f26646b6d717471d31d3c66651de9c2d96fd3e893a798e1682c9054ed
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $dir = Join-Path $env:RUNNER_TEMP 'conpty'
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        $package = Join-Path $dir 'conpty.zip'
+        $id = 'microsoft.windows.console.conpty'
+        Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/$id/$env:CONPTY_VERSION/$id.$env:CONPTY_VERSION.nupkg" -OutFile $package -MaximumRetryCount 3 -RetryIntervalSec 5
+        $hash = (Get-FileHash $package).Hash
+        if ($hash -ne $env:CONPTY_SHA256) { throw "The ConPTY package hashes to $hash, not to the pinned $env:CONPTY_SHA256." }
+        Expand-Archive -LiteralPath $package -DestinationPath $dir -Force
+        New-Item -ItemType Directory -Force $env:INTO | Out-Null
+        foreach ($file in 'runtimes/win-x64/native/conpty.dll', 'build/native/runtimes/x64/OpenConsole.exe') {
+          $signature = Get-AuthenticodeSignature (Join-Path $dir $file)
+          $signedBy = if ($signature.SignerCertificate) { $signature.SignerCertificate.GetNameInfo('SimpleName', $false) }
+          Write-Host "$file is signed by '$signedBy' ($($signature.Status))"
+          if ($signature.Status -ne 'Valid' -or $signedBy -cne 'Microsoft Corporation') {
+            throw "$file does not carry a valid Microsoft Corporation signature."
+          }
+          Copy-Item -LiteralPath (Join-Path $dir $file) -Destination $env:INTO
+        }

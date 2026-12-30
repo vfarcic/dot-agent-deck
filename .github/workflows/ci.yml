@@ -1794,6 +1794,12 @@ jobs:
       # review S1), and no `e2e` features, whose Unix-only L2 tier does not
       # compile for Windows.
       - run: cargo clippy --workspace -- -D warnings
+      # PRD #2829: the console the desktop app ships, which behaves differently
+      # from the one in Windows. The tests that need it copy it beside the
+      # program they start, and fail here when it is not there.
+      - uses: ./.github/actions/windows-console
+        with:
+          into: ${{ runner.temp }}/shipped-console
       # test-fast tier only (CLAUDE.md #5): protocol/state + L1 render tests.
       # No `e2e` feature (needs real agents + LLM APIs) and no linkage-check /
       # `cargo xtask docs` steps — those stay on the Linux job.
@@ -1809,6 +1815,7 @@ jobs:
       - run: cargo nextest run --workspace
         env:
           CARGO_BUILD_WARNINGS: deny  # see the `cargo build` step above
+          DAD_SHIPPED_CONSOLE: ${{ runner.temp }}/shipped-console
           # PRD #164: lets `src/platform/second_account.rs` create (and delete)
           # an ordinary local account for the tests about what another user of
           # the machine can do. It also refuses to outside a GitHub-hosted
