@@ -211,13 +211,13 @@ pub fn fires_at<Z: TimeZone>(schedule: &CronSchedule, instant: DateTime<Z>) -> b
 pub fn next_fire<Z: TimeZone>(schedule: &CronSchedule, after: DateTime<Z>) -> Option<DateTime<Z>> {
     let zone = after.timezone();
     let mut start = after.naive_local();
-    // In the earlier pass of a repeated period, the later pass of an earlier
-    // local time is still to come, so begin that much earlier.
-    if let LocalResult::Ambiguous(a, b) = zone.from_local_datetime(&start) {
-        let (earlier, later) = if a < b { (a, b) } else { (b, a) };
-        if after == earlier {
-            start -= later - earlier;
-        }
+    // In the earlier pass of a repeated hour, the later pass of its first
+    // minutes is still to come, so begin just before the hour.
+    if let LocalResult::Ambiguous(a, b) = zone.from_local_datetime(&start)
+        && after == a.min(b)
+    {
+        let into_hour = start.minute() * 60 + start.second();
+        start -= chrono::Duration::seconds(i64::from(into_hour) + 1);
     }
 
     // An instant of a repeated local time, kept while a later local time can
@@ -246,10 +246,17 @@ pub fn next_fire<Z: TimeZone>(schedule: &CronSchedule, after: DateTime<Z>) -> Op
 
 /// A local date and time as the `cron` crate takes it, to the second. It is
 /// labelled UTC, which has no daylight-saving changes, so the crate matches and
-/// steps through the wall-clock fields and nothing else.
+/// steps through the wall-clock fields and nothing else. A year outside `jiff`'s
+/// range becomes the nearest one in it, which is as far from a schedule's years.
 fn wall_clock(local: NaiveDateTime) -> jiff::ZonedDateTime {
-    jiff::Timestamp::from_second(local.and_utc().timestamp())
-        .unwrap_or(jiff::Timestamp::MAX)
+    let seconds = local.and_utc().timestamp();
+    let nearest = if seconds < 0 {
+        jiff::Timestamp::MIN
+    } else {
+        jiff::Timestamp::MAX
+    };
+    jiff::Timestamp::from_second(seconds)
+        .unwrap_or(nearest)
         .to_zoned_datetime(jiff::tz::TimeZone::UTC)
 }
 
@@ -1008,6 +1015,11 @@ mod tests {
             "never"
         );
         let daily = parse_cron("0 0 * * *").unwrap();
+        // The first date `chrono` can hold lies before the first of `jiff`'s.
+        assert_eq!(
+            next_fire(&daily, DateTime::<chrono::Utc>::MIN_UTC),
+            DateTime::from_timestamp(0, 0)
+        );
         let midnight = |year| local_at(year, 1, 1, 0, 0, 0);
         assert!(fires_at(&daily, midnight(2100)));
         assert!(!fires_at(&daily, midnight(2101)));
