@@ -754,6 +754,15 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Does not assert:** `dispatch --single` or `--command` (not gated).
 - **Platform coverage:** mac+linux.
 
+#### config-trust/versions
+
+##### config-trust/versions/001 — Two worktrees run on two approved versions of one orchestration, listed with their teams and revoked one by one.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_config_trust.rs`): a real `daemon serve`, run-now schedules and the real `trust` and `delegate` CLI.
+- **Agent:** stand-ins.
+- **Asserts:** with the main checkout's text and a linked worktree's different text both approved, a `delegate` from each team succeeds; `trust list` shows a version for each with `used by team` naming its directory; `trust revoke --version` of the worktree's version makes that team's `delegate` refuse with `changed since you approved it` while the main checkout's still succeeds.
+- **Does not assert:** the seven-day expiry (`project_trust` and `trust_usage` unit tests); the review's wording for an expired approval (`trust_prompt` unit test, `desktop/src/lib/projectTrust.test.tsx`).
+- **Platform coverage:** mac+linux.
+
 #### config-trust/request
 
 The deck asks for the approval itself when it refuses to start an unapproved orchestration (issue #2330).
@@ -11560,13 +11569,6 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 
 #### remote/doctor
 
-##### remote/doctor/001 — A healthy registered remote reports every diagnostic check and exits 0.
-- **Layer:** L2 (thin real-binary subprocess spawn with a deterministic `ssh` script prepended to `PATH`; no PTY and no real remote).
-- **Agent:** none.
-- **Asserts:** `dot-agent-deck remote doctor prod` resolves a staged registry entry, exits exactly 0 for healthy canned observations, and prints exactly one line for each stable check identity (`HostReachable` through `ForwardAgent`), with a `PASS` / `WARN` / `FAIL` / `UNKNOWN` verdict token on that line.
-- **Does not assert:** that the `ForwardBound` PASS came from parsing the canned SOCKS5 response (covered explicitly by `remote/doctor/007`), exact headline/fix prose, spacing, colour, a real ssh server, or a real forwarded socket.
-- **Platform coverage:** mac+linux (Unix-only `sh` + `PATH` executable seam).
-
 ##### remote/doctor/002 — An unknown remote is rejected before any observation session runs.
 - **Layer:** L2 (thin real-binary subprocess spawn with test-owned registry and ssh argv recorder).
 - **Agent:** none.
@@ -11602,10 +11604,10 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** the foreign protocol, exact collision prose, a real socket, or whether the silent listener is `FAIL` or `UNKNOWN` — the observation cannot separate a squatter that ignores the handshake from one whose reply never arrived, so only the absence of a confident PASS is pinned.
 - **Platform coverage:** mac+linux (Unix-only `sh` + `PATH` executable seam).
 
-##### remote/doctor/007 — A SOCKS5-verified reverse-dynamic tunnel reports PASS and exits 0.
+##### remote/doctor/007 — A SOCKS5-verified reverse-dynamic tunnel reports every check, PASS and exit 0.
 - **Layer:** L2 (real-binary subprocess spawn; the PATH-stub answers the listener probe with hex bytes `05 00`).
 - **Agent:** none.
-- **Asserts:** `ForwardBound` is `PASS`, its line says the SOCKS listener was verified or handshaken rather than merely reachable, the aggregate is `PASS`, and the process exits exactly 0.
+- **Asserts:** `ForwardBound` is `PASS`, its line says the SOCKS listener was verified or handshaken rather than merely reachable, the aggregate is `PASS`, the process exits exactly 0, and the output has exactly one line for each stable check identity (`HostReachable` through `ForwardAgent`), with a `PASS` / `WARN` / `FAIL` / `UNKNOWN` verdict token on that line.
 - **Does not assert:** the exact shell command used to write/read the handshake, exact prose beyond attribution, or a real SOCKS server.
 - **Platform coverage:** mac+linux (Unix-only `sh` + `PATH` executable seam).
 
@@ -18929,8 +18931,8 @@ Per Decision 27, documented user-facing behaviors that are deliberately not cata
 | Doc behavior | Why skipped |
 |---|---|
 | `dot-agent-deck connect <remote>` end-to-end SSH flow ([docs/remote-environments.md](../docs/remote-environments.md), [docs/remote-recipes.md](../docs/remote-recipes.md)) | Requires a remote-harness shape that does not exist yet. Catalogued at M4+ when remote testing lands. Local quit-dialog coverage (`prompt/quit/001`–`005`) already pins the Detach / Stop / Cancel behavior; remote attach adds only the daemon-side log distinction. |
-| `dot-agent-deck remote add / list / upgrade / remove` ([docs/remote-environments.md](../docs/remote-environments.md)) | Same — remote-harness territory; the lib already covers the pure-data slices (URL parsing, command construction, error classification) in the kept tests. **Security properties deferred to M4+ end-to-end coverage:** shell-metacharacter quoting on remote-CLI argv assembly (unit-covered by `system_ssh_executor_quotes_arguments_safely`), `remotes.toml` written at mode 0o600 (covered by the now-moved `remotes_toml_written_at_0o600` test — restore at M4+), `DOT_AGENT_DECK_VIA_DAEMON=1` propagation on the remote shell (unit-covered by `build_connect_command_has_t_flag_and_via_daemon_env`). `remote doctor` is the exception: `remote/doctor/001`–`011` cover it through the deterministic PATH-stub `ssh` seam, without a real remote harness. Issue #1372's `remote::homebrew_remote_tests` (unit tier, `cargo test-fast`) executes the commands `remote add` / `remote upgrade` send under `/bin/sh` against a sandbox `HOME` with stand-in `brew`, `curl` and deck binaries — install-method detection, `brew upgrade`, no second copy in `~/.local/bin`, and the recorded binary — but no real ssh hop, Homebrew or release download. |
-| Container-based `remote doctor` validation via [`scripts/reverse-tunnel-validation.sh`](../scripts/reverse-tunnel-validation.sh) (PRD #345 M5) | Deliberately remains manual: it needs a container runtime plus privileged sshd configuration mutation, a harness shape with no e2e-tier precedent. The deterministic PATH-stub coverage in `remote/doctor/001`–`011` exercises the command's observation and classification outcomes; the script remains the documented real-sshd manual validation path. |
+| `dot-agent-deck remote add / list / upgrade / remove` ([docs/remote-environments.md](../docs/remote-environments.md)) | Same — remote-harness territory; the lib already covers the pure-data slices (URL parsing, command construction, error classification) in the kept tests. **Security properties deferred to M4+ end-to-end coverage:** shell-metacharacter quoting on remote-CLI argv assembly (unit-covered by `system_ssh_executor_quotes_arguments_safely`), `remotes.toml` written at mode 0o600 (covered by the now-moved `remotes_toml_written_at_0o600` test — restore at M4+), `DOT_AGENT_DECK_VIA_DAEMON=1` propagation on the remote shell (unit-covered by `build_connect_command_has_t_flag_and_via_daemon_env`). `remote doctor` is the exception: `remote/doctor/002`–`011` cover it through the deterministic PATH-stub `ssh` seam, without a real remote harness. Issue #1372's `remote::homebrew_remote_tests` (unit tier, `cargo test-fast`) executes the commands `remote add` / `remote upgrade` send under `/bin/sh` against a sandbox `HOME` with stand-in `brew`, `curl` and deck binaries — install-method detection, `brew upgrade`, no second copy in `~/.local/bin`, and the recorded binary — but no real ssh hop, Homebrew or release download. |
+| Container-based `remote doctor` validation via [`scripts/reverse-tunnel-validation.sh`](../scripts/reverse-tunnel-validation.sh) (PRD #345 M5) | Deliberately remains manual: it needs a container runtime plus privileged sshd configuration mutation, a harness shape with no e2e-tier precedent. The deterministic PATH-stub coverage in `remote/doctor/002`–`011` exercises the command's observation and classification outcomes; the script remains the documented real-sshd manual validation path. |
 | `dot-agent-deck validate` CLI subcommand ([docs/configuration.md#check-it](../docs/configuration.md#check-it)) | Non-TUI; the underlying validator is exhaustively covered by the pure-data `config_validation` tests. |
 | `dot-agent-deck watch` CLI subcommand ([docs/configuration.md#run-a-command-repeatedly-dot-agent-deck-watch](../docs/configuration.md#run-a-command-repeatedly-dot-agent-deck-watch)) | Non-TUI subcommand; an L2 test would only exercise its output formatting against a real shell — low value compared to the deck-rendering surface. |
 | `dot-agent-deck config get` / `config set` ([docs/configuration.md](../docs/configuration.md)) | Non-TUI; the underlying config field reflection is covered by pure-data tests (`*_get_set_field`, `*_get_set_fields`). |

@@ -1024,9 +1024,11 @@ enum RemoteCmd {
 
 #[derive(Subcommand)]
 enum TrustAction {
-    /// List every stored approval: project, orchestration, when, and whether
-    /// the config still says what was approved (`current`), says something
-    /// else (`changed`), or is gone (`missing`).
+    /// List every approved version of every orchestration, with the running
+    /// teams that use it: project, orchestration, version, when, and whether
+    /// the project's config says exactly that (`current`), says something else
+    /// (`changed`) or is gone (`missing`), or the approval no longer counts
+    /// (`expired`).
     List,
     /// Print the commands and prompts of a project's orchestrations and
     /// approve them. Asks on a terminal; refuses without one unless `--yes`.
@@ -1043,13 +1045,18 @@ enum TrustAction {
         yes: bool,
     },
     /// Remove stored approvals of a project (one orchestration with
-    /// `--orchestration`).
+    /// `--orchestration`), or one approved version with `--version`.
     Revoke {
-        /// The project directory (default: the current directory).
+        /// The project directory (default: the current directory, or any
+        /// project with `--version`).
         dir: Option<std::path::PathBuf>,
         /// Revoke only this orchestration.
         #[arg(long)]
         orchestration: Option<String>,
+        /// Revoke only this approved version, as `trust list` shows it. The
+        /// orchestration's other versions stay approved.
+        #[arg(long)]
+        version: Option<String>,
     },
 }
 
@@ -5134,7 +5141,23 @@ fn run_trust_cli(action: TrustAction) -> ExitCode {
                 &mut err,
             )
         }
-        TrustAction::Revoke { dir, orchestration } => trust_cli::revoke(
+        TrustAction::Revoke {
+            dir,
+            orchestration,
+            version: Some(version),
+        } => trust_cli::revoke_version(
+            &store,
+            &version,
+            dir.as_deref(),
+            orchestration.as_deref(),
+            &mut out,
+            &mut err,
+        ),
+        TrustAction::Revoke {
+            dir,
+            orchestration,
+            version: None,
+        } => trust_cli::revoke(
             &store,
             &dir.unwrap_or_else(here),
             orchestration.as_deref(),
@@ -5942,9 +5965,18 @@ async fn run_daemon_serve_cli(
         )),
     );
     let trust_sweep = tokio::spawn(dot_agent_deck::trust_requests::run_sweep());
+    // Issue #3058: an approved version counts while a running team uses it, so
+    // this daemon records which ones its teams use.
+    let trust_usage = tokio::spawn(dot_agent_deck::trust_usage::run(
+        std::sync::Arc::downgrade(&daemon.pty_registry),
+        dot_agent_deck::config::attach_socket_path()
+            .to_string_lossy()
+            .into_owned(),
+    ));
     let result = run_daemon_with(&path, daemon).await;
     pin_refresh.abort();
     trust_sweep.abort();
+    trust_usage.abort();
     if let Err(e) = result {
         eprintln!("Daemon error: {e}");
         // Issue #2861: a service manager restarts a failure, and this one lasts

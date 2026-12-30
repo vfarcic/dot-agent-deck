@@ -1232,7 +1232,7 @@ jobs:
   # checkout. One test, `lifecycle/version/001`, runs a nested cold
   # `cargo build` (72-370s in CI) and had set the floor of whichever partition
   # drew it, so it runs alone in its own shard and the other four split the
-  # rest with `--partition count:N/4`. The archive holds the fast tier too, and
+  # rest with `--partition slice:N/4`. The archive holds the fast tier too, and
   # the shards skip it: they run the `tests/e2e_*.rs` binaries and the
   # `e2e_only…` modules (`scripts/e2e-shard.sh`, issue #2091). Measured on 2026-10-18 against the
   # single-job layout on the same commits: ~12.6 minutes to a Linux verdict
@@ -1354,8 +1354,8 @@ jobs:
       # provider or credential (that file's header says how each is checked,
       # which is what keeps it in lane 1 under CLAUDE.md rule 5). The pins are
       # scripts/opencode-pins/, installed with `npm ci` against their
-      # lockfiles; Renovate bumps them. Which count shard draws those tests is
-      # nextest's hash, so every count shard installs them; `version` runs one
+      # lockfiles; Renovate bumps them. Which numbered shard draws those tests
+      # changes as tests are added, so all four install them; `version` runs one
       # other test and skips it. DAD_E2E_REQUIRE_PINNED_OPENCODE below turns a
       # missing binary into a failure rather than a skip.
       - if: matrix.shard != 'version'
@@ -2089,8 +2089,13 @@ jobs:
       #
       # The condition runs the tests after a red clippy too, so one run reports
       # both; a step that failed before clippy still skips them.
+      #
+      # Two tests per core (issue #3076): most of them wait on timers and PTYs,
+      # so nextest's one per core left two thirds of the CPU idle. The numbers,
+      # and why not more, are in docs/develop/ci-on-demand.md ("Why
+      # `build-macos` runs six tests at once").
       - if: ${{ !cancelled() && steps.clippy.outcome != 'skipped' }}
-        run: cargo nextest run --workspace
+        run: cargo nextest run --workspace --test-threads 6
       # Issue #564: preserve THIS attempt's test results, so a job-level re-run
       # cannot destroy the evidence from a failing one.
       #

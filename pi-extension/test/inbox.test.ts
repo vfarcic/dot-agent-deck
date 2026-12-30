@@ -2151,7 +2151,10 @@ test("pi_036 a revoked hand-over Pi never saw holds nothing back", async (t) => 
 test("pi_036 a hand-over whose approval expired holds nothing back", async (t) => {
 	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const { pi, child } = await started();
-	let now = performance.now();
+	// Whole milliseconds: from a fractional start, `(now + 5000) - now` can round
+	// to just under 5000, and the lapse then re-arms at 0 ms for ever inside the
+	// mocked `tick`, until Node runs out of heap.
+	let now = Math.ceil(performance.now());
 	t.mock.method(performance, "now", () => now);
 	pi.ctx.isIdle = () => false;
 	pi.ctx.hasPendingMessages = () => false;

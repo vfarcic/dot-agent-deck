@@ -42,6 +42,7 @@ The comments beside each scenario record what it was measured against.
 | `fleet_001` | Two real daemons, one of them reached through the app's own `ssh` tunnel, stay apart although their agents share an id. Stopping one degrades that deck alone. |
 | `add_deck_012_1` to `add_deck_012_5` | **Add a deck** starts an agent and opens its pane, or says why it could not. |
 | `icons_001` | Zooming to 250% with the zoom keys enlarges the line icons without thickening their strokes. |
+| `single_instance_001` | Starting the app a second time opens no window, exits, and gives the running app's window the focus. |
 | `ports_001` | The two ports given to `tauri-driver` always differ. It opens no window. |
 | `pull_request_001` | A real pull request badge opens the system browser. |
 | `brief_016` | A real Haiku agent composes its Brief, acts on a press in the page, and marks **Terminal** when it needs a permission. |
@@ -52,6 +53,7 @@ The comments beside each scenario record what it was measured against.
 ## Writing a scenario
 
 - **Each scenario has its own sandbox** (`withDeck` in `harness.ts`): its own `HOME`, sockets, state and config, with each inherited `DOT_AGENT_DECK_*` variable dropped, so that neither the window nor the daemon can find your real one. Teardown runs `daemon stop --force` under the sandbox's environment, then ends the harness's own child by pid. Do not tear down by process name.
+- **The sandbox has no D-Bus session bus unless the scenario sets `sessionBus`.** The driver's build takes part in the single-instance check, so on your own bus its window would hand over to a DOT Deck you have open and exit. `sessionBus` starts a `dbus-daemon` for the sandbox alone.
 - **Wait on state, not on time.** `waitFor` polls until the condition holds, and `DAD_DRIVER_WAIT_MS` (120 s) only bounds a hang.
 - **Read a terminal through the seam.** xterm draws with WebGL and leaves no text in the DOM. `window.__dadDriver` gives the terminals' text, screens and selections, and exists only in a bundle built with `VITE_DAD_DRIVER_SEAM=1`. `desktop-web` fails when an ordinary build contains it.
 - **Print a computed value**, such as `$((6*7))`, and wait for the result, so that the typed line cannot satisfy the wait.

@@ -376,19 +376,6 @@ fn assert_live_probe_was_run(fixture: &DoctorFixture) {
     );
 }
 
-/// Scenario: Register `prod`, prepend a healthy synthetic `ssh`, and run the
-/// real `dot-agent-deck remote doctor prod` subprocess. It exits successfully
-/// and prints exactly one verdict-bearing line for every stable check identity.
-#[spec("remote/doctor/001")]
-#[test]
-fn remote_doctor_001_healthy_remote_reports_every_check_and_exits_zero() {
-    let fixture = DoctorFixture::new();
-    let (output, text) = fixture.run("prod", "healthy");
-
-    assert_exit_code(&output, 0, &text);
-    assert_complete_report(&text);
-}
-
 /// Scenario: Run `remote doctor missing-deck` against a registry containing
 /// only `prod`. The command rejects the unknown name, includes it in the error,
 /// and returns before invoking the PATH-stubbed `ssh` even once.
@@ -602,7 +589,8 @@ fn remote_doctor_006_squatter_collision_never_reports_pass_or_exit_zero() {
 
 /// Scenario: A healthy reverse-dynamic listener accepts the remote probe and
 /// answers a SOCKS5 no-auth handshake with `05 00`. `ForwardBound` identifies
-/// that verified SOCKS listener as PASS, the overall result is PASS, and exit is 0.
+/// that verified SOCKS listener as PASS, the overall result is PASS, exit is 0,
+/// and every stable check identity has exactly one verdict-bearing line.
 #[spec("remote/doctor/007")]
 #[test]
 fn remote_doctor_007_verified_socks_tunnel_reports_pass_and_exits_zero() {
@@ -623,6 +611,7 @@ fn remote_doctor_007_verified_socks_tunnel_reports_pass_and_exits_zero() {
     );
     assert_overall(&text, "PASS");
     assert_exit_code(&output, 0, &text);
+    assert_complete_report(&text);
 }
 
 /// Scenario: The configured reverse-dynamic port refuses the live probe while

@@ -22,6 +22,16 @@ Step 'Start the daemon from the installed app'
 OpenDebugging
 $running, $daemon = StartDaemonFromApp
 
+Step 'Start the app while it is open'
+$second = Start-Process -FilePath $app -WorkingDirectory $env:USERPROFILE -PassThru
+if (-not $second.WaitForExit(30000)) {
+    $second.Kill()
+    Check $false 'the second start ends by itself'
+} else {
+    Check ($second.ExitCode -eq 0) "the second start ended with $($second.ExitCode)"
+}
+Check (Alive $running) 'the app that was open still is'
+
 Step 'Install over the copy the daemon runs from'
 CloseApp $running
 Check (Alive $daemon) 'the daemon outlives the app'

@@ -1107,3 +1107,15 @@ success-output = "final"
 [[profile.default.overrides]]
 filter = 'test(windows_doorbell_019_codex_gets_the_notice_on_the_shipped_console) | binary(windows_shipped_console)'
 success-output = "final"
+
+# Issue #3076: `build-macos` runs this tier with `--test-threads 6` on a
+# three-core runner, because most of its tests wait on timers and PTYs: at three
+# threads the run used about a third of the machine's CPU. The tests in these
+# binaries replay recordings and compute for their whole run, so each counts as
+# two slots there and keeps about a core to itself; at one slot each, the
+# longest took 66-70 s against 33-39 s, on the way to the 180 s kill on a slow
+# runner. macOS only: elsewhere the tier runs one test per core already.
+[[profile.default.overrides]]
+platform = 'cfg(target_os = "macos")'
+filter = 'binary(doorbell_evidence_state) | binary(doorbell_screen_profiles) | binary(codex_head_echo_evidence)'
+threads-required = 2
