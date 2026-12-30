@@ -2134,12 +2134,14 @@ fn sandboxed_codex(name: &str, listed: &str, by_path: bool) -> (Deck, Codex) {
 #[test]
 fn codex_003_a_fresh_sandboxed_codex_takes_its_tasks() {
     let (deck, codex) = sandboxed_codex("sandboxed-codex", &hook_list_response(), false);
-    for body in ["The first task.", "The second task."] {
+    for (before, body) in ["The first task.", "The second task."].iter().enumerate() {
         let id = enqueue(&deck.daemon, &codex.pane, body);
+        // Its turn over too: a task queued before Codex's Stop hook ran is
+        // handed over by that one, with no ring.
         let handed = || {
-            std::fs::read_to_string(codex.base.with_extension("hooks"))
-                .unwrap_or_default()
-                .contains(body)
+            let hooks = std::fs::read_to_string(codex.base.with_extension("hooks"));
+            let hooks = hooks.unwrap_or_default();
+            hooks.contains(body) && hooks.matches(r#""event": "Stop""#).count() > before
         };
         assert!(
             common::wait_until(RING_WAIT, handed),
