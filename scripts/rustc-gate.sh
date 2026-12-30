@@ -11,10 +11,16 @@
 # `cargo nextest run`, the aliases, `cargo clippy`, an xtask's own cargo,
 # rust-analyzer's `cargo check`. Every crate except the main one passes
 # straight through with an `exec` and no lock. A compile of the main crate
-# (`--crate-name dot_agent_deck`: the library, its test harness and the binary
-# all carry that name) first takes one of N slots in a pool shared by every
-# checkout on the machine, then `exec`s the compiler with the locked descriptor
-# inherited, so the slot is held for exactly as long as that compiler runs.
+# (`--crate-name dot_agent_deck`: the library and its test harness) first takes
+# one of N slots in a pool shared by every checkout on the machine, then
+# `exec`s the compiler with the locked descriptor inherited, so the slot is held
+# for exactly as long as that compiler runs.
+#
+# The binary (`src/main.rs`) carries the same crate name and passes through too
+# (issue #3074). It is a thin crate over the library: 0.6 GB and 2-8 s a
+# compile, against 3-9 GB and minutes for the others. A gate run compiles it
+# four times, so gating it made half of a run's slot requests ones that waited
+# out other worktrees' large compiles to do a few seconds of work.
 #
 # WHY. On 2026-12-05 a 27 GB box ran out of memory with four `rustc` processes
 # each compiling this crate at once, 3.7-6.0 GB resident apiece (issue #2669,
@@ -104,24 +110,22 @@ case "$jobs" in
     0 | off) ungated "$@" ;;
 esac
 
-# Only the main crate is gated. Cargo passes `--crate-name NAME` as two
-# arguments; the `=` form is accepted too.
+# Only the main crate is gated, and not its binary, which cargo names by its
+# source path relative to the workspace root. Cargo passes `--crate-name NAME`
+# as two arguments; the `=` form is accepted too.
 crate=""
+binary=""
 prev=""
 for a in "$@"; do
-    if [ "$prev" = "--crate-name" ]; then
-        crate="$a"
-        break
-    fi
+    [ "$prev" = "--crate-name" ] && crate="$a"
     case "$a" in
-        --crate-name=*)
-            crate="${a#--crate-name=}"
-            break
-            ;;
+        --crate-name=*) crate="${a#--crate-name=}" ;;
+        src/main.rs) binary=1 ;;
     esac
     prev="$a"
 done
 [ "$crate" = "dot_agent_deck" ] || ungated "$@"
+[ -z "$binary" ] || ungated "$@"
 
 case "$jobs" in
     *[!0-9]*)
@@ -211,6 +215,16 @@ holders() {
 
 SECONDS=0
 announced=""
+
+# `<pool> <start> <end>` for a compile that waited, for a caller that asked
+# (`affected-checks --run` sets the variable and reports the total, issue
+# #3074). Best effort, like the waiting line.
+record_wait() {
+    [ -n "${DAD_GATE_WAIT_LOG:-}" ] || return 0
+    now="$(date +%s 2>/dev/null)" || return 0
+    { printf 'rustc %s %s\n' "$((now - SECONDS))" "$now" >>"$DAD_GATE_WAIT_LOG"; } 2>/dev/null
+    return 0
+}
 offset=$((RANDOM % jobs))
 while :; do
     k=0
@@ -234,6 +248,7 @@ while :; do
                 printf '%s %s\n' "$$" "$PWD" >"$whofile" 2>/dev/null
             fi
             if [ -n "$announced" ]; then
+                record_wait
                 notice "got build slot $i for $crate after ${SECONDS}s"
             fi
             if [ -n "$chain" ]; then
@@ -256,6 +271,7 @@ while :; do
         announced=1
     fi
     if [ "$SECONDS" -ge "$wait_budget" ]; then
+        record_wait
         notice "no build slot for $crate after ${SECONDS}s (DAD_RUSTC_GATE_WAIT); compiling ungated"
         ungated "$@"
     fi
