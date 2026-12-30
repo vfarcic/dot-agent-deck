@@ -45,7 +45,7 @@ export type WhatsNewEntry = { kind: "new" | "changed" | "removed"; text: string;
 /** One release's items, in file order. `version` is bare (`0.53.0`). */
 export type WhatsNewRelease = { version: string; entries: WhatsNewEntry[] };
 /** Which releases a list covers, as `dot-agent-deck whats-new --json` names it. */
-export type WhatsNewRange = "since" | "running" | "all";
+type WhatsNewRange = "since" | "running" | "all";
 /**
  * A list, newest release first: `dot-agent-deck whats-new --json`'s shape
  * (`range` included), plus `empty`, the crate's line for a list with nothing
