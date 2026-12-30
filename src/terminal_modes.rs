@@ -382,12 +382,13 @@ impl ReplayModes {
     }
 
     /// [`Self::preamble`] with `screen`, bytes that draw what the terminal
-    /// showed at this point ([`crate::replay_screen`]), in their place: on the
-    /// screen the program is on, before wrapping goes off, which they rely on,
-    /// and before the carry, which belongs to the bytes after them.
+    /// showed at this point ([`crate::replay_screen`]), in their place: before
+    /// wrapping goes off, which they rely on, and before the carry, which
+    /// belongs to the bytes after them. For a program on the alternate screen
+    /// they draw the normal one first and switch themselves.
     pub(crate) fn preamble_with_screen(&self, screen: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
-        if self.alternate_screen {
+        if self.alternate_screen && screen.is_empty() {
             out.extend_from_slice(b"\x1b[?1049h");
         }
         for mode in [self.mouse.protocol.mode(), self.mouse.encoding.mode()]
@@ -511,11 +512,11 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_screen_is_drawn_on_the_programs_screen_while_text_still_wraps() {
+    fn a_kept_screen_switches_screens_itself_and_is_drawn_while_text_still_wraps() {
         let modes = modes_after(&[b"\x1b[?1049h\x1b[?7l\x1b[?20"]);
         assert_eq!(
-            modes.preamble_with_screen(b"screen"),
-            b"\x1b[?1049hscreen\x1b[?7l\x1b[?20"
+            modes.preamble_with_screen(b"shell\x1b[?1049hprogram"),
+            b"shell\x1b[?1049hprogram\x1b[?7l\x1b[?20"
         );
     }
 

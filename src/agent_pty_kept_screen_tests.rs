@@ -96,3 +96,64 @@ fn a_kept_screen_goes_with_the_output_it_belongs_to() {
     assert!(state.ring_start_screen.is_empty());
     assert!(!String::from_utf8_lossy(&state.snapshot()).contains("Microsoft Windows"));
 }
+
+/// Scenario: A shell shows its prompt and a full-screen program starts. The
+/// pane is resized, twice, a viewer attaches, and only then does the program
+/// end. The viewer shows the program while it runs, and afterwards the shell's
+/// lines, with the cursor and the colour the shell had.
+#[test]
+fn a_viewer_shows_the_shell_again_when_a_full_screen_program_ends() {
+    let bus = bus(true);
+    bus.push(CMD.to_vec());
+    bus.push(b"\x1b[32m".to_vec());
+    let shell = attached(&bus, 24, 80).screen().contents();
+    bus.push(b"\x1b[?1049h\x1b[m\x1b[2J\x1b[5;3Hfull screen".to_vec());
+    for (rows, cols) in [(30, 100), (40, 132)] {
+        resize(&bus, rows, cols);
+        let mut viewer = attached(&bus, rows, cols);
+        assert!(viewer.screen().alternate_screen());
+        assert_eq!(viewer.screen().contents().trim(), "full screen");
+        assert_eq!(viewer.screen().cursor_position(), (4, 13));
+        assert_eq!(viewer.screen().fgcolor(), vt100::Color::Default);
+
+        viewer.process(b"\x1b[?1049l");
+        assert!(!viewer.screen().alternate_screen());
+        assert_eq!(viewer.screen().contents(), shell, "{rows}x{cols}");
+        assert_eq!(viewer.screen().cursor_position(), (3, 8), "{rows}x{cols}");
+        assert_eq!(viewer.screen().fgcolor(), vt100::Color::Idx(2));
+    }
+}
+
+/// Scenario: As above, but the program has cleared its screen and drawn nothing
+/// yet when the pane is resized. The shell is there when it ends, and nothing of
+/// the shell shows before that.
+#[test]
+fn a_viewer_shows_the_shell_again_after_a_program_that_drew_nothing() {
+    let bus = bus(true);
+    bus.push(CMD.to_vec());
+    let shell = attached(&bus, 24, 80).screen().contents();
+    bus.push(b"\x1b[?1049h\x1b[2J\x1b[H".to_vec());
+    resize(&bus, 30, 100);
+    let mut viewer = attached(&bus, 30, 100);
+    assert_eq!(viewer.screen().contents(), "");
+    assert_eq!(viewer.screen().cursor_position(), (0, 0));
+    viewer.process(b"\x1b[?1049l");
+    assert_eq!(viewer.screen().contents(), shell);
+    assert_eq!(viewer.screen().cursor_position(), (3, 8));
+}
+
+/// Scenario: A program clears its screen and selects red, and the pane is
+/// resized before it prints. What it prints after a viewer attached is red there.
+#[test]
+fn a_viewer_attached_to_a_blank_screen_draws_in_the_active_colour() {
+    let bus = bus(true);
+    bus.push(b"\x1b[2J\x1b[H\x1b[31m".to_vec());
+    resize(&bus, 30, 100);
+    let mut viewer = attached(&bus, 30, 100);
+    viewer.process(b"red");
+    let cell = viewer.screen().cell(0, 0).unwrap();
+    assert_eq!(
+        (cell.contents(), cell.fgcolor()),
+        ("r", vt100::Color::Idx(1))
+    );
+}

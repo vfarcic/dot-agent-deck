@@ -29,9 +29,24 @@ pub(crate) fn tail_start(len: usize) -> usize {
     len.saturating_sub(TAIL_BYTES)
 }
 
+/// What is put in the last cell of a row that a wide character left because
+/// only that column was free. `vt100` does not call such a row wrapped, and its
+/// grid looks as it does after a line break. A noncharacter, which no text
+/// holds.
+const MOVED_ON: &str = "\u{10ffff}";
+
+/// Back to the normal screen, with the cursor and the look saved there.
+const LEAVE_ALTERNATE: &[u8] = b"\x1b[?47l\x1b8";
+
+/// [`vt100::Screen::attributes_formatted`] where nothing is set.
+const NO_ATTRIBUTES: &str = "\x1b[m";
+
 /// The bytes that draw, on a `rows` × `cols` terminal, the screen that
-/// `output` drew on one of `old_rows` × `old_cols`. Empty for a blank screen,
-/// and where drawing it would cost too much.
+/// `output` drew on one of `old_rows` × `old_cols`. Empty for a blank screen
+/// in the default look, and where drawing it would cost too much.
+///
+/// For a program on the alternate screen they also draw the normal one, which
+/// shows again when the program ends, and switch between the two.
 pub(crate) fn after_resize(
     output: impl IntoIterator<Item = u8>,
     (old_rows, old_cols): (u16, u16),
@@ -43,12 +58,63 @@ pub(crate) fn after_resize(
         return Vec::new();
     }
     let mut parser = MeteredParser::new(old_rows, old_cols, 0);
+    let feed = |parser: &mut MeteredParser, bytes: &[u8]| {
+        bytes.iter().all(|&byte| parser.feed_byte(byte, WORK_MAX))
+    };
     for byte in output {
-        if !parser.feed_byte(byte, WORK_MAX) {
+        let before = parser.screen().cursor_position();
+        if !feed(&mut parser, &[byte]) {
+            return Vec::new();
+        }
+        // Only the last byte of a character beyond ASCII moves the cursor here.
+        if !byte.is_ascii()
+            && let Some(mark) = mark_moved_on(parser.screen(), before)
+            && !feed(&mut parser, mark.as_bytes())
+        {
             return Vec::new();
         }
     }
-    laid_out(parser.screen(), rows.max(1), cols.max(1)).into_bytes()
+    let (rows, cols) = (rows.max(1), cols.max(1));
+    let shown = laid_out(parser.screen(), rows, cols);
+    if !parser.screen().alternate_screen() {
+        return shown.into_bytes();
+    }
+    if !feed(&mut parser, LEAVE_ALTERNATE) {
+        return Vec::new();
+    }
+    let behind = laid_out(parser.screen(), rows, cols);
+    if behind.is_empty() && shown.is_empty() {
+        return Vec::new();
+    }
+    format!("{behind}\x1b[?1049h\x1b[m\x1b[H\x1b[2J{shown}").into_bytes()
+}
+
+/// The bytes that put [`MOVED_ON`] in the row above, where the character just
+/// printed with the cursor at `before` is a wide one that did not fit in the
+/// last column. They print that character again, so the parser is as it was.
+fn mark_moved_on(screen: &vt100::Screen, before: (u16, u16)) -> Option<String> {
+    let (_, cols) = crate::vt_grid::size(screen);
+    let after = screen.cursor_position();
+    let row = after.0;
+    let above = row.checked_sub(1)?;
+    let blank = |row, col| screen.cell(row, col).is_some_and(|c| !c.has_contents());
+    let moved = cols > 2
+        && before.1 + 1 >= cols
+        && after.1 == 2
+        && after != before
+        // Down a row, or on the last one, which then scrolled and is empty
+        // but for the character. Below a scroll region it does not scroll.
+        && (row == before.0 + 1 || (row == before.0 && (2..cols).all(|col| blank(row, col))))
+        && blank(above, cols - 1)
+        && !screen.row_wrapped(above)
+        && !screen.alternate_screen();
+    let cell = screen.cell(row, 0).filter(|cell| moved && cell.is_wide())?;
+    Some(format!(
+        "\x1b[{}d\x1b[{cols}G{MOVED_ON}\x1b[{}d\r{}",
+        above + 1,
+        row + 1,
+        cell.contents()
+    ))
 }
 
 /// How a cell is drawn.
@@ -116,7 +182,8 @@ impl Look {
 }
 
 /// `screen` drawn for `rows` × `cols`. A line that ran over several rows is
-/// written as one, so it wraps at the new width; on the alternate screen, which
+/// written as one, so it wraps at the new width, also where a wide character
+/// went to the next row early ([`MOVED_ON`]); on the alternate screen, which
 /// terminals do not wrap again, a row is cut there. A screen that no longer
 /// fits keeps its end.
 fn laid_out(screen: &vt100::Screen, rows: u16, cols: u16) -> String {
@@ -127,9 +194,10 @@ fn laid_out(screen: &vt100::Screen, rows: u16, cols: u16) -> String {
         (0..old_cols)
             .rev()
             .find(|&col| {
-                screen
-                    .cell(row, col)
-                    .is_some_and(|cell| cell.has_contents() || Look::of(cell).shows_blank())
+                screen.cell(row, col).is_some_and(|cell| {
+                    cell.contents() != MOVED_ON
+                        && (cell.has_contents() || Look::of(cell).shows_blank())
+                })
             })
             .map_or(0, |col| col + 1)
     };
@@ -137,9 +205,22 @@ fn laid_out(screen: &vt100::Screen, rows: u16, cols: u16) -> String {
         .rev()
         .find(|&row| end_of(row) > 0)
         .unwrap_or(cursor_row);
+    let attributes = screen.attributes_formatted();
     if last_row == 0 && cursor_col == 0 && end_of(0) == 0 {
-        return String::new();
+        // Nothing to draw, but what comes next is drawn in this look.
+        return if attributes == NO_ATTRIBUTES {
+            String::new()
+        } else {
+            attributes
+        };
     }
+    let continues = |row: u16| {
+        let moved_on = screen
+            .cell(row, old_cols - 1)
+            .is_some_and(|cell| cell.contents() == MOVED_ON);
+        let wide_next = screen.cell(row + 1, 0).is_some_and(vt100::Cell::is_wide);
+        screen.row_wrapped(row) || (moved_on && wide_next)
+    };
 
     let mut out = String::from("\x1b[0m\x1b[H\x1b[2J");
     let mut look = Look::PLAIN;
@@ -148,7 +229,7 @@ fn laid_out(screen: &vt100::Screen, rows: u16, cols: u16) -> String {
     let (mut at_row, mut at_col) = (0u32, 0u16);
     let mut cursor = (0u32, 0u16);
     for row in 0..=last_row {
-        let runs_on = !alternate && row < last_row && screen.row_wrapped(row);
+        let runs_on = !alternate && row < last_row && continues(row);
         let mut end = if runs_on { old_cols } else { end_of(row) };
         if row == cursor_row {
             end = end.max(cursor_col.min(old_cols));
@@ -159,7 +240,7 @@ fn laid_out(screen: &vt100::Screen, rows: u16, cols: u16) -> String {
                 break;
             };
             let on_cursor = row == cursor_row && col == cursor_col;
-            if cell.is_wide_continuation() {
+            if cell.is_wide_continuation() || cell.contents() == MOVED_ON {
                 if on_cursor {
                     cursor = (at_row, at_col);
                     cursor_drawn = true;
@@ -207,7 +288,7 @@ fn laid_out(screen: &vt100::Screen, rows: u16, cols: u16) -> String {
     let row = cursor.0.saturating_sub(scrolled) + 1;
     let col = cursor.1.min(cols - 1) + 1;
     out.push_str(&format!("\x1b[{row};{col}H"));
-    out.push_str(&screen.attributes_formatted());
+    out.push_str(&attributes);
     out
 }
 
@@ -256,6 +337,42 @@ mod tests {
         let (rows, cursor) = shown(CMD, (24, 20), (24, 80));
         assert_eq!(rows[0], "Microsoft Windows [Version 10.0]");
         assert_eq!(cursor, (3, 12));
+    }
+
+    #[test]
+    fn a_wide_character_with_one_column_left_stays_on_its_line() {
+        let (rows, cursor) = shown("abc漢d".as_bytes(), (24, 4), (24, 8));
+        assert_eq!(rows, ["abc漢d"]);
+        assert_eq!(cursor, (0, 6));
+        // At the bottom, where the screen scrolls for it, and in colour.
+        let output = "1\r\n2\r\n\x1b[41mabc漢".as_bytes();
+        assert_eq!(shown(output, (3, 4), (3, 8)).0, ["1", "2", "abc漢"][1..]);
+        // Followed by enough to scroll the pair of rows up.
+        let output = "abc漢\r\nx\r\ny".as_bytes();
+        assert_eq!(shown(output, (4, 4), (4, 8)).0, ["abc漢", "x", "y"]);
+        // Repeated, and joined by a mark that makes a character wide.
+        assert_eq!(
+            shown("abc漢\x1b[1b".as_bytes(), (24, 4), (24, 8)).0,
+            ["abc漢漢"]
+        );
+        assert_eq!(
+            shown("abc☁\u{fe0f}".as_bytes(), (24, 4), (24, 8)).0,
+            ["abc☁\u{fe0f}"]
+        );
+    }
+
+    #[test]
+    fn a_line_break_before_a_wide_character_stays_one() {
+        for output in ["abc\r\n漢", "abc\x1b[2;1H漢", "abc漢\x1b[1;4H\x1b[K"] {
+            let (rows, _) = shown(output.as_bytes(), (24, 4), (24, 8));
+            assert_eq!(rows, ["abc", "漢"], "{output:?}");
+        }
+        // The wide character is gone from the next row.
+        let (rows, _) = shown("abc漢\r\x1b[Kx".as_bytes(), (24, 4), (24, 8));
+        assert_eq!(rows, ["abc", "x"]);
+        // On the last row below a scroll region nothing moves up.
+        let output = "\x1b[1;2r\x1b[2;1Hab\x1b[3;1Hxyz漢".as_bytes();
+        assert_eq!(shown(output, (3, 4), (3, 8)).0, ["", "ab", "漢z"]);
     }
 
     #[test]
