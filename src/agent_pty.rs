@@ -47690,7 +47690,7 @@ mod deck_network_tests {
             .expect("the remote pane is published without reaching a host")
     }
 
-    /// Scenario: a local role was started with the person's own model key, GitHub token, a git header holding a token and a database URL with a password, then moves to Substrate, where the deck added its placeholders (Qodo 4896924942). What its sandbox is started with holds the placeholders and none of those values, whether or not a placeholder replaces them, nor any other variable or git setting of the person's; the git header with a placeholder is renumbered from zero.
+    /// Scenario: a cluster deck filters the environment it prepared for an agent's sandbox, which holds made-up values for the person's own model key, GitHub token, a git header holding a token and a database URL with a password, beside the deck's placeholders (Qodo 4896924942). What the sandbox is started with holds the placeholders and none of those values, whether or not a placeholder replaces them, nor any other variable or git setting of the person's; the git header with a placeholder is renumbered from zero.
     #[spec("substrate/creds/003")]
     #[test]
     fn creds_003_no_local_credential_reaches_a_sandbox() {
@@ -47759,7 +47759,7 @@ mod deck_network_tests {
         assert_eq!(sent, want);
     }
 
-    /// Scenario: a local role was started with an Azure connection string, a variable the deck knows nothing about, the person's own git settings, editor and telemetry settings, and it moves to Substrate (audit A18-1). What its sandbox is started with is what the deck itself sets: the pane's identity, the gateway's certificate bundle, the placeholders and the git header for them. None of the person's variables is there, whatever they are called.
+    /// Scenario: a cluster deck filters the environment it prepared for an agent's sandbox, which holds an Azure connection string, a variable the deck knows nothing about, the person's own git settings, editor and telemetry settings (audit A18-1). What the sandbox is started with is what the deck itself sets: the pane's identity, the gateway's certificate bundle, the placeholders and the git header for them. None of the person's variables is there, whatever they are called.
     #[spec("substrate/creds/005")]
     #[test]
     fn creds_005_only_the_decks_own_variables_reach_a_sandbox() {

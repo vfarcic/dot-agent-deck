@@ -169,11 +169,7 @@ fn refuses_saved_state(file: &str, future: bool, reason: &str) {
     if future {
         let mut saved: serde_json::Value =
             serde_json::from_slice(&bytes).expect("the daemon's saved format");
-        if saved.is_object() {
-            saved["format"] = json!(u32::MAX);
-        } else {
-            saved = json!(u32::MAX);
-        }
+        saved["format"] = json!(u32::MAX);
         bytes = serde_json::to_vec(&saved).unwrap();
     } else {
         assert!(!bytes.is_empty(), "the daemon wrote a nonempty actor map");

@@ -1008,7 +1008,11 @@ pub fn check_policy_plan(plan: &Path, atespace: &str) -> Result<(), String> {
 /// `Ok` when the credential provider's `policy` grants `atespace` no
 /// namespace, read as the deck's own connection check reads it.
 pub fn policy_grants_nothing(policy: &str, atespace: &str) -> Result<(), String> {
-    let granted = dot_agent_deck::substrate::check::granted_namespaces(policy, atespace)?;
+    let granted: std::collections::BTreeSet<String> =
+        dot_agent_deck::substrate::check::namespace_grants(policy, atespace)?
+            .into_iter()
+            .map(|grant| grant.namespace)
+            .collect();
     if granted.is_empty() {
         Ok(())
     } else {

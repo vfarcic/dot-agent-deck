@@ -365,13 +365,11 @@ pub fn check(dir: &Path) -> Result<(), String> {
     read_map(dir).map(|_| ())
 }
 
-/// The format number in `bytes`: a JSON object's `format`, or a bare number.
+/// The format number in `bytes`: the `format` of the JSON object the deck
+/// writes.
 fn parse_format(bytes: &[u8]) -> Option<u64> {
     let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    value
-        .get("format")
-        .and_then(serde_json::Value::as_u64)
-        .or_else(|| value.as_u64())
+    value.get("format")?.as_u64()
 }
 
 /// Where the actor map cannot be parsed and why, without its words: serde's
@@ -1204,20 +1202,22 @@ pub(super) mod tests {
         }
     }
 
-    /// Scenario: The format file holds a number above this build's, as an object and as a bare number; then the actor map is cut in half. Each time the state is refused with the reason, before the lock or anything else is written.
+    /// Scenario: The format file holds a number above this build's, then this build's number without the object the deck writes, then text that is not JSON; last, the actor map is cut in half. Each time the state is refused with the reason, before the lock or anything else is written.
     #[spec("substrate/restart/007")]
     #[test]
     fn restart_007_a_newer_format_or_a_cut_map_is_refused_before_writing() {
-        for format in [
-            serde_json::json!({"format": FORMAT + 1}).to_string(),
-            (FORMAT + 1).to_string(),
+        for (format, reason) in [
+            (serde_json::json!({"format": FORMAT + 1}).to_string(), NEWER),
+            (FORMAT.to_string(), "holds no format number"),
+            ("not JSON".to_string(), "holds no format number"),
         ] {
             let dir = tempfile::tempdir().unwrap();
             // As a deck writes it: owner-only on Unix and, on Windows, with a
             // protected owner-only DACL, which the state directory being made
             // owner-only when it is opened leaves alone.
             write_owner_only(dir.path(), &dir.path().join(FORMAT_FILE), format.as_bytes()).unwrap();
-            assert_eq!(ClusterState::open(dir.path()).unwrap_err(), NEWER);
+            let refused = ClusterState::open(dir.path()).unwrap_err();
+            assert!(refused.contains(reason), "{format}: {refused}");
             assert!(!dir.path().join(LOCK_FILE).exists());
         }
         let dir = tempfile::tempdir().unwrap();

@@ -419,7 +419,7 @@ fn check_005_the_docs_check_reports_are_the_daemon_s_own_words() {
 #[test]
 fn check_006_the_credentials_line_the_snapshot_note_and_a_later_piece() {
     use dot_agent_deck::substrate::check::{
-        GrantFinding, NAMESPACE_POLICY, credentials_piece, granted_namespaces, snapshots_piece,
+        GrantFinding, NAMESPACE_POLICY, credentials_piece, grant_finding, snapshots_piece,
     };
     let atespace = "deck-k7m2q4xa";
     let none = credentials_piece(
@@ -490,14 +490,14 @@ fn check_006_the_credentials_line_the_snapshot_note_and_a_later_piece() {
         "policies:\n- atespace: someone-else\n  allowedNamespaces:\n  - elsewhere\n- atespace: {atespace}\n  allowedNamespaces:\n  - agent-secrets\n  - more\n"
     );
     assert_eq!(
-        granted_namespaces(&policy, atespace).unwrap(),
-        vec!["agent-secrets".to_string(), "more".to_string()]
+        grant_finding(&policy, atespace).unwrap(),
+        GrantFinding::Allowed(vec!["agent-secrets".into(), "more".into()])
     );
     assert_eq!(
-        granted_namespaces("policies: []\n", atespace).unwrap(),
-        Vec::<String>::new()
+        grant_finding("policies: []\n", atespace).unwrap(),
+        GrantFinding::Allowed(vec![])
     );
-    assert!(granted_namespaces("policies: [", atespace).is_err());
+    assert!(grant_finding("policies: [", atespace).is_err());
 
     let snapshots = snapshots_piece();
     assert_eq!(snapshots.id, PieceId::Snapshots);

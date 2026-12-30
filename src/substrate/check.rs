@@ -592,20 +592,6 @@ pub fn admitted(
     if unknown { None } else { Some(false) }
 }
 
-/// The namespaces `atespace` may use Secrets from in the policy text
-/// `policy` ([`NAMESPACE_POLICY_KEY`]'s value): `policies`, each with an
-/// `atespace` and its `allowedNamespaces`, whatever Secret selector a grant
-/// carries ([`namespace_grants`] keeps them).
-pub fn granted_namespaces(policy: &str, atespace: &str) -> Result<Vec<String>, String> {
-    let mut allowed: Vec<String> = Vec::new();
-    for grant in namespace_grants(policy, atespace)? {
-        if !allowed.contains(&grant.namespace) {
-            allowed.push(grant.namespace);
-        }
-    }
-    Ok(allowed)
-}
-
 /// What `policy` grants `atespace`, as [`GrantFinding::Allowed`] when no
 /// grant carries a Secret selector, otherwise [`GrantFinding::Selective`].
 pub fn grant_finding(policy: &str, atespace: &str) -> Result<GrantFinding, String> {
@@ -622,8 +608,10 @@ pub fn grant_finding(policy: &str, atespace: &str) -> Result<GrantFinding, Strin
     Ok(GrantFinding::Allowed(allowed))
 }
 
-/// Each namespace each policy entry for `atespace` grants in `policy`, with
-/// the entry's `secretSelector`: `matchLabels` is evaluated, anything else
+/// Each namespace each policy entry for `atespace` grants in the policy text
+/// `policy` ([`NAMESPACE_POLICY_KEY`]'s value: `policies`, each with an
+/// `atespace` and its `allowedNamespaces`), with the entry's
+/// `secretSelector`: `matchLabels` is evaluated, anything else
 /// in it is [`SecretSelector::NotEvaluated`].
 pub fn namespace_grants(policy: &str, atespace: &str) -> Result<Vec<NamespaceGrant>, String> {
     use yaml_rust2::{Yaml, YamlLoader};
@@ -1845,10 +1833,12 @@ mod tests {
             "policies:\n- atespace: {atespace}\n  allowedNamespaces: [keys]\n  secretSelector:\n    matchLabels: {{app: deck}}\n- atespace: {atespace}\n  allowedNamespaces: [keys, more]\n  secretSelector:\n    matchExpressions: [{{key: app, operator: Exists}}]\n- atespace: other\n  allowedNamespaces: [keys]\n"
         );
         let grants = namespace_grants(&policy, atespace).unwrap();
-        assert_eq!(grants.len(), 3);
         assert_eq!(
-            granted_namespaces(&policy, atespace).unwrap(),
-            ["keys", "more"]
+            grants
+                .iter()
+                .map(|g| g.namespace.as_str())
+                .collect::<Vec<_>>(),
+            ["keys", "keys", "more"]
         );
         let labels = |pairs: &[(&str, &str)]| {
             pairs

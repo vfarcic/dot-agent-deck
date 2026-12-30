@@ -23237,7 +23237,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/creds/003 — Each row of the credentials list is checked, and the list keeps its order.
 - **Layer:** fast unit (`src/substrate/credential_list.rs`, `src/agent_pty.rs`).
 - **Agent:** none.
-- **Asserts:** what a sandbox is started with holds the deck's placeholders and none of the person's own credentials from a role's local environment (model keys, git and cloud tokens, a password in a URL, a git header or rewrite carrying a login, with or without a placeholder beside it), nor its other variables and git settings (`substrate/creds/005`). Given to `prepare --credential` or written in the install file, a row for `anthropic`, `claude-subscription`, `openai` and `git:<host>` is kept in the order listed, and the namespaces are each listed once; refused, naming the row, are an unknown purpose, a git host that is empty, a single label, an address, a wildcard, a URL, has a port or is another row's (`api.github.com`, `api.anthropic.com`, `api.openai.com`), a reference with too few or too many parts or with names Kubernetes cannot store, and a purpose listed twice; `prepare` takes the purpose in either case and the install file only in lowercase.
+- **Asserts:** what a sandbox is started with holds the deck's placeholders and none of the person's own credentials from the environment the deck prepared (model keys, git and cloud tokens, a password in a URL, a git header or rewrite carrying a login, with or without a placeholder beside it), nor its other variables and git settings (`substrate/creds/005`). Given to `prepare --credential` or written in the install file, a row for `anthropic`, `claude-subscription`, `openai` and `git:<host>` is kept in the order listed, and the namespaces are each listed once; refused, naming the row, are an unknown purpose, a git host that is empty, a single label, an address, a wildcard, a URL, has a port or is another row's (`api.github.com`, `api.anthropic.com`, `api.openai.com`), a reference with too few or too many parts or with names Kubernetes cannot store, and a purpose listed twice; `prepare` takes the purpose in either case and the install file only in lowercase.
 - **Does not assert:** the chart (`substrate/creds/018`), or how the list is shown (`substrate/creds/021`).
 - **Platform coverage:** mac+linux+windows.
 
@@ -24428,7 +24428,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/restart/007 — A newer format or a cut actor map is refused before anything is written.
 - **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
 - **Agent:** none.
-- **Asserts:** a format number above this build's, as a JSON object or a bare number, is refused with the upgrade instruction, and a cut map with a reason naming the actor map; no lock file is made in either case.
+- **Asserts:** a format number above this build's is refused with the upgrade instruction, a bare number and text that is not JSON with a reason saying the file holds no format number, and a cut map with a reason naming the actor map; no lock file is made in any of these cases.
 - **Does not assert:** the daemon's exit on either (`substrate/restart/001` and `/002`).
 - **Platform coverage:** every platform the unit tier runs on.
 
