@@ -123,7 +123,7 @@ const terminalText = `(() => {
 /** The app is given only System32 on its PATH, which PowerShell is not in. */
 const programs = {
   cmd: "cmd",
-  powershell: String.raw`%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`,
+  powershell: String.raw`${process.env.SystemRoot}\System32\WindowsPowerShell\v1.0\powershell.exe`,
 };
 /** What each shell writes at its start, and its prompt behind it. */
 const shells = {
