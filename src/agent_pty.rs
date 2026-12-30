@@ -22934,19 +22934,23 @@ impl AgentPtyRegistry {
         // PRD #1666 S5: a daemon notice in the orchestrator generation's inbox,
         // owed while that is full.
         let told = stopped_tasks.iter().cloned();
-        match self.inbox().owe_telling(
-            crate::inbox::Recipient::bound(&orchestrator_pane_id, &expected_agent_id),
-            crate::inbox_hub::BLOCKED,
-            text,
-            told.map(crate::inbox_hub::Told::Blocked).collect(),
-            false,
-        ) {
+        let told = told.map(crate::inbox_hub::Told::Blocked).collect();
+        let to = crate::inbox::Recipient::bound(&orchestrator_pane_id, &expected_agent_id);
+        let registry = Arc::clone(self);
+        let tell = move || {
+            let inbox = registry.inbox();
+            let owed = inbox.owe_telling(to, crate::inbox_hub::BLOCKED, text, told, false);
+            inbox.keep_team_work();
+            owed
+        };
+        // Only a deck that keeps its messages writes a file here.
+        let owed = if self.inbox().keeps_team_work() {
+            tokio::task::spawn_blocking(tell).await.unwrap_or(false)
+        } else {
+            tell()
+        };
+        match owed {
             true => {
-                if self.inbox().keeps_team_work() {
-                    let registry = Arc::clone(self);
-                    let save = move || registry.inbox().keep_team_work();
-                    let _ = tokio::task::spawn_blocking(save).await;
-                }
                 tracing::info!(
                     worker_pane_id = %worker_pane_id,
                     role = %notice.role,

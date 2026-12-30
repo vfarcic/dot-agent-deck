@@ -978,3 +978,38 @@ async fn start_032_a_failed_worker_counts_as_told_only_with_its_message_saved() 
     let (fourth, _) = with_a_failed_coder(dir.path(), true);
     assert_eq!(tell(&fourth), 0, "it was");
 }
+
+/// Scenario: A dispatched unit did not start, and the deck's volume is slow as its dispatcher is about to be told. The dispatcher's inbox does not have the message until the deck has written it, so a deck killed at any moment has every such message an agent could have read, and posts it again under its id. Once the volume answers, the message is there.
+#[spec("substrate/start/035")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn start_035_a_failed_start_is_told_only_once_the_message_is_written() {
+    let dir = crate::test_temp::tempdir().unwrap();
+    let team = process(dir.path());
+    let to = crate::inbox::Recipient::bound(&team.orch_pane, &team.orch);
+    let told = || {
+        count(
+            team.registry(),
+            &team.orch_pane,
+            crate::inbox_hub::UNIT_NOT_STARTED,
+        )
+    };
+    let inbox = team.registry().inbox();
+    let writing = inbox.hold_team_work_for_test();
+    let telling = std::thread::spawn({
+        let registry = Arc::clone(team.registry());
+        move || {
+            let tells = vec![crate::inbox_hub::Told::Lost("77".into())];
+            let body = "It did not start.".to_string();
+            let inbox = registry.inbox();
+            inbox.owe_telling(to, crate::inbox_hub::UNIT_NOT_STARTED, body, tells, true)
+        }
+    });
+    let moment = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    while std::time::Instant::now() < moment {
+        assert_eq!(told(), 0, "not written yet");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    drop(writing);
+    assert!(telling.join().unwrap());
+    assert_eq!(told(), 1);
+}

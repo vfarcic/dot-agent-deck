@@ -23924,6 +23924,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the message's words (`start/022`).
 - **Platform coverage:** Unix.
 
+##### substrate/start/035 — A failed start is told only once the message is written.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`).
+- **Agent:** none (`cat` stand-ins).
+- **Asserts:** while the deck cannot write its file yet, the dispatcher's inbox does not have the message; once it can, it does.
+- **Does not assert:** the notices of a worker or a unit that exited, or the message's words (`start/022`).
+- **Platform coverage:** Unix.
+
 ##### substrate/start/033 — An orchestrator hears why a worker had no room, and starts one again itself.
 - **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, with a stand-in for a cluster that has no room.
 - **Agent:** none: shells.

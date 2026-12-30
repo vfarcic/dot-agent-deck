@@ -595,7 +595,7 @@ impl InboxHub {
     /// room. It counts as told once it is posted, and is saved so together
     /// with the message. With `once`, nothing when each of that was told or is
     /// owed already; a caller without it has its own claim on the notice.
-    /// Whether it is posted or owed.
+    /// Whether it is posted or owed. Blocking, as [`Self::save_team_work`].
     pub(crate) fn owe_telling(
         &self,
         to: Recipient,
@@ -616,6 +616,9 @@ impl InboxHub {
         let content = Content::from_deck(NOTICE_REASON, subject, body);
         st.owe(to.clone(), content, None, told.clone());
         drop(st);
+        // Before an agent can read it: a deck killed between the two would
+        // say it again as another message.
+        self.keep_team_work();
         self.post_owed_notices();
         settled(&self.lock())
     }
