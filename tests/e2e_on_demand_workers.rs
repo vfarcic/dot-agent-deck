@@ -2005,19 +2005,28 @@ fn on_demand_023_an_orchestrator_is_reminded_of_idle_instances() {
     );
 
     let mut seen = reminders(&deck, &pane);
-    // Whether a new reminder comes within `wait`; never two at once.
+    // One can come after the wait's last look, and would pass for seen below.
+    assert_eq!(
+        seen.len(),
+        1,
+        "one reminder at a time, for the whole orchestration: {}",
+        view::text(deck.attach_socket_path(), &pane)
+    );
+    // Whether a new reminder comes within `wait`; never two at once. Counted in
+    // the list that `seen` takes in, so one after the wait's last look counts.
     let mut another = |wait: Duration| {
-        let came = common::wait_until(wait, || {
+        common::wait_until(wait, || {
             reminders(&deck, &pane).iter().any(|id| !seen.contains(id))
         });
         let now = reminders(&deck, &pane);
+        let new = now.difference(&seen).count();
         assert!(
-            now.difference(&seen).count() <= 1,
+            new <= 1,
             "one reminder at a time: {}",
             view::text(deck.attach_socket_path(), &pane)
         );
         seen.extend(now);
-        came
+        new == 1
     };
     let read = || {
         cli(&deck, &orchestrator, &["inbox", "fetch"]).succeeds("the orchestrator reads its inbox");

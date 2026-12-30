@@ -1,7 +1,7 @@
 //! What a page's requests would reach, and what it looked up.
 
 use std::collections::BTreeSet;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,9 +18,16 @@ pub struct Listener {
 
 impl Listener {
     pub fn start() -> Self {
-        let tcp = TcpListener::bind("0.0.0.0:0").expect("a port");
-        let port = tcp.local_addr().unwrap().port();
-        let udp = UdpSocket::bind(("0.0.0.0", port)).expect("the same port for UDP");
+        let (port, tcp, udp) = on_one_port(
+            |port| {
+                let tcp = TcpListener::bind(("0.0.0.0", port))?;
+                Ok((tcp.local_addr()?.port(), tcp))
+            },
+            |port| {
+                let udp = UdpSocket::bind(("0.0.0.0", port))?;
+                Ok((udp.local_addr()?.port(), udp))
+            },
+        );
         let seen = Arc::new(Mutex::new(Vec::new()));
         let connections = seen.clone();
         let reached: Arc<Mutex<BTreeSet<IpAddr>>> = Arc::default();
@@ -73,6 +80,50 @@ impl Listener {
         seen.dedup();
         seen
     }
+}
+
+/// How many numbers are looked at for one that both protocols give.
+const TRIES: usize = 400;
+
+/// Binds both protocols to one port. Each binds the number it is given, or one
+/// of the system's choice for 0, and says which.
+///
+/// A number one protocol gives can be refused by the other: another program has
+/// it there, or Windows keeps it, in ranges that can be hundreds wide. A range
+/// can be kept from one protocol alone, so they take turns at choosing. What was
+/// refused stays bound until the end, so that the system goes on to other
+/// numbers. TCP is first, as most of what pages try is TCP: the system chooses a
+/// free port, while macOS and Windows can give a named one that another program
+/// has on loopback alone.
+fn on_one_port<T, U>(
+    tcp: impl Fn(u16) -> io::Result<(u16, T)>,
+    udp: impl Fn(u16) -> io::Result<(u16, U)>,
+) -> (u16, T, U) {
+    let (mut refused_tcp, mut refused_udp) = (Vec::new(), Vec::new());
+    let mut last = None;
+    for attempt in 0..TRIES {
+        let error = if attempt % 2 == 0 {
+            let (port, chosen) = tcp(0).expect("a TCP port");
+            match udp(port) {
+                Ok((_, same)) => return (port, chosen, same),
+                Err(error) => {
+                    refused_tcp.push(chosen);
+                    error
+                }
+            }
+        } else {
+            let (port, chosen) = udp(0).expect("a UDP port");
+            match tcp(port) {
+                Ok((_, same)) => return (port, same, chosen),
+                Err(error) => {
+                    refused_udp.push(chosen);
+                    error
+                }
+            }
+        };
+        last = Some(error);
+    }
+    panic!("no port for both TCP and UDP in {TRIES} tries, the last: {last:?}");
 }
 
 fn answer(mut stream: TcpStream, seen: &Mutex<Vec<String>>) {
