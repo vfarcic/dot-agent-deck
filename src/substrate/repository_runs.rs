@@ -1195,6 +1195,18 @@ pub(crate) fn admit(
     if let Some(given) = given.filter(by_person) {
         size.over(&given.size, given.by);
     }
+    // It was checked when the agent named it; what a person approved may have
+    // changed since.
+    let by_agent = [GivenBy::Starter, GivenBy::Orchestrator];
+    if let Some(image) = size.image.as_ref().filter(|i| by_agent.contains(&i.by)) {
+        let named = SizeSettings {
+            image: Some(image.value.clone()),
+            ..SizeSettings::default()
+        };
+        if let Some(why) = not_an_agents_image(registry, &run.url, &named) {
+            return Err(format!("{why} Nothing was started."));
+        }
+    }
     let approved = run.permissions.roles.get(&name).ok_or(NOT_THE_RUNS)?;
     let command = opts.command.unwrap_or_default();
     // An agent type that was not declared is the command's own.
@@ -2260,6 +2272,52 @@ mod tests {
         prepared(&deck, ask);
         let granted = trust::approved_images(&state_dir(&deck).unwrap(), &known.url).unwrap();
         assert_eq!(granted.into_iter().collect::<Vec<_>>(), [image("tools")]);
+    }
+
+    /// Scenario: An agent prepares one more agent with an image that a person approved with a team of the repository. Before it starts, the person approves the team with another image in place of that one: the start is refused with the images an agent may name now. The same image named by a person starts, and so does the coder of the team that runs, whose own image it is; an orchestrator may not name it for that coder any more.
+    #[spec("substrate/dispatch/011")]
+    #[test]
+    // Only admitted, never run. linkage-check:allow-unpinned-emitter
+    fn dispatch_011_an_agents_image_is_checked_again_when_it_starts() {
+        let (_dir, deck) = deck();
+        let alone = What::Agent("claude".into(), None);
+        let known = read("later", 'a', &feature(), &coder_runs("tools"), &[]);
+        let shown = view(&deck, &known, &feature());
+        let team = prepared(&deck, ask("later", &known, &feature(), &shown, true));
+        let one = read("later", 'a', &alone, &coder_runs("tools"), &[]);
+        let seen = view(&deck, &one, &alone);
+        prepared(&deck, ask("later", &one, &alone, &seen, true));
+        let with_tools = |agent| {
+            let mut ask = ask("later", &one, &alone, &seen, false);
+            (ask.size, ask.agent) = (an_image("tools"), agent);
+            prepared(&deck, ask)
+        };
+        let (by_agent, by_person) = (with_tools(planner()), with_tools(None));
+        let one = |run| start(&deck, "claude", None, naming("later", run));
+        assert!(one(&by_agent).is_ok());
+
+        let known = read("later", 'b', &feature(), &coder_runs("other"), &[]);
+        let shown = view(&deck, &known, &feature());
+        prepared(&deck, ask("later", &known, &feature(), &shown, true));
+        let why = one(&by_agent).unwrap_err();
+        assert!(why.contains("an agent may name only an image"), "{why}");
+        assert!(why.contains(&image("other")), "{why}");
+        assert!(why.ends_with("Nothing was started."), "{why}");
+        assert!(one(&by_person).is_ok());
+
+        runs(&deck, &team);
+        let coder = |size| {
+            let mut opts = SpawnOptions {
+                command: Some("codex"),
+                tab_membership: Some(seat_of(&team, 1, "coder")),
+                size,
+                ..SpawnOptions::default()
+            };
+            admit(&deck, &mut opts).map(|started| started.unwrap().1.image.unwrap().value)
+        };
+        assert_eq!(coder(None), Ok(image("tools")));
+        assert_eq!(coder(an_image("other")), Ok(image("other")));
+        assert!(coder(an_image("tools")).is_err());
     }
 
     /// Scenario: A deck has an image, and a person approved a team whose coder has another. An agent starts one more agent there with an image of its own, and is refused with the two it may name; so is one that names the image a changed project file has, which nobody approved. The deck's and the approved one are taken, and so is any image a person types. A repository nobody approved offers an agent the deck's image alone.

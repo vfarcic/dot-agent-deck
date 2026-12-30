@@ -24173,6 +24173,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a team.
 - **Platform coverage:** Linux.
 
+##### substrate/dispatch/011 — An agent's image is checked again when it starts.
+- **Layer:** fast unit (`src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** an image that an agent named and that is not approved any more when its agent starts is refused with those it may name now, also from an orchestrator of a team that runs; a person's choice and that team's own images still start.
+- **Does not assert:** the check before the repository is read (`substrate/dispatch/009`).
+- **Platform coverage:** mac+linux.
+
 ##### substrate/start/036 — Start again has the image a person gave.
 - **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, the repository behind a git shim.
 - **Agent:** none: shells.
