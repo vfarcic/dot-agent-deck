@@ -168,12 +168,7 @@ fn stand_in_agent() {
         "cwd": std::env::current_dir().expect("a working folder"),
         "agent": std::env::var("DOT_AGENT_DECK_AGENT_ID").unwrap_or_default(),
     });
-    let mut starts = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("starts"))
-        .expect("open the starts");
-    writeln!(starts, "{start}").expect("write the start down");
+    append(&dir, "starts", &format!("{start}\n"));
     if std::env::var_os(LEAVES).is_some() {
         #[allow(clippy::zombie_processes, reason = "it has to outlive this one")]
         let left = Command::new(std::env::current_exe().unwrap())
@@ -214,6 +209,8 @@ fn stand_in_agent() {
     pane_stand_in::be_an_agent();
 }
 
+/// Add `text` to `name` in `dir` in one write. `writeln!` of a JSON value to a
+/// file writes a long one in pieces, and a test can read in between.
 fn append(dir: &Path, name: &str, text: &str) {
     std::fs::OpenOptions::new()
         .create(true)
@@ -508,10 +505,7 @@ impl Agent {
 
     /// Each time it was started, oldest first.
     fn starts(&self) -> Vec<Value> {
-        self.file("starts")
-            .lines()
-            .map(|line| serde_json::from_str(line).expect("a start"))
-            .collect()
+        finished_starts(&self.file("starts"))
     }
 
     /// The process its `start`th start was.
@@ -525,7 +519,7 @@ impl Agent {
         let before = self.file("ran").len();
         publish(&self.dir, "run", &serde_json::to_string(args).unwrap());
         assert!(
-            wait_until(WAIT, || self.file("ran").len() > before),
+            wait_until(WAIT, || self.file("ran")[before..].ends_with('\n')),
             "{} never ran {args:?}; the order was taken: {}; asked in {}, its starts: {:?}",
             self.name,
             !self.dir.join("run").exists(),
@@ -632,6 +626,30 @@ impl Agent {
         );
         assert_eq!(times(), n - 1, "{}: {}", self.name, self.file("taken"));
     }
+}
+
+/// The starts in `text`, without a last line that is still being written.
+fn finished_starts(text: &str) -> Vec<Value> {
+    text.split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'))
+        .map(|line| serde_json::from_str(line).expect("a start"))
+        .collect()
+}
+
+/// A start whose line is not finished yet is left for the next read.
+#[test]
+fn a_half_written_start_is_not_read() {
+    let first = json!({"agent": "1", "cwd": "C:\\one"});
+    let second = json!({"agent": "2", "cwd": "C:\\two"});
+    let line = format!("{second}\n");
+    for written in 0..line.len() {
+        let text = format!("{first}\n{}", &line[..written]);
+        assert_eq!(finished_starts(&text), [first.clone()], "{text:?}");
+    }
+    assert_eq!(
+        finished_starts(&format!("{first}\n{line}")),
+        [first, second]
+    );
 }
 
 /// The process a line of `starts` is about.
@@ -1173,15 +1191,18 @@ clear = false
         "the task never reached the worker: {}",
         builder.file("taken")
     );
-    let taken = builder.file("taken");
-    let (_, asked) = taken.split_once(TASK).expect("the task");
-    let id: String = taken
-        .split_once("--task-id ")
-        .unwrap_or_else(|| panic!("the task names no id to report with: {asked}"))
-        .1
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
-        .collect();
+    // Only an id with something after it is written whole.
+    let id = || {
+        let taken = builder.file("taken");
+        let (_, rest) = taken.split_once("--task-id ")?;
+        let end = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '-')?;
+        Some(rest[..end].to_string())
+    };
+    wait_until(WAIT, || id().is_some());
+    let id = id().unwrap_or_else(|| {
+        let taken = builder.file("taken");
+        panic!("the task names no id to report with: {taken}")
+    });
     builder.run(&["work-done", "--task-id", &id, "--task", REPORT]);
     assert_eq!(
         planner.told(REPORT),
