@@ -21,10 +21,12 @@ The agent stays on the deck with the badge `Substrate · start failed`. Its card
 
 | The reason | What to do |
 | --- | --- |
-| `the cluster has no room for the agent` | Close agents you do not need, choose a smaller **CPU** or **Memory**, or have the cluster's administrator add workers. |
+| `the cluster has no room for the agent` | Close agents you do not need, choose a smaller **CPU** or **Memory**, or have the cluster's administrator add workers. You can also ask a dispatcher that already runs to start the work, and to try again if there is no room. The deck does not tell you when there is room. |
 | The clone failed, with git's answer | Check the URL and the branch, that the agent may [reach the host](substrate-credentials.md#what-an-agent-can-reach), and that a private repository has a git credential. |
 | The team's branches could not be created | The git credential may not push, or a branch of that name exists. |
 | The image's `dot-agent-deck` cannot talk to this deck | Build [your own image](substrate.md#use-an-image-of-your-own) again for the deck's version. |
+| `the agent's actor crashed while starting`, with what the cluster answered | Usually the image: check its name and digest, and that the cluster's nodes may [pull it](substrate.md#use-an-image-of-your-own). An image of your own must also hold the deck's program. |
+| `the agent's actor did not start within 300s` | The image may be large or its registry slow. Start again: a node that has the image by then starts it sooner. |
 | A setting is not valid | Correct the setting it names. |
 
 Then press **Start again** on its row or in its pane in the desktop app, or `t` on its card in the TUI. **New agent** opens filled in with what you gave it, so you can change something first. **Start** closes the agent that did not start and starts the new one. If the new start is refused, nothing was closed: press **Start** again.

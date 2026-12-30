@@ -4,7 +4,7 @@ On a DOT Deck (`dot-agent-deck`) that runs [in a Kubernetes cluster](remote-kube
 
 ## The agent image
 
-Every agent on the deck runs in one image, `ghcr.io/vfarcic/dot-agent-deck/agent`, published with each release for amd64 and arm64. An installed deck already uses the one of its own version, so you set nothing. It holds:
+Unless you choose another, every agent on the deck runs in one image, `ghcr.io/vfarcic/dot-agent-deck/agent`, published with each release for amd64 and arm64. An installed deck already uses the one of its own version, so you set nothing. It holds:
 
 - **Agents:** Claude Code, Codex, OpenCode and Pi, each at a fixed version. It does not hold Antigravity, which you can [add](#add-antigravity).
 - **Tools:** `git`, `git-lfs`, `gh`, `curl`, `jq`, `make`, `python3`, `node`, `npm`, ripgrep (`rg`), `fd`, `less`, `zip` and `unzip`.
@@ -28,7 +28,7 @@ docker buildx imagetools inspect registry.example.com/agent:1      # prints the 
 dot-agent-deck substrate set image registry.example.com/agent@sha256:<digest> --deck team-deck
 ```
 
-Agents started afterwards use it; an empty value goes back to the deck's own image. **Build it again each time you upgrade the deck**, because an agent can fail to start from an image of another version.
+Agents started afterwards use it, also when you reviewed their start before the change; an empty value goes back to the deck's own image. To give only one role or one start an image, see [An image for one role](substrate-teams.md#an-image-for-one-role). **Build it again each time you upgrade the deck**, because an agent can fail to start from an image of another version.
 
 **To start from a base of your own**, copy the deck's program into it. The base needs glibc 2.39 or later (Debian 13 or Ubuntu 24.04, for example), `bash`, `git`, `setpriv` and `env`, a user with uid and gid 1000, and the agents you want:
 
@@ -38,6 +38,13 @@ ENTRYPOINT ["/usr/local/bin/dot-agent-deck", "agent-host"]
 ```
 
 Keep root as the image's user, and make the directories on its `PATH`, and the programs in them, non-writable by uid 1000.
+
+**Before you use an image**, check these, because the deck looks at no image before a start:
+
+- **The cluster's nodes must be able to pull it.** The nodes fetch it, not the agent, so neither the deck's credentials nor the sites its agents may reach play a part. For a private registry, ask whoever runs the cluster to give its nodes access.
+- **You trust it as you trust the deck's own.** The image holds the program the deck talks to, and everything the agent runs comes from it.
+
+An image that cannot be fetched, or that is built wrong, shows when an agent starts: [the agent does not start](remote-kubernetes-troubleshooting.md#when-an-agent-does-not-start), and its pane says why.
 
 ### Add Antigravity
 
@@ -144,7 +151,7 @@ Each value is marked **set at install**, **set**, **default** or **unset**. One 
 | `atespace` | the installation | — | The atespace (Substrate's namespace for agents) that holds this deck's agents, one per deck. |
 | `agent_image` | the installation | — | The container image agents run in unless `image` is set, pinned by digest. |
 | `credentials.<for>` | the installation | — | One line for each credential the deck was installed with, such as `credentials.anthropic`, with the Kubernetes Secret that holds it, or `credentials` with `none`: [Which credential each agent gets](substrate-credentials.md#which-credential-each-agent-gets). |
-| `image` | you | `agent_image` | A project's own container image for its agents, in place of `agent_image`, pinned by digest (`name@sha256:` and 64 hex digits; a tag before the `@` is allowed). See [Use an image of your own](#use-an-image-of-your-own). |
+| `image` | you | `agent_image` | A project's own container image for its agents, in place of `agent_image`, unless its start names another, pinned by digest (`name@sha256:` and 64 hex digits; a tag before the `@` is allowed). See [Use an image of your own](#use-an-image-of-your-own). |
 | `network.allow`, `network.defaults` | you | — | The sites every agent may reach: [What an agent can reach](substrate-credentials.md#what-an-agent-can-reach). |
 | `size.cpu` | you | the installation's, saved at the first start | An agent's CPU, in cores with up to three decimals (`2`, `1.5`, `0.001`) or millicores (`500m`), unless its start names another. |
 | `size.memory` | you | the installation's, saved at the first start | An agent's memory, as whole bytes or with a unit and up to three decimals (`8Gi`, `1.5Gi`, `512Mi`), unless its start names another. |

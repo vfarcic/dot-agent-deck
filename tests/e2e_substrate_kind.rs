@@ -421,6 +421,57 @@ fn kind_058_a_team_hands_its_work_over_through_its_branches() {
     assert_eq!(actor_of(&cluster, socket, "coder"), coder, "the same actor");
 }
 
+/// Scenario: On the developer KinD cluster, a person approves a team whose coder has an image of its own. The lead runs in the deck's image, which has Antigravity, and the coder in its own, which does not, and Substrate made each from a template with that image. An agent a person then starts with an image the registry does not have does not start, and its pane says that Substrate could not start it, before the start's limit.
+#[spec("substrate/kind/067")]
+#[test]
+fn kind_067_each_role_runs_in_its_own_image() {
+    let Some((cluster, deck, _cleanup)) = repository_deck() else {
+        return;
+    };
+    let Some(own) = cluster.e2e_plain_image.clone() else {
+        skip_kind(
+            "a role with an image of its own needs a second one (run scripts/substrate-kind.sh image --e2e)",
+        );
+        return;
+    };
+    let deck_image = cluster.e2e_image.clone().unwrap();
+    let socket = &deck.socket;
+    let branch = Branch::new(&cluster);
+    let from = serde_json::json!({
+        "url":STUB_REPOSITORY,"branch":branch.name});
+    branch.commit(repository_team::ROLE, repository_team::ROLE_SCRIPT);
+    let project = repository_team::project_file("Write it.", &format!("image = \"{own}\"\n"));
+    let first = branch.commit(".dot-agent-deck.toml", &project);
+    let shown = repository_team::found(socket, &from);
+    let reply = repository_team::prepare(socket, &from, &shown, true);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let rt = repository::runtime();
+    for (role, image, has) in [("lead", &deck_image, ""), ("coder", &own, "! ")] {
+        let reply = repository_team::start(socket, &from, &reply["prepared_repository"], role);
+        assert_eq!(reply["ok"], true, "{role}: {reply}");
+        let mut pane = repository_team::Pane::of(socket, reply["id"].as_str().unwrap());
+        pane.shows(&format!("AT:{first}"), FIRST_START);
+        pane.runs(&format!("{has}command -v agy"), "ITS-IMAGE");
+        let actor = actor_of(&cluster, socket, role).unwrap();
+        let template = rt.block_on(repository_actor_template(&cluster, &actor));
+        assert_eq!(&template.containers[0].image, image, "{role}");
+    }
+
+    let (name, _) = own.split_once("@sha256:").unwrap();
+    let command = format!("sh {}", repository_team::ROLE);
+    let mut body = repository::start_request(&command, "missing", STUB_REPOSITORY);
+    body["repository"] = from;
+    body["size"] = serde_json::json!({"image":format!("{name}@sha256:{}", "0".repeat(64))});
+    let asked = std::time::Instant::now();
+    let reply = repository::approve_and_start(socket, body);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let mut pane = repository_team::Pane::of(socket, reply["id"].as_str().unwrap());
+    pane.shows("the agent's actor crashed while starting: ", FIRST_START);
+    let said = pane.until_its_end(FIRST_START);
+    println!("a missing image after {:?}: {said}", asked.elapsed());
+    assert!(!said.contains("no reason given"), "{said}");
+}
+
 /// Scenario: On the developer KinD cluster, a person starts an agent from a branch of the stub's repository, and it dispatches another from there with one CPU and 2Gi. That one runs in an actor of its own with these limits, pushes to the branch it was given, and reports after the daemon was killed and started again. The dispatcher gets the report once, closes it by its name and is told the branch, and its actor is deleted.
 #[spec("substrate/kind/047")]
 #[test]
@@ -899,6 +950,15 @@ async fn repository_actor_limits(
     cluster: &KindCluster,
     actor: &str,
 ) -> dot_agent_deck::substrate::ateapi_v1::Resources {
+    let template = repository_actor_template(cluster, actor).await;
+    template.resources.unwrap().limits.unwrap()
+}
+
+/// The template Substrate made `actor` from.
+async fn repository_actor_template(
+    cluster: &KindCluster,
+    actor: &str,
+) -> dot_agent_deck::substrate::ateapi_v1::ActorTemplate {
     use dot_agent_deck::substrate::{
         ateapi_v1 as api, cluster_deck::ClusterDeck, control::control_api_server_name,
     };
@@ -940,10 +1000,6 @@ async fn repository_actor_limits(
         .await
         .unwrap()
         .into_inner()
-        .resources
-        .unwrap()
-        .limits
-        .unwrap()
 }
 
 fn text(out: &std::process::Output) -> String {

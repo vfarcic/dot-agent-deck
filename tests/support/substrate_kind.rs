@@ -23,6 +23,10 @@ pub struct KindCluster {
     /// clones the stub's repository, which is served over plain HTTP.
     #[allow(dead_code)]
     pub e2e_image: Option<String>,
+    /// [`Self::e2e_image`] before Antigravity is added: another image, for a
+    /// role with one of its own.
+    #[allow(dead_code)]
+    pub e2e_plain_image: Option<String>,
     /// The env file itself; only the live test reads it back.
     #[allow(dead_code)]
     pub env_file: PathBuf,
@@ -63,6 +67,7 @@ pub fn kind_cluster() -> Option<KindCluster> {
         deck_dir: std::sync::OnceLock::new(),
         image: get("DAD_SUBSTRATE_KIND_IMAGE"),
         e2e_image: get("DAD_SUBSTRATE_KIND_AGENT_E2E_IMAGE"),
+        e2e_plain_image: get("DAD_SUBSTRATE_KIND_AGENT_E2E_PLAIN_IMAGE"),
         kubeconfig,
         env_file,
     })

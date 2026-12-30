@@ -138,6 +138,12 @@ The list decides which of two credentials Claude Code is granted, never both: wi
 
 **Nothing comes back.** The agent's commits and files stay in its actor, and the deck neither copies them nor checks for work that was not pushed: closing the agent asks Substrate to delete the actor (stopping the daemon leaves it running), and a deletion that fails is listed in the Substrate settings until a later close or daemon start deletes it (the maintainer's decision of 2026-12-16 on issue #2662). Both clients' close questions say so in the same words, `agent_pty::closing_deletes` and `closingDeletes` in `desktop/src/lib/substrate.ts`, and offer no worktree to keep; the orchestrator's context on a deck in a cluster tells it to have an agent push first (`orchestrator_context::sandboxes_section`).
 
+**A size and an image.** `SizeSettings` and `AgentSize` (`src/substrate/sizes.rs`) carry the image beside the two numbers, so an image goes wherever a size does: the project file (`image`, the role's own key), a start, a delegate, the saved state and Start again. Each of the three comes from whoever is closest to the start (`GivenBy`). The settings file's `[size]` table does not take one: the deck's own image is the setting `image`, or `agent_image`. The deck looks at no image before a start.
+
+**A start waits for its image.** The node fetches the image inside `ResumeActor`, which can take longer than one call may (`control::CALL_TIMEOUT`). `actors::run_actor` then makes the same call again for the same actor until it runs, which Substrate v1.0.1 takes without making anything twice (read in its code). The start as a whole ends at `RUNNING_LIMIT`; a close of the agent or a removal of the deck ends it sooner; no room is told at once. When the actor crashed, its state holds Substrate's reason, and the pane says it.
+
+**No room, for a person.** The pane of an agent a person started adds what they can do (`agent_pty::NO_ROOM_ADVICE`). It is in the pane alone: the record's `start_error`, which agents are told of, does not have it, and nothing tells anybody when there is room.
+
 **On the attach protocol, no `PROTOCOL_VERSION` move.** `StartAgent.repository` and `StartAgent.size` are optional, and a client sends them only to a daemon that advertises `cluster-deck` (`DaemonClient::send_start_agent_learning`).
 
 ## The agent's home (`src/agent_host/home.rs`)

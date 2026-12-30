@@ -46,6 +46,7 @@ These go **above the first table header**; below one, TOML attaches the key to t
 | `command` | string | yes | — | The shell command that starts the role's agent in the orchestration's directory, such as `claude --model sonnet`, `codex`, `agy` or `devbox run agent-coder`. Optional only for a role inherited through `extends`. |
 | `agent` | string | no | derived from `command` | Which agent `command` starts, when `command` runs it through a launcher: one of `claude`, `opencode`, `pi`, `codex`, `agy`. See [Declaring the agent behind a launcher command](#declaring-the-agent-behind-a-launcher-command). |
 | `size` | table | no | the deck's default | `cpu` and `memory` of the role's sandbox on a deck in a Kubernetes cluster, ignored on any other deck. See [How big each sandbox is](substrate-teams.md#how-big-each-sandbox-is). |
+| `image` | string | no | the deck's image | The container image of the role's sandbox on a deck in a Kubernetes cluster, pinned by digest (`name@sha256:…`), ignored on any other deck. See [An image for one role](substrate-teams.md#an-image-for-one-role). |
 | `start` | boolean | no | `false` | `true` marks the orchestrator. `validate` requires exactly one role with `start = true`. |
 | `description` | string | no | — | What the role is for; the orchestrator reads it to choose a worker. |
 | `prompt_template` | string | no | — | Standing instructions: at the top of every task a worker receives, or in the orchestrator's context when it starts. |

@@ -53,7 +53,7 @@ command = "claude --model sonnet"
 size = { cpu = 4, memory = "16Gi" }
 ```
 
-To change it for one start, fill in **CPU** or **Memory** in **New agent**: for a team, what you type there is for **each agent**, not for the team together. The review shows each role's size and who named it, such as `4 CPU (from the project file), 8Gi memory (the deck's default)`, and so does the running agent: on its card in the TUI when there is room, and in its pane's header in the desktop app.
+To change it for one start, fill in **CPU** or **Memory** in **New agent**: for a team, what you type there is for **each agent**, not for the team together. The review shows each role's size and who named it, such as `4 CPU (from the project file), 8Gi memory (the deck's default)`, and so does the running agent: in its pane's header in the desktop app, and on its card in the TUI when there is room.
 
 When more than one names a number, the first of these counts, for CPU and memory each on its own:
 
@@ -64,6 +64,25 @@ When more than one names a number, the first of these counts, for CPU and memory
 5. the deck's default.
 
 Write CPUs as `2` or `500m`, and memory as `8Gi` or `512Mi`. DOT Deck sets no maximum; a sandbox too big for the cluster [does not start](remote-kubernetes-troubleshooting.md#when-an-agent-does-not-start), and its pane says why. A running agent keeps its size, so close it and start a new one to change it; [what it uses of it](remote-kubernetes-troubleshooting.md#when-an-agent-ran-out-of-memory) is shown beside it. A changed `size` is listed in the review and does not ask you again.
+
+## An image for one role
+
+A role that needs other tools than the rest of the team, such as a compiler, can run in an image of its own. [Build it from the deck's image](substrate.md#use-an-image-of-your-own), push it, and name it with its digest in the repository's `.dot-agent-deck.toml`:
+
+```toml
+[[orchestrations.roles]]
+name = "coder"
+command = "claude --model sonnet"
+image = "registry.example.com/acme/tools@sha256:1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b"
+```
+
+To change it for one start, fill in **Image** in **New agent**; for a team, that is the image of **each agent**. The first in [the list above](#how-big-each-sandbox-is) that names an image counts here too. The review shows each role's image in full and who named it. A running agent whose image is not the deck's shows it in short, such as `Image: tools@sha256:1a2b3c4d5e6f… (from the project file)`: in its pane's header in the desktop app, and on its card in the TUI when there is room.
+
+**A new or changed `image` in the project file asks you again**, because everything the role runs comes from its image. Approve only an image you trust as you trust the deck's own.
+
+**An agent may name only an image you already chose**: the deck's, or one you approved with that repository. It adds `--image` to `dispatch` or `delegate`; any other image is refused, and the refusal lists the ones it may use.
+
+The deck checks no image before a start. When the cluster's nodes cannot pull it, or it does not hold what an agent needs, the agent [does not start](remote-kubernetes-troubleshooting.md#when-an-agent-does-not-start), and its pane says why.
 
 ## Let an agent dispatch work
 
@@ -92,7 +111,7 @@ The first start of a team on a deck needs a person: **Start** approves it, for l
 
 | Changed since | What happens |
 | --- | --- |
-| A role was added, or its agent, command or credentials changed | The deck asks you again |
+| A role was added, or its agent, command, image or credentials changed | The deck asks you again |
 | The folder it starts in, the agent's own settings, its MCP servers, or a script or launcher file (`devbox.json`, `package.json`) its command runs | The deck asks you again |
 | Anything in the repository, when a role's command uses shell syntax (`&&`, `\|`, `$(…)`) or a program the deck does not know | The deck asks you again; the review marks such a role **Asks again** |
 | A prompt, a description, when workers start, how long one may stay silent, the names of the branches | The team starts, and the change is listed |

@@ -22990,6 +22990,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the processors' share against the node's count.
 - **Platform coverage:** Linux with KinD.
 
+##### substrate/kind/067 — Each role runs in its own image.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips as `substrate/kind/038`, and without the second image `scripts/substrate-kind.sh image --e2e` builds.
+- **Agent:** shell stand-ins, dummy git credentials only.
+- **Asserts:** a role without an image runs in the deck's and one with an image in its own, by what is in it and by the template Substrate has; an image the registry does not have ends the start with Substrate's reason in the pane.
+- **Does not assert:** a private registry, or the reason's words, which are the registry's.
+- **Platform coverage:** Linux with KinD.
+
 ##### substrate/kind/038 — A team from a branch keeps its commit, its trust and its tasks.
 - **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips without the cluster, image, dummy Secret and stub. It makes a branch of its own in the stub's pod and deletes it afterwards.
 - **Agent:** shell stand-ins; dummy git credential only.

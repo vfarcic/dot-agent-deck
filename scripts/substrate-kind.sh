@@ -33,8 +33,10 @@
 #             the agent's for those that start from the stub's repository,
 #             which is served over plain HTTP. They are recorded as
 #             DAD_SUBSTRATE_KIND_DECK_E2E_IMAGE and
-#             DAD_SUBSTRATE_KIND_AGENT_E2E_IMAGE; the chart's images values
-#             keep the ordinary images
+#             DAD_SUBSTRATE_KIND_AGENT_E2E_IMAGE, and the agent's before
+#             Antigravity is added, which a role with an image of its own
+#             runs, as DAD_SUBSTRATE_KIND_AGENT_E2E_PLAIN_IMAGE; the chart's
+#             images values keep the ordinary images
 #   helm      download the pinned helm into the tools directory and print its
 #             path (needs only curl and tar; no cluster): the chart's render
 #             test runs it, in CI too
@@ -773,6 +775,8 @@ cmd_image() {
     set_env_line DAD_SUBSTRATE_KIND_DECK_E2E_IMAGE "${deck_e2e}"
     log "the e2e deck image is ${deck_e2e}"
     agent_e2e="$(build_image agent "${AGENT_E2E_IMAGE}" "${version}" e2e)"
+    set_env_line DAD_SUBSTRATE_KIND_AGENT_E2E_PLAIN_IMAGE "${agent_e2e}"
+    log "the e2e agent image without Antigravity is ${agent_e2e}"
     agent_e2e="$(build_antigravity_image "${agent_e2e}" "${AGENT_E2E_IMAGE}")"
     set_env_line DAD_SUBSTRATE_KIND_AGENT_E2E_IMAGE "${agent_e2e}"
     log "the e2e agent image is ${agent_e2e}"

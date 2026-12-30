@@ -86,6 +86,12 @@ In a followed command each word also counts when it names a file or a folder of 
 
 Limits. A path joined to other text in another way, as in `a.json,b.json`, is not seen. What a script or a launcher's file reads, includes or runs does not count. A variable before a launcher can point it at another file, and is only seen when it names one. A change of a file's mode alone is not compared, except where a folder or the whole repository counts.
 
+### An image
+
+A role's image decides what every program in its sandbox is, the deck's own host included, so it counts as its command does: `RolePermissions::image` holds what the project file names, and another one asks again. An approval from before there were images reads as one of a role without an image. The size does not count (`sizes::numbers_of`); a changed one is news.
+
+**An agent names only an image a person put in force** (`repository_runs::not_an_agents_image`): the deck's, or one in the stored approval of the same repository (`trust::approved_images`). What the project file says now does not count, because an agent can push that file, and a node fetches an image from outside what the agent's own network reaches. The refusal lists the images the agent may name and does not repeat the one it gave. `dispatch` and the preparation of a start check it, and so does a delegate for the worker it starts. A person's start takes any image, which the review shows in full.
+
 ### The files, for each agent
 
 A file counts in any folder of the repository, because these CLIs also read the folders above or below the one they start in. A folder holding `.claude-plugin` or `.codex-plugin` is a plugin, and its manifests, hooks, MCP servers, agents, skills, commands, workflows and `bin` count for the agents marked with plugins.
