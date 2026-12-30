@@ -271,10 +271,10 @@ Names are case-insensitive. With `Ctrl` or `Alt`, a letter's case is ignored (us
 | `upgrade_all_daemons` | `U` | Upgrade every remote daemon older than this TUI ([Upgrading a Remote](remote-upgrade.md#upgrade-every-remote-at-once)); attached to a deck in a cluster, every deck in a cluster on this computer's list ([Upgrade a deck in a cluster](remote-kubernetes.md#upgrade-a-deck-in-a-cluster)) |
 | `scroll_pane_up` / `scroll_pane_down` | `PageUp` / `PageDown` | Scroll the focused pane back / forward |
 | `host_metrics` | `m` | Open the Host of this deck overlay |
-| `substrate_connection` | `,` | Open the [Substrate connection](substrate.md#set-the-deck-up-from-the-tui) form |
+| `substrate_connection` | `,` | Open the [Substrate connection](substrate.md#the-settings) form |
 | `blocked_hosts` | `b` | Open the selected agent's [Blocked hosts](substrate-credentials.md#when-an-agent-is-blocked) list, for an agent in Substrate |
-| `review_approval` | `p` | On a deck in a cluster, open the review of a [start that waits for approval](substrate.md#run-an-agent-in-substrate) |
-| `start_again` | `t` | On a deck in a cluster, [start the selected agent again](substrate.md#when-an-agent-does-not-start), one that did not start |
+| `review_approval` | `p` | On a deck in a cluster, open the review of a [start that waits for approval](substrate-teams.md#what-asks-you-again-and-what-is-only-listed) |
+| `start_again` | `t` | On a deck in a cluster, [start the selected agent again](remote-kubernetes-troubleshooting.md#when-an-agent-does-not-start), one that did not start |
 | `add_deck` | `A` | Open [Add a deck](remote-kubernetes.md#add-a-deck-in-a-cluster), to add a deck on another machine or in a Kubernetes cluster |
 | `remove_deck` | `D` | Attached to a deck in a cluster: [remove it](remote-kubernetes.md#remove-a-deck-in-a-cluster), after one confirmation |
 | `restart_notice` / `dismiss_restart_notice` | `a` / `c` | Show / dismiss the restart notice |

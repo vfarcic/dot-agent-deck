@@ -10,6 +10,8 @@
 4. In the form, choose **No mode** under **Mode** for a single agent (in a git repository **Mode** starts on **dispatcher**, one chip to its left), check **Name**, and type the agent's **Command**, for example `claude`.
 5. Press **Create agent**.
 
+The agent runs as you, with everything you have on that daemon's machine: [What an agent on your computer or a server can reach](../substrate-credentials.md#what-an-agent-on-your-computer-or-a-server-can-reach).
+
 **Check it worked:** the dialog closes and opens the agent's [pane](dashboard.md#the-agent-pane), and the agent appears as a row in its daemon's section. If the daemon has not listed it within about 12 seconds, the Dashboard says it was started but is not listed yet; press **Refresh**.
 
 To start an orchestration instead, choose a directory tagged **project** in step 3, pick its `Orch: <name>` chip in step 4, and press **Activate orchestration**. Every role starts, in one **ORCHESTRATION** group ([Orchestration](../orchestration.md)).
@@ -55,7 +57,7 @@ The form is enabled once a directory is chosen, shown as **Dir**. **Mode** choos
 
 **Mode** starts on **dispatcher** when the directory is in a git repository and the daemon can start a dispatcher, and on **No mode** otherwise. Until you pick a chip, it follows the directory: choosing one in a git repository selects **dispatcher**, choosing one outside selects **No mode**. A chip you pick stays selected when you choose another directory, unless it is an `Orch: <name>` chip, which belongs to the project you left. A restored draft keeps a Mode you picked; one left on its default follows the directory again. A daemon from an earlier release does not say whether a directory is a git repository, so on it **Mode** starts on **No mode**.
 
-On a daemon in a Kubernetes cluster there is no **Mode**: the form asks for a git **Repository** instead of a directory and starts one agent or one of its teams, after a review, as the TUI's form does ([Run an agent in Substrate](../substrate.md#run-an-agent-in-substrate)).
+On a daemon in a Kubernetes cluster there is no **Mode**: the form asks for a git **Repository** instead of a directory and starts one agent or one of its teams, after a review, as the TUI's form does ([Start your first agent](../remote-kubernetes.md#start-your-first-agent)).
 
 Two orchestrations with the same name show disabled chips asking you to rename one. A daemon too old to say which schedule and dispatcher agents it can start gets a sentence saying why those chips are missing, and a daemon from a release before **add a deck** does not offer that chip.
 

@@ -921,6 +921,15 @@ none = []
 regex = []
 
 [[question]]
+id = "remote-kubernetes-troubleshooting-01"
+page = "remote-kubernetes-troubleshooting"
+question = "An AI agent on a DOT Deck in a Kubernetes cluster was stopped because it ran out of memory. Which key on its card in the TUI starts it again with more memory?"
+all = []
+any = []
+none = []
+regex = ['\bt\b']
+
+[[question]]
 id = "substrate-credentials-01"
 page = "substrate-credentials"
 question = "How do I tell dot-agent-deck cluster-deck prepare which Kubernetes Secret holds the OpenAI API key for Codex agents running in Agent Substrate?"
