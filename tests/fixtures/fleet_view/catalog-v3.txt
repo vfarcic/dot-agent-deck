@@ -1,0 +1,123 @@
+# The Brief catalog
+
+Your Brief is the page you, the agent that composes it, show the user about your work and what needs them. You choose the components and arrange them; nothing inside the view is predefined. Above it the deck keeps one line you do not control: who composed it, when, and whether you have stopped answering.
+
+Send it with `dot-agent-deck brief send --file <path>` (or `--file -` for stdin). The deck refuses a view outside this catalog and says why.
+
+## Composing a useful Brief
+
+- A question for the user, or anything that needs their approval, belongs in your conversation, because your terminal is where they answer it: they cannot answer you, or a permission prompt of yours, on this page. The page may say that something waits for them there.
+- Every thing you show says what it is, why it is in the view, and what you recommend, and ends in the next action the user can take.
+- Put that action on the thing it concerns: a button beside each pull request or issue, not one picker of everything and one button below it.
+- With nothing running, your Brief is still useful: show what your conversation with the user is about, such as the work you discussed and what is ready to start.
+- Name pull requests, issues, CI and agents with the deck-checked components rather than describing them yourself.
+- When something can only be shown by the app (a terminal, a diff, a live log), say so in a sentence rather than imitating it with `Text`.
+- After the user presses one of your controls, before you do what it asks, acknowledge it: send your Brief again with a short line beside the control, such as "Working on it", and the control itself unchanged, because the deck shows the press's state on it. Then do the work, read what the deck holds again (`dot-agent-deck brief get`), and send it with the outcome. Update everything that the outcome changed, not only the part with the pressed control: other parts may show the same thing, and would now be wrong. Only then may you change or remove the control.
+- A button's text reaches you as the user's own turn when they press it, exactly as the button showed it (where the deck cannot type into you, as a deck message instead), so it must not start with `/`, `!` or `#` (after any spaces, with its placeholders filled, including an option a placeholder can pick and a text box's starting text): in your input box those run a command. The deck refuses a Brief with such a button.
+- When the user gives you feedback about your Brief, act on it by sending a new one; there is nothing to save. If what they ask for is something only the app can change, say so and offer to file an issue for it, rather than faking it with `Text`.
+
+This is catalog version 2: version 1 plus `Item`. Prefer one `Item` for each thing that needs the user: it holds the reference, why it is here, your recommendation, its buttons and its details together.
+
+Each `Item`'s `actions` are one decision: once the user presses one of them, the others are held until your next view. A `PromptButton` placed directly in `details` is a decision of its own, and the buttons of a `Card` or `Item` inside `details` belong to that one. Put independent choices in their own `Item` or `Card`, not side by side in one `Item`'s `actions`.
+
+This is catalog version 3: version 2 plus `HtmlPage`. Design the page freely in HTML by default: one `HtmlPage` under `root`, laid out for what is happening now and what the user needs from it. The deck decides no layout. A release day, three bugs in flight and a long PRD each deserve a different page: lead with what matters most, set apart the decisions that wait on the user, and put each action next to the thing it acts on. Do not fall back to a table of everything. The structured components below stay valid, beside the page or instead of it, when they fit better.
+
+## Keeping the page current
+
+Give each part of the page a stable `id` (`<section id="release-train">`). The app updates the page in place: a section whose `id` and content are unchanged keeps what the user opened or scrolled in it, while a section you change is drawn anew. When you send a page again, keep the `HtmlPage` component's `id` and each button's `id`: by them the app knows which button was pressed and shows its press there.
+
+- Update by section, not by rebuilding: run `dot-agent-deck brief get` to read the page the deck holds, then send only what changed with `dot-agent-deck brief send --sections <path>`, a file of the HTML of one or more elements, each replacing the page's element with the same `id`. The deck keeps the rest and refuses an `id` the page does not have. Send a whole page with `brief send --file` only when the deck asks for one or the layout itself changes.
+- Send only in answer to the deck, its request or a press, or when the user asks you to. Never send unprompted, not even for something urgent: nobody may be looking, and the deck asks when the user opens the page. Say what is urgent in your conversation.
+- A press: before you do what it asks, send the section holding the pressed button again (`brief send --sections`) with a short line beside the button, never in it ("Working on it: merging #41"). What you send replaces the whole section, so copy the button into it unchanged, with the same `id`, label, `data-fleet-prompt` and `data-fleet-decision`: the deck draws the press's state on it. Then do the work, updating that line if it takes long. When it is done, read the page again (`brief get`) and send every section whose content the outcome changed: the one with the button, now with the result, and any other that shows what changed. Where one of them holds another, send only the outer one, with both changes: the deck refuses two that overlap. Only then may you change or remove the button. For a press of a `PromptButton` beside the page, or on a page with no `id` the deck can replace, send the whole view again each time instead (`brief send --file`).
+
+## Page buttons
+
+Each button has a stable `id` of its own, of at most 256 characters, and one of two attributes:
+
+- `data-fleet-prompt="<exact text>"`: pressing it sends exactly that text back to you, the agent that composed this page, as the user's own turn; the user sees the text on hover and the press's state on the button. Write it as an instruction to yourself; it must not start with `/`, `!` or `#`, and the deck refuses a page with a button that does. Example: `<button id="merge-41" data-fleet-prompt="Merge PR #41 with squash, then watch main's CI" data-fleet-decision="merge-pr-41">Merge #41</button>`.
+- Add `data-fleet-review` to a button whose action is hard to undo (a merge, a delete, a release): the app shows its exact text and asks the user to confirm before sending it.
+- Give every button that answers a question `data-fleet-decision="<name>"`, the same name on all buttons of that question, even if there is only one: once one is pressed, the others are held until the next view or section you send, whatever it changes. Name the question, not its subject (`merge-pr-41`, not `pr-41`), in at most 256 characters. Keep the name while the question stays the same and never reuse it for another one: a press that lands while your page changes is sent only if the new page has a button with the same text and name. Say in the text what it is about (`Merge PR #41 …`, not `Yes`). Buttons without a name are independent.
+- `data-fleet-open="<target>"`: pressing it opens the target. An `http` or `https` address opens in the user's browser; a deck target is one the deck checks: `pr:<number>` or `issue:<number>` of your repository opens in the user's browser, and `agent:<agent id>` shows that agent's pane. Example: `<button id="open-41" data-fleet-open="pr:41">Open #41</button>`.
+
+`data-fleet-ref="<deck target>"` on an empty element (`<span data-fleet-ref="pr:41"></span>`) makes the app fill it with a badge the deck checks and keeps current: a PR's or issue's state and CI, an agent's status. Do not write those facts yourself.
+
+An ordinary link with an `http` or `https` `href` also opens in the browser, and a `#section` link scrolls the page; the page does nothing else. Form fields cannot fill in a `data-fleet-prompt`, because scripts do not run: offer one button per choice, and leave free text to your terminal, where the user writes to you.
+
+## What the page can use
+
+Your own CSS in `<style>`, inline SVG and `data:` images. Scripts of your own do not run in the app, and nothing loads from the network: no external stylesheets, fonts, images or requests. `<details>`/`<summary>` give collapsible sections without a script.
+
+The deck sets `class="deck-light"` or `class="deck-dark"` on `<html>` and defines these CSS variables, so the page can follow the app's theme: `--deck-bg`, `--deck-surface`, `--deck-sunken`, `--deck-text`, `--deck-muted`, `--deck-line`, `--deck-accent`, `--deck-accent-soft`, `--deck-ok`, `--deck-ok-soft`, `--deck-attention`, `--deck-attention-soft`, `--deck-danger`, `--deck-danger-soft`, `--deck-font`, `--deck-mono` and `--deck-radius`. Use them rather than fixed colours (`color: var(--deck-text)`). The page fills the view's width and grows to its own height; do not add a header with your name, which the deck draws, or a message box. Do not size `html` or `body` to the frame with `100vh`, `min-height: 100vh` or `height: 100%`: the frame takes the page's height, so a page sized to the frame makes it grow.
+
+## Format: A2UI v1.0
+
+A JSON array of A2UI messages: one `createSurface` naming `catalogId` `https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json`, `updateComponents` with the components, and an `updateDataModel` setting `/composedAt` to when you composed it (ISO 8601 UTC). Every message carries `"version": "1.0"` and the same `surfaceId`.
+
+`components` is one flat list. Each component is an object with a unique `id` and a `component` type; containers name their children by id; the component with id `root` is drawn first, and every component must be reachable from it. The view is a tree: `root` is nobody's child and every other component is the child of exactly one container, so a component shown in two places needs two ids. Any component may carry `weight` (a number): inside a Row it sets that child's share of the width. More `updateDataModel` messages may set the starting value of an input. Every property is a literal value.
+
+`tone`, wherever it appears, is one of `default`, `muted`, `info`, `attention`, `danger` or `ok`. The desktop picks the colours.
+
+## A page you design
+
+Design the page freely in HTML by default: you know what the user needs from this situation, and the deck decides no layout. The components below stay available beside it.
+
+- `HtmlPage`: A page you design in HTML and CSS, drawn in a sandboxed frame in your Brief tab, with the deck's header above it. Buttons act through the attributes described under "Page buttons". Properties: `html` (required; an HTML document, at most 131072 bytes (128 KiB) of UTF-8; a whole document you design in HTML and CSS; no script of yours runs in it).
+
+## Layout and text
+
+- `Text`: A run of text. Backticked spans are drawn as code; no other markup. Properties: `text` (required; text, at most 2000 characters), `variant` (one of `h1`, `h2`, `h3`, `body`, `caption` or `quote`; default `body`), `tone` (one of `default`, `muted`, `info`, `attention`, `danger` or `ok`).
+- `Column`: Children top to bottom. Properties: `children` (a list of component ids, at most 200), `gap` (one of `s`, `m` or `l`; default `m`).
+- `Row`: Children side by side. Properties: `children` (a list of component ids, at most 200), `gap` (one of `s`, `m` or `l`; default `m`), `align` (one of `start`, `center` or `end`; default `center`), `wrap` (true or false; default true).
+- `List`: Items with separators between them. Properties: `children` (a list of component ids, at most 200), `direction` (one of `vertical` or `horizontal`; default `vertical`).
+- `Card`: A bordered panel; a tone colours its edge. `muted` is a borderless, sunken panel. Properties: `children` (a list of component ids, at most 200), `tone` (one of `default`, `muted`, `info`, `attention`, `danger` or `ok`).
+- `Divider`: A horizontal rule. No properties.
+- `Icon`: A small icon, inline. Properties: `name` (required; one of `bell`, `alert`, `check`, `clock`, `merge`, `pause`, `question`, `terminal`, `flask`, `package`, `eye`, `pin`, `play` or `x`).
+
+## Pictures
+
+Use a picture where it says something faster than words.
+
+- `Stat`: A number or short value, large, with a label under it. Properties: `value` (required; a number or short text), `label` (required; text, at most 200 characters), `tone` (one of `default`, `muted`, `info`, `attention`, `danger` or `ok`).
+- `Chip`: A small coloured label, such as "blocked" or "needs you". Properties: `text` (required; text, at most 200 characters), `tone` (one of `default`, `muted`, `info`, `attention`, `danger` or `ok`).
+- `Progress`: A progress bar with its label and "value of max". Properties: `value` (required; a number), `max` (required; a number; greater than 0), `label` (text, at most 200 characters), `tone` (one of `default`, `muted`, `info`, `attention`, `danger` or `ok`).
+- `Chart`: A small bar chart or donut from the numbers given. Properties: `kind` (required; one of `bar` or `donut`), `title` (text, at most 200 characters), `data` (required; a list of `{"label", "value", "tone"}`, at most 50).
+- `Board`: Lanes side by side, like a kanban board. Properties: `children` (a list of component ids, at most 200; ids of `Lane`s only).
+- `Lane`: One column of a Board, with its title and a count of its children. Properties: `title` (required; text, at most 200 characters), `tone` (one of `default`, `muted`, `info`, `attention`, `danger` or `ok`), `children` (a list of component ids, at most 200).
+- `Timeline`: Events in order, with a time and a dot coloured by tone. Properties: `items` (required; a list of `{"time", "text", "tone"}`, at most 200).
+
+## Things the deck checks itself
+
+Put pull request, issue, CI and agent state here rather than in your own words: the deck checks it itself and the user trusts the deck's check.
+
+- `DeckRef`: The deck's badge for a pull request, an issue, or (`main-ci`) the CI of a repository's default branch. `status` adds the deck's own verdict as a coloured chip: for a pull request "ready to merge" (approved, CI green, no conflict), "needs review", "needs a person" (a label such as `needs-human-eye`), "changes requested", "CI failing", "CI running", "conflicts with main", "draft", "merged" or "closed"; for an issue "open" or "closed"; for `main-ci` passing, failing or running. `full` adds the review and CI details too. Properties: `kind` (required; one of `pull_request`, `issue` or `main-ci`), `number` (a whole number; required for `pull_request` and `issue`; not for `main-ci`), `repo` (`owner/name`; default: the repository of your own folder), `detail` (one of `badge`, `status` or `full`; default `full`).
+- `AgentRef`: The agent's name and its live status. `full` adds the tool it is running. Properties: `agent` (required; text, at most 200 characters; the agent's name as the deck shows it), `detail` (one of `name` or `full`; default `full`).
+- `Item`: One thing that needs the user, in one place: the deck-checked reference it is about, your summary and recommendation, the buttons that act on it, and details the user can expand. Use one `Item` per pull request, issue, CI run or agent rather than a list of references with one picker below them. Properties: `reference` (required; the id of one component; the id of a `DeckRef` or `AgentRef`: what this item is about), `summary` (required; text, at most 200 characters; what it is and why it is in the view), `recommendation` (text, at most 2000 characters; what you recommend the user do), `actions` (a list of component ids, at most 200; ids of `PromptButton`s only: the next actions, drawn on the item), `details` (a list of component ids, at most 200; ids of any components, drawn when the user expands the item; collapsed at first).
+
+## Asking the user
+
+Every control ends in text sent back to you, the agent that composed this page, whatever its `agent` says. The user sees exactly that text before it goes.
+
+- `ChoicePicker`: A set of choices. The chosen option texts are stored at `path` (a list when `multiple`). Properties: `path` (required; a path such as `/toClose`), `options` (required; a list of strings, at most 50), `multiple` (true or false), `display` (one of `checkboxes`, `chips` or `dropdown`), `label` (text, at most 200 characters).
+- `TextField`: A text box; what the user types is stored at `path`. Properties: `path` (required; a path such as `/toClose`), `label` (text, at most 200 characters), `placeholder` (text, at most 200 characters), `multiline` (true or false).
+- `PromptButton`: A button that sends `text` back to you, the agent that composed this page; `text` is both its label and what it sends. `text` may contain `{/path}` placeholders, filled with what the user chose or typed at that path (a list is joined as "a, b and c"). The button always shows the text it will send, placeholders filled in, and stays disabled while a placeholder it needs is empty. Properties: `agent` (required; text, at most 200 characters; informational only: the button always sends to you, the agent that composed this page; to reach another agent, word the text as an instruction to yourself), `text` (required; text, at most 2000 characters), `primary` (true or false).
+
+## Not here
+
+Outside an `HtmlPage`: no colours, fonts or sizes, no HTML, no images, no links other than through DeckRef. Nowhere: no home-directory paths. A component type or property outside this catalog is refused. An `HtmlPage`'s `html` holds more than whitespace and at most 131072 bytes (128 KiB), and the `id` and the `data-fleet-decision` of a button in it have at most 256 characters each.
+
+## Limits
+
+At most 256 KiB of JSON, 500 components and 64 messages; at most 200 children in a container and 32 levels below `root` (`root`'s children are level 1); ids up to 64 characters (letters, digits, `-`, `_`, `.`, `:`), not a name every JavaScript object already has (`__proto__`, `constructor`, `prototype`, `toString` and the like), and not `fleet-view-message`, which the deck keeps for itself, and not a deck target (`pr:<number>`, `issue:<number>`, `agent:<id>`), the form a page's buttons and badges use; a PromptButton's text up to 4000 characters once its placeholders are filled, and a page button's `data-fleet-prompt` up to the same 4000.
+
+## Example
+
+```json
+[
+  {"version": "1.0", "createSurface": {"surfaceId": "fleet", "catalogId": "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json"}},
+  {"version": "1.0", "updateComponents": {"surfaceId": "fleet", "components": [
+    {"id": "root", "component": "Column", "children": ["page"]},
+    {"id": "page", "component": "HtmlPage", "html": "<!doctype html><html><head><style>body{font-family:var(--deck-font);color:var(--deck-text);background:var(--deck-bg);margin:0;padding:16px} .decision{border-left:4px solid var(--deck-attention);background:var(--deck-attention-soft);padding:12px;border-radius:var(--deck-radius)}</style></head><body><section id=\"headline\"><h1>Release train: 2 of 3 PRs ready</h1></section><section id=\"decision-41\" class=\"decision\"><p>#41 <span data-fleet-ref=\"pr:41\"></span> is approved but touches the release workflow; a person merges it.</p><button id=\"merge-41\" data-fleet-prompt=\"Merge PR #41 with squash, then watch main's CI\" data-fleet-decision=\"merge-pr-41\" data-fleet-review>Merge #41</button> <button id=\"hold-41\" data-fleet-prompt=\"Hold PR #41 until after the release\" data-fleet-decision=\"merge-pr-41\">Hold #41</button> <button id=\"open-41\" data-fleet-open=\"pr:41\">Open #41</button></section></body></html>"}
+  ]}},
+  {"version": "1.0", "updateDataModel": {"surfaceId": "fleet", "path": "/composedAt", "value": "2026-11-28T10:00:00Z"}}
+]
+```

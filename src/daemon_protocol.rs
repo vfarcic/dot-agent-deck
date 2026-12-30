@@ -3781,6 +3781,12 @@ pub enum AttachRequest {
     TypedPress {
         request_id: String,
         press: crate::typed_delivery::PressSource,
+        /// PRD #3038: the decision a control press answers
+        /// ([`crate::fleet_view_store::FleetControlRequest::decision`]).
+        /// Additive: a daemon that predates it ignores it, and holds no
+        /// `ScriptPage`, whose own texts are what need it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decision: Option<String>,
     },
     /// Issue #2620: cancel the typed delivery `delivery_id` while it still
     /// waits; nothing of it has been typed. Refused once the deck has started
@@ -3824,6 +3830,9 @@ pub enum AttachRequest {
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         values: std::collections::BTreeMap<String, crate::fleet_view::ControlValue>,
         request_id: String,
+        /// As [`Self::TypedPress`]'s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decision: Option<String>,
     },
     /// PRD #1886 (design 7.5): a person's answer to the one-time "Let agents
     /// stop the deck?" question, for the pending request `request_id` names.
@@ -9608,6 +9617,7 @@ async fn handle_connection(
             text,
             values,
             request_id,
+            decision,
         } => {
             let request = crate::fleet_view_store::FleetControlRequest {
                 dispatcher_pane_id,
@@ -9617,6 +9627,7 @@ async fn handle_connection(
                 text,
                 values,
                 request_id,
+                decision,
             };
             let resp = match crate::fleet_view_store::control(&registry, &state, request).await {
                 Ok(result) => AttachResponse {
@@ -9648,9 +9659,14 @@ async fn handle_connection(
             };
             write_resp(&mut stream, &resp).await?
         }
-        AttachRequest::TypedPress { request_id, press } => {
+        AttachRequest::TypedPress {
+            request_id,
+            press,
+            decision,
+        } => {
             let request = crate::typed_delivery::TypedPressRequest { request_id, press };
-            let result = crate::typed_delivery_daemon::press(&registry, &state, request).await;
+            let result =
+                crate::typed_delivery_daemon::press(&registry, &state, request, decision).await;
             let resp = AttachResponse {
                 typed_press: Some(result),
                 ..AttachResponse::ok()
@@ -15362,6 +15378,42 @@ mod tests {
         let resp: AttachResponse = serde_json::from_str(r#"{"ok":true,"fieldFromTheFuture":true}"#)
             .expect("a response carrying unknown fields must still decode");
         assert!(resp.ok);
+    }
+
+    /// PRD #3038: `decision` on a control press is additive on both verbs: a
+    /// press without one is what an older daemon already reads, and a request
+    /// from an older app decodes as none.
+    #[test]
+    fn a_press_decision_is_omitted_when_none_and_defaults_to_none() {
+        let control = serde_json::json!({"op": "fleet-control", "dispatcher_pane_id": "p",
+            "revision": 3, "view_id": "v", "source_component_id": "page",
+            "text": "Keep 14 days", "request_id": "r"});
+        let typed = serde_json::json!({"op": "typed-press", "request_id": "r", "press": {
+            "kind": "fleet_control", "dispatcher_pane_id": "p", "revision": 3, "view_id": "v",
+            "source_component_id": "page", "text": "Keep 14 days"}});
+        for old in [control, typed] {
+            let decision_of = |request: &AttachRequest| match request {
+                AttachRequest::FleetControl { decision, .. }
+                | AttachRequest::TypedPress { decision, .. } => decision.clone(),
+                other => panic!("not a press: {other:?}"),
+            };
+            let read: AttachRequest = serde_json::from_value(old.clone()).expect("an older app's");
+            assert_eq!(decision_of(&read), None);
+            assert!(
+                serde_json::to_value(&read)
+                    .unwrap()
+                    .get("decision")
+                    .is_none()
+            );
+            let mut new = old;
+            new["decision"] = "log-retention".into();
+            let read: AttachRequest = serde_json::from_value(new.clone()).expect("a newer app's");
+            assert_eq!(decision_of(&read).as_deref(), Some("log-retention"));
+            assert_eq!(
+                serde_json::to_value(&read).unwrap()["decision"],
+                "log-retention"
+            );
+        }
     }
 
     /// Issue #1958 (U1): `keep_worktree` is omitted from the wire when

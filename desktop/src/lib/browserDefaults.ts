@@ -11,7 +11,8 @@
  *
  * The page an agent designed for the Brief tab is a document of its own, whose
  * events do not come here. On Windows `browserAcceleratorKeys` in
- * `tauri.conf.json` turns the same keys off for it too.
+ * `tauri.conf.json` turns the same keys off for a page in this window, and
+ * `agent-page/src/windows.rs` for a page with scripts, which has its own webview.
  */
 
 import { keyPlatform, type KeyPlatform } from "./terminalKeys";

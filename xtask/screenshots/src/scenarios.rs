@@ -412,6 +412,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "brief-scripts-browser",
+        description: "The same agent's Brief with a page that has a form of its own, opened in a browser: a note says that such a page is shown only in the DOT Deck desktop app (PRD #3038).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "brief-press-preview",
         description: "The same page with Go with A under keyboard focus (the pointer shows the same): the dock under the page shows the exact text the button sends, before it is pressed (PRD #3014).",
         clients: &[Client::Desktop],

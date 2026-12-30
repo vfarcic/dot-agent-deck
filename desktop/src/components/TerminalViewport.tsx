@@ -5,6 +5,7 @@ import { Terminal, type IDisposable } from "@xterm/xterm";
 import type { SendResult, TerminalBuffer, TerminalFeed } from "../types";
 import { readClipboardText, writeClipboardText } from "../lib/clipboard";
 import { osc52CopyText } from "../lib/osc52";
+import { anchorComposition } from "../lib/terminalComposition";
 import { isSelectionCtrlC, isTerminalCopyChord } from "../lib/terminalCopy";
 import { agentKeySequence, keyPlatform, leavesPasteToWebview } from "../lib/terminalKeys";
 import { registerRefit, registerTerminal, unregisterRefit, unregisterTerminal } from "../lib/terminalRegistry";
@@ -428,6 +429,9 @@ export function TerminalViewport({
     // daemon reshaping this grid; see `keepSelectionAcrossResize`.
     const selectionKeeper = keepSelectionAcrossResize(terminal, host);
 
+    // Issue #3100 — text being composed sits at the prompt, and moves nothing.
+    const compositionAnchor = anchorComposition(terminal, host);
+
     // Issue #1964 — every byte for the agent, typed or pasted, goes through
     // this queue, so a paste that is still reading the clipboard keeps its
     // place ahead of the keys pressed after it. With no paste pending (and
@@ -504,6 +508,7 @@ export function TerminalViewport({
     };
     // The menu has been chosen by the time this has run, or no menu came.
     const onMenuDone = () => { window.setTimeout(() => host.classList.remove("holds-menu-field")); };
+    const onComposeStart = () => { host.classList.remove("holds-menu-field"); };
 
     // Issue #1964 — on macOS, inside the app, a paste reads the operating
     // system's clipboard itself rather than the text WKWebView's paste event
@@ -538,6 +543,9 @@ export function TerminalViewport({
     wrapper?.addEventListener("mousedown", onPress, true);
     wrapper?.addEventListener("contextmenu", onMenuDone);
     window.addEventListener("blur", onMenuDone);
+    // Text an input method composes is placed through the field's own style,
+    // which the class overrides: no press may still hold the field then.
+    terminal.textarea?.addEventListener("compositionstart", onComposeStart);
     if (readsPasteItself) wrapper?.addEventListener("paste", onPaste, true);
     // Issue #1422 — the keys xterm would encode differently from the TUI
     // (Ctrl+Enter and Shift+Enter above all: xterm sends the submitting CR for
@@ -635,11 +643,13 @@ export function TerminalViewport({
       inputDisposable.dispose();
       for (const listener of scrollbackListeners) listener.dispose();
       selectionKeeper.dispose();
+      compositionAnchor.dispose();
       pasteQueue.dispose();
       wrapper?.removeEventListener("keydown", onCopyKey, true);
       wrapper?.removeEventListener("mousedown", onPress, true);
       wrapper?.removeEventListener("contextmenu", onMenuDone);
       window.removeEventListener("blur", onMenuDone);
+      terminal.textarea?.removeEventListener("compositionstart", onComposeStart);
       wrapper?.removeEventListener("paste", onPaste, true);
       unregisterRefit(deckId, agentId, fit, incarnation);
       unregisterTerminal(deckId, agentId, terminal, incarnation);

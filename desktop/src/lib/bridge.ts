@@ -2572,7 +2572,7 @@ class FixtureDeckBridge implements DeckBridge {
     if (repeat) return { messageId: repeat.messageId ?? "m-fixture-fleet" };
     this.briefCalls.controls.push({ ...request });
     const messageId = `t-fixture-fleet-${this.briefCalls.controls.length}`;
-    this.publishBrief({ ...row, deliveries: [...row.deliveries, { requestId: request.requestId, sourceComponentId: request.sourceComponentId, text: request.text, sentAt: new Date().toISOString(), messageId, revision: request.revision, ...fixtureTyped(row.status, request.text) }] });
+    this.publishBrief({ ...row, deliveries: [...row.deliveries, { requestId: request.requestId, sourceComponentId: request.sourceComponentId, text: request.text, sentAt: new Date().toISOString(), messageId, revision: request.revision, ...(request.decision !== undefined ? { decision: request.decision } : {}), ...fixtureTyped(row.status, request.text) }] });
     return { messageId };
   }
   /* Issue #2620 (review D1) — as the deck does: a lookup by request id that sends nothing; a press the scene's ledger does not list is unknown. */
@@ -5387,7 +5387,7 @@ export class TauriDeckBridge implements DeckBridge {
     const target = deckId ?? this.selectedDeckId;
     if (target === undefined) throw new Error("no daemon is selected to send the control to");
     try {
-      const messageId = await invoke<string>("fleet_view_control", { deckId: target, dispatcherPaneId: request.dispatcherPaneId, revision: request.revision, viewId: request.viewId, sourceComponentId: request.sourceComponentId, text: request.text, values: request.values, requestId: request.requestId });
+      const messageId = await invoke<string>("fleet_view_control", { deckId: target, dispatcherPaneId: request.dispatcherPaneId, revision: request.revision, viewId: request.viewId, sourceComponentId: request.sourceComponentId, text: request.text, values: request.values, requestId: request.requestId, ...(request.decision !== undefined ? { decision: request.decision } : {}) });
       return { messageId };
     } catch (error) {
       throw fleetSendError(error);

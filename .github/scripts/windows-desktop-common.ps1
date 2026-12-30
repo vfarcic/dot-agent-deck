@@ -52,9 +52,26 @@ function WaitFor([string] $text, [scriptblock] $condition, [int] $seconds = 60) 
 # NSIS runs an uninstaller from a folder of its own, %TEMP%\~nsu<n>.tmp.
 function UninstallerCopies { Get-CimInstance Win32_Process | Where-Object ExecutablePath -Match '\\~nsu[^\\]*\.tmp\\' }
 
+# The uninstaller stops, with nothing removed, when Windows says that another
+# program has the app's file open and it cannot close that program. A program that
+# looks at new files can have it open for a moment after an install, so an
+# uninstall right after one waits until none does, and says which it was. The app
+# itself is not waited for: closing it is the uninstaller's work.
+function WaitForAppFile {
+    if (-not (Test-Path -LiteralPath $app) -or (Get-Process -Name 'dot-agent-deck-desktop*' -ErrorAction SilentlyContinue)) { return }
+    $end = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $end) {
+        $holders = @([FileHolders]::Of($app))
+        if ($holders.Count -eq 0) { return }
+        Write-Host "   before the uninstall, the app's file is held by $($holders -join ', ')"
+        Start-Sleep -Milliseconds 300
+    }
+}
+
 # An installer or uninstaller that hangs (a dialog nobody sees) must fail here
 # and not at the job's own limit.
 function RunSetup([string] $file, [string[]] $arguments, [int] $code = 0) {
+    if ((Split-Path -Leaf $file) -eq 'uninstall.exe') { WaitForAppFile }
     $process = Start-Process -FilePath (Resolve-Path -LiteralPath $file) -ArgumentList $arguments -PassThru
     if (-not $process.WaitForExit(180000)) {
         $process.Kill()
@@ -131,6 +148,7 @@ public static class Dialogs {
 # Runs the uninstaller as a person does. $answers says, in turn, which words a
 # dialog has and which button to press in it.
 function UninstallByHand([object[]] $answers) {
+    WaitForAppFile
     $process = Start-Process -FilePath $uninstaller -PassThru
     foreach ($answer in $answers) {
         $words, $label = $answer

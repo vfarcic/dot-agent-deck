@@ -10,13 +10,13 @@ import { promisify } from "node:util";
 import { claudeScratchLogin } from "./credential-evidence.ts";
 import { WAIT_MS } from "./harness.ts";
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+export const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const daemon = process.env.DAD_DRIVER_DAEMON ?? join(root, "target/debug/dot-agent-deck");
 /** A missing prerequisite fails the scenario instead of skipping it. */
 export const required = process.env.DOT_AGENT_DECK_REQUIRE_REAL_E2E === "1";
 export const enabled = required || process.env.DAD_DRIVER_REAL_CLAUDE === "1";
 export const HAIKU = "claude-haiku-4-5-20251001";
-const run = promisify(execFile);
+export const run = promisify(execFile);
 export const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 
 export type Json = Record<string, unknown>;

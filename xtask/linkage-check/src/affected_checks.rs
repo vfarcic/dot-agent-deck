@@ -67,7 +67,7 @@ pub(crate) const FULL_GATES: &[&[&str]] = &[
     &["cargo", "test-fast"],
 ];
 
-/// Every xtask package's tests, and no root package, desktop crate or test
+/// Every xtask package's tests, and no root package, desktop crates or test
 /// harness crate.
 ///
 /// `--workspace --exclude` rather than a `-p` list, so a new `xtask/*` member
@@ -87,6 +87,8 @@ pub(crate) const XTASK_TESTS: &[&str] = &[
     "dot-agent-deck-desktop",
     "--exclude",
     "dot-agent-deck-test-harness",
+    "--exclude",
+    "agent-page",
 ];
 
 /// The root package's name, as `-p` takes it.
@@ -1027,7 +1029,7 @@ mod tests {
         assert_eq!(
             xtask(),
             "cargo nextest run --workspace --exclude dot-agent-deck --exclude dot-agent-deck-desktop \
-             --exclude dot-agent-deck-test-harness"
+             --exclude dot-agent-deck-test-harness --exclude agent-page"
         );
     }
 
@@ -1086,6 +1088,7 @@ mod tests {
     /// [`XTASK_TESTS`] runs whole.
     const PARTLY_RUN_CRATES: &[(&str, &str)] = &[
         ("", ROOT_PACKAGE),
+        ("desktop/agent-page", "agent-page"),
         ("desktop/src-tauri", "dot-agent-deck-desktop"),
     ];
 

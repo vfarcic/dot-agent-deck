@@ -1,0 +1,96 @@
+# The Brief catalog
+
+Your Brief is the page you, the agent that composes it, show the user about your work and what needs them. You choose the components and arrange them; nothing inside the view is predefined. Above it the deck keeps one line you do not control: who composed it, when, and whether you have stopped answering.
+
+Send it with `dot-agent-deck brief send --file <path>` (or `--file -` for stdin). The deck refuses a view outside this catalog and says why.
+
+## Composing a useful Brief
+
+- A question for the user, or anything that needs their approval, belongs in your conversation, because your terminal is where they answer it: they cannot answer you, or a permission prompt of yours, on this page. The page may say that something waits for them there.
+- Every thing you show says what it is, why it is in the view, and what you recommend, and ends in the next action the user can take.
+- Put that action on the thing it concerns: a button beside each pull request or issue, not one picker of everything and one button below it.
+- With nothing running, your Brief is still useful: show what your conversation with the user is about, such as the work you discussed and what is ready to start.
+- Name pull requests, issues, CI and agents with the deck-checked components rather than describing them yourself.
+- When something can only be shown by the app (a terminal, a diff, a live log), say so in a sentence rather than imitating it with `Text`.
+- After the user presses one of your controls, before you do what it asks, acknowledge it: send your Brief again with a short line beside the control, such as "Working on it", and the control itself unchanged, because the deck shows the press's state on it. Then do the work, read what the deck holds again (`dot-agent-deck brief get`), and send it with the outcome. Update everything that the outcome changed, not only the part with the pressed control: other parts may show the same thing, and would now be wrong. Only then may you change or remove the control.
+- A button's text reaches you as the user's own turn when they press it, exactly as the button showed it (where the deck cannot type into you, as a deck message instead), so it must not start with `/`, `!` or `#` (after any spaces, with its placeholders filled, including an option a placeholder can pick and a text box's starting text): in your input box those run a command. The deck refuses a Brief with such a button.
+- When the user gives you feedback about your Brief, act on it by sending a new one; there is nothing to save. If what they ask for is something only the app can change, say so and offer to file an issue for it, rather than faking it with `Text`.
+
+This is catalog version 2: version 1 plus `Item`. Prefer one `Item` for each thing that needs the user: it holds the reference, why it is here, your recommendation, its buttons and its details together.
+
+Each `Item`'s `actions` are one decision: once the user presses one of them, the others are held until your next view. A `PromptButton` placed directly in `details` is a decision of its own, and the buttons of a `Card` or `Item` inside `details` belong to that one. Put independent choices in their own `Item` or `Card`, not side by side in one `Item`'s `actions`.
+
+## Format: A2UI v1.0
+
+A JSON array of A2UI messages: one `createSurface` naming `catalogId` `https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json`, `updateComponents` with the components, and an `updateDataModel` setting `/composedAt` to when you composed it (ISO 8601 UTC). Every message carries `"version": "1.0"` and the same `surfaceId`.
+
+`components` is one flat list. Each component is an object with a unique `id` and a `component` type; containers name their children by id; the component with id `root` is drawn first, and every component must be reachable from it. The view is a tree: `root` is nobody's child and every other component is the child of exactly one container, so a component shown in two places needs two ids. Any component may carry `weight` (a number): inside a Row it sets that child's share of the width. More `updateDataModel` messages may set the starting value of an input. Every property is a literal value.
+
+`tone`, wherever it appears, is one of `default`, `muted`, `info`, `attention`, `danger` or `ok`. The desktop picks the colours.
+
+## Layout and text
+
+- `Text`: A run of text. Backticked spans are drawn as code; no other markup. Properties: `text` (required; text, at most 2000 characters), `variant` (one of `h1`, `h2`, `h3`, `body`, `caption` or `quote`; default `body`), `tone` (one of `default`, `muted`, `info`, `attention`, `danger` or `ok`).
+- `Column`: Children top to bottom. Properties: `children` (a list of component ids, at most 200), `gap` (one of `s`, `m` or `l`; default `m`).
+- `Row`: Children side by side. Properties: `children` (a list of component ids, at most 200), `gap` (one of `s`, `m` or `l`; default `m`), `align` (one of `start`, `center` or `end`; default `center`), `wrap` (true or false; default true).
+- `List`: Items with separators between them. Properties: `children` (a list of component ids, at most 200), `direction` (one of `vertical` or `horizontal`; default `vertical`).
+- `Card`: A bordered panel; a tone colours its edge. `muted` is a borderless, sunken panel. Properties: `children` (a list of component ids, at most 200), `tone` (one of `default`, `muted`, `info`, `attention`, `danger` or `ok`).
+- `Divider`: A horizontal rule. No properties.
+- `Icon`: A small icon, inline. Properties: `name` (required; one of `bell`, `alert`, `check`, `clock`, `merge`, `pause`, `question`, `terminal`, `flask`, `package`, `eye`, `pin`, `play` or `x`).
+
+## Pictures
+
+Use a picture where it says something faster than words.
+
+- `Stat`: A number or short value, large, with a label under it. Properties: `value` (required; a number or short text), `label` (required; text, at most 200 characters), `tone` (one of `default`, `muted`, `info`, `attention`, `danger` or `ok`).
+- `Chip`: A small coloured label, such as "blocked" or "needs you". Properties: `text` (required; text, at most 200 characters), `tone` (one of `default`, `muted`, `info`, `attention`, `danger` or `ok`).
+- `Progress`: A progress bar with its label and "value of max". Properties: `value` (required; a number), `max` (required; a number; greater than 0), `label` (text, at most 200 characters), `tone` (one of `default`, `muted`, `info`, `attention`, `danger` or `ok`).
+- `Chart`: A small bar chart or donut from the numbers given. Properties: `kind` (required; one of `bar` or `donut`), `title` (text, at most 200 characters), `data` (required; a list of `{"label", "value", "tone"}`, at most 50).
+- `Board`: Lanes side by side, like a kanban board. Properties: `children` (a list of component ids, at most 200; ids of `Lane`s only).
+- `Lane`: One column of a Board, with its title and a count of its children. Properties: `title` (required; text, at most 200 characters), `tone` (one of `default`, `muted`, `info`, `attention`, `danger` or `ok`), `children` (a list of component ids, at most 200).
+- `Timeline`: Events in order, with a time and a dot coloured by tone. Properties: `items` (required; a list of `{"time", "text", "tone"}`, at most 200).
+
+## Things the deck checks itself
+
+Put pull request, issue, CI and agent state here rather than in your own words: the deck checks it itself and the user trusts the deck's check.
+
+- `DeckRef`: The deck's badge for a pull request, an issue, or (`main-ci`) the CI of a repository's default branch. `status` adds the deck's own verdict as a coloured chip: for a pull request "ready to merge" (approved, CI green, no conflict), "needs review", "needs a person" (a label such as `needs-human-eye`), "changes requested", "CI failing", "CI running", "conflicts with main", "draft", "merged" or "closed"; for an issue "open" or "closed"; for `main-ci` passing, failing or running. `full` adds the review and CI details too. Properties: `kind` (required; one of `pull_request`, `issue` or `main-ci`), `number` (a whole number; required for `pull_request` and `issue`; not for `main-ci`), `repo` (`owner/name`; default: the repository of your own folder), `detail` (one of `badge`, `status` or `full`; default `full`).
+- `AgentRef`: The agent's name and its live status. `full` adds the tool it is running. Properties: `agent` (required; text, at most 200 characters; the agent's name as the deck shows it), `detail` (one of `name` or `full`; default `full`).
+- `Item`: One thing that needs the user, in one place: the deck-checked reference it is about, your summary and recommendation, the buttons that act on it, and details the user can expand. Use one `Item` per pull request, issue, CI run or agent rather than a list of references with one picker below them. Properties: `reference` (required; the id of one component; the id of a `DeckRef` or `AgentRef`: what this item is about), `summary` (required; text, at most 200 characters; what it is and why it is in the view), `recommendation` (text, at most 2000 characters; what you recommend the user do), `actions` (a list of component ids, at most 200; ids of `PromptButton`s only: the next actions, drawn on the item), `details` (a list of component ids, at most 200; ids of any components, drawn when the user expands the item; collapsed at first).
+
+## Asking the user
+
+Every control ends in text sent back to you, the agent that composed this page, whatever its `agent` says. The user sees exactly that text before it goes.
+
+- `ChoicePicker`: A set of choices. The chosen option texts are stored at `path` (a list when `multiple`). Properties: `path` (required; a path such as `/toClose`), `options` (required; a list of strings, at most 50), `multiple` (true or false), `display` (one of `checkboxes`, `chips` or `dropdown`), `label` (text, at most 200 characters).
+- `TextField`: A text box; what the user types is stored at `path`. Properties: `path` (required; a path such as `/toClose`), `label` (text, at most 200 characters), `placeholder` (text, at most 200 characters), `multiline` (true or false).
+- `PromptButton`: A button that sends `text` back to you, the agent that composed this page; `text` is both its label and what it sends. `text` may contain `{/path}` placeholders, filled with what the user chose or typed at that path (a list is joined as "a, b and c"). The button always shows the text it will send, placeholders filled in, and stays disabled while a placeholder it needs is empty. Properties: `agent` (required; text, at most 200 characters; informational only: the button always sends to you, the agent that composed this page; to reach another agent, word the text as an instruction to yourself), `text` (required; text, at most 2000 characters), `primary` (true or false).
+
+## Not here
+
+No colours, fonts or sizes, no HTML, no images, no links other than through DeckRef, no home-directory paths. A component type or property outside this catalog is refused.
+
+## Limits
+
+At most 256 KiB of JSON, 500 components and 64 messages; at most 200 children in a container and 32 levels below `root` (`root`'s children are level 1); ids up to 64 characters (letters, digits, `-`, `_`, `.`, `:`), not a name every JavaScript object already has (`__proto__`, `constructor`, `prototype`, `toString` and the like), and not `fleet-view-message`, which the deck keeps for itself; a PromptButton's text up to 4000 characters once its placeholders are filled.
+
+## Example
+
+```json
+[
+  {"version": "1.0", "createSurface": {"surfaceId": "fleet", "catalogId": "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json"}},
+  {"version": "1.0", "updateComponents": {"surfaceId": "fleet", "components": [
+    {"id": "root", "component": "Column", "children": ["glance", "pr"]},
+    {"id": "glance", "component": "Row", "children": ["waiting", "main"]},
+    {"id": "waiting", "component": "Stat", "value": 1, "label": "decision waits on you", "tone": "attention"},
+    {"id": "main", "component": "DeckRef", "kind": "main-ci", "detail": "status"},
+    {"id": "pr", "component": "Card", "tone": "attention", "children": ["pr-ref", "pr-why", "pr-pick", "pr-go"]},
+    {"id": "pr-ref", "component": "DeckRef", "kind": "pull_request", "number": 41, "detail": "status"},
+    {"id": "pr-why", "component": "Text", "text": "Approved, but it touches a path a person must merge."},
+    {"id": "pr-pick", "component": "ChoicePicker", "path": "/how", "options": ["squash", "rebase"], "display": "chips", "label": "Merge as"},
+    {"id": "pr-go", "component": "PromptButton", "agent": "dispatcher", "primary": true, "text": "Merge #41 as {/how}"}
+  ]}},
+  {"version": "1.0", "updateDataModel": {"surfaceId": "fleet", "path": "/how", "value": "squash"}},
+  {"version": "1.0", "updateDataModel": {"surfaceId": "fleet", "path": "/composedAt", "value": "2026-11-28T10:00:00Z"}}
+]
+```

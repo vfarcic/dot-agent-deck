@@ -14,9 +14,13 @@ name = "dot_agent_deck_desktop"
 crate-type = ["rlib"]
 
 [build-dependencies]
+# `build.rs` reads the npm packages of the libraries pages may load (PRD #3038).
+serde_json = "1"
 tauri-build = { version = "2.8", features = [] }
 
 [dependencies]
+# PRD #3038: the native views of agents' pages with scripts.
+agent-page = { path = "../agent-page" }
 dot-agent-deck = { path = "../.." }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
