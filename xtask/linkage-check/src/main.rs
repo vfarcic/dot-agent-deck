@@ -180,6 +180,10 @@ mod filed_issues;
 /// Issue #1850: the OpenTelemetry spans `affected-checks --run` sends, off
 /// unless the standard `OTEL_*` variables turn them on.
 mod gate_telemetry;
+/// Issue #3074: what a gate command waited for (a build slot, or a machine
+/// short of memory, disk or CPU), which `affected-checks --run` prints and
+/// records on the command's span.
+mod gate_waits;
 /// Issues #1774 and #1808: no gh-aw workflow source quotes the API proxy's
 /// credit-exceeded error, frontmatter included, because gh-aw's conclusion job
 /// reads it back from the agent's output as a credit failure. Tests only — the

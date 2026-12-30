@@ -358,9 +358,34 @@ fn holds_at_n_and_frees_a_killed_holder(locker: Locker) {
         marks.iter().all(|m| m.exists())
     });
 
+    // The binary shares the crate's name and never waits (issue #3074): it runs
+    // to the end while both slots are held.
+    let binary_mark = dir.path().join("binary");
+    let binary = Command::new(bin.join("bash"))
+        .arg(rustc_gate())
+        .arg(&fake)
+        .args(["--crate-name", "dot_agent_deck", "--edition=2024"])
+        .args(["src/main.rs", "--crate-type", "bin"])
+        .env_clear()
+        .env("PATH", &bin)
+        .env("DAD_BUILD_GATE_DIR", pool.path())
+        .env("DAD_RUSTC_JOBS", "2")
+        .env("DAD_RUSTC_GATE_WAIT", "20")
+        .env("MARK", &binary_mark)
+        .output()
+        .expect("compile the binary");
+    let said = String::from_utf8_lossy(&binary.stderr);
+    assert!(binary.status.success() && binary_mark.exists(), "{said}");
+    assert!(!said.contains("rustc-gate"), "the binary waited: {said}");
+
     let waiter_mark = dir.path().join("waited");
     let log = dir.path().join("waiter.log");
-    let mut waiter = run(&waiter_mark, "0").spawn(&log);
+    let wait_log = dir.path().join("waits");
+    let mut waiting = run(&waiter_mark, "0");
+    waiting
+        .env
+        .push(("DAD_GATE_WAIT_LOG", wait_log.display().to_string()));
+    let mut waiter = waiting.spawn(&log);
     wait_for("the waiting line", || {
         fs::read_to_string(&log)
             .unwrap_or_default()
@@ -402,6 +427,12 @@ fn holds_at_n_and_frees_a_killed_holder(locker: Locker) {
     assert!(
         !text.contains("ungated"),
         "the waiter must have taken the freed slot, not fallen back: {text}"
+    );
+    let waits = fs::read_to_string(&wait_log).expect("the waiter records its wait");
+    let fields: Vec<&str> = waits.split_whitespace().collect();
+    assert!(
+        fields.len() == 3 && fields[0] == "rustc" && fields[1] <= fields[2],
+        "one `rustc <start> <end>` line, not {waits:?}"
     );
 }
 
@@ -899,6 +930,17 @@ fn rustc_gate_is_wired_in_and_names_the_real_crate() {
     assert!(
         script.contains(&format!("[ \"$crate\" = \"{crate_name}\" ]")),
         "the gate must look for the root package's crate name, `{crate_name}`"
+    );
+
+    // The binary passes through by its source path, so that path has to be the
+    // one cargo uses for it.
+    assert!(
+        script.contains("src/main.rs) binary=1") && repo_root().join("src/main.rs").is_file(),
+        "the gate must let the binary through by the path cargo compiles it from"
+    );
+    assert!(
+        manifest.get("bin").is_none(),
+        "a [[bin]] section can move the binary: update scripts/rustc-gate.sh with it"
     );
 
     // Builds with no `scripts/` or no shell to run it opt out with an EMPTY

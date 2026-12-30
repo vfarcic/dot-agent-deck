@@ -3991,15 +3991,27 @@ mod tests {
         let deck = Deck::new().await;
         let (agent, id, wt) = single_in_worktree(&deck, "solo").await;
 
-        let preview = deck
-            .client
-            .worktree_close_preview(vec!["solo".to_string()])
-            .await
-            .expect("preview");
-        assert_eq!(
-            preview.kept_worktree, None,
-            "precondition: the tree is clean"
-        );
+        // The preview gives its git probe 300 ms and reports a probe that ran
+        // out of it as a tree that may be kept. On a loaded machine that says
+        // nothing about this tree, so it is asked again.
+        let deadline = std::time::Instant::now()
+            + crate::test_budget::load_scaled(std::time::Duration::from_secs(10));
+        let preview = loop {
+            let preview = deck
+                .client
+                .worktree_close_preview(vec!["solo".to_string()])
+                .await
+                .expect("preview");
+            match &preview.kept_worktree {
+                None => break preview,
+                Some(kept) => assert!(
+                    !kept.confirmed_dirty
+                        && kept.nested_worktrees.is_empty()
+                        && std::time::Instant::now() < deadline,
+                    "precondition: the tree is clean: {kept:?}"
+                ),
+            }
+        };
         assert_eq!(
             preview.dispatched_worktree.as_deref(),
             Some(wt.to_string_lossy().as_ref())

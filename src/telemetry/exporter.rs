@@ -6497,17 +6497,16 @@ mod tests {
     /// another, in the tracker's arbitrary order, would leave some behind it.
     const OTHERS: usize = 20;
 
-    /// The spans the backend was sent by a shutdown of these runs, as their
-    /// name, pane and status or end reason: `earlier`, ended just before it,
-    /// and `working` and the [`OTHERS`], open when it begins. The usage reads
-    /// of the run on `slow`, if any, do not return until the shutdown has.
+    /// The spans flushed by a shutdown of these runs, as their name, pane and
+    /// status or end reason: `earlier`, ended just before it, and `working` and
+    /// the [`OTHERS`], open when it begins. The usage reads of the run on
+    /// `slow`, if any, do not return until the shutdown has. A span counts only
+    /// once a flush after it is asked for in time, which is what the exporter
+    /// sends. The exporter itself is stood in for: over HTTP a loaded machine
+    /// could spend the last second of the budget, which production fixes, on
+    /// the request.
     async fn sent_at_shutdown(slow: Option<&str>) -> Vec<(String, String, String)> {
-        let (addr, mut requests) = receiver(vec![OK.into()]).await;
-        let telemetry = Arc::new(Telemetry::start(&env(&[
-            ("OTEL_EXPORTER_OTLP_ENDPOINT", &format!("http://{addr}")),
-            ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json"),
-        ])));
-        assert!(telemetry.is_exporting());
+        let (telemetry, mut rx) = capturing(ProbeSettings::default());
         let (tx, events) = broadcast::channel(64);
         telemetry.subscribe(events);
         for pane in ["earlier", "working"] {
@@ -6532,36 +6531,41 @@ mod tests {
         }
         let budget = Duration::from_secs(3);
         let started = std::time::Instant::now();
-        telemetry.shutdown(budget).await;
+        let (mut queued, mut flushed) = (Vec::new(), Vec::new());
+        {
+            let shutdown = telemetry.shutdown(budget);
+            tokio::pin!(shutdown);
+            loop {
+                tokio::select! {
+                    biased;
+                    msg = rx.recv() => match msg.expect("the telemetry handle is alive") {
+                        ExportMsg::Span(span) => queued.push(*span),
+                        ExportMsg::Flush { ack, .. } => {
+                            flushed.append(&mut queued);
+                            let _ = ack.send(());
+                        }
+                    },
+                    () = &mut shutdown => break,
+                }
+            }
+        }
         let took = started.elapsed();
         drop(held);
         assert!(took < budget + Duration::from_secs(2), "{took:?}");
 
-        let mut sent = Vec::new();
-        while let Ok(request) = requests.try_recv() {
-            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
-            let spans = body["resourceSpans"][0]["scopeSpans"][0]["spans"].clone();
-            for span in spans.as_array().unwrap() {
-                let value = |key: AttrKey| {
-                    span["attributes"]
-                        .as_array()?
-                        .iter()
-                        .find(|a| a["key"] == key.as_str())?["value"]["stringValue"]
-                        .as_str()
-                        .map(str::to_string)
-                };
-                let Some(what) = value(AttrKey::Status).or_else(|| value(AttrKey::EndReason))
-                else {
-                    continue;
-                };
-                sent.push((
-                    span["name"].as_str().unwrap().to_string(),
-                    value(AttrKey::PaneId).unwrap_or_default(),
-                    what,
-                ));
-            }
-        }
-        sent
+        let text = |span: &SpanRecord, key| match attr(span, key) {
+            Some(AttrValue::Str(value)) => Some(value.to_string()),
+            _ => None,
+        };
+        flushed
+            .iter()
+            .filter_map(|span| {
+                let what =
+                    text(span, AttrKey::Status).or_else(|| text(span, AttrKey::EndReason))?;
+                let pane = text(span, AttrKey::PaneId).unwrap_or_default();
+                Some((span.name.to_string(), pane, what))
+            })
+            .collect()
     }
 
     /// Issue #2933: a usage read still going at shutdown costs the span of the
