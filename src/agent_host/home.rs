@@ -721,7 +721,10 @@ fn seed_antigravity(request: &SeedRequest) -> Result<(), String> {
 /// Pi's extension, and the folder it starts in trusted in Pi's own record of
 /// them ([`self`]): a person approved the repository, whose `.pi` settings and
 /// extensions Pi would ask about. Pi asks the nearest folder with an answer,
-/// so one that is there for this folder or one above it stays.
+/// so one that is there for this folder or one above it stays, and none is
+/// recorded in a home whose settings say never to trust a project: that would
+/// go before them. Pi loads the deck's extension either way, as the home's
+/// own, and reads settings it cannot parse as none.
 fn seed_pi(request: &SeedRequest) -> Result<(), String> {
     use crate::orchestrator_ext::{EXTENSION_FILES, materialize};
     let dir = own_dir(&request.home, ".pi/agent")?;
@@ -730,12 +733,16 @@ fn seed_pi(request: &SeedRequest) -> Result<(), String> {
         read_regular(&extension.join(name))?;
     }
     let cwd = std::fs::canonicalize(&request.cwd).unwrap_or_else(|_| request.cwd.clone().into());
+    let settings = read_regular(&dir.join("settings.json"))?.unwrap_or_default();
+    let settings = settings.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&settings);
+    let never = serde_json::from_slice::<Value>(settings)
+        .is_ok_and(|settings| settings["defaultProjectTrust"] == "never");
     edit_json(&dir.join("trust.json"), |trust| {
         let answered = |folder: &Path| {
             let answer = trust.get(folder.to_string_lossy().as_ref());
             answer.is_some_and(Value::is_boolean)
         };
-        if !cwd.ancestors().any(answered) {
+        if !never && !cwd.ancestors().any(answered) {
             trust.insert(cwd.to_string_lossy().into_owned(), json!(true));
         }
     })?;
@@ -1426,7 +1433,7 @@ mod tests {
         );
     }
 
-    /// Scenario: Pi is started in a fresh sandbox home. The deck's extension is there and Pi's own record of trusted folders holds the one it starts in, which a person approved, and no other; started again, nothing is rewritten, and an answer given in the sandbox for that folder or one above it stays. An extension or trust file that is a link or too large, or a trust file that is not JSON, refuse the start and name the file.
+    /// Scenario: Pi is started in a fresh sandbox home. The deck's extension is there and Pi's own record of trusted folders holds the one it starts in, which a person approved, and no other; started again, nothing is rewritten, and an answer given in the sandbox for that folder or one above it stays. A home whose Pi settings say never to trust a project gets none recorded. An extension, settings or trust file that is a link or too large, or a trust file that is not JSON, refuse the start and name the file.
     #[spec("substrate/pi/001")]
     #[test]
     fn pi_001_a_fresh_home_has_the_decks_extension_and_trusts_the_project() {
@@ -1457,12 +1464,33 @@ mod tests {
             seeded_as(home.path(), AgentType::Pi).unwrap();
             assert_eq!(text(home.path(), trust), own);
         }
+        // A home that says to trust no project gets none recorded.
+        let settings = ".pi/agent/settings.json";
+        for (says, trusted) in [
+            (r#"{"defaultProjectTrust":"never"}"#, json!({})),
+            ("\u{feff}{\"defaultProjectTrust\":\"never\"}", json!({})),
+            (
+                r#"{"defaultProjectTrust":"ask"}"#,
+                json!({"/deck/work/repo": true}),
+            ),
+            ("not json", json!({"/deck/work/repo": true})),
+        ] {
+            std::fs::write(home.path().join(trust), "{}").unwrap();
+            std::fs::write(home.path().join(settings), says).unwrap();
+            seeded_as(home.path(), AgentType::Pi).unwrap();
+            assert_eq!(read(), trusted, "{says}");
+            assert_eq!(text(home.path(), settings), says);
+        }
         std::fs::write(home.path().join(trust), "not json").unwrap();
         let why = seeded_as(home.path(), AgentType::Pi).unwrap_err();
         assert!(why.contains("trust.json: is not valid JSON"), "{why}");
         refuses_planted(
             AgentType::Pi,
-            &[trust, ".pi/agent/extensions/dot-agent-deck/index.ts"],
+            &[
+                trust,
+                settings,
+                ".pi/agent/extensions/dot-agent-deck/index.ts",
+            ],
         );
     }
 

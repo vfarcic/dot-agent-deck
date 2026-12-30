@@ -23466,7 +23466,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/pi/001 — A fresh sandbox home has the deck's Pi extension and trusts the project.
 - **Layer:** fast unit (`src/agent_host/home.rs`).
 - **Agent:** none.
-- **Asserts:** the extension's files are in `~/.pi/agent/extensions/dot-agent-deck`; `trust.json` trusts the folder Pi starts in and no other, keeps what else it says and keeps an answer for that folder or one above it; text that is not JSON, a symlink and an over-large file are refused naming the file.
+- **Asserts:** the extension's files are in `~/.pi/agent/extensions/dot-agent-deck`; `trust.json` trusts the folder Pi starts in and no other, keeps what else it says and keeps an answer for that folder or one above it; with `defaultProjectTrust` set to `never` in the home's `settings.json` no folder is recorded; a trust file that is not JSON, a symlink and an over-large file are refused naming the file.
 - **Does not assert:** that Pi asks nothing (`substrate/pi/002`, with a stand-in).
 - **Platform coverage:** mac+linux.
 
