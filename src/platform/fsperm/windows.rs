@@ -1002,7 +1002,7 @@ fn names_no_account(sid: &str) -> bool {
 /// Whether this computer is in no domain, so that the accounts it can give
 /// rights to are its own and it needs to ask no other computer about them.
 /// `false` when Windows does not say.
-fn knows_every_account() -> bool {
+pub(crate) fn knows_every_account() -> bool {
     let mut name: *mut u16 = ptr::null_mut();
     let mut status = 0;
     // SAFETY: a null server is this computer, and the out-pointers are stack
@@ -1799,15 +1799,19 @@ mod tests {
         assert!(!names_no_account("S-1-5-32-545"));
         let home = codex_home_for(root.path(), &project, SANDBOX);
         let home = Some(home.as_path());
+        // As on a computer in no domain, wherever the test runs.
+        let judged = |path: &Path, home: Option<&Path>| {
+            untrusted_writer_on_the_way(path, true, home, || true)
+        };
 
         grant_modify(&project, &[SANDBOX]);
-        assert_eq!(untrusted_folder_writer(&project, home), None);
-        assert_eq!(untrusted_folder_writer(&below, home), None, "handed down");
+        assert_eq!(judged(&project, home), None);
+        assert_eq!(judged(&below, home), None, "handed down");
         // In a domain that does not reply, Windows finds no account either.
         let reason = untrusted_writer_on_the_way(&project, true, home, || false)
             .expect("an answer that proves nothing");
         assert!(reason.contains(SANDBOX), "{reason}");
-        let reason = untrusted_folder_writer(&project, None).expect("without the record");
+        let reason = judged(&project, None).expect("without the record");
         assert!(reason.contains(SANDBOX), "{reason}");
         assert!(
             untrusted_path_writer(&program_in(&project)).is_some(),
@@ -1817,33 +1821,27 @@ mod tests {
         let shared = home.unwrap().to_str().unwrap().replacen(':', "$", 1);
         let shared = format!(r"\\localhost\{shared}");
         assert!(
-            untrusted_folder_writer(&project, Some(Path::new(&shared))).is_some(),
+            judged(&project, Some(Path::new(&shared))).is_some(),
             "a record on the network"
         );
 
         let unrecorded = "S-1-5-21-2391346014-4142345832-1157225024-1054383914";
         for other in [unrecorded, "S-1-5-32-545"] {
             grant_modify(&project, &[SANDBOX, other]);
-            let reason = untrusted_folder_writer(&project, home).expect(other);
+            let reason = judged(&project, home).expect(other);
             assert!(reason.contains(other), "{reason}");
         }
 
         grant_modify(&project, &[SANDBOX]);
-        assert_eq!(untrusted_folder_writer(&project, home), None);
+        assert_eq!(judged(&project, home), None);
         let record = home.unwrap().join("cap_sid");
         grant_users(&record, "(M)");
-        assert!(
-            untrusted_folder_writer(&project, home).is_some(),
-            "the file"
-        );
+        assert!(judged(&project, home).is_some(), "the file");
         std::fs::remove_file(&record).unwrap();
         codex_home_for(root.path(), &project, SANDBOX);
-        assert_eq!(untrusted_folder_writer(&project, home), None);
+        assert_eq!(judged(&project, home), None);
         grant_users(home.unwrap(), "(WD)");
-        assert!(
-            untrusted_folder_writer(&project, home).is_some(),
-            "its folder"
-        );
+        assert!(judged(&project, home).is_some(), "its folder");
     }
 
     /// A record that names a real account does not let it in.

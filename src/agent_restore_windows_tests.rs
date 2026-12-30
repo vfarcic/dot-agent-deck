@@ -258,6 +258,12 @@ fn codexs_own_sandbox_does_not_keep_the_decks_own_restore_out() {
         }
     }
     assert_eq!(unrecorded, Some(RestoreReason::FolderOpen), "no record");
-    assert_eq!(recorded, None, "Codex's own sandbox");
+    // In a domain the entry stays refused, record or not.
+    let in_a_domain = !crate::platform::fsperm::knows_every_account();
+    assert_eq!(
+        recorded,
+        in_a_domain.then_some(RestoreReason::FolderOpen),
+        "Codex's own sandbox"
+    );
     assert_eq!(and_others, Some(RestoreReason::FolderOpen), "others too");
 }
