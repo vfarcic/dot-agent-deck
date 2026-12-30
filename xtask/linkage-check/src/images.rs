@@ -122,8 +122,9 @@ mod tests {
     fn a_failed_build_pushes_nothing() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let script = std::fs::read_to_string(root.join(SCRIPT)).unwrap();
-        let start = script.find("\nbuild_image() {").unwrap();
-        let end = start + script[start..].find("\n}\n").unwrap() + 3;
+        let start = script.find("\npush_image() {").unwrap();
+        let build = start + script[start..].find("\nbuild_image() {").unwrap();
+        let end = build + script[build..].find("\n}\n").unwrap() + 3;
         let run = format!(
             "set -o errexit -o nounset -o pipefail; REGISTRY_PORT=1; CHECKOUT=/nowhere\n\
              log() {{ :; }}; die() {{ echo \"$*\" >&2; exit 1; }}\n\

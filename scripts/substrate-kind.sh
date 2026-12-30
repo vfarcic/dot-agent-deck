@@ -702,22 +702,41 @@ registry_digest() {
     tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest: //p'
 }
 
+# Push the image $1 of the local registry's repository $2 and print its
+# reference by digest.
+push_image() {
+  local tag="$1" repo="$2" ref
+  docker push --quiet "${tag}" >/dev/null || die "could not push ${tag}"
+  ref="$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "${tag}" |
+    grep "^localhost:${REGISTRY_PORT}/${repo}@sha256:" | head -n1)"
+  [[ -n "${ref}" ]] || die "pushed ${tag}, but could not read its digest"
+  printf '%s\n' "${ref}"
+}
+
 # Build target $1 of images/Dockerfile as repository $2 in the local registry,
 # push it, and print the reference by digest. Both targets share the stage
 # that compiles the deck, so the second build reuses the first one's.
 build_image() {
-  local target="$1" repo="$2" version="$3" features="${4:-}" tag ref
+  local target="$1" repo="$2" version="$3" features="${4:-}" tag
   tag="localhost:${REGISTRY_PORT}/${repo}:dev"
   log "building ${tag} from images/Dockerfile (target ${target}), version ${version:-unknown}${features:+, features ${features}}"
   DOCKER_BUILDKIT=1 BUILDX_BUILDER=default docker build \
     --build-arg "DAD_VERSION=${version}" --build-arg "DAD_FEATURES=${features}" --target "${target}" \
     -f "${CHECKOUT}/images/Dockerfile" -t "${tag}" "${CHECKOUT}" >&2 ||
     die "could not build ${tag}"
-  docker push --quiet "${tag}" >/dev/null || die "could not push ${tag}"
-  ref="$(docker inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "${tag}" |
-    grep "^localhost:${REGISTRY_PORT}/${repo}@sha256:" | head -n1)"
-  [[ -n "${ref}" ]] || die "pushed ${tag}, but could not read its digest"
-  printf '%s\n' "${ref}"
+  push_image "${tag}" "${repo}"
+}
+
+# The agent image $1 with Antigravity added (images/Dockerfile.antigravity), as
+# repository $2 in the local registry; prints the reference by digest.
+build_antigravity_image() {
+  local base="$1" repo="$2" tag
+  tag="localhost:${REGISTRY_PORT}/${repo}:antigravity"
+  log "building ${tag}: ${base} with Antigravity"
+  DOCKER_BUILDKIT=1 BUILDX_BUILDER=default docker build --build-arg "BASE=${base}" \
+    -f "${CHECKOUT}/images/Dockerfile.antigravity" -t "${tag}" "${CHECKOUT}/images" >&2 ||
+    die "could not build ${tag}"
+  push_image "${tag}" "${repo}"
 }
 
 cmd_image() {
@@ -751,6 +770,7 @@ cmd_image() {
     set_env_line DAD_SUBSTRATE_KIND_DECK_E2E_IMAGE "${deck_e2e}"
     log "the e2e deck image is ${deck_e2e}"
     agent_e2e="$(build_image agent "${AGENT_E2E_IMAGE}" "${version}" e2e)"
+    agent_e2e="$(build_antigravity_image "${agent_e2e}" "${AGENT_E2E_IMAGE}")"
     set_env_line DAD_SUBSTRATE_KIND_AGENT_E2E_IMAGE "${agent_e2e}"
     log "the e2e agent image is ${agent_e2e}"
   fi

@@ -20,7 +20,7 @@ The key is never in the sandbox: the agent starts with a placeholder where it wo
 
 An agent in Substrate does not get your environment variables. To give it one that is not a secret, write it into the **Command** you start it with, as in `RUST_LOG=debug claude`.
 
-The agent image the deck builds holds Claude Code only, so add Codex to your image to run it.
+The deck's agent image holds Claude Code, Codex, OpenCode and Pi. To run Antigravity, add it to an image of your own.
 
 Pi and Antigravity get the git token (`git` and `gh`) and any `custom` key, and no other model key yet.
 

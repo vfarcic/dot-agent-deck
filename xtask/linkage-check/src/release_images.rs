@@ -295,7 +295,7 @@ fn release_images_005_a_pull_request_rehearses_without_publishing() {
     assert_eq!(check["permissions"].as_hash().unwrap().len(), 1);
     let job = &check["jobs"]["release-images"];
     assert!(job["permissions"].is_badvalue());
-    assert_eq!(job["timeout-minutes"].as_i64(), Some(20));
+    assert_eq!(job["timeout-minutes"].as_i64(), Some(40));
     assert_eq!(
         job["env"]["RELEASE_REGISTRY"].as_str(),
         Some("localhost:5000")
@@ -319,6 +319,8 @@ fn release_images_005_a_pull_request_rehearses_without_publishing() {
         "release-images.sh push",
         "release-images.sh check",
         "release-images.sh sbom",
+        "Dockerfile.antigravity \\\n  --build-arg BASE=\"$RELEASE_REGISTRY/dot-agent-deck/agent:$VERSION\"",
+        "--platform linux/arm64 --target agy-arm64",
     ] {
         assert!(runs.contains(part), "{part}");
     }

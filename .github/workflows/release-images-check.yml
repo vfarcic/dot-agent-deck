@@ -33,7 +33,7 @@ concurrency:
 jobs:
   release-images:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     services:
       registry:
         image: registry:3@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586
@@ -58,5 +58,15 @@ jobs:
         run: scripts/release-images.sh push "$VERSION" dist out
       - name: Read them back and render the chart
         run: scripts/release-images.sh check "$VERSION"
+      # The KinD tests' image, which no other check builds. The arm64 stage
+      # alone checks that download's checksum.
+      - name: Add Antigravity to the agent image
+        env:
+          BUILDX_BUILDER: default
+        run: |
+          docker build -f images/Dockerfile.antigravity \
+            --build-arg BASE="$RELEASE_REGISTRY/dot-agent-deck/agent:$VERSION" images
+          docker build -f images/Dockerfile.antigravity \
+            --build-arg BASE=scratch --platform linux/arm64 --target agy-arm64 images
       - name: Write the SBOMs
         run: scripts/release-images.sh sbom "$VERSION" out

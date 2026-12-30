@@ -748,6 +748,8 @@ pub(crate) fn agent_env(
     };
     set("PATH", path.as_deref().unwrap_or(SYSTEM_PATH));
     set("TERM", "xterm-256color");
+    // What the agent and its tools print and read is UTF-8, as in a local pane.
+    set("LANG", "C.UTF-8");
     for (k, v) in own {
         // `SHELL` is the wrap's choice, never exported (as for a local pane).
         if k == "SHELL" {
@@ -1455,6 +1457,7 @@ mod tests {
         assert_eq!(get("SHELL"), None);
         assert_eq!(get("PATH"), Some("/bin"));
         assert_eq!(get("TERM"), Some("xterm-256color"));
+        assert_eq!(get("LANG"), Some("C.UTF-8"));
         assert_eq!(get("DOT_AGENT_DECK_PANE_ID"), Some("p1"));
         assert_eq!(env.iter().filter(|(k, _)| k == "HOME").count(), 1);
     }
