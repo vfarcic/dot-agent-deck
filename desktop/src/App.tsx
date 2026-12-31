@@ -63,6 +63,7 @@ import { useStarPrompt } from "./lib/starPrompt";
 import { AgentPermissionGate } from "./components/AgentPermissionDialog";
 import { useAntigravityNotice } from "./lib/antigravityNotice";
 import { useStartupNotice } from "./lib/startupNotice";
+import { useAgentPageLeft } from "./lib/agentPageLeft";
 import { useWhatsNew, WHATS_NEW_AGENT_NAME, WHATS_NEW_ASK_TITLE, WhatsNewContext, type WhatsNewAsk, type WhatsNewRelease } from "./lib/whatsNew";
 import type { AgentSession, CleanupWarningEntry, DeckRuntimeState, DeckSnapshot, DeckView } from "./types";
 
@@ -681,6 +682,8 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   const [startupNoticeToast, setStartupNoticeToast] = useState<string>();
   const startupNotice = useStartupNotice(runtime, setStartupNoticeToast);
   const dismissStartupNoticeToast = useCallback(() => setStartupNoticeToast(undefined), []);
+  /** PRD #3038 — a closed page whose process runs on. The shell's, because the page's own place may be gone. */
+  const pageLeft = useAgentPageLeft();
   const dismissStarNotice = useCallback(() => setStarNotice(undefined), []);
   /**
    * PRD #211 — the Antigravity experimental notice, shown after a New agent
@@ -938,7 +941,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
           mounted together, so there is at most one toast. The cleanup
           warnings ride with it but outlive it (issue #1234).
         */}
-        <Toast message={runtime.error} onDismiss={runtime.clearError} warnings={runtime.cleanupWarnings} onDismissWarning={runtime.dismissCleanupWarning} restart={restartNotices} restartInterrupted={restartInterrupted} worktrees={runtime.worktreeKept} onDismissWorktree={runtime.dismissWorktreeKept} star={starNotice} onDismissStar={dismissStarNotice} antigravity={antigravityToast} onDismissAntigravity={dismissAntigravityToast} whatsNew={whatsNewToast} onDismissWhatsNew={dismissWhatsNewToast} startupNotice={startupNoticeToast} onDismissStartupNotice={dismissStartupNoticeToast} trust={trustNotice} onDismissTrust={dismissTrustNotice} link={linkToast} onDismissLink={dismissLinkToast} />
+        <Toast message={runtime.error} onDismiss={runtime.clearError} warnings={runtime.cleanupWarnings} onDismissWarning={runtime.dismissCleanupWarning} restart={restartNotices} restartInterrupted={restartInterrupted} worktrees={runtime.worktreeKept} onDismissWorktree={runtime.dismissWorktreeKept} star={starNotice} onDismissStar={dismissStarNotice} antigravity={antigravityToast} onDismissAntigravity={dismissAntigravityToast} whatsNew={whatsNewToast} onDismissWhatsNew={dismissWhatsNewToast} startupNotice={startupNoticeToast} onDismissStartupNotice={dismissStartupNoticeToast} trust={trustNotice} onDismissTrust={dismissTrustNotice} link={linkToast} onDismissLink={dismissLinkToast} pageLeft={pageLeft.text} onDismissPageLeft={pageLeft.dismiss} />
       </>
   );
   /*
@@ -1197,7 +1200,7 @@ interface RestartNoticeEntry { key: string; text: string; dismiss: () => void }
 /** PRD #1790 stage 2 — the restart notices' interrupted work line: its words, and what its Show opens. */
 interface RestartInterrupted { text: string; context: Pick<AppControls, "showInterruptedWork"> }
 
-function Toast({ message, detail, onDismiss, warnings, onDismissWarning, restart, restartInterrupted, worktrees, onDismissWorktree, star, onDismissStar, antigravity, onDismissAntigravity, whatsNew, onDismissWhatsNew, startupNotice, onDismissStartupNotice, trust, onDismissTrust, link, onDismissLink }: { message?: string; detail?: string; onDismiss: () => void; warnings?: readonly CleanupWarningEntry[]; onDismissWarning?: (id: number) => void; restart?: readonly RestartNoticeEntry[]; restartInterrupted?: RestartInterrupted; worktrees?: readonly WorktreeKeptEntry[]; onDismissWorktree?: (id: number) => void; star?: string; onDismissStar?: () => void; antigravity?: string; onDismissAntigravity?: () => void; whatsNew?: string; onDismissWhatsNew?: () => void; startupNotice?: string; onDismissStartupNotice?: () => void; trust?: TrustRequestNotice; onDismissTrust?: () => void; link?: string; onDismissLink?: () => void }) {
+function Toast({ message, detail, onDismiss, warnings, onDismissWarning, restart, restartInterrupted, worktrees, onDismissWorktree, star, onDismissStar, antigravity, onDismissAntigravity, whatsNew, onDismissWhatsNew, startupNotice, onDismissStartupNotice, trust, onDismissTrust, link, onDismissLink, pageLeft, onDismissPageLeft }: { message?: string; detail?: string; onDismiss: () => void; warnings?: readonly CleanupWarningEntry[]; onDismissWarning?: (id: number) => void; restart?: readonly RestartNoticeEntry[]; restartInterrupted?: RestartInterrupted; worktrees?: readonly WorktreeKeptEntry[]; onDismissWorktree?: (id: number) => void; star?: string; onDismissStar?: () => void; antigravity?: string; onDismissAntigravity?: () => void; whatsNew?: string; onDismissWhatsNew?: () => void; startupNotice?: string; onDismissStartupNotice?: () => void; trust?: TrustRequestNotice; onDismissTrust?: () => void; link?: string; onDismissLink?: () => void; pageLeft?: string; onDismissPageLeft?: () => void }) {
   /* The newest entries are at the bottom, so an overflowing stack is kept
      scrolled there whenever something is added or the message changes. */
   const stack = useRef<HTMLDivElement>(null);
@@ -1206,12 +1209,12 @@ function Toast({ message, detail, onDismiss, warnings, onDismissWarning, restart
   const restartText = restart?.map((notice) => notice.text).join("\n");
   useEffect(() => {
     if (stack.current) stack.current.scrollTop = stack.current.scrollHeight;
-  }, [newestWarning, newestWorktree, message, restartText, star, antigravity, whatsNew, startupNotice, trust, link]);
+  }, [newestWarning, newestWorktree, message, restartText, star, antigravity, whatsNew, startupNotice, trust, link, pageLeft]);
   /* Issue #2555: the stack is a modal peer, reachable over the agent's pane.
      Show navigates to the dashboard and opens a dialog there, which is the way
      out of a pane but not of a dialog drawn above one, so it waits for those. */
   const showReachable = useNoOverlayAbove(OVERLAY_LAYER.pane);
-  if (!message && !warnings?.length && !restart?.length && !worktrees?.length && !star && !antigravity && !whatsNew && !startupNotice && !trust && !link) return null;
+  if (!message && !warnings?.length && !restart?.length && !worktrees?.length && !star && !antigravity && !whatsNew && !startupNotice && !trust && !link && !pageLeft) return null;
   return (
     <div className="toast-stack" ref={stack} {...NOTICE_PEER_PROPS}>
       {worktrees?.map((kept) => (
@@ -1290,6 +1293,13 @@ function Toast({ message, detail, onDismiss, warnings, onDismissWarning, restart
             <span>{displayText(trust.message, DISPLAY_LIMITS.message)}{trust.detail ? ` (${displayText(trust.detail, DISPLAY_LIMITS.detail)})` : null}</span>
           </div>
           <button aria-label="Dismiss approval request message" onClick={onDismissTrust}><X size={14} /></button>
+        </div>
+      )}
+      {pageLeft && (
+        <div className="toast" data-testid="agent-page-left-toast" role="status">
+          <AlertTriangle size={15} />
+          <div className="toast-body"><span>{pageLeft}</span></div>
+          <button aria-label="Dismiss message about a page that may still be running" onClick={onDismissPageLeft}><X size={14} /></button>
         </div>
       )}
       {/* Issue #3015: a pull request badge that opened nothing. */}

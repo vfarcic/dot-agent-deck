@@ -28,7 +28,7 @@ test("pull_request_001 a real pull request opens in the system browser from agen
   writeFileSync(opened, "");
   writeFileSync(opener, `#!/usr/bin/python3\nimport sys\nopen(${JSON.stringify(opened)}, "a").write(sys.argv[1] + "\\n")\n`, { mode: 0o755 });
   try {
-  await withDeck(scenario, { daemonFirst: false, defaultCommand: "bash --noprofile --norc", env: { BROWSER: opener } }, async (deck) => {
+  await withDeck(scenario, { daemonFirst: false, sessionBus: true, defaultCommand: "bash --noprofile --norc", env: { BROWSER: opener } }, async (deck) => {
     // A real gh lookup on the PR's branch name in a synthetic repository.
     // Point gh at its existing configuration without copying credentials.
     deck.env.GH_CONFIG_DIR = process.env.GH_CONFIG_DIR ?? join(homedir(), ".config", "gh");

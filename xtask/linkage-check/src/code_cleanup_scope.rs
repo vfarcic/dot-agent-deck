@@ -330,6 +330,7 @@ const MANIFESTS: &[&str] = &[
     "Cargo.toml",
     "Cargo.lock",
     "xtask/site/Cargo.toml",
+    "desktop/agent-page/Cargo.toml",
     "desktop/src-tauri/Cargo.toml",
     "desktop/package.json",
     "desktop/pnpm-lock.yaml",

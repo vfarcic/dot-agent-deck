@@ -1,7 +1,9 @@
 /*
- * PRD #2737 — the page a dispatcher designs in HTML (catalog version 3's
- * `HtmlPage`), as the Brief tab draws it: a sandboxed frame whose document
- * is the dispatcher's HTML with what the deck adds.
+ * PRD #2737 — the page a dispatcher designs in HTML without scripts (catalog
+ * version 3's `HtmlPage`), as the Brief tab draws it: a sandboxed frame whose
+ * document is the dispatcher's HTML with what the deck adds. A page with
+ * scripts (`ScriptPage`, PRD #3038) is not drawn here but in a native view
+ * (`lib/agentPage.ts`).
  *
  * - The page's own content security policy ({@link FLEET_PAGE_POLICY}), the
  *   first element of its head: the bridge runs by its hash and no script of
@@ -41,7 +43,19 @@
  */
 
 /** The catalog component a dispatcher's page is. */
-export const FLEET_PAGE_COMPONENT = "HtmlPage";
+const FLEET_PAGE_COMPONENT = "HtmlPage";
+/** PRD #3038 — the component of a page that may run scripts of its own (`SCRIPT_PAGE` in `src/fleet_view.rs`). */
+const FLEET_SCRIPT_PAGE_COMPONENT = "ScriptPage";
+
+/** Whether a component of a view is a page an agent designed in HTML, with scripts or without. */
+export function isFleetPage(node: { component?: unknown } | undefined): boolean {
+  return node?.component === FLEET_PAGE_COMPONENT || node?.component === FLEET_SCRIPT_PAGE_COMPONENT;
+}
+
+/** Whether a component is a page whose scripts may run. */
+export function isFleetScriptPage(node: { component?: unknown }): boolean {
+  return node.component === FLEET_SCRIPT_PAGE_COMPONENT;
+}
 /** The message type a click on a page's button posts. */
 export const FLEET_PAGE_ACTION = "dot-agent-deck:fleet-action";
 /** The message type a page posts when the pointer or focus reaches or leaves one of its buttons. */
@@ -77,11 +91,52 @@ export const FLEET_PAGE_MAX_BYTES = 131072;
  * needs that constant and both app policies changed too (`fleetPage.test.ts`
  * says which).
  */
-export const FLEET_PAGE_BRIDGE = `(function () {
+export const FLEET_PAGE_BRIDGE = fleetPageBridge({
+  post: 'function post(message) { parent.postMessage(message, "*"); }',
+  link: "",
+  hear: `window.addEventListener("message", function (event) {
+    var data = event.data;
+    if (event.source !== parent || !data || typeof data !== "object") return;`,
+  deck: 'function deck(node) { return node.nodeType === 1 && node.hasAttribute("data-deck"); }',
+  sent: 'document.body ? bare(document.body) : ""',
+  before: '"<!doctype html><html><head></head><body>" + sent + "</body></html>"',
+  merged: "sent = page.body.innerHTML;",
+  attribute: "",
+  style: '!el.hasAttribute("data-deck")',
+  done: "",
+});
+
+/** Where the bridge of a page with scripts (`agentPageDocument.ts`) differs from the frame's: pieces of its text. */
+export interface FleetPageBridgeParts {
+  /** Declares `post(message)`, which tells the deck something. */
+  post: string;
+  /** Runs for a click in `el`, a declared button or a link, before the bridge takes the click. */
+  link: string;
+  /** Opens the function that gets what the deck says, up to where `data` is it. */
+  hear: string;
+  /** Declares `deck(node)`: whether a node is not the agent's HTML, so that a merge leaves it. */
+  deck: string;
+  /** What the document was made from. */
+  sent: string;
+  /** From `sent`, the markup a merge compares the next page with. */
+  before: string;
+  /** Runs once `page`, made from `html`, was merged in: it is `sent` from now on. */
+  merged: string;
+  /** Runs first when the attributes of `live`, the root or the body, are brought to those of `next`. */
+  attribute: string;
+  /** Whether `el`, a `<style>` in the head, is of the agent's HTML. */
+  style: string;
+  /** Runs last in a merge. */
+  done: string;
+}
+
+/** The bridge's text, for the frame or for a view of a page with scripts. */
+export function fleetPageBridge(parts: FleetPageBridgeParts): string {
+  return `(function () {
   "use strict";
   var root = document.documentElement;
   var component = root.getAttribute("data-fleet-component") || "";
-  function post(message) { parent.postMessage(message, "*"); }
+  ${parts.post}
   /* A hyperlink's address as written, always a string: an HTML or SVG <a>, or an image map's <area>, by href or SVG's xlink:href (the parser puts it in the XLink namespace). */
   function hrefOf(el) {
     var name = el.localName;
@@ -294,7 +349,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     were = null;
     var el = find(event.target);
     if (!el) return;
-    event.preventDefault();
+${parts.link}    event.preventDefault();
     var prompt = el.getAttribute("data-fleet-prompt");
     var open = el.getAttribute("data-fleet-open");
     /* The frame decides what a press does: a held button, one whose press is unsettled, and one marked for review each send nothing on their own. */
@@ -334,9 +389,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   var previewScrolls = false;
   /* What the frame last said to draw over the page: each pressed button's stage, the decisions held, and the deck's badges. */
   var marks = { stages: [], holds: [], refs: {} };
-  window.addEventListener("message", function (event) {
-    var data = event.data;
-    if (event.source !== parent || !data || typeof data !== "object") return;
+  ${parts.hear}
     if (data.type === "dot-agent-deck:fleet-preview") {
       /* A word about a preview no longer shown is not about this one. */
       if (data.preview === undefined || data.preview === preview) previewScrolls = data.scrollable === true;
@@ -565,14 +618,14 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   }
   /* What the page held as the deck last drew it, without the deck's own elements: a new page is compared with this, never with what the user changed since (an opened <details>, a typed field). */
   function markup(node) { return node.nodeType === 1 ? node.outerHTML : node.nodeType + ":" + node.nodeValue; }
-  function deck(node) { return node.nodeType === 1 && node.hasAttribute("data-deck"); }
+  ${parts.deck}
   function bare(body) {
     var copy = body.cloneNode(true);
     var drawn = copy.querySelectorAll("[data-deck]");
     for (var at = 0; at < drawn.length; at++) if (drawn[at].parentNode) drawn[at].parentNode.removeChild(drawn[at]);
     return copy.innerHTML;
   }
-  var sent = document.body ? bare(document.body) : "";
+  var sent = ${parts.sent};
   /* Whether two elements have the same start tag: the same name and the same attributes. */
   function sameTag(a, b) {
     if (a.nodeName !== b.nodeName || a.namespaceURI !== b.namespaceURI || a.attributes.length !== b.attributes.length) return false;
@@ -651,7 +704,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   }
   /* The page's own attributes on <html> or <body> follow it, and so does the deck's theme class, which each page is sent with; the page's component on <html> and the bridge's own mark stay. */
   function attributes(live, next, deckOwned) {
-    for (var at = live.attributes.length - 1; at >= 0; at--) {
+${parts.attribute}    for (var at = live.attributes.length - 1; at >= 0; at--) {
       var name = live.attributes[at].name;
       if (!deckOwned(name) && !next.hasAttribute(name)) live.removeAttribute(name);
     }
@@ -667,7 +720,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   /* The dispatcher's next page, merged into this document rather than loaded: what the user opened, typed, selected or focused in a part the page did not change stays as it is. */
   function merge(html) {
     var page = new DOMParser().parseFromString(html, "text/html");
-    var before = new DOMParser().parseFromString("<!doctype html><html><head></head><body>" + sent + "</body></html>", "text/html");
+    var before = new DOMParser().parseFromString(${parts.before}, "text/html");
     /* A page that follows before the last one was read is compared with where the buttons were before that one, so many small moves are not missed. */
     if (were === null) were = places();
     compare(before, page);
@@ -679,7 +732,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
       for (var up = el.parentNode; up && up !== document.body; up = up.parentNode) if (marked.has(up)) return false;
       return true;
     });
-    sent = page.body.innerHTML;
+    ${parts.merged}
     var dark = root.classList.contains("deck-dark");
     rootAttributes(page.documentElement);
     /* A new theme: the page's own rules for it moved or showed what they liked before this merge could see where anything was, so every button waits, as in a document loaded anew. The focus, what the user opened and what they typed stay. */
@@ -691,7 +744,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
       var colours = head.querySelector("style[data-deck=theme]");
       var wanted = page.head.querySelector("style[data-deck=theme]");
       if (colours && wanted && colours.textContent !== wanted.textContent) colours.textContent = wanted.textContent;
-      var styles = function (from) { return Array.prototype.filter.call(from.children, function (el) { return el.localName === "style" && !el.hasAttribute("data-deck"); }); };
+      var styles = function (from) { return Array.prototype.filter.call(from.children, function (el) { return el.localName === "style" && ${parts.style}; }); };
       var now = styles(head);
       var next = styles(page.head);
       if (now.map(markup).join("") !== next.map(markup).join("")) {
@@ -711,7 +764,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
     moved();
     size();
     look();
-  }
+${parts.done}  }
   var last = -1;
   function size() {
     var body = document.body;
@@ -754,6 +807,7 @@ export const FLEET_PAGE_BRIDGE = `(function () {
   /* The frame hears that the page is ready for its marks and for a newer page. */
   post({ type: "dot-agent-deck:fleet-ready", componentId: component });
 })();`;
+}
 
 /**
  * The SHA-256 of {@link FLEET_PAGE_BRIDGE}, as a CSP source. The page's own
@@ -943,16 +997,9 @@ function fleetPageOwn(page: Document, componentId: string, theme: FleetPageTheme
   root.classList.add(theme.dark ? "deck-dark" : "deck-light");
   root.setAttribute("data-fleet-component", componentId);
   root.style.setProperty("color-scheme", theme.dark ? "dark" : "light");
-  for (const button of Array.from(page.querySelectorAll("[data-fleet-prompt]"))) {
-    button.setAttribute("title", button.getAttribute("data-fleet-prompt") ?? "");
-  }
-  for (const link of Array.from(page.querySelectorAll("[data-fleet-open]"))) {
-    if (!link.hasAttribute("data-fleet-prompt")) link.setAttribute("title", fleetPageOpenTitle(link.getAttribute("data-fleet-open") ?? ""));
-  }
-  /* An ordinary web link opens in the browser too (the bridge), so it says so the same way. */
-  for (const link of Array.from(page.querySelectorAll("a, area"))) {
-    const href = (link.getAttribute("href") ?? link.getAttributeNS("http://www.w3.org/1999/xlink", "href") ?? "").trim();
-    if (!link.hasAttribute("data-fleet-prompt") && !link.hasAttribute("data-fleet-open") && /^https?:\/\//i.test(href)) link.setAttribute("title", `Opens in your browser: ${href}`);
+  for (const el of Array.from(page.querySelectorAll("[data-fleet-prompt], [data-fleet-open], a, area"))) {
+    const title = fleetPageTitle(el);
+    if (title !== undefined) el.setAttribute("title", title);
   }
   /*
    * A <noscript> is read here with scripting off, as markup, but the frame runs the bridge and reads it as text up to the
@@ -962,17 +1009,33 @@ function fleetPageOwn(page: Document, componentId: string, theme: FleetPageTheme
   for (const hidden of Array.from(page.querySelectorAll("noscript"))) hidden.remove();
   /*
    * Nor is a <template>: its content is a fragment of its own, which the strips here do not reach and which is written
-   * out with the page, so a <noscript> or a refresh inside one would come back in the frame. A page has no script to
-   * use one, and a declarative shadow root, the one a frame would draw, is out of reach of the deck's marks.
+   * out with the page, so a <noscript> or a refresh inside one would come back in the frame. A page drawn here has no
+   * script to use one, and a declarative shadow root, the one a frame would draw, is out of reach of the deck's marks.
    */
   for (const unused of Array.from(page.querySelectorAll("template"))) unused.remove();
   /* Nor is a <script>. The policy lets none of the page's run, but for one that is the bridge's own text, whose hash it names: a second bridge, run before the deck's, would take what the deck tells its own. One hidden in markup a second parse reads otherwise is not in the frame either, because the page is read until it settles ({@link fleetPageDocument}). */
   for (const script of Array.from(page.querySelectorAll("script"))) script.remove();
+  /* Nor is a <link>: a `preconnect` opens a connection and looks a name up whatever the policy says, and a name can carry data out. The policy lets no style sheet or icon load through one either, so a page loses nothing. */
+  for (const link of Array.from(page.querySelectorAll("link"))) link.remove();
   /* A page that reloads itself somewhere else is not the page the dispatcher sent. */
   for (const refresh of Array.from(page.querySelectorAll("meta[http-equiv]"))) {
     if ((refresh.getAttribute("http-equiv") ?? "").trim().toLowerCase() === "refresh") refresh.remove();
   }
   return page;
+}
+
+/** The hover title the deck gives a declared button or a web link: exactly what it sends, or where it goes. */
+export function fleetPageTitle(el: Element): string | undefined {
+  /* Through the prototype: a page with scripts is titled as it is, with a control in it that may be named like a method. */
+  const attribute = (name: string) => Element.prototype.getAttribute.call(el, name);
+  const prompt = attribute("data-fleet-prompt");
+  if (prompt !== null) return prompt;
+  const open = attribute("data-fleet-open");
+  if (open !== null) return fleetPageOpenTitle(open);
+  if (el.localName !== "a" && el.localName !== "area") return undefined;
+  /* An ordinary web link opens in the browser too (the bridge), so it says so the same way. */
+  const href = (attribute("href") ?? el.getAttributeNS("http://www.w3.org/1999/xlink", "href") ?? "").trim();
+  return /^https?:\/\//i.test(href) ? `Opens in your browser: ${href}` : undefined;
 }
 
 /** What a link button's hover title says: a web address opens in the browser, a deck target in the app. */
@@ -994,7 +1057,7 @@ function fleetPageOpenTitle(target: string): string {
  * spinner, the hourglass and the gear move; where the system asks for reduced
  * motion they only pulse their opacity, slowly.
  */
-const FLEET_PAGE_MARKS_CSS = [
+export const FLEET_PAGE_MARKS_CSS = [
   /* Issue #3010 — the page's controls show the hand the app's own buttons do, and the ones that cannot be used say so, without the page asking for it. A page's class can still set another on an ordinary control. */
   "button, summary, select, input:is([type=button], [type=submit], [type=reset], [type=checkbox], [type=radio]), [data-fleet-prompt], [data-fleet-open] { cursor: pointer; }",
   "button:disabled, select:disabled, input:disabled, [data-fleet-prompt]:disabled, [data-fleet-open]:disabled, [aria-disabled=true] { cursor: not-allowed; }",

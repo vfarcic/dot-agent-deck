@@ -1,0 +1,17 @@
+<pre id="failed" hidden>{"Mon": 4, "Tue": 1}</pre>
+<div style="height:240px"><canvas id="runs"></canvas></div>
+<script src="lib/chart.js"></script>
+<script>
+let chart;
+const draw = () => {
+  const canvas = document.getElementById("runs");
+  if (chart?.canvas !== canvas) {
+    chart?.destroy();
+    chart = new Chart(canvas, { type: "bar", data: { datasets: [{ label: "Failed runs" }] }, options: { maintainAspectRatio: false } });
+  }
+  chart.data.datasets[0].data = JSON.parse(document.getElementById("failed").textContent);
+  chart.update();
+};
+draw();
+document.addEventListener("deck-update", draw);
+</script>

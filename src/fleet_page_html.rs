@@ -1,4 +1,5 @@
-//! PRD #2737: what the deck reads in the HTML of a fleet view's `HtmlPage`
+//! PRD #2737: what the deck reads in the HTML of a fleet view's page (`HtmlPage`,
+//! `ScriptPage`)
 //! — the elements a section update replaces, by `id`, and the deck targets
 //! the page's `data-fleet-open` and `data-fleet-ref` attributes name.
 //!
@@ -88,6 +89,11 @@ fn is_name_byte(b: u8) -> bool {
 /// Every tag of `html`, in order, skipping comments, doctypes and raw text.
 /// One pass over `html`: each byte is read a bounded number of times.
 fn tags(html: &str) -> Vec<Tag> {
+    tags_reading(html, RAW_TEXT)
+}
+
+/// [`tags`], with the elements whose content is raw text.
+fn tags_reading(html: &str, raw_text: &[&str]) -> Vec<Tag> {
     let bytes = html.as_bytes();
     // Lowercased once: an ASCII case change keeps every byte offset.
     let lower = html.to_ascii_lowercase();
@@ -134,7 +140,7 @@ fn tags(html: &str) -> Vec<Tag> {
         }
         let opens_foreign = FOREIGN.contains(&name.as_str());
         let self_closing = slash && (foreign > 0 || opens_foreign || VOID.contains(&name.as_str()));
-        let raw = foreign == 0 && !self_closing && RAW_TEXT.contains(&name.as_str());
+        let raw = foreign == 0 && !self_closing && raw_text.contains(&name.as_str());
         if opens_foreign && !self_closing {
             foreign += 1;
         }
@@ -708,6 +714,51 @@ pub fn page_targets(html: &str) -> Vec<(String, PageTarget)> {
     out
 }
 
+/// PRD #3038: whether `html` has scripts of its own: a `<script>` element, an
+/// event attribute (`onclick`) or a `javascript:` address, inside a
+/// `<template>` too. The same question as the desktop's `agentPageHasScripts`
+/// (`desktop/src/lib/agentPage.ts`), which asks the browser's parser; the
+/// cases both must answer alike are in
+/// `tests/fixtures/fleet_view/page_script_cases.json`.
+///
+/// This scanner can differ from that parser on malformed HTML. Mostly it says
+/// yes where the browser finds none (a tag left open at the end, one after
+/// `<plaintext>`), and the agent is told to use `ScriptPage`, which draws such
+/// a page as an `HtmlPage` is drawn. It says no where a comment ends in a way
+/// only a browser accepts (`<!-->`, `--!>`) and a script follows. Neither lets
+/// a script run: this only decides what is refused, and the desktop draws
+/// every `HtmlPage` in the frame that takes scripts out.
+pub fn has_scripts(html: &str) -> bool {
+    // The desktop's parser has scripts off, where `<noscript>` holds elements.
+    const RAW: &[&str] = &[
+        "script", "style", "textarea", "title", "xmp", "iframe", "noembed",
+    ];
+    tags_reading(html, RAW).iter().any(|tag| {
+        let TagKind::Start { name, attrs, .. } = &tag.kind else {
+            return false;
+        };
+        name == "script"
+            || attrs.iter().any(|(name, value)| {
+                name.starts_with("on")
+                    || matches!(
+                        name.as_str(),
+                        "href" | "xlink:href" | "action" | "formaction"
+                    ) && is_script_address(value)
+            })
+    })
+}
+
+/// Whether an attribute's raw `value` is a `javascript:` address as a browser
+/// reads one: without spaces and control characters ahead of it, or tabs and
+/// line breaks in it.
+fn is_script_address(value: &str) -> bool {
+    let address = decode_char_refs(value).replace(['\t', '\n', '\r'], "");
+    address
+        .trim_start_matches(|c: char| c <= ' ')
+        .get(..11)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("javascript:"))
+}
+
 /// The attributes of each start tag of `html` that the page can show, in
 /// order: not one inside a `<template>`, which the desktop takes out of the
 /// page, nor one after `<plaintext>`, which makes the rest of a page text.
@@ -797,6 +848,31 @@ pub fn command_prompts(html: &str) -> Vec<CommandPrompt> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PRD #3038: the cases `page_script_cases.json` does not have: what the
+    /// scanner reads as the browser does past them, and the two ways it errs.
+    #[test]
+    fn scripts_are_found_as_the_desktop_finds_them() {
+        for scripted in [
+            "<noscript><script>run()</script></noscript>",
+            "<a href=javascript:run()>Go</a>",
+            "<a href='\u{1} javascript&colon;run()'>Go</a>",
+            "<a/onclick=run()>Go</a>",
+        ] {
+            assert!(has_scripts(scripted), "{scripted}");
+        }
+        for inert in [
+            "<textarea><script>run()</script></textarea>",
+            "<a href=\"java script:run()\">Go</a>",
+            "<a title=\"javascript:run()\" href=\"#on\">Go</a>",
+            "<a href=\"é\">Go</a>",
+        ] {
+            assert!(!has_scripts(inert), "{inert}");
+        }
+        // Read otherwise than a browser reads them, without harm.
+        assert!(has_scripts("<plaintext><script>"));
+        assert!(!has_scripts("<!--><script>run()</script>"));
+    }
 
     const PAGE: &str = "<!doctype html><html><head><style>p{} /* <section id=\"a\"> */</style></head><body><!-- <section id=\"b\"></section> --><section id=\"a\"><h2>A</h2><section id=\"inner\"><p>x</p></section><p>after</p></section><section id='b' class=x><img src=\"data:,\"><p>b</p></section></body></html>";
 

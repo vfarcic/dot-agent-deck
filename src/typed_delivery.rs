@@ -1965,9 +1965,10 @@ impl TypedDeliveryStore {
 
 /// The fingerprint a typed request id is remembered under: the press as it
 /// arrived, so a repeat of the same press answers the first result and any
-/// other press under the same id is refused.
-pub fn fingerprint(press: &PressSource) -> String {
-    serde_json::to_string(press).unwrap_or_default()
+/// other press under the same id is refused. `decision` is part of the press
+/// (PRD #3038), beside it on the wire.
+pub fn fingerprint(press: &PressSource, decision: Option<&str>) -> String {
+    serde_json::to_string(&(press, decision)).unwrap_or_default()
 }
 
 /// A refusal answer: nothing was queued or typed.

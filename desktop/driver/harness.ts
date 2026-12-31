@@ -244,7 +244,10 @@ function exited(child: ChildProcess): Promise<void> {
 async function stopChild(child: ChildProcess | undefined): Promise<void> {
   if (!child || child.pid === undefined) return;
   if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
-  const gone = await Promise.race([exited(child).then(() => true), new Promise<boolean>((s) => setTimeout(() => s(false), 10_000))]);
+  let bound: NodeJS.Timeout | undefined;
+  const gone = await Promise.race([exited(child).then(() => true), new Promise<boolean>((s) => { bound = setTimeout(() => s(false), 10_000); })]);
+  // Left running, it holds the test file's own process open after its last scenario.
+  clearTimeout(bound);
   if (!gone) {
     child.kill("SIGKILL");
     await exited(child);
@@ -361,8 +364,9 @@ export type DeckOptions = {
   farDeck?: boolean;
   /**
    * Issue #3101 — give the sandbox a D-Bus session bus of its own, which is
-   * where a second start finds the running app on Linux. Without it the
-   * sandbox has no session bus at all.
+   * where a second start finds the running app on Linux, and where a scenario
+   * reads what the window says for accessibility. Without it the sandbox has no
+   * session bus at all.
    */
   sessionBus?: boolean;
   /** Opt in before importing a login: redact its values and remove authentication at teardown. */
@@ -435,6 +439,8 @@ export class Deck {
       // Issue #3101: this build takes part in the single-instance check, so on
       // the operator's own session bus it would hand over to a DOT Deck running
       // there and exit. Nothing listens here unless `sessionBus` starts a bus.
+      // That also spares a window the wait for the desktop portal, which it asks
+      // for the colour theme as it opens: under xvfb a portal can fail to answer.
       DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(sandbox, "bus.sock")}`,
       // Pinned rather than read from a config file: the shipped default is
       // what these scenarios are about.
@@ -1023,9 +1029,7 @@ export class Deck {
     }
     await stopChild(this.driver);
     if (this.daemon) {
-      // `daemon stop` identifies the daemon by the peer pid of the sandbox
-      // socket it connects to, so it cannot reach any other deck on the box.
-      await run(paths.daemon, ["daemon", "stop", "--force"], this.env);
+      // Stop the sandbox child recorded when this scenario started.
       await stopChild(this.daemon);
     }
     await this.far?.close();
@@ -1051,7 +1055,6 @@ export class Deck {
         if (!this.interrupted) await attempt(async () => this.session?.close());
         await attempt(() => stopChild(this.driver));
         if (this.daemon) {
-          await attempt(() => run(paths.daemon, ["daemon", "stop", "--force"], this.env));
           await attempt(() => stopChild(this.daemon));
         }
         await attempt(async () => this.far?.close());
@@ -1078,6 +1081,34 @@ export class Deck {
       for (const [signal, handler] of this.interruptHandlers) process.off(signal, handler);
       this.interruptHandlers = [];
     }
+  }
+
+  /**
+   * PRD #3038 — press the display's own pointer, at CSS pixels of an app that
+   * is not zoomed, or keys, or one key down or up. WebDriver's actions go to the app's webview alone;
+   * these go to whatever is on the screen there, which over an agent's page is
+   * another webview. After {@link setWindowFocus}, which finds the window.
+   */
+  async onScreen(what: { press: { x: number; y: number } } | { keys: string } | { down: string } | { up: string }): Promise<void> {
+    const args = "keys" in what ? ["key", "--clearmodifiers", what.keys]
+      : "down" in what ? ["keydown", what.down]
+      : "up" in what ? ["keyup", what.up]
+      : ["mousemove", "--sync", "--window", String(this.appWindow), String(what.press.x), String(what.press.y), "click", "1"];
+    const { code, stderr } = await run(paths.xdotool, args, this.env);
+    if (code !== 0) throw new Error(`xdotool ${args.join(" ")} exited ${code}: ${stderr}`);
+  }
+
+  /** PRD #3038 — how many of WebKit's page processes this sandbox runs: the app's own, and one for each agent's page. */
+  webProcesses(): number {
+    return this.sandboxProcesses().filter((pid) => {
+      try {
+        const status = readFileSync(join("/proc", String(pid), "status"), "utf8");
+        // The kernel cuts a name to 15 letters.
+        return /^Name:\tWebKitWebProces/m.test(status) && !/^State:\tZ/m.test(status);
+      } catch {
+        return false;
+      }
+    }).length;
   }
 
   /**

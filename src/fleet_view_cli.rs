@@ -290,7 +290,7 @@ pub fn send_output_for(
     }
 }
 
-/// PRD #2737: `brief get`'s text: the revision, each `HtmlPage`'s HTML
+/// PRD #2737: `brief get`'s text: the revision, each page's HTML
 /// exactly as held, then the view's messages with each page's HTML pointing
 /// at where it was printed.
 pub fn held_view_text(view: &crate::fleet_view_store::FleetViewSnapshot) -> String {
@@ -310,13 +310,14 @@ pub fn held_view_text(view: &crate::fleet_view_store::FleetViewSnapshot) -> Stri
             continue;
         };
         for component in components {
-            if component
+            let Some(kind) = component
                 .get("component")
                 .and_then(serde_json::Value::as_str)
-                != Some("HtmlPage")
-            {
+                .filter(|kind| crate::fleet_view::is_page(kind))
+                .map(str::to_string)
+            else {
                 continue;
-            }
+            };
             let id = component
                 .get("id")
                 .and_then(serde_json::Value::as_str)
@@ -326,8 +327,8 @@ pub fn held_view_text(view: &crate::fleet_view_store::FleetViewSnapshot) -> Stri
                 continue;
             };
             if let Some(text) = html.as_str() {
-                out.push_str(&format!("\n## HtmlPage `{id}`\n\n{text}\n"));
-                *html = serde_json::Value::String(format!("<the HtmlPage `{id}` printed above>"));
+                out.push_str(&format!("\n## {kind} `{id}`\n\n{text}\n"));
+                *html = serde_json::Value::String(format!("<the {kind} `{id}` printed above>"));
             }
         }
     }
@@ -517,7 +518,11 @@ mod tests {
         let third = run_catalog_in(false, Some(3), None);
         assert_eq!(third.code, EXIT_OK);
         assert!(third.stdout.contains("`HtmlPage`") && !second.stdout.contains("`HtmlPage`"));
-        for unknown in [0, 4, 999] {
+        // PRD #3038: version 4 adds the page with scripts.
+        let fourth = run_catalog_in(false, Some(4), None);
+        assert_eq!(fourth.code, EXIT_OK);
+        assert!(fourth.stdout.contains("`ScriptPage`") && !third.stdout.contains("`ScriptPage`"));
+        for unknown in [0, 5, 999] {
             let out = run_catalog_in(false, Some(unknown), None);
             assert_eq!(out.code, EXIT_REFUSED);
             assert!(out.stdout.is_empty());

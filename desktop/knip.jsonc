@@ -17,6 +17,9 @@
   // The `webkit-warm-up` setup project in playwright.config.ts selects this file
   // by a `testMatch` regex, which knip's Playwright plugin does not resolve.
   "entry": ["e2e/webkit-warm-up.setup.ts"],
+  // Served to agents' pages from their npm files, which `src-tauri/build.rs`
+  // embeds (src/page_libraries.rs). Nothing in `src/` may import them.
+  "ignoreDependencies": ["chart.js", "d3", "mermaid"],
   // knip reports `WorktreeClosePreview` as unused, but `src/lib/bridge.ts` and
   // `src/types.ts` use it through inline `import("./worktreeClose").…` type
   // references, which knip 6.45.1 does not follow (`WorktreeKeptNotice` is

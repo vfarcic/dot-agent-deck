@@ -25,7 +25,7 @@ The script's header says how it finds each tool and which `DAD_DRIVER_*` variabl
 
 **The Rust gates replace the binary that `--no-build` runs.** They rebuild the desktop crate with plain `cargo`, and that binary loads the dev server's address instead of the embedded bundle. The harness refuses such a window and names the cause. After running the gates, run the script without `--no-build`.
 
-`pull_request_001` is off unless you set `DAD_DRIVER_REAL_GITHUB=1`, because it uses the network and your own `gh` sign-in. `brief_016` is off unless you set `DAD_DRIVER_REAL_CLAUDE=1` or `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`, because it runs a real Claude agent on your own login. CI leaves both off.
+`pull_request_001` is off unless you set `DAD_DRIVER_REAL_GITHUB=1`, because it uses the network and your own `gh` sign-in. `brief_016` and `brief_017` are off unless you set `DAD_DRIVER_REAL_CLAUDE=1` or `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`, because they run a real Claude agent on your own login. Run `brief_017` under `GSETTINGS_BACKEND=memory dbus-run-session -- sh ./scripts/driver-test.sh`: it turns accessibility on, and must not do so on your own desktop. CI leaves all three off.
 
 ## The scenarios
 
@@ -41,18 +41,24 @@ The comments beside each scenario record what it was measured against.
 | `terminal_005` | Shrinking the window, and one zoom step and back, change `stty size` inside the PTY, and the zoom key reaches the shell as nothing. |
 | `fleet_001` | Two real daemons, one of them reached through the app's own `ssh` tunnel, stay apart although their agents share an id. Stopping one degrades that deck alone. |
 | `add_deck_012_1` to `add_deck_012_5` | **Add a deck** starts an agent and opens its pane, or says why it could not. |
+| `agent_page_001` | A page with scripts, in a native view over the app's own, sends a text the deck asks about and hears the answer. The display's own pointer and keys reach it at 100% and 150% zoom. Reloading the app ends the page's process. The scenario mounts the app's host component in the window itself, not through the Brief tab ([agent-page.md](agent-page.md)). |
+| `agent_page_002` | Such a page neither covers the deck's question nor answers it, and its messages change nothing in the app. |
+| `agent_page_003` | A shell agent's Brief with a form and a Mermaid diagram: what the user types survives a new version and a look at **Terminal**, and one press on Send delivers it once. |
+| `agent_page_004` | The page in a Brief gives up the place that the app's own notice needs. |
+| `agent_page_005` | In the smallest window, zoomed up to 300%, the page stays inside its Brief, or is hidden with the reason in its place. |
 | `notification_001` | A click on a question's system notification gives the window the focus and opens the agent that asked. The notification server is a stand-in on a private session bus (`notification-server.ts`), which needs `dbus-daemon`. |
 | `icons_001` | Zooming to 250% with the zoom keys enlarges the line icons without thickening their strokes. |
 | `single_instance_001` | Starting the app a second time opens no window, exits, and gives the running app's window the focus. |
 | `ports_001` | The two ports given to `tauri-driver` always differ. It opens no window. |
 | `pull_request_001` | A real pull request badge opens the system browser. |
 | `brief_016` | A real Haiku agent composes its Brief, acts on a press in the page, and marks **Terminal** when it needs a permission. |
+| `brief_017` | A real Haiku agent writes a page with a form and a Mermaid diagram of its own, and acts on the answer the user confirms. |
 | `brief_credentials_001` to `brief_credentials_008` | A run that copied a login removes it afterwards and keeps it out of the evidence it saves. They open no window. |
 
 ## Writing a scenario
 
 - **Each scenario has its own sandbox** (`withDeck` in `harness.ts`): its own `HOME`, sockets, state and config, with each inherited `DOT_AGENT_DECK_*` variable dropped, so that neither the window nor the daemon can find your real one. Teardown runs `daemon stop --force` under the sandbox's environment, then ends the harness's own child by pid. Do not tear down by process name.
-- **The sandbox has no D-Bus session bus unless the scenario sets `sessionBus`.** The driver's build takes part in the single-instance check, so on your own bus its window would hand over to a DOT Deck you have open and exit. `sessionBus` starts a `dbus-daemon` for the sandbox alone.
+- **The sandbox has no D-Bus session bus unless the scenario sets `sessionBus`.** The driver's build takes part in the single-instance check, so on your own bus its window would hand over to a DOT Deck you have open and exit. `sessionBus` starts a `dbus-daemon` for the sandbox alone. A scenario that reads the accessibility tree needs it too. Without a bus the window also does not wait for the desktop portal, which it asks for the colour theme as it opens and which can fail to answer under xvfb.
 - **Wait on state, not on time.** `waitFor` polls until the condition holds, and `DAD_DRIVER_WAIT_MS` (120 s) only bounds a hang.
 - **Read a terminal through the seam.** xterm draws with WebGL and leaves no text in the DOM. `window.__dadDriver` gives the terminals' text, screens and selections, and exists only in a bundle built with `VITE_DAD_DRIVER_SEAM=1`. `desktop-web` fails when an ordinary build contains it.
 - **Print a computed value**, such as `$((6*7))`, and wait for the result, so that the typed line cannot satisfy the wait.
@@ -73,7 +79,7 @@ These traps read as bugs in the app until you know them:
 ## What it does not cover
 
 - **macOS.** `tauri-driver` does not support it, because an embedded WKWebView has no WebDriver, so WKWebView is reached only [by hand](desktop-gui-manual-checks.md). `tauri-driver` supports Windows, which is not wired here.
-- **A real agent in CI.** Except in `brief_016`, the agent is a shell or a stand-in, and no agent credential belongs in this job (CLAUDE.md rule 5).
+- **A real agent in CI.** Except in `brief_016` and `brief_017`, the agent is a shell or a stand-in, and no agent credential belongs in this job (CLAUDE.md rule 5).
 - **Most of resize and zoom**: growing the window, what a zoom past 110% does to the PTY, a zoom with the pane closed, opening or closing a pane while watching the PTY, and a real TUI's own view of a resize.
 - **Most of a fleet**: three or more decks, a deck that waits or is not configured, one that comes back after a stop, and a pane on the far deck. The far deck shares this machine's filesystem, so nothing here shows a window drawing a far host's paths.
 - **The sidecar and Replace daemon**: a debug binary carries no sidecar. Settings and orchestration launches are not reached either.
