@@ -1,5 +1,203 @@
 # Changelog
 
+## [0.52.6] - 2026-12-31
+
+### Added
+
+- **Pages agents compose stay current after an action**
+  When you press a button on the page an agent composes for you in the desktop app, the agent is now asked to update every part of the page that the action changed, not only the part with the button. Buttons on the page show the hand cursor, and a blocked cursor when they cannot be used.
+  See [Brief](https://deck.devopstoolkit.ai/docs/brief.md).
+- **Every agent has a Brief in the desktop app**
+  Open any agent in the desktop app and choose **Brief**, beside **Terminal**, to read a page the agent composes for you: what it is doing, what it finished and what needs you, with buttons that send your answer to it. Every agent can have one, not only a dispatcher, and there is no experimental flag to turn on.
+  - The deck asks an agent for its page only when you choose **Brief** or press **Refresh**, and asks only that agent, so agents whose Brief you do not open spend nothing on it.
+  - A button shows the exact text it sends before you press it, and the agent gets that text with nothing added.
+  - **Terminal** reads **Needs you** while the agent waits for you there, also while you read its Brief.
+  Brief replaces the experimental **Fleet** view of the Dashboard, which is removed with its **Table | Fleet** switch, its **Message the dispatcher** box and the replies above it. Write to an agent in its terminal instead. A window that last showed Fleet opens on the table.
+  Agents send their page with `dot-agent-deck brief catalog`, `brief send` and `brief get`. The `dot-agent-deck fleet` spelling of these commands still works, and so does the `[fleet_view]` guidance in `.dot-agent-deck.toml`. `fleet send --reply` sends nothing now and says that replies were removed.
+  Brief needs a daemon from this release; with an older one the tab asks you to update the deck. The TUI has no Brief: ask the agent in its pane.
+  See [Brief](https://deck.devopstoolkit.ai/docs/brief.md).
+- **A restored agent waits for your answer**
+  When the deck brings Claude Code or Codex back and the agent first asks you something, such as whether to trust its folder, the agent now keeps running until you answer it. Before, the deck stopped it after 30 seconds. Other agents are brought back meanwhile, and once you answer, the deck finishes: the agent gets its message about the restart and its item leaves Interrupted work.
+  The desktop app and the TUI say the agent is waiting for your answer in its pane: when you choose **Restore** or **Start over in this worktree**, in the item's details, and in the notice after a deck restart. `dot-agent-deck interrupted restore`, `interrupted show` and `daemon status` say so too, and `daemon status --json` marks the agent with `restore_waiting`.
+  If you say no, or close its pane, the item stays in Interrupted work and offers what it offered before.
+  See [When an agent asks you something first](https://deck.devopstoolkit.ai/docs/interrupted-work-restore.md#when-an-agent-asks-you-something-first).
+- **Pages in Brief can have forms, filters, diagrams and charts**
+  In the desktop app, the page an agent composes in **Brief** can now have parts that work as you use them: a form where you type a number or pick several things at once, a filter or a sort for a long list, a diagram, or a chart. Ask for one in the agent's terminal, for example "in your Brief, let me type the rollout percentage and show the steps as a diagram".
+  - **Nothing is sent until you press Send.** The deck shows the exact text of your answer in a question of its own, outside the page, and sends it only when you confirm it. A page with only buttons and text still sends with one click.
+  - **The page is kept apart.** It runs in a sandbox with no network and no access to the app. One that hangs or uses too much memory is closed, with **Reload** to open it again.
+  - **Diagrams and charts work offline.** The app brings Mermaid, Chart.js and D3 with it, which adds about 4 MB.
+  - **An answer that was not confirmed** can be sent again with **Press again**, which shows its text and asks you first.
+  On macOS these pages need macOS 14 or later; on an older one a note says so, and pages without such parts work as before. The TUI has no Brief: ask the agent in its pane.
+  `dot-agent-deck brief catalog --catalog-version 4` tells agents how to compose such a page.
+  See [Brief → Forms, filters, diagrams and charts](https://deck.devopstoolkit.ai/docs/brief.md#forms-filters-diagrams-and-charts).
+- **Approve a new version of an orchestration without blocking other teams**
+  Approving a new version of an orchestration's text no longer takes back the versions you approved before. When two worktrees of a project have different text for the same orchestration, approve each version once and the teams in both keep starting and messaging their workers. Approval requests from two worktrees also stay open side by side, instead of one closing the other.
+  An approved version now counts while a running team uses it and for 7 days after the last team using it stops. After that the next start asks again, and the review in the desktop app and the TUI says `approval expired: no running team used it for 7 days`. This applies to an orchestration with one version too: one that a schedule opens less than once a week needs approving each time, unless its team keeps running. Approvals you already have start their 7 days when you first run this release.
+  `dot-agent-deck trust list` shows each approved version with the running teams that use it, or when it expires, and `dot-agent-deck trust revoke --version <version>` takes back one version and leaves the others.
+  See [Approving Project Commands → Several approved versions](https://deck.devopstoolkit.ai/docs/project-trust.md#several-approved-versions).
+
+### Fixed
+
+- **A button on the page an agent composes no longer types into a shell that took over from the agent**
+  When you press a button in an agent's [Brief](https://deck.devopstoolkit.ai/docs/brief.md) and DOT Deck types it into the agent's pane, it now checks right before typing, and again right before it presses Enter, that the agent is still the one reading your keys. If the agent has ended and a shell is back in the pane, nothing is typed; if that happens after the text was typed, the text stays where it is and Enter is not pressed, so the shell does not run it.
+- **Messages reach Claude Code while it shows a tip above its input box**
+  After a turn, Claude Code 2.1.353 can show a tip about one of its commands right above its input box. DOT Deck took it for an open suggestion list and did not type into the box, so a message that needed that waited, and the card said the agent may be waiting at a prompt. The same happened while it showed its `/buddy` hint there, drawn in a colour per letter, in every theme that was tried, the `dark-ansi` one included. Neither holds a message back any more.
+- **Codex agents started together on a busy machine get their first message**
+  When several Codex agents started at once on a machine with little CPU to spare, the deck could press Enter before Codex had finished starting, and then delete its own notice, so the agent's first message waited until you typed a prompt. The deck now waits while Codex starts, removes a notice it could not finish, and tries again up to twice when an agent does not take one.
+  Two cards also say more. On Windows, a Codex that can't take pasted text now shows that a restart usually helps, before an update. After you answer a question an agent asks as it starts, such as whether to trust the folder, the card says when a message is waiting for you to send a prompt; before, on macOS and Windows, it could show nothing.
+  See [Message delivery](https://deck.devopstoolkit.ai/docs/orchestration-delivery.md).
+- **A Codex agent started on a busy machine no longer misses its messages for good**
+  When the machine was too busy for the deck to answer an agent it had just started, the deck could stop typing its waiting-message notice into that agent, and messages stayed queued until you restarted it. The deck now checks again, after a few seconds at first, and delivers the messages once the machine catches up.
+- **The card says how to get a message to a Codex that does not trust the deck's hooks**
+  When Codex does not trust the deck's hooks, it has to fetch its messages itself, and one it did not fetch waited with no reason shown. The card now says what to do, in the TUI and in the desktop app: ask the agent to run `dot-agent-deck inbox fetch`, and reinstall the deck integration. Run `dot-agent-deck hooks install --agent codex` and restart Codex, and later messages arrive on their own.
+  See [Codex events not showing](https://deck.devopstoolkit.ai/docs/troubleshooting-agents.md#codex-events-not-showing).
+- **Messages reach a Codex whose session title is long, or in Japanese, or has an emoji**
+  After you typed in Codex's input box and emptied it, messages could stay waiting with "the deck can't check this agent's input box" on the card, even though the box was empty. It happened when the line under the box, which shows the model, the folder and the session's title, was too long for the pane and the title wrapped onto another row, and when the title held an emoji or a wide character, such as a Japanese or Chinese one. The deck now reads that line in both cases, and the messages arrive.
+- **Your terminal is usable again when a `connect` session breaks**
+  When the connection behind `dot-agent-deck connect` is lost or its `ssh` is killed, your terminal goes back to normal at once: your own screen is back, what you type shows, and mouse movement or switching windows no longer types stray characters such as `[I` and `[O`. The message that `connect` is reconnecting appears on your own screen. The same holds when you press Ctrl-Break in the old Windows console. Before, the terminal was put back only after `connect` had given up on reconnecting, and not completely.
+  See [Surviving sleep/wake](https://deck.devopstoolkit.ai/docs/remote-environments.md#surviving-sleepwake).
+- **Agents on a busy machine get their messages, and no half-typed notice stays behind**
+  When several agents start at once, or the deck brings many back after a restart, an agent can take seconds to show what the deck types into it. The deck now waits for it, then submits the message. Before, it gave up after a second and a half, which could leave part of its notice in the agent's input box: the card said the deck's notice may be in the agent's input, and a Codex agent never got its first task or the next one. If Codex never shows the whole notice, the deck now deletes what it typed. If you type into the pane while the deck waits, your keys still go in within about three seconds.
+  See [Message delivery](https://deck.devopstoolkit.ai/docs/orchestration-delivery.md).
+- **A card says when its agent will not come back because the deck's launcher is missing**
+  DOT Deck starts agents through a small launcher of its own, so that it can bring them back with their conversation after a restart. When that launcher could not be set up or was removed, the card now says so, in the TUI and in the desktop app: `Won't come back after a restart: the deck's launcher could not be set up or was removed; the deck's log says more. Restart the deck to set it up again.` Before, the card said nothing, or said that the agent had been started outside the launcher.
+  The forecast before a restart now says `will not come back. It was not started through the deck's launcher.`, which is true in both cases.
+  See [Restore an Agent](https://deck.devopstoolkit.ai/docs/interrupted-work-restore.md#warned-while-it-runs).
+- **A new agent's card names the agent at once**
+  In the TUI, the card of an agent you had just started, or of a team's agent that came back, read `No agent` and `Launch an agent to get started` until the agent first reported to the deck. An agent that stops at a question of its own first, such as Claude Code asking whether to trust the folder, could leave it that way until you answered. Now the card shows which agent runs there from the start.
+- **A paste no longer answers the question about a daemon of another version**
+  When the TUI starts and the running daemon is another version, it asks whether to restart the daemon, and one key answers. Text pasted at that moment was read as keys, so a paste that began with `s` restarted the daemon and any other paste declined. A paste is now ignored and the question stays until you press a key.
+- **You can paste into the TUI's own text fields**
+  In the TUI, pasting now works in the dashboard's filter (`/`), the rename field, the directory picker's filter, and the name and command in the New Agent form. Before, the paste was ignored. Pasted line breaks become spaces, and a paste never submits the field: press `Enter` when you are ready. Where no text field is open, a paste still does nothing, so it cannot run a command or answer a question. The desktop app's fields already accept a paste.
+  In the dashboard's filter and the rename field, the cursor now stands right after text with accents, emoji or wide characters. Before, it was drawn too far to the right.
+  See [Keyboard Shortcuts → Pasting into a text field](https://deck.devopstoolkit.ai/docs/keyboard-shortcuts.md#pasting-into-a-text-field).
+- **Errors of the deck's OpenCode and Pi plugins no longer appear over the agent**
+  An error of the command that brings deck messages to OpenCode and Pi was printed over the agent's own screen, in the TUI and in the desktop app. It is now written to `plugin-errors.log` in the deck's state directory (`~/.local/state/dot-agent-deck/` by default).
+  See [Troubleshooting agents](https://deck.devopstoolkit.ai/docs/troubleshooting-agents.md#a-card-says-the-deck-integration-is-out-of-date-too-old-or-not-connected).
+- **`remote add` gives up on a host that does not answer**
+  `dot-agent-deck remote add` now stops by itself when the host accepts the connection and never answers as an ssh server, for example when you give it the wrong port. After about 10 seconds it says the connection timed out and adds nothing. Before, it waited until you pressed `Ctrl+C`.
+  `dot-agent-deck remote test` also gives ssh 10 seconds to connect. Both commands use that limit even when your ssh configuration sets another `ConnectTimeout`.
+  See [Remote Environments](https://deck.devopstoolkit.ai/docs/remote-environments.md).
+- **A broken deck on a remote is no longer reported as an unreachable host**
+  When ssh reaches the host and the deck installed there does not run, for example because it was built for another platform, `dot-agent-deck connect` now says that at once, with the host's own error and the command that reinstalls the deck. Before, it said the host could not be reached and tried 5 times. `dot-agent-deck remote doctor` likewise shows `HostReachable` as `PASS` and `RemoteBinary` as `FAIL`, instead of blaming the connection.
+  See [Failure modes](https://deck.devopstoolkit.ai/docs/remote-environments.md#failure-modes).
+- **Testing a remote says when its daemon is stuck**
+  `dot-agent-deck remote test` and the desktop app's **Test connection** now tell a daemon that is running but stuck from one that is not running. When the daemon takes the connection and does not answer within 15 seconds, both say so and tell you to restart it. Before, they said nothing was listening there, or that no daemon answered, and told you to start one.
+  How to end a stuck daemon is in [Remote Environments](https://deck.devopstoolkit.ai/docs/remote-environments.md) and [Daemons in the desktop app](https://deck.devopstoolkit.ai/docs/desktop/daemons.md).
+- **A message reaches an agent whose pane was resized just after it started**
+  DOT Deck could hold every message for an agent, in the TUI and in the desktop app, when its pane changed size in the moment after the agent started, for example when a client attached to an agent the deck had started on its own. The message stayed queued, and the deck did not type it into the agent's input box. The deck now delivers it.
+- **An agent whose program was missing at a restart can still be restored**
+  When the deck restarted while an agent's program was missing, moved or blocked, Interrupted work afterwards offered only Start over, even once the program was back. You can now restore such an agent in its conversation as soon as its program starts again. Until then the deck says that it could not start the agent's program and that the conversation is kept. **Start over** says the same when the program cannot be started, instead of reporting success.
+  If you start a second agent with the same command in the same folder as one the deck just brought back, the refusal now says to wait five minutes. The TUI and the desktop app show the reason a start was refused in plain words, without internal codes in front, and the TUI wraps a reason that does not fit the width of your terminal instead of cutting it off.
+  See [Restore an Agent](https://deck.devopstoolkit.ai/docs/interrupted-work-restore.md).
+- **A restored Codex or Antigravity agent keeps its conversation through the next restart**
+  When the deck brought back a Codex or Antigravity agent and was stopped again before that agent's first prompt, the next start said "The deck does not know which conversation the agent was in" and offered only Start over. The deck now remembers the conversation as soon as it has restored the agent, so the agent comes back in it every time.
+  If the deck cannot save that conversation, for example because the disk is full, it no longer reports the agent as restored: it stops the agent again, says that the restore could not be recorded, and keeps the agent listed so that you can try again. A restore that did not work names the agent, in the TUI and in the desktop app, instead of an id.
+  See [Restore an Agent](https://deck.devopstoolkit.ai/docs/interrupted-work-restore.md).
+- **`schedule run-now` says when nothing was started**
+  `dot-agent-deck schedule run-now --name <name>` printed `ran <name>` and exited 0 even when the run was refused. It now prints `not started <name>:` with the reason and exits with an error, and the TUI's Schedules manager shows the same reason when you run a schedule from there. A run refused because the team's instructions could not be written to the project also shows as `refused` in `schedule list` and the Schedules manager.
+  **Run now** in the TUI's Schedules manager also no longer freezes the TUI until the run has started. The status line says `Starting schedule '<name>'…`, you can keep working, and the result follows.
+  See [Scheduled Tasks](https://deck.devopstoolkit.ai/docs/scheduled-tasks.md).
+- **Say how to stop a daemon that does not answer**
+  When a daemon is stuck, `dot-agent-deck daemon stop`, the TUI and the desktop app now say how to end it: `dot-agent-deck daemon stop --force` prints the command that does, such as `kill 1234`, and you run that command on the daemon's computer. Before, they said that `--force` itself stops it, and so did the documentation, but `--force` stops nothing when the daemon does not answer. The TUI and the desktop app show this in the **Stop refused** dialog, where you can read all of it; the TUI used to cut it off at the end of its status line.
+  See [Interrupted Work](https://deck.devopstoolkit.ai/docs/interrupted-work.md).
+- **The TUI no longer starts a team that cannot get its instructions**
+  When the deck could not write an orchestration's instructions into the project, for example because a file is in the place of its `.dot-agent-deck` folder, the TUI started the team anyway and its orchestrator never learned its role. The TUI now starts nothing and shows `Team not started:` with the reason, as the desktop app does, and keeps the New Agent form open with what you typed.
+  On Windows, neither app starts a team in a project on a FAT or exFAT disk, which keeps no file permissions, or in a network folder, also under a drive letter. The message says so and where to move the project.
+  See [Orchestration](https://deck.devopstoolkit.ai/docs/orchestration.md).
+- **Folders on Windows are shown the way you know them**
+  On Windows, the replies of `dot-agent-deck dispatch --dir` and `dot-agent-deck close`, `dot-agent-deck daemon status`, Interrupted work and the desktop app could show a folder as `\\?\C:\work\proj` or `\\?\UNC\server\share\proj`. They now show `C:\work\proj` and `\\server\share\proj`. `daemon status --json` still prints the folder as the deck recorded it.
+- **Commands the deck shows on Windows can be pasted into `cmd.exe`**
+  On Windows, the commands DOT Deck shows for you to run, such as `dot-agent-deck trust approve <folder>`, put a folder or a program in single quotes, which only PowerShell understands. They now work in both `cmd.exe` and PowerShell, folders with spaces included.
+  A project can give its folder or its orchestration a name that a Windows terminal would run as something else, for example one with `%`, `$` or `"` in it. Such a name is no longer in the command that approves the project. When it is the orchestration's name, the message says that the command covers every orchestration of the project, and the command shows them all before it asks. When it is the folder's name, the deck shows no command: it names the characters and tells you to rename the folder first, or, when it is the name of a server or a share, to open the project by another path.
+  A command that starts the deck by its own path still works in PowerShell only when that path has a `$` or a backtick in it, or when the command updates the hooks of several agents at once and the path has a space or another character that needs quotes.
+- **A worktree is kept while an agent works in it under another path**
+  When you closed the agent a dispatched worktree was made for, the deck could remove the worktree although another agent still worked there, if that agent had been started through a different path to the same folder, such as a symbolic link. Now the deck sees that it is one folder and keeps it. On Windows this includes a folder on the network that one agent opened by its drive letter and another by `\\server\share`, and two `dispatch --dir` commands that name one folder in these two ways at the same moment no longer both start.
+- **Codex gets its messages after a moment with no CPU to spare**
+  On a machine so busy that Codex stopped drawing for a while, the deck could leave the start of its own notice, such as `(vagpix)`, in Codex's input box, and the messages waiting for that agent did not arrive until you cleared the box and Codex had its next prompt. Now the deck removes what it typed once Codex draws again, and then delivers the messages. It removes nothing once you have typed into that pane yourself.
+- **Messages reach a just-started Codex after its pane changes size**
+  When a Codex 0.178.0 that had not had a prompt yet saw its pane change size, DOT Deck could no longer tell that the screen it read was drawn for the new size, so the messages for it stayed queued, in the TUI and in the desktop app alike. An orchestration whose orchestrator was such a Codex never got its role. DOT Deck now recognises Codex's screen at the new size, and waits until Codex has finished redrawing before it types, so the message arrives. A button you press in an agent's Brief right after a size change waits the same way, instead of its text being typed while Codex cannot read it.
+- **A message for Codex no longer trusts hooks when a dialog opens under it**
+  When the deck types its waiting-message notice into Codex and Codex opens its hooks review at that moment, the text of the notice no longer acts as keys there, which could trust your hooks or turn one off. The deck now pastes that text, which the screen ignores, instead of typing it. The notice looks the same as before in the desktop app and the TUI.
+  A press on a button in a Brief that only partly reaches an agent's input box also no longer swallows the keys you type next, and one of which no text arrived is typed again instead of being reported as left in the box.
+  See [An agent shows the doorbell instead of waking](https://deck.devopstoolkit.ai/docs/troubleshooting-messages.md#an-agent-shows-the-doorbell-instead-of-waking).
+- **The deck's notice stays out of a Codex whose key bindings it would press**
+  If you bound a plain letter in Codex's lists or approval prompts that the deck's waiting-message notice would press, the deck no longer types the notice into that Codex. It looks in Codex's `config.toml` files, the trusted project's included, and in the `-c` options you start Codex with. The agent's card in the TUI, and its pane in the desktop app, say `waiting: a Codex key binding uses a letter the deck types. Send it a prompt, or change the binding and restart Codex.` The notice also no longer uses the letters Codex binds in its approval prompts by default.
+  See [A Codex card says a key binding uses a letter the deck types](https://deck.devopstoolkit.ai/docs/troubleshooting-messages.md#a-codex-card-says-a-key-binding-uses-a-letter-the-deck-types).
+- **A prompt you type hands Claude Code its waiting messages**
+  When the deck's wake-up was missing from Claude Code's settings (a Claude Code before 2.1.296, or settings that lost it), a message could stay queued on macOS even after you did what the card said and sent the agent a prompt. Your prompt now takes the waiting messages along in the same turn, in the desktop app and the TUI, and still shows as your own prompt on the card.
+  To have Claude Code wake for messages by itself again, run `dot-agent-deck hooks install` and restart it from the deck.
+  See [Which agents wake for messages](https://deck.devopstoolkit.ai/docs/orchestration-delivery.md#which-agents-wake-for-messages).
+- **Codex panes started with `cd project && codex` get their messages**
+  A Codex pane whose command changes Codex's folder or home, such as `cd project && codex`, `codex -C project` or `CODEX_HOME=/elsewhere codex`, did not take a waiting message on its own. The deck typed its waiting-message notice, removed it before pressing Enter and tried again later with the same result. The deck now finishes the notice in the desktop app and the TUI, as it does for a plain `codex`, when Codex is idle with an empty input box.
+  Where the deck's hooks run in that Codex, the notice hands the message over. Where they don't (they are untrusted, or the other Codex home doesn't have them), the notice asks Codex to run `dot-agent-deck inbox fetch` itself, which needs `network_access = true` in its `workspace-write` sandbox.
+  See [An agent shows the doorbell instead of waking](https://deck.devopstoolkit.ai/docs/troubleshooting-messages.md#an-agent-shows-the-doorbell-instead-of-waking).
+- **Brief's buttons work for Codex started with `cd project && codex`**
+  Pressing a button in the desktop app's Brief tab for a Codex whose command changes its folder or home, such as `cd project && codex`, `codex -C project` or `CODEX_HOME=/elsewhere codex`, left the text in Codex's input box and said **Not sent**. The deck now presses Enter there too, as it does for a plain `codex`, once the box shows exactly the text it put in. A long text that Codex shows as `[Pasted Content … chars]` counts when its length matches.
+  When the box shows anything else, or a text too tall for the box, the deck doesn't press Enter: the button says **Not sent** and asks you to check the terminal, and to press Enter there if the box holds only that text. That now includes a plain `codex` whose box shows something other than the text.
+  See [How a press reaches the agent](https://deck.devopstoolkit.ai/docs/brief.md#how-a-press-reaches-the-agent).
+- **A button on an agent's page that cannot be sent is caught early, and says why**
+  A button on the page an agent composes for you whose prompt starts with `/`, `!` or `#` cannot be sent, because the agent's input box would run it as a command. `dot-agent-deck brief send` now refuses such a page, whole or by section, and names the button, so the agent fixes it before you see it.
+  When a press is not sent for any reason, the button in the desktop app now says why, such as **Not sent: the text was left in its input box**, instead of only **Not sent**. The full reason is under the page, in view below any earlier ones.
+  See [Brief](https://deck.devopstoolkit.ai/docs/brief.md#act-on-the-page).
+- **A button press no longer waits for good behind an unfinished check of the input box**
+  When the deck's check of an agent's input box did not finish, a button you pressed for that agent could stay waiting for good and tell you that you had text in the box, although it was empty. The press now says that the deck can't check the box yet, and waits until the box is empty and the agent is ready. After two minutes in a row in which the deck could not check the box, it goes to the agent's inbox instead.
+- **Restore stays available when an agent asks you something as it starts**
+  When the deck brings an agent back after a restart and the agent first asks you something, such as whether to trust its folder, ending it there no longer costs you the conversation: **Restore** stays offered in Interrupted work, in the TUI and in the desktop app. Before, only **Start over** was left.
+  See [When an agent is not restored](https://deck.devopstoolkit.ai/docs/interrupted-work-restore.md#when-an-agent-is-not-restored).
+- **A dispatched unit keeps its task through every restart**
+  A dispatched unit interrupted by more than one deck restart is now still listed as a unit in Interrupted work, and **Start over in this worktree** gives it its saved task again each time. Before, the task was only found after the first restart. The restored unit is listed among the units, with its worktree, its branch and what started it, rather than under **Other agents**.
+  The lead of a dispatched team is covered too. Starting it over, which was refused before, gives it its role, its team and the unit's task, and its report reaches the agent that dispatched it. If the team is no longer in the project's `.dot-agent-deck.toml` or is not approved, nothing is started and the refusal says why and how to approve it. A lead the deck started over on its own offers **Send saved task**: the button on its row in the desktop app, `T` in the TUI, or `dot-agent-deck send-saved-task <agent-id>` from a shell.
+  See [Interrupted work → Send saved task](https://deck.devopstoolkit.ai/docs/interrupted-work.md#send-saved-task).
+- **A page an agent draws no longer contacts a server through a `<link>`**
+  In earlier releases, a page a dispatcher drew in the desktop app's experimental Fleet view, which [Brief](https://deck.devopstoolkit.ai/docs/brief.md) now replaces, was shown without network access, but a `<link>` in it could still make the app connect to a server or look up its name. Pages in Brief cannot: the app takes the `<link>` elements out of a page before it draws it. Style sheets and icons named by a `<link>` were already blocked, so pages look the same.
+- **Desktop icons stay readable when you zoom in**
+  On Linux, zooming the desktop app in drew the icons' lines too thick, until at 250% the bell on **Next needing you**, the file icon on **Update config** and the icons on the **Terminal** and **Brief** tabs were solid blobs. The lines now keep their proportion to the icon at every zoom level, as they do at 100%.
+- **Agents come back after every restart**
+  After the daemon restarted, the deck occasionally brought none of its agents back and said nothing about it. It now brings them back each time, in the TUI and the desktop app, unless one of the documented reasons keeps an agent stopped.
+  See [Interrupted work](https://deck.devopstoolkit.ai/docs/interrupted-work.md).
+- **An agent started right after a close is no longer refused**
+  Closing the last agent in a folder could make DOT Deck refuse an agent that started in the same folder at that moment, saying that the working directory was being removed, although nothing was removing it. When an orchestrator delegated to a role with `clear = true` while that role's pane was closing, the role then never came back and its task was lost. The agent now starts, in the TUI and in the desktop app alike.
+  A role whose dispatched worktree is kept at a close because it holds uncommitted work comes back the same way, once DOT Deck has decided to keep the worktree.
+- **Clicking a question's notification opens the agent that asked**
+  In the desktop app, clicking the notification for a question an agent left waiting now brings the app to the front, also when it is minimised, and opens the agent that asked. Before, the click did nothing.
+  On Windows this works while the notification is on screen, not once it has moved to the notification centre. On Linux your desktop decides whether an app may come to the front.
+  See [When a question waits](https://deck.devopstoolkit.ai/docs/session-management.md#when-a-question-waits).
+- **Text from an input method appears at the prompt**
+  Japanese, Chinese or Korean text you compose with an input method now appears at the agent's prompt, with its candidate list beside it. In Claude Code on Windows it appeared at the far right edge of the terminal in the desktop app, and the terminal's content moved left until you confirmed the text. The TUI now places it at Claude Code's prompt too.
+  In the desktop app, composing near the end of a full line no longer moves the terminal's content either, with any agent.
+- **Starting the desktop app again brings its window to the front**
+  Starting the desktop app while it was already running opened a second app with its own window, and both saved the same settings and posted the same notifications. Now the second start brings the window you already have to the front, restoring it if it was minimized. This covers macOS, Linux and Windows.
+  See [Desktop App](https://deck.devopstoolkit.ai/docs/desktop/index.md).
+
+### Miscellaneous
+
+- **Devin support is removed**
+  DOT Deck no longer supports Devin CLI. Claude Code, OpenCode, Pi, Codex and Antigravity are the supported agents.
+  You can still run `devin` in a pane, from the desktop app or the TUI, like any other command: its card shows no status, and the deck does not wake it for messages or restore its conversation. A role, schedule or saved agent that starts Devin still loads and runs its command. If a role in `.dot-agent-deck.toml` says `agent = "devin"`, `dot-agent-deck validate` warns and lists the accepted names: remove that line, or set the role's `command` to a supported agent.
+  When the deck starts, it removes the hooks it had added to Devin's `config.json` and leaves your other Devin settings and hooks alone. To remove hooks that another copy of the deck added, run `dot-agent-deck hooks uninstall --agent devin`. `dot-agent-deck hooks install --agent devin` now fails with a message, so take it out of your setup scripts. The deck also no longer switches on Devin's own telemetry.
+  See [Getting Started](https://deck.devopstoolkit.ai/docs/getting-started.md).
+- **Building from source needs Rust 1.100.1**
+  Building DOT Deck (`dot-agent-deck`) from source, through `cargo install` or the Nix flake's overlay against your own nixpkgs, now needs Rust 1.100.1 or newer. Cargo stops an older toolchain before compiling and names the version it needs. Installing a prebuilt binary needs no Rust toolchain and is unaffected.
+  See [Build from Source](https://deck.devopstoolkit.ai/docs/installation.md#build-from-source).
+- **Agent cards are removed**
+  The desktop app's agent cards are gone: the Dashboard's **Cards** view, the **Card** tab in an agent's pane, card actions with their batches and editor, and the `dot-agent-deck card list`, `card act` and `card catalog` commands. The Dashboard shows its table. A window that last showed Cards opens on the table, and the app deletes what it remembered about open cards. A `[catalog]` table left in `config.toml` is ignored, and you can delete it.
+  **Needs you only**, in the **⋯** menu beside **Refresh**, stays. It now goes by status: it keeps the agents that need input or are blocked. **Previous agent**, **Next agent** and **Next needing you** (`[`, `]` and `n`) in an agent's pane now follow the table's order.
+  An agent tells its dispatcher that it waits for you with `dot-agent-deck waiting '<question>'`. Agents the deck dispatches are told to run it, so you do not have to change anything. `card publish` keeps working for agents an earlier release started.
+  See [Dashboard](https://deck.devopstoolkit.ai/docs/desktop/dashboard.md).
+- **Pull requests open in your browser, not inside the desktop app**
+  In the desktop app, clicking an agent's pull request badge now opens the pull request in your default browser, where you are already signed in to GitHub. So do the pull requests, issues and CI pages an agent's [Brief](https://deck.devopstoolkit.ai/docs/brief.md) names. The app's own pull request page is gone, with its toolbar and **Settings → GitHub**. The TUI's `o` key already worked this way.
+  The app deletes the GitHub sign-in its old page kept the first time it starts after the upgrade. Your browser's sign-in is not affected, and there is nothing for you to do.
+  See [Dashboard → Pull requests](https://deck.devopstoolkit.ai/docs/desktop/dashboard.md#pull-requests).
+- **No message after you approve an orchestration**
+  When you approve an orchestration's commands in the deck's review, the review now just closes. The desktop app no longer shows an `Approved orchestration …` toast, and the TUI no longer puts that sentence in its status line. The agent whose attempt was refused is still told that it can retry.
+  Declining, and a request answered somewhere else, still leave a message.
+  See [Answering the deck's request](https://deck.devopstoolkit.ai/docs/project-trust.md#answering-the-decks-request).
+- **A schedule's year limit is named when you pass it**
+  `dot-agent-deck schedule add` and `schedule update` now say `the year field takes numbers up to 2100` when a `--cron` value names a later year, instead of only pointing at the place in the expression. The limit itself has not changed.
+
+
+
 ## [0.52.5] - 2026-12-25
 
 ### Added

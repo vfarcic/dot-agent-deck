@@ -821,7 +821,7 @@ fn schedule_next_fire_display(task: &crate::config::ScheduledTask) -> String {
         return "\u{2014}".to_string(); // —
     }
     match crate::scheduler::parse_cron(&task.cron) {
-        Ok(schedule) => match schedule.upcoming(chrono::Local).next() {
+        Ok(schedule) => match crate::scheduler::next_fire(&schedule, chrono::Local::now()) {
             Some(dt) => dt.format("%Y-%m-%d %H:%M").to_string(),
             None => "\u{2014}".to_string(),
         },
