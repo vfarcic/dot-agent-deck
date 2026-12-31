@@ -442,6 +442,30 @@ export function sameConnection(left: RemoteEndpointDto, right: RemoteEndpointDto
   return REMOTE_ADDRESS_FIELDS.every((field) => (left[field] || undefined) === (right[field] || undefined));
 }
 
+/**
+ * `row` with the user's `change` in it, and without what was learned about its
+ * host when it now names another one: the rule the deck list saves by
+ * (`forget_install_if_moved`). A changed jump host can lead to another machine
+ * of the same name, so what a test can learn again goes there too.
+ *
+ * `test` is the last Test connection of this row. A socket it found goes with
+ * the host, while one the user typed stays, and where the edit leads back to
+ * what was tested, what the test learned is written in again.
+ */
+export function rowWithEdit(
+  row: RemoteEndpointDto,
+  change: Partial<RemoteEndpointDto>,
+  test?: { report: Pick<EndpointTestReportDto, "platform" | "windowsBinary" | "discoveredSocket">; holdsFor: RemoteEndpointDto[] },
+): RemoteEndpointDto {
+  let next = { ...row, ...change };
+  const moved = next.host.toLowerCase() !== row.host.toLowerCase() || (next.user || undefined) !== (row.user || undefined) || next.port !== row.port;
+  if (!moved && (next.jump || undefined) === (row.jump || undefined)) return next;
+  next = { ...next, platform: undefined, windows_binary: undefined };
+  if (moved) next = { ...next, binary: undefined };
+  if (test?.report.discoveredSocket && next.socket === test.report.discoveredSocket) next = { ...next, socket: undefined };
+  return test?.holdsFor.some((tested) => sameConnection(tested, next)) ? rowWithLearned(next, test.report) : next;
+}
+
 /** A blank row, ready for the user to fill in. */
 export function blankEndpoint(): RemoteEndpointDto {
   return { host: "", id: mintEndpointId(), port: DEFAULT_SSH_PORT };

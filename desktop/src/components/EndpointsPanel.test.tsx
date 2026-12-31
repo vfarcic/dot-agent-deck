@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EndpointsPanel } from "./EndpointsPanel";
 
@@ -969,6 +969,47 @@ describe("EndpointsPanel", () => {
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     const saved = (onSave.mock.calls[0][0] as DesktopSettingsDto).endpoints?.remote.at(-1);
     expect(saved).toMatchObject({ host: "new-box", windows_binary: "C:\\deck\\dot-agent-deck.exe" });
+  });
+
+  /**
+   * Scenario (PRD #2829): the user edits a stored daemon so that it is another
+   * machine or login, or is reached through another jump host. What was learned
+   * about the old one goes, so nothing of it is run or assumed on the new one. A
+   * socket the user typed stays, and so does everything when only the key file
+   * changes.
+   */
+  it("forgets what it knew of the host when the daemon is pointed elsewhere", () => {
+    const socket = "\\\\.\\pipe\\mine";
+    const learned = { platform: "windows-amd64", windows_binary: "C:\\deck.exe", binary: "/opt/homebrew/bin/dot-agent-deck" };
+    const edit = (label: string, value: string) => {
+      const { onSave } = renderPanel({ endpoints: { remote: [deck({ ...learned, socket })], selection: "deck0000000000aa" } });
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+      cleanup();
+      return (onSave.mock.calls[0][0] as DesktopSettingsDto).endpoints!.remote[0];
+    };
+    const forgotten = { platform: undefined, windows_binary: undefined, socket };
+    expect(edit("Host", "new-box")).toMatchObject({ ...forgotten, host: "new-box", binary: undefined });
+    expect(edit("User", "me")).toMatchObject({ ...forgotten, user: "me", binary: undefined });
+    expect(edit("Port", "2222")).toMatchObject({ ...forgotten, port: 2222, binary: undefined });
+    // The same machine by the deck list's rule, which keeps a Homebrew path.
+    expect(edit("Jump host", "bastion")).toMatchObject({ ...forgotten, jump: "bastion", binary: learned.binary });
+    expect(edit("Key file", "/k/id")).toMatchObject({ ...learned, socket });
+  });
+
+  /**
+   * Scenario (PRD #2829): Test connection finds the socket of a daemon that is
+   * still being added, and the user then types another host. The socket found on
+   * the first host goes with it.
+   */
+  it("forgets a socket the test found when the host is edited afterwards", async () => {
+    const socket = "/run/user/1000/deck.sock";
+    renderPanel({}, { testEndpoint: vi.fn(async () => report({ discoveredSocket: socket })) });
+    fireEvent.click(screen.getByTestId("add-deck"));
+    fireEvent.change(screen.getByLabelText("Host"), { target: { value: "new-box" } });
+    fireEvent.click(screen.getByTestId("test-connection"));
+    await waitFor(() => expect(screen.getByLabelText("Daemon socket")).toHaveValue(socket));
+    fireEvent.change(screen.getByLabelText("Host"), { target: { value: "other-box" } });
+    expect(screen.getByLabelText("Daemon socket")).toHaveValue("");
   });
 
   /**

@@ -504,9 +504,11 @@ pub fn address_key(entry: &RemoteEntry) -> (String, Option<String>, u16) {
 /// `remote test` learns it again.
 pub fn forget_install_if_moved(before: &RemoteEntry, after: &mut RemoteEntry) {
     let moved = address_key(before) != address_key(after);
-    let records_new_install = after.install != before.install
-        || after.binary != before.binary
-        || after.windows_binary != before.windows_binary;
+    // One that was cleared is not a new one: the desktop app clears what it
+    // holds of the row, which has no `install`.
+    let records_new_install = (after.install.is_some() && after.install != before.install)
+        || (after.binary.is_some() && after.binary != before.binary)
+        || (after.windows_binary.is_some() && after.windows_binary != before.windows_binary);
     if moved && !records_new_install {
         after.install = None;
         after.binary = None;
@@ -1659,6 +1661,21 @@ mod tests {
         forget_install_if_moved(&before, &mut moved);
         assert_eq!(moved.windows_binary, None);
         assert_eq!(moved.platform, None);
+
+        // The desktop app clears the binary itself when the host is edited, which
+        // records no new install.
+        let mut cleared = RemoteEntry {
+            port: 2222,
+            windows_binary: None,
+            install: Some("local-bin".to_string()),
+            ..before.clone()
+        };
+        let installed = RemoteEntry {
+            install: Some("local-bin".to_string()),
+            ..before.clone()
+        };
+        forget_install_if_moved(&installed, &mut cleared);
+        assert_eq!(cleared.install, None);
 
         let mut reinstalled = RemoteEntry {
             host: "me@two.example.com".to_string(),

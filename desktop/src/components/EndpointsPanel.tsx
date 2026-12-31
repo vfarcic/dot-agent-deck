@@ -79,6 +79,7 @@ import {
   deckChoices,
   endpointAddress,
   rowProblems,
+  rowWithEdit,
   rowWithLearned,
   sameConnection,
 } from "../lib/endpoints";
@@ -337,12 +338,12 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
       // Held until the user confirms it (`confirmDraft`), which is when it goes
       // into the document and becomes the selection. Until then nothing is
       // written, so no save fails.
-      adding.edit(change);
+      adding.edit(rowWithEdit(draft, change, reports[id]));
       return;
     }
     saveSection({
       ...section,
-      remote: section.remote.map((row) => (row.id === id ? { ...row, ...change } : row)),
+      remote: section.remote.map((row) => (row.id === id ? rowWithEdit(row, change, reports[id]) : row)),
     });
   };
 
