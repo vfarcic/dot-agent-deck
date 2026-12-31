@@ -183,6 +183,7 @@ pub fn short_image(image: &str) -> String {
 
 /// `size` without its image: what is told of a role's size and never asked
 /// about, where its image is.
+#[cfg(unix)]
 pub(crate) fn numbers_of(size: Option<&SizeSettings>) -> Option<SizeSettings> {
     let numbers = SizeSettings {
         image: None,

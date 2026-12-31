@@ -2403,9 +2403,9 @@ mod tests {
             repository: naming("kept", &run),
             ..SpawnOptions::default()
         };
-        let why = crate::substrate::launch::build(&deck, &mut opts)
-            .err()
-            .expect("another image was taken");
+        let Err(why) = crate::substrate::launch::build(&deck, &mut opts) else {
+            panic!("another image was taken");
+        };
         for part in [tag, "not pinned by digest", "Nothing was started."] {
             assert!(why.contains(part), "{part}: {why}");
         }

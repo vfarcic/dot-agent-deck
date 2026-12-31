@@ -232,6 +232,7 @@ pub fn is_removing() -> bool {
 /// [`is_removing`] for one that asks again and again and must not stand
 /// still: `false` while another holds the lock, which is held over a write to
 /// the deck's volume.
+#[cfg(unix)]
 pub(super) fn is_seen_removing() -> bool {
     match GATE.try_lock() {
         Ok(gate) => gate.removing,
