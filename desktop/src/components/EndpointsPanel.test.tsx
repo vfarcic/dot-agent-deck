@@ -244,7 +244,7 @@ describe("EndpointsPanel", () => {
     fireEvent.change(screen.getByLabelText("User"), { target: { value: "deploy" } });
     fireEvent.change(screen.getByLabelText("Host"), { target: { value: "build-box" } });
     await waitFor(() => expect(defaultDeckName).toHaveBeenCalledWith("build-box", "deploy"));
-    expect(screen.getByLabelText("Daemon name")).toHaveValue("deploy-build-box");
+    await waitFor(() => expect(screen.getByLabelText("Daemon name")).toHaveValue("deploy-build-box"));
     fireEvent.change(screen.getByLabelText("Daemon name"), { target: { value: "production" } });
     fireEvent.click(screen.getByTestId("save-new-deck"));
 
