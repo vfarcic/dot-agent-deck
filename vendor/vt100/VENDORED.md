@@ -6,7 +6,7 @@ This directory is vt100 0.18.1 as published on crates.io, with two cursor moves 
 
 `CSI n I` moves the cursor `n` tab stops forward and `CSI n Z` moves it `n` tab stops back, with the stops every eight columns that vt100 already uses for a tab. Upstream ignores both, so what an agent draws after one lands in the wrong place.
 
-Antigravity 1.6.5 draws its prompt with `CSI Z` whenever that is shorter than `CSI D`, which depends on how the typed line was split. The deck then could not read its own "message waiting" line in the prompt, did not press Enter, and the message stayed undelivered (`substrate/kind/066`, two of three runs on 2026-12-31). The TUI drew that pane wrongly for the same reason.
+Antigravity 1.6.5 draws its prompt with `CSI Z` whenever that is shorter than `CSI D`, which depends on how the typed line was split. The deck then could not read its own "message waiting" line in the prompt, did not press Enter, and the message stayed undelivered (`substrate/kind/066`, three of four runs on 2026-12-31). The TUI drew that pane wrongly for the same reason.
 
 Both moves cost the same whatever `n` is, so `src/vt_work.rs`, which prices each byte before vt100 parses it, needs no price for them.
 
