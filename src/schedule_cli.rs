@@ -290,7 +290,7 @@ pub fn format_list_with_outcomes(
     for t in tasks {
         let state = if t.enabled { "enabled " } else { "disabled" };
         let next = match crate::scheduler::parse_cron(&t.cron) {
-            Ok(schedule) => match schedule.upcoming(Local).next() {
+            Ok(schedule) => match crate::scheduler::next_fire(&schedule, Local::now()) {
                 Some(dt) => dt.format("%Y-%m-%d %H:%M:%S %Z").to_string(),
                 None => "none".to_string(),
             },
