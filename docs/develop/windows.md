@@ -176,6 +176,8 @@ What the published pages have to say about the app once its installer is in a re
 | `docs/desktop/index.md`, What you see on each outcome | The fourth line below |
 | `docs/desktop/daemons.md`, The fields of a remote daemon | **Key file**: in the app on Windows, a path such as `C:\Users\you\.ssh\id_ed25519` too. **Jump host**: not from the app on Windows. **Daemon socket**: on a Windows host, a named pipe |
 | `docs/desktop/daemons.md`, What a remote daemon must already have, and Start a daemon from the app | On a Windows host, install the deck and its daemon there; the app starts and upgrades neither. Link `../windows.md#a-native-windows-machine-as-the-remote` |
+| `docs/brief.md`, Forms, filters, diagrams and charts | "This is in the desktop app, on Linux and on macOS 14 or newer" also names Windows, where such pages work |
+| `docs/brief.md`, A press waits two minutes or longer | Name Windows beside macOS in the table's rows for Claude Code and Codex on macOS and for Antigravity: the deck checks no input box there either |
 | `docs/desktop/daemons.md`, its opening | `remotes.toml` is in `%APPDATA%\dot-agent-deck` on Windows |
 
 ```markdown
