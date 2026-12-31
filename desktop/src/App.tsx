@@ -314,7 +314,9 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
      it would only replace the pane the user has open and then close itself. */
   const openNotifiedAgent = useCallback((target: NotifiedAgent) => {
     const agents = fleetNow.current.find((deck) => deck.connection.deckId === target.deckId)?.agents ?? [];
-    if (viewAgent(agents, { kind: "agent", from: "overview", ...target })) openAgentView(railContext, { ...target, from: "overview" });
+    const there = viewAgent(agents, { kind: "agent", from: "overview", ...target }) !== undefined;
+    if (there) openAgentView(railContext, { ...target, from: "overview" });
+    return there;
   }, [railContext]);
   useQuestionNotificationClicks(runtime.fleet, openNotifiedAgent);
   /**

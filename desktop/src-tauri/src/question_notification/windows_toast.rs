@@ -154,6 +154,14 @@ impl Drop for Activator {
 /// The registration of the running app, if it listens.
 static LISTENING: Mutex<Option<Activator>> = Mutex::new(None);
 
+/// Whether a click on a toast [`show`] posts reaches this app.
+pub(super) fn listening() -> bool {
+    LISTENING
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_some()
+}
+
 pub(super) fn keep(activator: Activator) {
     *LISTENING.lock().unwrap_or_else(PoisonError::into_inner) = Some(activator);
 }

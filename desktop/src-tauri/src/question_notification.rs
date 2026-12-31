@@ -69,6 +69,13 @@ impl Clicks {
             Self::Heard => None,
         }
     }
+
+    /// The page that listened has gone; a click waits for the next one.
+    fn unheard(&mut self) {
+        if matches!(self, Self::Heard) {
+            *self = Self::Early(None);
+        }
+    }
 }
 
 /// Post the notification for a question `agent` left waiting. `agent` is the
@@ -81,7 +88,7 @@ pub(crate) async fn desktop_question_notification_post(
     agent: Value,
 ) -> Result<(), String> {
     #[cfg(windows)]
-    if windows_toast::installed() {
+    if windows_toast::listening() {
         return windows_toast::show(&app.config().identifier, &title, &body, &agent)
             .map_err(|error| error.to_string());
     }
@@ -104,6 +111,14 @@ pub(crate) fn desktop_question_notification_early_click() -> Option<Value> {
         .heard()
 }
 
+/// The page that listened has gone, as on a reload.
+pub(crate) fn document_ended() {
+    CLICKS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .unheard();
+}
+
 /// Report clicks on this app's notifications, for the life of the app.
 pub(crate) fn listen<R: Runtime>(app: &AppHandle<R>) {
     #[cfg(windows)]
@@ -111,12 +126,15 @@ pub(crate) fn listen<R: Runtime>(app: &AppHandle<R>) {
         let handle = app.clone();
         let on_click = move |agent| on_click(&handle, Some(agent));
         match windows_toast::listen(&app.config().identifier, std::sync::Arc::new(on_click)) {
-            Ok(activator) => windows_toast::keep(activator),
-            Err(error) => {
-                eprintln!("desktop notifications: a click on one will do nothing: {error}");
+            Ok(activator) => {
+                windows_toast::keep(activator);
+                return;
             }
+            // The plugin posts instead, and hears the click while it is on screen.
+            Err(error) => eprintln!(
+                "desktop notifications: a click in the notification centre will do nothing: {error}"
+            ),
         }
-        return;
     }
     let handle = app.clone();
     if let Err(error) = app
@@ -198,7 +216,7 @@ mod tests {
     /// Issue #3099: a click tells the page which agent the notification was
     /// about, exactly as the page named it. Another action, and a
     /// notification that names no agent, tell it nothing. A click from before
-    /// the page listens is kept for it (issue #3111).
+    /// the page listens, or while it reloads, is kept for it (issue #3111).
     #[test]
     fn a_click_names_the_notifications_agent_to_the_page() {
         let app = tauri::test::mock_app();
@@ -218,11 +236,17 @@ mod tests {
             Some(agent.clone())
         );
         assert_eq!(desktop_question_notification_early_click(), None);
-        on_action(app.handle(), &performed(TAP, named));
+        on_action(app.handle(), &performed(TAP, named.clone()));
 
         let first: serde_json::Value =
             serde_json::from_str(&heard.recv_timeout(Duration::from_secs(10)).unwrap()).unwrap();
         assert_eq!(first, agent);
         assert!(heard.try_recv().is_err(), "one click, one event");
+
+        document_ended();
+        on_action(app.handle(), &performed(TAP, named));
+        document_ended();
+        assert!(heard.try_recv().is_err(), "the page is reloading");
+        assert_eq!(desktop_question_notification_early_click(), Some(agent));
     }
 }

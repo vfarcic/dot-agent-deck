@@ -125,22 +125,26 @@ describe("a click on a question's notification (issue #3099)", () => {
   /**
    * Scenario (question/desktop/040): the app was closed and a click on a
    * question's notification started it. The page shows before any deck has
-   * answered; once the deck of the agent that asked connects, that agent's pane
-   * opens. An agent that is gone by then leaves the dashboard as it is, also
-   * when a later update lists it.
+   * answered, and the click is reported before or after the page listens; once
+   * the deck of the agent that asked connects, that agent's pane opens. An agent
+   * that is gone by then leaves the dashboard as it is, also when a later update
+   * lists it.
    */
   it.each([
-    ["opens the agent that asked", true],
-    ["leaves the view alone when that agent has gone", false],
-  ])("question/desktop/040: a click that started the app %s", async (_what, there) => {
+    { does: "opens the agent that asked", there: true, reported: "before" },
+    { does: "leaves the view alone when that agent has gone", there: false, reported: "before" },
+    { does: "opens the agent that asked", there: true, reported: "after" },
+    { does: "leaves the view alone when that agent has gone", there: false, reported: "after" },
+  ])("question/desktop/040: a click that started the app, reported $reported the page listens, $does", async ({ there, reported }) => {
     const listed = decks((asker) => ({ ...asker, pendingQuestion: undefined }));
     const asker = listed[1].agents[1];
-    early.agent = { deckId: FAR, agentId: asker.id, incarnation: asker.incarnation };
+    const agent = { deckId: FAR, agentId: asker.id, incarnation: asker.incarnation };
+    if (reported === "before") early.agent = agent;
     const starting = decks();
     starting[1] = { ...starting[1], agents: [], connection: { ...starting[1].connection, status: "disconnected" } };
     const view = render(<DeckShell runtime={runtimeOf(starting)} initialView={{ kind: "overview" }} />);
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("desktop_question_notification_early_click"));
-    await act(async () => undefined);
+    await act(async () => { if (reported === "after") listeners.get(CLICKED)?.({ payload: agent }); });
     expect(document.querySelector(".agent-pane-overlay")).toBeNull();
 
     const rerender = (fleet: [DeckSnapshot, DeckSnapshot]) =>

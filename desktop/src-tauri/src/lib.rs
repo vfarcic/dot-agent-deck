@@ -5337,6 +5337,7 @@ fn window_ends_document(event: &tauri::WindowEvent) -> bool {
 /// window and would stay there, over a document that never opened them, as the
 /// React cleanup that closes them does not run then.
 fn main_document_ended() {
+    question_notification::document_ended();
     agent_page::document_ended();
 }
 

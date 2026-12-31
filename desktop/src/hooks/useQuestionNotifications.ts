@@ -89,27 +89,26 @@ export function useQuestionNotifications(
 }
 
 /**
- * How long the click that started the app waits for its agent's deck, before
- * opening the agent would only interrupt what the user went on to do.
+ * How long a click waits for its agent's deck, before opening the agent would
+ * only interrupt what the user went on to do.
  */
-export const EARLY_CLICK_WAIT_MS = 60_000;
+export const CLICK_WAIT_MS = 60_000;
 
 /**
  * Issue #3099 — call `open` with the agent a clicked notification was about.
- * The crate has already brought the window forward.
+ * The crate has already brought the window forward. `open` returns whether it
+ * found the agent.
  *
- * A click that started the app comes before any deck has answered, so it waits
- * until its deck is connected in `fleet` (issue #3111).
+ * A click that started the app can come before any deck has answered, so one
+ * whose agent is not there yet waits until its deck is connected in `fleet`
+ * (issue #3111).
  */
-export function useQuestionNotificationClicks(fleet: DeckFleet, open: (agent: NotifiedAgent) => void): void {
-  const [early, setEarly] = useState<NotifiedAgent>();
+export function useQuestionNotificationClicks(fleet: DeckFleet, open: (agent: NotifiedAgent) => boolean): void {
+  const [clicked, setClicked] = useState<NotifiedAgent>();
   useEffect(() => {
     let stopped = false;
     let stop: (() => void) | undefined;
-    onNotificationClick((agent) => {
-      setEarly(undefined);
-      open(agent);
-    }, setEarly).then((unsubscribe) => {
+    onNotificationClick(setClicked).then((unsubscribe) => {
       if (stopped) unsubscribe();
       else stop = unsubscribe;
     }, () => undefined);
@@ -117,17 +116,17 @@ export function useQuestionNotificationClicks(fleet: DeckFleet, open: (agent: No
       stopped = true;
       stop?.();
     };
-  }, [open]);
+  }, []);
 
   useEffect(() => {
-    if (!early) return;
-    const timer = window.setTimeout(() => setEarly(undefined), EARLY_CLICK_WAIT_MS);
+    if (!clicked) return;
+    const timer = window.setTimeout(() => setClicked(undefined), CLICK_WAIT_MS);
     return () => window.clearTimeout(timer);
-  }, [early]);
+  }, [clicked]);
 
   useEffect(() => {
-    if (!early || !fleet.some((deck) => deck.connection.deckId === early.deckId && deck.connection.status === "connected")) return;
-    setEarly(undefined);
-    open(early);
-  }, [early, fleet, open]);
+    if (!clicked) return;
+    const connected = fleet.some((deck) => deck.connection.deckId === clicked.deckId && deck.connection.status === "connected");
+    if (open(clicked) || connected) setClicked(undefined);
+  }, [clicked, fleet, open]);
 }

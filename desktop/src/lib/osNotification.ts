@@ -41,19 +41,16 @@ export async function postOsNotification(title: string, body: string, agent: Not
  * Issue #3099 — hear which agent a clicked notification was about, until the
  * returned function is called. Outside the app there is nothing to hear.
  *
- * `early` hears instead the agent of a click from before this page listened: on
- * Windows a click starts the app when it is not running (issue #3111).
+ * That includes a click from before this page listened: on Windows a click
+ * starts the app when it is not running (issue #3111).
  */
-export async function onNotificationClick(
-  listener: (agent: NotifiedAgent) => void,
-  early: (agent: NotifiedAgent) => void,
-): Promise<() => void> {
+export async function onNotificationClick(listener: (agent: NotifiedAgent) => void): Promise<() => void> {
   if (!window.__TAURI_INTERNALS__) return () => undefined;
   const [{ listen }, { invoke }] = await Promise.all([import("@tauri-apps/api/event"), import("@tauri-apps/api/core")]);
   const stop = await listen<NotifiedAgent>("desktop://question-notification-clicked", (event) => listener(event.payload));
   // Asked for only now, so that no click falls between the two.
   invoke<NotifiedAgent | null>("desktop_question_notification_early_click").then((agent) => {
-    if (agent) early(agent);
+    if (agent) listener(agent);
   }, () => undefined);
   return stop;
 }
