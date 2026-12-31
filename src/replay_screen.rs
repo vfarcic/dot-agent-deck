@@ -228,6 +228,10 @@ fn laid_out(screen: &vt100::Screen, rows: u16, cols: u16) -> String {
     // where the cursor's does.
     let (mut at_row, mut at_col) = (0u32, 0u16);
     let mut cursor = (0u32, 0u16);
+    // The last cell drawn, and the one that filled the cursor's row to the edge:
+    // the next character goes to the next row then.
+    let mut last = None;
+    let mut filled_by = None;
     for row in 0..=last_row {
         let runs_on = !alternate && row < last_row && continues(row);
         let mut end = if runs_on { old_cols } else { end_of(row) };
@@ -270,9 +274,15 @@ fn laid_out(screen: &vt100::Screen, rows: u16, cols: u16) -> String {
                 " "
             });
             at_col += width;
+            last = Some(cell);
         }
         if row == cursor_row && !cursor_drawn {
             cursor = (at_row, at_col);
+            // On the alternate screen a row that was cut is full as well, and
+            // there the cursor is on its last character.
+            if at_col == cols && (!alternate || old_cols == cols) {
+                filled_by = last;
+            }
         }
         if !runs_on && row < last_row {
             if look != Look::PLAIN {
@@ -287,7 +297,21 @@ fn laid_out(screen: &vt100::Screen, rows: u16, cols: u16) -> String {
     let scrolled = (at_row + 1).saturating_sub(u32::from(rows));
     let row = cursor.0.saturating_sub(scrolled) + 1;
     let col = cursor.1.min(cols - 1) + 1;
-    out.push_str(&format!("\x1b[{row};{col}H"));
+    match filled_by.filter(|_| cursor.0 >= scrolled) {
+        // No sequence puts the cursor past the edge. Drawing the character there
+        // again does.
+        Some(cell) => {
+            let col = if cell.is_wide() { col - 1 } else { col };
+            out.push_str(&format!("\x1b[{row};{col}H"));
+            Look::of(cell).write(&mut out);
+            out.push_str(if cell.has_contents() {
+                cell.contents()
+            } else {
+                " "
+            });
+        }
+        None => out.push_str(&format!("\x1b[{row};{col}H")),
+    }
     out.push_str(&attributes);
     out
 }
@@ -387,6 +411,40 @@ mod tests {
         // Three back from the end of the line, and two rows under the text.
         assert_eq!(shown(b"abcdef\x1b[3D", (24, 80), (30, 90)).1, (0, 3));
         assert_eq!(shown(b"abc\x1b[3;5H", (24, 80), (30, 90)).1, (2, 4));
+    }
+
+    /// What is printed next goes to the next row, as it would have before the
+    /// resize, and does not replace the row's last character.
+    #[test]
+    fn a_row_full_to_the_edge_keeps_its_last_character() {
+        for (output, old, new, rows) in [
+            ("abcd", (24, 4), (30, 4), ["abcd", "X"]),
+            ("ab漢", (24, 4), (30, 4), ["ab漢", "X"]),
+            // It fills the row only at the new width.
+            ("abcd", (24, 8), (24, 4), ["abcd", "X"]),
+            ("abcdefgh", (24, 8), (24, 4), ["abcd", "efgh"]),
+            ("\x1b[?1049h\x1b[Habcd", (24, 4), (30, 4), ["abcd", "X"]),
+            // Cut there, so the cursor is on the last character.
+            (
+                "\x1b[?1049h\x1b[Habcdef\r\nx\x1b[1;7H",
+                (24, 8),
+                (24, 4),
+                ["abcX", "x"],
+            ),
+        ] {
+            let mut parser = crate::vt_grid::parser(new.0, new.1, 0);
+            parser.process(&after_resize(output.bytes(), old, new));
+            parser.process(b"X");
+            let shown: Vec<_> = parser.screen().rows(0, new.1).take(2).collect();
+            assert_eq!(shown, rows, "{output:?} from {old:?} to {new:?}");
+        }
+        // The character is drawn again in its own look, not in the current one.
+        let mut parser = crate::vt_grid::parser(30, 4, 0);
+        parser.process(&after_resize(*b"abc\x1b[31md\x1b[32m", (24, 4), (30, 4)));
+        parser.process(b"X");
+        let colour = |row, col| parser.screen().cell(row, col).unwrap().fgcolor();
+        assert_eq!(colour(0, 3), vt100::Color::Idx(1));
+        assert_eq!(colour(1, 0), vt100::Color::Idx(2));
     }
 
     #[test]
