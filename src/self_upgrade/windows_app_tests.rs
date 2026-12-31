@@ -743,6 +743,73 @@ fn a_new_console_file_that_cannot_be_removed_is_named() {
     assert!(!text.contains("Nothing was changed"), "{text}");
 }
 
+/// Scenario: on Windows, another program holds a console file open without letting
+/// anyone read it when the update starts, and lets go before the installer fails.
+/// The file could be removed by then, and stays, and the message names it.
+#[cfg(windows)]
+#[test]
+fn a_console_file_locked_against_reading_is_not_removed() {
+    use super::replace_running::CONPTY_DLL;
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let held = std::sync::Arc::new(Mutex::new(None));
+    let release = held.clone();
+    let machine = Machine::new(root.path(), move |_| {
+        drop(release.lock().unwrap().take().expect("the file was held"));
+        exited(2)
+    });
+    let file = machine.dir.join(CONPTY_DLL);
+    std::fs::write(&file, "there").unwrap();
+    let locked = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&file)
+        .unwrap();
+    *held.lock().unwrap() = Some(locked);
+    let error = machine.update(root.path(), &good_manifest()).unwrap_err();
+    let text = error.to_string();
+    assert_eq!(std::fs::read_to_string(file).ok().as_deref(), Some("there"));
+    assert!(text.contains("conpty.dll could not be read"), "{text}");
+    assert!(!text.contains("Nothing was changed"), "{text}");
+}
+
+/// Scenario: on Windows, the installer fails after it wrote a console file the
+/// previous version did not have, and another program holds that file open so that
+/// it cannot be deleted. The message names it and says that it is still there.
+#[cfg(windows)]
+#[test]
+fn a_new_console_file_locked_against_deletion_is_named() {
+    use super::replace_running::CONPTY_DLL;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+    let root = tempfile::tempdir().unwrap();
+    let held = std::sync::Arc::new(Mutex::new(None));
+    let hold = held.clone();
+    let machine = Machine::new(root.path(), move |dir| {
+        let file = dir.join(CONPTY_DLL);
+        std::fs::write(&file, "new").unwrap();
+        let locked = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&file)
+            .unwrap();
+        *hold.lock().unwrap() = Some(locked);
+        exited(2)
+    });
+    let error = machine.update(root.path(), &good_manifest()).unwrap_err();
+    drop(held.lock().unwrap().take().expect("the installer ran"));
+    let text = error.to_string();
+    assert_eq!(
+        std::fs::read_to_string(machine.dir.join(CONPTY_DLL)).unwrap(),
+        "new"
+    );
+    assert!(
+        text.contains("conpty.dll is new and could not be removed"),
+        "{text}"
+    );
+    assert!(!text.contains("Nothing was changed"), "{text}");
+}
+
 /// Scenario: the installer is ended after it wrote the new version to Windows'
 /// list of apps, which then cannot be written. The message says what the list has
 /// wrong, not that nothing was changed, whether the list named the old version
