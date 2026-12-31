@@ -93,6 +93,9 @@ pub(crate) use windows::{
     make_own_dir_private, task_descriptor_untrusted_writer, untrusted_folder_writer,
     untrusted_path_writer,
 };
+// Issue #3108: what a restore test may expect depends on it.
+#[cfg(all(windows, test))]
+pub(crate) use windows::knows_every_account;
 
 /// An access-allowed ACE (`ACCESS_ALLOWED_ACE_TYPE`).
 #[cfg_attr(not(windows), allow(dead_code))]
