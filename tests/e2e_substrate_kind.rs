@@ -472,6 +472,109 @@ fn kind_067_each_role_runs_in_its_own_image() {
     assert!(!said.contains("no reason given"), "{said}");
 }
 
+/// Run docker with `args` and `input`; what it printed.
+fn docker(args: &[&str], input: &str) -> String {
+    use std::{io::Write as _, process::Stdio};
+    let mut child = std::process::Command::new("docker")
+        .args(args)
+        .env("DOCKER_BUILDKIT", "1")
+        .env("BUILDX_BUILDER", "default")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.as_bytes()).unwrap();
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "docker {args:?}: {}", text(&out));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Scenario: On the developer KinD cluster, a person starts an agent with an image that is not in its registry yet. It does not start, its pane says why, and Substrate gives up on warming its template up. Once the image is there, the person starts it again and it runs in that image.
+#[spec("substrate/kind/068")]
+#[test]
+fn kind_068_an_agent_starts_once_its_image_is_there() {
+    use dot_agent_deck::substrate::{actors, ateapi_v1 as api};
+    let Some((cluster, deck, _cleanup)) = repository_deck() else {
+        return;
+    };
+    let Some(base) = cluster.e2e_plain_image.clone() else {
+        skip_kind(
+            "an image of its own is built from a second one (run scripts/substrate-kind.sh image --e2e)",
+        );
+        return;
+    };
+    // A digest the node has never had: it keeps an image under its digest,
+    // whatever its name.
+    let (named, _) = base.split_once("@sha256:").unwrap();
+    let built = format!("{named}:late");
+    let mark = format!("{}-{:?}", std::process::id(), std::time::SystemTime::now());
+    let file = format!("FROM {base}\nRUN echo '{mark}' > /late-image\n");
+    docker(&["build", "-t", &built, "-"], &file);
+    docker(&["push", "--quiet", &built], "");
+    let digests = "{{range .RepoDigests}}{{println .}}{{end}}";
+    let digests = docker(&["inspect", "-f", digests, &built], "");
+    let prefix = format!("{named}@");
+    let digest = digests
+        .lines()
+        .find_map(|l| l.strip_prefix(&prefix))
+        .unwrap();
+    let late = format!("{}/dad-late-image", named.split_once('/').unwrap().0);
+    let image = format!("{late}@{digest}");
+
+    let socket = &deck.socket;
+    let branch = Branch::new(&cluster);
+    let first = branch.commit(repository_team::ROLE, repository_team::ROLE_SCRIPT);
+    let start = |pane: &str| {
+        let command = format!("sh {}", repository_team::ROLE);
+        let mut body = repository::start_request(&command, pane, STUB_REPOSITORY);
+        body["repository"] = serde_json::json!({"url":STUB_REPOSITORY,"branch":branch.name});
+        body["size"] = serde_json::json!({"image":image});
+        let reply = repository::approve_and_start(socket, body);
+        assert_eq!(reply["ok"], true, "{reply}");
+        repository_team::Pane::of(socket, reply["id"].as_str().unwrap())
+    };
+    let mut pane = start("early");
+    pane.shows("the agent's actor crashed while starting: ", FIRST_START);
+    let said = pane.until_its_end(FIRST_START);
+    assert!(said.contains(digest), "{said}");
+
+    let rt = repository::runtime();
+    let named = api::ObjectRef {
+        atespace: cluster.atespace.clone(),
+        name: actors::template_name(&image, 500, 1024 * 1024 * 1024),
+    };
+    let template = || rt.block_on(kind_template(&cluster, named.clone()));
+    let warm_up = |template: &api::ActorTemplate| {
+        let status = template.status.clone().unwrap_or_default();
+        status.golden_snapshot_status.unwrap_or_default()
+    };
+    assert!(
+        repository::wait_for(FIRST_START, || !warm_up(&template())
+            .error_message
+            .is_empty()),
+        "its warm-up never failed"
+    );
+    let failed = template();
+    println!("the warm-up: {}", warm_up(&failed).error_message);
+
+    let tag = format!("{late}:dev");
+    docker(&["tag", &built, &tag], "");
+    docker(&["push", "--quiet", &tag], "");
+    let mut pane = start("again");
+    pane.shows(&format!("AT:{first}"), FIRST_START);
+    pane.runs(&format!("grep -qF '{mark}' /late-image"), "ITS-IMAGE");
+    // The same template, whose warm-up is not tried again.
+    let after = template();
+    assert_eq!(
+        after.metadata.as_ref().unwrap().uid,
+        failed.metadata.as_ref().unwrap().uid
+    );
+    assert!(!warm_up(&after).error_message.is_empty());
+}
+
 /// Scenario: On the developer KinD cluster, a person starts an agent from a branch of the stub's repository, and it dispatches another from there with one CPU and 2Gi. That one runs in an actor of its own with these limits, pushes to the branch it was given, and reports after the daemon was killed and started again. The dispatcher gets the report once, closes it by its name and is told the branch, and its actor is deleted.
 #[spec("substrate/kind/047")]
 #[test]
@@ -959,6 +1062,41 @@ async fn repository_actor_template(
     cluster: &KindCluster,
     actor: &str,
 ) -> dot_agent_deck::substrate::ateapi_v1::ActorTemplate {
+    use dot_agent_deck::substrate::ateapi_v1 as api;
+    let (mut client, bearer) = kind_control(cluster).await;
+    let mut request = tonic::Request::new(api::GetActorRequest {
+        actor: Some(api::ObjectRef {
+            atespace: cluster.atespace.clone(),
+            name: actor.into(),
+        }),
+    });
+    request.metadata_mut().insert("authorization", bearer);
+    let actor = client.get_actor(request).await.unwrap().into_inner();
+    kind_template(cluster, actor.actor_template.unwrap()).await
+}
+
+/// The template `named`.
+async fn kind_template(
+    cluster: &KindCluster,
+    named: dot_agent_deck::substrate::ateapi_v1::ObjectRef,
+) -> dot_agent_deck::substrate::ateapi_v1::ActorTemplate {
+    use dot_agent_deck::substrate::ateapi_v1 as api;
+    let (mut client, bearer) = kind_control(cluster).await;
+    let mut request = tonic::Request::new(api::GetActorTemplateRequest {
+        actor_template: Some(named),
+    });
+    request.metadata_mut().insert("authorization", bearer);
+    let answer = client.get_actor_template(request).await;
+    answer.unwrap().into_inner()
+}
+
+/// A client of Substrate's control API, and the token its requests carry.
+async fn kind_control(
+    cluster: &KindCluster,
+) -> (
+    dot_agent_deck::substrate::ateapi_v1::control_client::ControlClient<tonic::transport::Channel>,
+    tonic::metadata::MetadataValue<tonic::metadata::Ascii>,
+) {
     use dot_agent_deck::substrate::{
         ateapi_v1 as api, cluster_deck::ClusterDeck, control::control_api_server_name,
     };
@@ -976,30 +1114,11 @@ async fn repository_actor_template(
         .connect()
         .await
         .unwrap();
-    let mut client = api::control_client::ControlClient::new(channel);
-    let bearer: tonic::metadata::MetadataValue<_> =
-        format!("Bearer {}", deck.control_api_token().unwrap())
-            .parse()
-            .unwrap();
-    let mut request = tonic::Request::new(api::GetActorRequest {
-        actor: Some(api::ObjectRef {
-            atespace: cluster.atespace.clone(),
-            name: actor.into(),
-        }),
-    });
-    request
-        .metadata_mut()
-        .insert("authorization", bearer.clone());
-    let actor = client.get_actor(request).await.unwrap().into_inner();
-    let mut request = tonic::Request::new(api::GetActorTemplateRequest {
-        actor_template: actor.actor_template,
-    });
-    request.metadata_mut().insert("authorization", bearer);
-    client
-        .get_actor_template(request)
-        .await
-        .unwrap()
-        .into_inner()
+    let bearer = format!("Bearer {}", deck.control_api_token().unwrap());
+    (
+        api::control_client::ControlClient::new(channel),
+        bearer.parse().unwrap(),
+    )
 }
 
 fn text(out: &std::process::Output) -> String {
@@ -2396,6 +2515,8 @@ impl Drop for RealAgent {
         let raw = common::pane_snapshot_on(socket, &self.id);
         eprintln!("---- how what it wrote starts ----");
         eprintln!("{}", raw[..raw.len().min(3000)].escape_ascii());
+        eprintln!("---- and how it ends ----");
+        eprintln!("{}", raw[raw.len().saturating_sub(6000)..].escape_ascii());
         eprintln!("---- its cards and mail ----");
         let status = self
             .daemon

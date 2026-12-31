@@ -23292,6 +23292,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** a private registry, or the reason's words, which are the registry's.
 - **Platform coverage:** Linux with KinD.
 
+##### substrate/kind/068 — An agent starts once its image is there.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips as `substrate/kind/067`. It builds an image with the host's docker and pushes it to the local registry.
+- **Agent:** shell stand-in, dummy git credential only.
+- **Asserts:** an image the registry does not have ends the start with Substrate's reason in the pane, and Substrate gives up on the template's warm-up; once the image is pushed, a start with the same image runs in it, from that same template.
+- **Does not assert:** how long a start without a warm-up takes, or a registry that is slow or down.
+- **Platform coverage:** Linux with KinD.
+
 ##### substrate/kind/038 — A team from a branch keeps its commit, its trust and its tasks.
 - **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips without the cluster, image, dummy Secret and stub. It makes a branch of its own in the stub's pod and deletes it afterwards.
 - **Agent:** shell stand-ins; dummy git credential only.

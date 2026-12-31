@@ -59,8 +59,8 @@ struct Template {
     name: String,
     /// Its warm-up sandbox is named after it.
     uid: String,
-    /// Nothing can be started from it: its warm-up failed, or its deletion
-    /// began and did not finish.
+    /// Not worth keeping: its warm-up failed, so a sandbox starts from it
+    /// without a snapshot, or its deletion began and did not finish.
     broken: bool,
 }
 
@@ -244,7 +244,8 @@ fn kept_without_a_map(sandboxes: &[&Sandbox]) -> String {
 }
 
 /// The templates of the deck's that go: no sandbox but its own warm-up uses
-/// it, and it is not the `default`, unless nothing can be started from that.
+/// it, and it is not the `default`, unless its warm-up failed
+/// or its deletion began.
 fn unused<'a>(
     templates: &'a [Template],
     sandboxes: &[Sandbox],
@@ -781,7 +782,7 @@ mod tests {
     }
 
     /// A template goes once no sandbox but its own warm-up uses it. The
-    /// default size's stays, unless nothing can be started from it, and so
+    /// default size's stays, unless its warm-up failed or its deletion began, and so
     /// does one an agent uses, awake or asleep, and one the deck did not name.
     #[tokio::test]
     async fn an_unused_template_goes() {
