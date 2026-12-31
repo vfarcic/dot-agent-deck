@@ -14,7 +14,8 @@
 //!
 //! - A `#[spec("…")]` under `desktop/src-tauri/src`, and a catalog id that
 //!   starts a string in a `*.test.ts(x)`, `*.spec.ts(x)` or `*.shot.ts` file
-//!   under `desktop/` (which is how a vitest or Playwright title is written),
+//!   under `desktop/` (which is how a vitest or Playwright title is written)
+//!   or is listed in the brackets that end one (as driver titles do),
 //!   has an entry: a `##### <id>` heading or a `- **<id>**` list item.
 //! - A `##### <id>` heading outside the `## Test Case Catalog` sections has a
 //!   test: one of the above, or a driver test whose title starts with the id's
@@ -120,6 +121,7 @@ fn failures(catalog: &str, sources: &Sources) -> Vec<String> {
     }
     let spec = Regex::new(&format!(r#"#\[(?:\w+::)*spec\("({ID})"\)\]"#)).expect("regex");
     let title = Regex::new(&format!(r#"["'`]({ID})\b"#)).expect("regex");
+    let ending = Regex::new(&format!(r#"\(({ID}(?:, {ID})*)\)["'`]"#)).expect("regex");
     let driver = Regex::new(r#"["'`]([a-z][a-z0-9_]*_\d{3})(?:_\d+)?\b"#).expect("regex");
     let item = Regex::new(&format!(r"^- \*\*(?:Desktop catalog: )?({ID})\b")).expect("regex");
 
@@ -134,6 +136,11 @@ fn failures(catalog: &str, sources: &Sources) -> Vec<String> {
         for line in text.lines().filter(|line| !is_comment(line)) {
             for caps in title.captures_iter(line) {
                 named.entry(caps[1].to_string()).or_default().insert(file);
+            }
+            for caps in ending.captures_iter(line) {
+                for id in caps[1].split(", ") {
+                    named.entry(id.to_string()).or_default().insert(file);
+                }
             }
             for caps in driver.captures_iter(line) {
                 functions.insert(caps[1].to_string());
@@ -220,6 +227,26 @@ mod tests {
     #[test]
     fn a_catalog_that_names_every_desktop_test_passes() {
         assert_eq!(failures(CATALOG, &sources(RUST, WEB)), Vec::<String>::new());
+    }
+
+    /// A driver title numbers the scenario and ends with the ids it covers.
+    #[test]
+    fn the_ids_that_end_a_driver_title_are_named_by_it() {
+        let web = WEB
+            .replace(
+                "desktop/manage/001: asks once",
+                "page_002 asks (desktop/manage/001, desktop/age/001)",
+            )
+            .replace("desktop/age/001: the age", "the age");
+        assert_eq!(
+            failures(CATALOG, &sources(RUST, &web)),
+            Vec::<String>::new()
+        );
+
+        let unknown = web.replace("desktop/age/001)", "desktop/age/002)");
+        let found = failures(CATALOG, &sources(RUST, &unknown));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("desktop/age/002"), "{found:?}");
     }
 
     /// The gap this rule closes: a desktop entry taken out of the catalog.

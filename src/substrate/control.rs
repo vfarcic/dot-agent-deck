@@ -1063,6 +1063,7 @@ pub(crate) async fn refusing_control(
 #[cfg(test)]
 mod error_text_tests {
     use super::*;
+    use spec::spec;
 
     /// PRD #2662 M9e review E2: a create Substrate refused is answered; one
     /// that ran out of time, was cancelled or lost its connection is not,
@@ -1233,7 +1234,7 @@ mod error_text_tests {
     }
 
     /// Scenario: Substrate says that a sandbox crashed, or refuses one, and its words hold somebody else's credential: a token, an address with a password, or a token where the text is cut. The deck repeats the rest of the words and no part of the credential, from the moment the text enters it, so its log has none either.
-    #[spec::spec("substrate/start/040")]
+    #[spec("substrate/start/040")]
     #[test]
     fn start_040_what_substrate_says_holds_no_credential() {
         use crate::substrate::repository::HIDDEN;
