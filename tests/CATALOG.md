@@ -24520,7 +24520,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/start/039 — A waiting start does not wait for the removal lock.
 - **Layer:** fast unit (`src/substrate/actors.rs`), on a stand-in for Substrate's control plane with a paused clock.
 - **Agent:** none.
-- **Asserts:** while another session holds the lock, a start that waits for its image ends at its limit, and at once when its agent is closed.
+- **Asserts:** while another session holds the lock, a start that waits for its image ends at its limit, at once when its agent is closed, and as being removed when a removal of the deck began before.
 - **Does not assert:** a volume that does not answer.
 - **Platform coverage:** mac+linux.
 

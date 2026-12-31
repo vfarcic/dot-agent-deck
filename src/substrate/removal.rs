@@ -31,6 +31,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -118,7 +119,6 @@ impl Pending {
 /// removal: one lock over both, so a create either began before the removal
 /// (and is waited for) or is refused.
 struct Gate {
-    removing: bool,
     /// The deck's state directory, once the deck has one
     /// ([`init`]); without one nothing is noted on a volume.
     dir: Option<PathBuf>,
@@ -134,12 +134,16 @@ struct Gate {
 }
 
 static GATE: Mutex<Gate> = Mutex::new(Gate {
-    removing: false,
     dir: None,
     creating: Vec::new(),
     unanswered: Vec::new(),
     unreadable: None,
 });
+
+/// Whether the deck is being removed. Beside the lock and not in it, so that
+/// reading it never waits for the disk the lock is held over. It is set with
+/// the lock held ([`set_removing`]), and a create reads it with the lock held.
+static REMOVING: AtomicBool = AtomicBool::new(false);
 
 /// Woken each time a create ends.
 static ANSWERED: tokio::sync::Notify = tokio::sync::Notify::const_new();
@@ -161,6 +165,11 @@ pub(super) fn hold_the_gate() -> std::sync::mpsc::Sender<()> {
 
 fn gate() -> MutexGuard<'static, Gate> {
     GATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn set_removing(removing: bool) {
+    let _gate = gate();
+    REMOVING.store(removing, Ordering::SeqCst);
 }
 
 /// Take one entry equal to `pending` out of `list`; whether there was one.
@@ -224,21 +233,9 @@ pub fn init(dir: &Path) -> Result<(), String> {
     }
 }
 
-/// Whether this deck is being removed.
+/// Whether this deck is being removed, without waiting for the lock.
 pub fn is_removing() -> bool {
-    gate().removing
-}
-
-/// [`is_removing`] for one that asks again and again and must not stand
-/// still: `false` while another holds the lock, which is held over a write to
-/// the deck's volume.
-#[cfg(unix)]
-pub(super) fn is_seen_removing() -> bool {
-    match GATE.try_lock() {
-        Ok(gate) => gate.removing,
-        Err(std::sync::TryLockError::Poisoned(gate)) => gate.into_inner().removing,
-        Err(std::sync::TryLockError::WouldBlock) => false,
-    }
+    REMOVING.load(Ordering::SeqCst)
 }
 
 /// Whether the deck has never asked Substrate to create anything in its
@@ -293,7 +290,7 @@ impl Drop for CreateGuard {
 /// until the create is answered.
 pub fn begin_create(pending: Pending) -> Result<CreateGuard, String> {
     let mut gate = gate();
-    if gate.removing {
+    if is_removing() {
         return Err(BEING_REMOVED.to_string());
     }
     if let Some(why) = &gate.unreadable {
@@ -363,13 +360,13 @@ pub fn begin(dir: &Path) -> Result<(), String> {
             )
         })?;
     }
-    gate().removing = true;
+    set_removing(true);
     Ok(())
 }
 
 /// The deck, restarted, found its note: it goes on refusing starts.
 pub fn resume() {
-    gate().removing = true;
+    set_removing(true);
 }
 
 /// Wait up to `limit` for the creates under way to be answered; then every
@@ -1080,8 +1077,8 @@ mod tests {
     /// its own under nextest; this keeps one that does not from leaking its
     /// state into the next.
     fn fresh_gate() {
+        set_removing(false);
         *gate() = Gate {
-            removing: false,
             dir: None,
             creating: Vec::new(),
             unanswered: Vec::new(),
@@ -1580,7 +1577,7 @@ mod tests {
 
         // A restart: a new process starts with the gate open, finds the note
         // and refuses again, before any agent of the deck comes back.
-        gate().removing = false;
+        set_removing(false);
         begin_create(Pending::actor("a-restarted"))
             .unwrap()
             .answered();
@@ -1593,7 +1590,7 @@ mod tests {
         // Begun again, the note is kept as it was.
         begin(dir.path()).unwrap();
         assert!(wait_for_creates(Duration::from_millis(10)).await.is_empty());
-        gate().removing = false;
+        set_removing(false);
     }
 
     /// A create noted on the volume and never answered, whether its call
