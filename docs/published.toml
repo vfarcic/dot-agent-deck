@@ -85,7 +85,7 @@ description = "Start background units of AI agents (one agent or a team) from a 
 [[page]]
 slug = "brief"
 title = "Brief"
-description = "The Brief tab in an agent's pane in the desktop app: the page any agent composes about its work and what needs you, its buttons and how a press reaches the agent, which agents show Needs you, the deck's own checks, what it costs, the dot-agent-deck brief commands (fleet is an alias), and the TUI gap."
+description = "The Brief tab in an agent's pane in the desktop app: the page any agent composes about its work and what needs you, its buttons, forms, diagrams and charts, how a press reaches the agent, which agents show Needs you, the deck's own checks, what it costs, the dot-agent-deck brief commands (fleet is an alias), and the TUI gap."
 
 [[page]]
 slug = "closing-agents"

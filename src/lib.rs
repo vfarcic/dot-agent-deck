@@ -225,6 +225,8 @@ pub mod orchestrator_address;
 pub mod orchestrator_context;
 pub mod orchestrator_ext;
 pub mod osc52;
+pub mod page_libraries;
+pub mod painted_cursor;
 pub mod palette;
 pub mod pane;
 pub mod pane_input;

@@ -674,6 +674,8 @@ export interface FleetDelivery {
   detail?: string;
   messageId?: string;
   revision?: number;
+  /** PRD #3038 — the decision the press answers, as the app that made it named it. Absent for a press that answers none, and from a daemon or an app that predates it. */
+  decision?: string;
   /**
    * Issue #2620 — how the press reached the dispatcher (`typed` into its
    * input box, `native` as the user's own message through its integration,
@@ -764,6 +766,8 @@ export interface FleetControlRequest {
   /** What the user chose or typed at each of the button's placeholder paths: a text, or a multiple picker's options. */
   values: Record<string, string | string[]>;
   requestId: string;
+  /** PRD #3038 — the decision the text answers, when it answers one: 1 to 256 characters. The deck lists it with the press, so any app on that deck holds the decision; it never reaches the agent. */
+  decision?: string;
 }
 
 /** The deck's answer to a request for a fresh view. */

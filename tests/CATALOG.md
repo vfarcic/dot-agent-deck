@@ -8348,17 +8348,17 @@ without depending on the config struct API.
 
 - **Layer:** fast pure (`src/idle_instances.rs`), with explicit clock values.
 - **Agent:** none.
-- **Asserts:** an instance idle for a week owes reminders at 30 minutes, then 1, 6 and 24 hours after each, and none later; work in between starts the schedule over; several due instances of one orchestration owe one reminder, and reminding it leaves another orchestration's owed; a refused reminder stays owed and is retried a minute later; one that reached nobody because the orchestrator's agent went away is owed again at once; an instance counts only when it owes no report, has no card saying it waits, and its status is Idle or unknown to the deck, never while thinking, working, compacting, waiting, errored or blocked; the text carries the list, ask and close commands.
-- **Tests:** `on_demand_022_an_idle_instance_is_reminded_about_four_times`, `on_demand_022_new_work_starts_the_schedule_over`, `on_demand_022_one_reminder_covers_every_due_instance`, `on_demand_022_a_refused_reminder_stays_owed`, `on_demand_022_a_reminder_that_reached_nobody_is_owed_again`, `on_demand_022_only_an_idle_instance_counts`, `on_demand_022_the_reminder_gives_the_three_commands`.
+- **Asserts:** an instance idle for a week owes reminders at 30 minutes, then 1, 6 and 24 hours after each, and none later; work in between starts the schedule over; several due instances of one orchestration owe one reminder, and reminding it leaves another orchestration's owed; two instances that go idle apart are each reminded about at their own steps and neither after its last, and a reminder held back until both are due covers both and moves each to its own next step; a refused reminder stays owed and is retried a minute later; one that reached nobody because the orchestrator's agent went away is owed again at once; an instance counts only when it owes no report, has no card saying it waits, and its status is Idle or unknown to the deck, never while thinking, working, compacting, waiting, errored or blocked; the text carries the list, ask and close commands.
+- **Tests:** `on_demand_022_an_idle_instance_is_reminded_about_four_times`, `on_demand_022_new_work_starts_the_schedule_over`, `on_demand_022_one_reminder_covers_every_due_instance`, `on_demand_022_instances_idle_apart_keep_their_own_steps`, `on_demand_022_a_reminder_held_back_covers_instances_at_different_steps`, `on_demand_022_a_refused_reminder_stays_owed`, `on_demand_022_a_reminder_that_reached_nobody_is_owed_again`, `on_demand_022_only_an_idle_instance_counts`, `on_demand_022_the_reminder_gives_the_three_commands`.
 - **Does not assert:** delivery (orchestration/on-demand/023).
 
 ##### orchestration/on-demand/023 — An orchestrator is reminded in its inbox that it has idle instances.
 
 - **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`), e2e-only `DOT_AGENT_DECK_TEST_IDLE_REMINDER_SCHEDULE_MS` steps of one and two seconds.
 - **Agent:** shell orchestrator and reviewers, no agent credential.
-- **Asserts:** no reminder while both reviewers owe their reports; one for the two of them once they have reported, with the list, ask and close commands, and no second while it is unread; the second step's after the orchestrator fetches its inbox, then no more; one again after reviewer-1 gets a follow-up and reports; both reviewers stay live.
+- **Asserts:** no reminder while both reviewers owe their reports; one once both have reported, with the list, ask and close commands, and no second while it is unread; the second step's after the orchestrator fetches its inbox, then at most one more, for a reviewer the daemon saw idle a look after the other, then none; after reviewer-1 alone gets a follow-up and reports, exactly two again, the second only after a fetch, then none; never two new ones at once; both reviewers stay live.
 - **Test:** `on_demand_023_an_orchestrator_is_reminded_of_idle_instances`.
-- **Does not assert:** the production step lengths and status exclusions (orchestration/on-demand/022), what a real orchestrator does with the reminder, or desktop rendering.
+- **Does not assert:** the production step lengths and status exclusions (orchestration/on-demand/022), which reviewers a reminder covered, what a real orchestrator does with the reminder, or desktop rendering.
 - **Platform coverage:** mac+linux (Unix shell stand-in).
 
 ##### orchestration/on-demand/024 — The restart plan and the stop forecast agree on idle instances.
@@ -13385,6 +13385,13 @@ Under PRD #13's terminal-relative color model there is no baked light/dark palet
 - **Agent:** none (one in-memory focused pane fixture).
 - **Asserts:** the same focused-pane frame requests a visible terminal cursor in `UiMode::PaneInput` and no terminal cursor in `UiMode::Normal`, proving command mode skips `Frame::set_cursor_position`.
 - **Does not assert:** painted cursor-cell styling (covered by `mode/cursor/001`); cursor shape; unfocused panes; modal input cursors outside the terminal-pane path.
+- **Platform coverage:** mac+linux+windows.
+
+##### mode/cursor/003 — The hidden terminal cursor waits where the agent painted its own.
+- **Layer:** L1 (ratatui `TestBackend`, one whole frame through `draw_frame`; no PTY subprocess).
+- **Agent:** none (one in-memory focused pane that hides the cursor and paints one inverse cell, as Claude Code does in a Windows pane).
+- **Asserts:** in `UiMode::PaneInput` the terminal's cursor ends the frame on the painted cell, still hidden, so an input method composes at the agent's prompt (issue #3100).
+- **Does not assert:** a real input method or terminal emulator, which decide where composed text goes; finding the painted cursor in a real recording (`src/painted_cursor.rs`'s own tests); the desktop app, which is `desktop/e2e/terminal-composition.spec.ts`.
 - **Platform coverage:** mac+linux+windows.
 
 #### mode/chip
@@ -20586,6 +20593,25 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** a real agent or a real devbox, macOS, a start the daemon refuses (`desktop/add-deck/002`), or the agent's own output in the dialog, which it does not show.
 - **Platform coverage:** Linux WebKitGTK only.
 
+##### desktop/agent-page/028 — A page with scripts talks to the user through the deck, and ends with the app's document.
+
+- **Test:** `desktop/driver/agent-page.test.ts`, `agent_page_001` and `agent_page_003`; `desktop/driver/brief.live.test.ts`, `brief_017`.
+- **Layer:** native Tauri/WebKitGTK driver with a real daemon. The isolated host scenario mounts the app's component directly; the Brief scenarios start an agent through New agent and exercise its actual tab.
+- **Agent:** none in the isolated host scenario; an ordinary shell stand-in in `agent_page_003`; interactive Haiku in `brief_017` (local lane 2).
+- **Asserts:** the page has a process of its own, loads D3 from the app and sends a text the deck asks about; Send passes it on and the page hears that it was sent; Send and Cancel take presses of the display's own pointer, though the page paints all of their place; a real press on the display reaches the page's button, at 100% and where the page only is at 150% zoom; F6 pressed in the page brings the keyboard back to the app, and Ctrl+N there opens New agent; reloading the app ends the page's process and leaves nothing of it.
+- **Brief extension:** `agent_page_003` publishes a form and Mermaid through the shell agent's CLI, enters a percentage with the display's keys, keeps it over a compatible version and Terminal, confirms the exact text with one display pointer press, checks receipt visibility under the page, cancels another proposal, and measures the slot, dock and independently scrolling components. `brief_017` waits for the setup turn to finish before opening Brief, then asks interactive Haiku to compose its own percentage form and two-node Mermaid diagram from the catalog without supplied HTML. Linux accessibility must expose a visible, nonempty flowchart SVG containing Canary and Production and a visible Propose button; a drawing error fails. A display pointer selects the actual field, display keys enter 25, and one Send confirms the exact question; the agent receives that exact answer once and writes a unique proof file. Sanitized delivery-state samples retain the daemon’s styled terminal snapshot, receipts and composition transcript for diagnosis of held answers. Lane 2 requires local credentials and `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1` to fail on missing prerequisites. The scripted scenario also needs `/usr/bin/python3` with PyGObject and the Atspi 2.0 typelib; run its driver command under `GSETTINGS_BACKEND=memory dbus-run-session --` to keep accessibility settings isolated. Its sandbox permits shell composition, including the catalog’s JSON-generation program; `brief_016` retains its separate tool-permission check.
+- **Does not assert:** the app's own web process dying, or what holds the page in (`desktop/agent-page/tests/engine`).
+- **Platform coverage:** Linux WebKitGTK only.
+
+##### desktop/agent-page/032 — A page neither covers the deck's question nor answers it.
+
+- **Test:** `desktop/driver/agent-page.test.ts`, `agent_page_002`.
+- **Layer:** native Tauri/WebKitGTK driver with a real daemon, mounted as in 028. Presses and keys are the display's own.
+- **Agent:** none; HTML strings.
+- **Asserts:** a page hidden or covered while it is being opened leaves its place to the app, and takes presses once it is shown; Enter held on the page's button, Enter and Space do not send what the page asks for, and a press on Send does; an address opens after a press on Open and not before; Tauri's messages, IPC addresses and forged key events, tried by a page, get no answer and leave the app's address, zoom, dialogs, keyboard and what was sent as they were; the app's notice about a page that may still be running comes and goes with the events.
+- **Does not assert:** a real process that cannot be ended (`a_process_that_runs_on_is_told_of_and_counted` in the crate's engine tests).
+- **Platform coverage:** Linux WebKitGTK only.
+
 ##### desktop/icons/001 — Zooming in does not thicken the strokes of the line icons.
 
 - **Test:** `desktop/driver/icons.test.ts`, `icons_001`.
@@ -20859,6 +20885,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Platform coverage:** mac+linux.
 
 ##### fleet-view/cli/003 — Catalog three adds an agent-designed HTML page without retiring older catalogs.
+- **Script catalog extension:** `fleet_view_cli_003_script_catalog_teaches_pages_and_bundled_libraries` asks the public catalog builders for version four and checks ScriptPage, the offline page model, deck.send and its three answers, deck-update, library paths and versions from `PageLibrary::version()`, and form/chart/diagram examples. `fleet_view_cli_003_legacy_catalog_text_is_unchanged` compares versions one through three with pre-change text fixtures (trailing whitespace excluded).
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_cli_003_html_catalog_is_additive_and_needs_no_daemon`).
 - **Agent:** none.
 - **Asserts:** explicit catalog versions three, one and two print without starting a daemon; only three offers HtmlPage with html, data-fleet-prompt and data-fleet-open; structured Item and PromptButton remain offered in three; the text and JSON html prop do not advertise scripts, and both formats explain scripts do not run and warn against 100vh and height: 100% on html/body.
@@ -20905,6 +20932,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Platform coverage:** mac+linux.
 
 ##### fleet-view/send/006 — HTML pages round-trip unchanged under catalog three with component-specific limits.
+- **Script catalog extension:** `fleet_view_send_006_script_page_names_its_catalog_version` checks acceptance of ScriptPage at four, component/version-specific refusals below four, required nonempty HTML and the 128 KiB byte boundary including multibyte text. `fleet_view_send_006_html_script_refusals_agree_with_the_app` uses `fixtures/fleet_view/page_script_cases.json`, also read by `desktop/src/lib/agent-page.test.ts`, to require catalog-four HtmlPage refusals naming ScriptPage for executable content and preserve inert HtmlPage and catalog-three acceptance. These added validator cases do not spawn a daemon; `fleet-view/send/008` covers ScriptPage storage, section updates and CLI reads.
 - **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_send_006_html_page_round_trips_with_version_and_size_limits`).
 - **Agent:** recording stand-in dispatcher; failing stand-in gh prevents network access.
 - **Asserts:** catalog three stores an HtmlPage beside structured Item controls unchanged with catalog_version three; blank HTML and HTML past 128 KiB are refused with the component id and HTML reason, preserving the last good page; the size cap counts UTF-8 bytes and admits exactly the cap; negotiated versions one and two refuse HtmlPage with both versions named.
@@ -21019,6 +21047,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Platform coverage:** mac+linux.
 
 ##### fleet-view/request/004 — Requests name a catalog version and pending negotiation takes the lower version.
+- **Mixed script catalogs:** the existing scenario also opens pending requests in orders 4→3 and 3→4, expects one request, a ScriptPage refusal naming both versions, and a usable HtmlPage stored at three. This exercises the new daemon with older and newer viewers. `fleet-view-hardening.test.tsx` checks the older-app placeholder's fixed upgrade sentence beside a supported component and the absence of a dead form or page controls; it starts from the DTO's placeholder output. Neither test runs a historical app or daemon binary.
 - **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`).
 - **Agent:** two recording stand-in dispatchers.
 - **Asserts:** a legacy version-two request names fleet catalog --catalog-version 2; an omitted version names version one; both requests stay below 1024 bytes and omit the repository-guidance sentinel; lowering a pending request sends no second message and makes brief send refuse Item against version one without storing it.
@@ -21026,6 +21055,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Platform coverage:** mac+linux.
 
 ##### fleet-view/request/005 — A catalog-three compose request makes free HTML design the default.
+- **Version-four connection extension:** the existing function also opens a viewer asking for four and requires the actual delivered compose request to name four, with the catalog-three pass as its control. This catches the daemon silently clamping a new viewer to three. It does not cover an older executable or an aged ScriptPage catch-up.
 - **Layer:** L2 headless daemon and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_request_005_v3_asks_for_free_design_by_default`).
 - **Agent:** recording stand-in dispatcher.
 - **Asserts:** one legacy request names fleet catalog --catalog-version 3 and the stable phrase Design the page freely in HTML by default; it stays below 1024 bytes and a pending retry sends no duplicate.
@@ -21033,6 +21063,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Platform coverage:** mac+linux.
 
 ##### fleet-view/request/006 — An aged page gets a catch-up request; Refresh still asks for a rebuild.
+- **Mixed script catalogs (RED):** `fleet_view_request_006_an_aged_page_without_a_section_is_asked_for_whole` also requires a whole-page request when a version-three app opens an aged ScriptPage, or a version-four app opens an aged version-three scripted HtmlPage. Compatible static legacy and current scripted pages must still get accepted section updates. Assertions inspect the actual instruction delivered to the agent, not the store's catch-up flag.
 - **Exact request dialect (review F3):** `fleet_view_request_006_an_aged_page_gets_a_catch_up_and_refresh_a_rebuild` checks the complete legacy request text for first open, Refresh and catch-up, with fleet catalog/send/get; `fleet_view_request_006_brief_commands_are_exact_on_every_path` checks the same three paths with brief commands. Only the volatile numeric age is normalized; revision, acceptance minute, command arguments, prose, exact recipient and message count are retained.
 - **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_request_006_an_aged_page_gets_a_catch_up_and_refresh_a_rebuild`).
 - **Agent:** recording stand-in dispatcher.
@@ -21292,6 +21323,14 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Platform coverage:** mac+linux.
 
 #### fleet-view/message
+
+##### fleet-view/control/004 — A form's decision is kept with its press and never sent.
+
+- **Layer:** L2 daemon, lane 1 (`tests/e2e_fleet_view.rs`), both press verbs over the attach socket.
+- **Agent:** none; a stand-in dispatcher.
+- **Asserts:** a `decision` on `typed-press` and on `fleet-control` is listed with the press; the agent receives the text alone; an empty decision and one over 256 characters are refused with nothing sent or listed; the same request id with another decision is refused. The old and new shapes on the wire are unit tests (`a_press_decision_is_omitted_when_none_and_defaults_to_none` in `src/daemon_protocol.rs`, `a_listed_decision_is_optional_in_both_directions` in `src/fleet_view_store.rs`).
+- **Does not assert:** that the app holds the decision (`desktop/src/components/agent-page-brief.test.tsx`).
+- **Platform coverage:** mac+linux.
 
 ##### fleet-view/message/001 — An older desktop message reaches only its dispatcher once and tracks acknowledgement.
 - **Layer:** L2 headless daemon, CLI, attach and inbox receipt, lane 1 (`tests/e2e_fleet_view.rs`).
@@ -21722,6 +21761,262 @@ Fleet's first tests (PRD #2557), in the same tiers:
 
 - **Layer:** desktop jsdom (`desktop/src/components/brief-agent.test.tsx`).
 - **Asserts:** the missing brief capability produces an update sentence, distinct from not-answering, without a read or compose request.
+
+## Desktop agent pages (webview)
+
+##### desktop/agent-page/001 — Executable page content selects the separate native view.
+- **Brief connection extension:** `desktop/src/components/brief-agent.test.tsx` supplies ScriptPage through the real shell's per-agent Brief response, with the native boundary injected. A scripted ScriptPage, as root or as a layout's child, must expose the native host's keyboard control; a static ScriptPage and HtmlPage (including scripted legacy HtmlPage) keep the iframe and its one-click press. A browser gets a specific script/desktop notice. Oversized HTML gets the existing size notice before DOMParser reads it. `agent-page-brief.test.tsx` extends the connection through the real pagePress path and checks native lifetime, confirmations, holds, receipts, links and obstructions; native execution and form retention belong to the driver.
+- **Shared classification examples:** `desktop/src/lib/agent-page.test.ts` also reads the Rust validator's `page_script_cases.json`, including handlers, decoded and whitespace-bearing JavaScript addresses, templates, SVG and inert script mentions.
+
+- **Layer:** desktop jsdom (`desktop/src/lib/agent-page.test.ts`).
+- **Agent:** none; HTML strings.
+- **Asserts:** scripts, event-handler attributes and javascript addresses, including mixed case, SVG, legacy xlink and a character reference, require the native path; ordinary HTML, CSS, SVG, links, comments and text mentioning scripts keep the script-free path.
+- **Does not assert:** the Brief tab's integration with the selector, a native engine executing the HTML, or security enforcement.
+- **Platform coverage:** browser-independent parsing behavior.
+
+##### desktop/agent-page/002 — The deck's Send panel shows the page's full exact text.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-send.test.tsx`).
+- **Agent:** none; page-proposed text.
+- **Asserts:** the dialog lives in the deck's document outside a frame, attributes the proposal to the page, shows long text through its final characters and displays controls, invisible characters and literal marker text using the existing exact-text formatter; apparent HTML is text.
+- **Does not assert:** actual scrolling, clipping, native stacking or a real engine drawing the dialog.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/003 — Send passes one exact proposal through one callback.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-send.test.tsx`).
+- **Agent:** none; a deferred callback.
+- **Asserts:** nothing sends upon arrival; a ready Send passes the original text, whitespace and optional decision once, including a double click, while waiting for the result and after success.
+- **Does not assert:** daemon delivery, an agent's response or the Brief tab's callback wiring.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/004 — Cancel and Escape send nothing.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-send.test.tsx`).
+- **Agent:** none.
+- **Asserts:** Cancel and Escape each call the cancel callback once and never the send callback.
+- **Does not assert:** the operating system forwarding a key from a native view.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/005 — An arriving Send panel does not accept an accidental immediate confirmation.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-send.test.tsx`), controlled clock.
+- **Agent:** none.
+- **Asserts:** Send does not take focus; immediate Enter and clicks, including clicks at 100 ms and 499 ms, send nothing; a fresh click at 500 ms sends once.
+- **Does not assert:** native focus transfer or browser-generated keyboard activation.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/006 — A waiting proposal is neither replaced nor followed by a queued proposal.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-host.test.tsx`), injected native boundary.
+- **Agent:** none; raw native message events.
+- **Asserts:** a second request leaves the first text visible; the native view is hidden while the deck's dialog is open; Cancel restores it without a second panel; Send passes the first text and decision once without opening a queued request.
+- **Does not assert:** native layering or the page's message-rate limiter.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/007 — Fleet text refusals disable Send and explain why.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-send.test.tsx`).
+- **Agent:** none.
+- **Asserts:** an empty string, whitespace alone, text beyond the existing fleet limit, a refused character and command leaders after whitespace have no enabled Send and show a reason; the nonblank reasons match the existing fleet validators; the exact code-point limit is accepted without truncation, including astral characters.
+- **Does not assert:** every refused Unicode range (the fleet text-policy tests cover that) or daemon-side validation.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/008 — A refused send remains visible to the user.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-send.test.tsx`).
+- **Agent:** none; a callback refusing an already-answered decision.
+- **Asserts:** the callback's refusal reason appears after Send.
+- **Does not assert:** the daemon holding a decision or transport exceptions.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/009 — A native page follows its host's lifetime and rectangle.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-host.test.tsx`), injected native boundary and measured rectangles.
+- **Agent:** none.
+- **Asserts:** a shown page opens once with its HTML and rectangle, a same-page rerender keeps the view, unmount and replacement close the old view, a replacement can request a send, and resize, scroll and a layout move with neither notification update the rectangle without reopening it.
+- **Does not assert:** native view creation or pixel accuracy on a real display.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/010 — App overlays and inactive tabs hide the native page.
+- **Connected Brief:** `agent-page-brief.test.tsx` switches Terminal/Brief, registers a shared-stack overlay and separately mounts each of the thirteen actual dialogs named by the connection plan. Each hides the connected native page and restores that same page on unmount. `overlayLayers.test.ts` also inventories those dialogs and guards their dialog-layer registration. The two RED overlap cases mount the app's actual page-still-running toast and actual pending-approval marker, require visible room reserved for each, and require hiding when a toast leaves too little room; rectangles are measured fixtures. The native companion `agent_page_004` in `desktop/driver/agent-page.test.ts` uses the real Brief, the app's page-left notice and the engine's layout rectangles, with a tall toast stack as the overlap fixture.
+- **Clipping:** `agent-page-host.test.tsx` gives the page a place that reaches past the pane that clips it and past the window: the native view gets only the part to be seen, and is hidden with the reason when less than a usable size is left. A place that is all to be seen but too narrow or too low hides it too; it is back once the place grows, also with another page. The native companion `agent_page_005` opens the real Brief in a window of 1024 by 680 with receipts and warnings, zooms the app up to 300% and back, and at each step has the page report its own extent from a real pointer press; the warnings' text is a layout fixture.
+- **Overlay inventory control:** `desktop/src/hooks/overlayLayers.test.ts` enumerates selectors whose app stylesheet z-index is above the pane: the shared dialog backdrop (hide), notices and the approval marker (reserve overlapping height). A new layer above the pane or a non-numeric z-index requires the inventory to be reconsidered. It does not measure overlap or prove Brief passes the obscured signal.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-host.test.tsx`), injected native boundary.
+- **Agent:** none.
+- **Asserts:** an app dialog or menu obstruction hides the view, an inactive tab keeps it hidden, clearing only one obstruction does not show it, and returning to an unobscured tab restores it; an initially hidden tab does not request visible=true.
+- **Does not assert:** the Brief tab wiring the obstruction flag, native stacking or an actual on-screen flash.
+- **Platform coverage:** browser-independent React behavior. The Linux native companion `a_menu_goes_with_its_page` (`desktop/agent-page/tests/engine/scenarios.rs`) opens select and context menus and checks they close when the page is hidden, reporting a lingering menu before a second press can mask it as a failure to open.
+
+##### desktop/agent-page/011 — Foreign, hidden and malformed page events cannot raise Send.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-host.test.tsx`), injected native boundary.
+- **Agent:** none; foreign IDs, hidden-page requests and malformed raw messages.
+- **Asserts:** another view's request and end event do not affect the current page; requests while its tab or an overlay hides it are discarded; malformed send messages are ignored; a fresh valid visible-page request opens the panel without sending.
+- **Does not assert:** native event authentication or a complete schema fuzz test.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/012 — A request expires with its page.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-host.test.tsx`), injected native boundary.
+- **Agent:** none.
+- **Asserts:** ended, not-ended, replaced, unmounted and hidden pages lose their pending panel; a detached Send button and a late old-page request cannot send the stale proposal.
+- **Does not assert:** revoking a send the user already confirmed or ending the native process.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/013 — Native end reasons have plain explanations and useful Reload actions.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-host.test.tsx`), injected native boundary.
+- **Agent:** none; the crate's six end reasons and not-ended outcome.
+- **Asserts:** stalls, memory, flooding, oversized messages and crashes show readable reasons and Reload reopens the HTML with a fresh ID that ignores old events; failed protection shows its detail; a process that could not be ended is described as possibly still running and its pending proposal goes.
+- **Does not assert:** detecting these failures, ending a process or OS-specific recovery.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/014 — Failure to open a native page is visible.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-host.test.tsx`), injected native boundary.
+- **Agent:** none; rejected native-open promises.
+- **Asserts:** protection unavailable on an older Mac, too many open pages and native creation failure display their causes; recoverable open failures offer Reload and retry open.
+- **Does not assert:** running the app on older macOS, the native open-page cap or Tauri error serialization.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/015 — A late native open cannot revive an obsolete page.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-host.test.tsx`), deferred native-open promise.
+- **Agent:** none.
+- **Asserts:** an open resolving after replacement or unmount is closed and cannot raise a stale Send panel or send text.
+- **Does not assert:** a native open that never returns or a late subscription promise.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/016 — `deck.send` tells a page what became of its text.
+
+- **Layer:** desktop jsdom (`desktop/src/lib/agent-page-bridge.test.ts`), the page's document in a frame that runs its scripts.
+- **Agent:** none; the native side's `window.ipc` is a stand-in.
+- **Asserts:** the function is there before the page's first script; the exact text and decision leave once under the call's number; an answer to another call is ignored; sent, cancelled and refused with a reason settle the promise; a missing, long or second text and a bad decision are refused in the page without a message to the deck; a text and a decision are counted in characters and not in a string's units, also in a page that replaced the string's methods; a button's text over the limit reaches the deck as its beginning, marked as cut; a text or decision with half of a surrogate pair is refused in the page, also there.
+- **Does not assert:** the crate carrying either message (`desktop/agent-page/tests/engine`), or the user's answer (023).
+- **Platform coverage:** browser-independent script behavior.
+
+##### desktop/agent-page/017 — A page that replaced built-ins still sends through the deck's own function.
+
+- **Layer:** desktop jsdom (`desktop/src/lib/agent-page-bridge.test.ts`).
+- **Agent:** none.
+- **Asserts:** with `JSON`, `Promise`, `Map`, `call` and `apply` replaced and `deck` assigned to and deleted, `deck.send` still sends the exact text and settles; it also settles with options that throw when read and with a `toJSON` that throws, and takes the next text after that.
+- **Does not assert:** the merges and marks in such a page, which use the same built-ins and may stop.
+- **Platform coverage:** browser-independent script behavior.
+
+##### desktop/agent-page/018 — A scripted page's declared buttons and links reach the deck.
+
+- **Layer:** desktop jsdom (`desktop/src/lib/agent-page-bridge.test.ts`).
+- **Agent:** none.
+- **Asserts:** a declared prompt with its decision and its button's key, a deck link and a web link become requests; of two buttons that send the same text, the key is the pressed one's; a link the page's script handles, a link within the page and a `javascript:` link do not.
+- **Does not assert:** a real press (`desktop/driver/agent-page.test.ts` makes one), or what the deck does with a request (024, 026).
+- **Platform coverage:** browser-independent script behavior.
+
+##### desktop/agent-page/019 — A scripted page is drawn with the deck's facts.
+
+- **Layer:** desktop jsdom (`desktop/src/lib/agent-page-bridge.test.ts`).
+- **Agent:** none; marks as the deck writes them.
+- **Asserts:** a badge takes its text, the pressed button its stage, and the other buttons of a held decision are marked.
+- **Does not assert:** where the facts come from: the Brief tab does not hand them over yet.
+- **Platform coverage:** browser-independent script behavior.
+
+##### desktop/agent-page/020 — A new version of a scripted page merges by section.
+
+- **Layer:** desktop jsdom (`desktop/src/lib/agent-page-bridge.test.ts`).
+- **Agent:** none.
+- **Asserts:** the changed section and the theme change; typed text, focus, what a script drew, added to the page or set on the root stay; the script runs once and hears of each version once; a version with other scripts is told apart.
+- **Does not assert:** a browser's caret and policy (027).
+- **Platform coverage:** browser-independent script behavior.
+
+##### desktop/agent-page/021 — A page cannot break the app by naming elements like the app's methods.
+
+- **Layer:** desktop jsdom (`desktop/src/lib/agent-page-bridge.test.ts`).
+- **Agent:** none; HTML strings.
+- **Asserts:** a page whose fields and images are named `querySelectorAll`, `head` and the like is made into a whole document, with the deck's script first.
+- **Does not assert:** the crate's own protections.
+- **Platform coverage:** browser-independent parsing behavior.
+
+##### desktop/agent-page/022 — The app's side of a native page keeps its calls in order.
+
+- **Layer:** desktop jsdom (`desktop/src/lib/agent-page-native.test.ts`), injected Tauri calls.
+- **Agent:** none.
+- **Asserts:** the commands' names and arguments; places are coalesced and calls keep their order; versions and themes go out once the page listens, each from the one before; an oversized page is refused with the limit; nothing is asked of an ended page; no source of the app imports a library only pages may load.
+- **Does not assert:** the Rust commands (`desktop/src-tauri/src/agent_page.rs` and the driver scenario `agent_page_001`), or the built bundle.
+- **Platform coverage:** browser-independent behavior.
+
+##### desktop/agent-page/023 — A page hears what the user and the deck did with each text.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-asks.test.tsx`), injected native boundary, controlled clock.
+- **Agent:** none.
+- **Asserts:** sent, cancelled and refused under the call that asked; a second or hidden request is refused with a reason; a question that follows another has a reading time of its own; a text cut for its length is said to be only the beginning and has no Send; the keyboard goes back to the page after an answer.
+- **Does not assert:** a native view taking the keyboard.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/024 — A page opens nothing by itself.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-asks.test.tsx`), injected native boundary, controlled clock.
+- **Agent:** none.
+- **Asserts:** a web address and a deck place are shown first and opened by a press of Open in the deck alone, not by Cancel or by a press that comes too early; script, file, credential and oversized addresses have a reason and no Open.
+- **Does not assert:** the browser opening: the Brief tab does not connect `onOpen` yet.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/025 — An open page follows its versions, the deck's marks and the app's keys.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-asks.test.tsx`), injected native boundary.
+- **Agent:** none.
+- **Asserts:** a version is merged into the open view and takes a waiting question with it, and is opened anew where it cannot be merged; marks are told once the page listens; an app key pressed in the page reaches the app's handlers; leaving the page puts the keyboard on the control that leads back.
+- **Does not assert:** the native view hearing the keys (`the_apps_keys_work_in_a_page` in the crate's engine tests).
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/026 — A text the user sends reaches the press path checked and exact.
+- **Connected Brief:** `agent-page-brief.test.tsx` confirms exact form text through the real shell and pagePress, renders typed/inbox receipts from a daemon listing, blocks another answer to a held decision, displays an uncertain or refused send in the question, and cancels without sending. Duplicate text remains held in the same and next version, when moved to a declared button, and after app restart. Form retries go through the deck's confirm step in the same view, next version, replacement agent and fresh app, and a form's decision is held after an app restart. Checked agent targets and confirmed web addresses reach the app's actual opening controls, and an opener refusal remains visible to the user. Two independent buttons with the same text keep their own marks and holds. After an uncertain send the page hears a short reason of its own, while the question and the dock keep the whole one. Native boundary events and backend responses are injected; this does not assert daemon delivery or native text retention.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-asks.test.tsx`).
+- **Agent:** none.
+- **Asserts:** a text a button declares takes that button's key and decision from the app's own copy, whatever a script says; the page's word for which button was pressed counts only among buttons of that copy with the same text and decision; blank, long, hidden-character and command-leading texts, and a text or decision with half of a surrogate pair, stop ahead of the press path; its refusal comes back in its words.
+- **Does not assert:** the Brief tab's press path itself; `agent-page-brief.test.tsx` covers it.
+- **Platform coverage:** browser-independent behavior.
+
+##### desktop/agent-page/027 — A new version of a scripted page keeps the caret, the drawing and its one run.
+
+- **Layer:** desktop browser (`desktop/e2e/agent-page.spec.ts`), the page's document under the view's policy and sandbox.
+- **Agent:** none; the native side's `window.ipc` is a stand-in.
+- **Asserts:** after a merge the new state shows, typing goes on at the caret, the script's drawing stays and its script has run once; a real click on the second of two declared buttons with the same text reaches the deck under its own key; the policy blocks nothing of the deck's.
+- **Does not assert:** the native view and its other protections.
+- **Platform coverage:** Chromium and WebKit.
+
+##### desktop/agent-page/029 — Two pages at once keep apart.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-asks.test.tsx`), two hosts over the app's one adapter, injected Tauri calls.
+- **Agent:** none.
+- **Asserts:** each question is in its own page's place, hides that page alone, and is answered to it alone; one page's end leaves the other going; unmounting one closes its view alone.
+- **Does not assert:** two native views (`pages_opened_at_once_keep_apart` in the crate's engine tests).
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/030 — The host requests hiding a late view and placement before showing it.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-asks.test.tsx`), injected Tauri calls with a deferred open.
+- **Agent:** none.
+- **Asserts:** the host requests hiding a view whose open finishes while its tab is hidden or covered; it requests no showing until the page is visible and unobscured, then sends its bounds before asking to show it.
+- **Does not assert:** actual native visibility or a view starting hidden (032, and `a_page_is_hidden_until_it_is_shown` in the crate's engine tests). Observing the host's native calls cannot prove a late view does not flash before those calls arrive.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/031 — The app says that a closed page may still be running.
+
+- **Layer:** desktop jsdom (`desktop/src/components/agent-page-asks.test.tsx`), the app's hook over injected Tauri calls.
+- **Agent:** none.
+- **Asserts:** the notice comes with no page on the screen, counts the pages, stays closed for a page the user closed it for, comes back for another, and goes once all are gone.
+- **Does not assert:** the notice in the app's shell (032).
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/agent-page/033 — The catalog's own examples run with the bundled libraries.
+
+- **Layer:** desktop browser (`desktop/e2e/catalog-examples.spec.ts`), the example files `brief catalog --catalog-version 4` prints, in the page's document under the view's policy.
+- **Agent:** none; the native side's `window.ipc` is a stand-in.
+- **Asserts:** the form beside a diagram draws its Mermaid steps and asks the deck to send exactly the typed answer and its decision; with a diagram that cannot be read, or a library that is not there, the form still sends; the Mermaid, Chart.js and D3 examples each draw with the version in `desktop/package.json`; the printed example view sends several answers as one text and nothing when none is chosen; after a section update with the same scripts each drawing shows the new content and each form still sends; after an update that replaces the drawing's own element each library draws in the new one; the colour and the quoted label the catalog tells agents to write draw; no example logs an error. `the_script_catalog_prints_its_examples_whole` in `src/fleet_view.rs` checks that the catalog prints these files and has one for each bundled library.
+- **Does not assert:** the native view, or that a model copies the examples (`desktop/agent-page/028`).
+- **Platform coverage:** Chromium and WebKit.
 
 ## Test Case Catalog — Failed tool calls (issue #1835)
 

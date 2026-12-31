@@ -142,11 +142,13 @@ fn enqueue(
 /// `typed-press`: check the press as its inbox verb would, then type it,
 /// hand it to the agent's integration, or post it, by the agent's route. A
 /// repeat of `request_id` with the same press answers the first result and
-/// queues nothing again.
+/// queues nothing again. `decision` is what a control press answers
+/// ([`FleetControlRequest::decision`]); a message answers none.
 pub async fn press(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
     request: TypedPressRequest,
+    decision: Option<String>,
 ) -> TypedPressResult {
     let rid = request.request_id.clone();
     if !valid_request_id(&rid) {
@@ -159,7 +161,10 @@ pub async fn press(
             ),
         );
     }
-    let fingerprint = crate::typed_delivery::fingerprint(&request.press);
+    if let Some(why) = crate::fleet_view_store::decision_refusal(decision.as_deref()) {
+        return refused(&rid, CODE_REQUEST_INVALID, why);
+    }
+    let fingerprint = crate::typed_delivery::fingerprint(&request.press, decision.as_deref());
     let store = registry.typed_deliveries();
     // Review R1: the id is reserved before anything is checked, queued or
     // posted for it, so two callers of one id never both act on it.
@@ -191,6 +196,7 @@ pub async fn press(
                 text: text.clone(),
                 values: values.clone(),
                 request_id: rid.clone(),
+                decision,
             };
             fleet_control(registry, state, control).await
         }
@@ -270,6 +276,7 @@ async fn fleet_control(
                 &control.source_component_id,
                 &control.text,
                 Some(control.revision),
+                control.decision.as_deref(),
                 &delivery.id,
                 delivery.ledger(),
             );
@@ -282,6 +289,7 @@ async fn fleet_control(
             let source = control.source_component_id.clone();
             let text = control.text.clone();
             let revision = control.revision;
+            let decision = control.decision.clone();
             match crate::fleet_view_store::control(registry, state, control).await {
                 Ok(posted) => {
                     crate::fleet_view_store::record_typed(
@@ -292,6 +300,7 @@ async fn fleet_control(
                         &source,
                         &text,
                         Some(revision),
+                        decision.as_deref(),
                         &posted.message_id,
                         TypedLedger::inbox(why),
                     );
@@ -362,6 +371,7 @@ async fn fleet_message(
                 crate::fleet_view_store::MESSAGE_SOURCE_ID,
                 &message.text,
                 None,
+                None,
                 &delivery.id,
                 delivery.ledger(),
             );
@@ -380,6 +390,7 @@ async fn fleet_message(
                         &rid,
                         crate::fleet_view_store::MESSAGE_SOURCE_ID,
                         &text,
+                        None,
                         None,
                         &posted.message_id,
                         TypedLedger::inbox(why),

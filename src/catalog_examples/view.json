@@ -1,0 +1,8 @@
+[
+  {"version": "1.0", "createSurface": {"surfaceId": "fleet", "catalogId": "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json"}},
+  {"version": "1.0", "updateComponents": {"surfaceId": "fleet", "components": [
+    {"id": "root", "component": "Column", "children": ["page"]},
+    {"id": "page", "component": "ScriptPage", "html": "<!doctype html><html><head><style>body{font-family:var(--deck-font);color:var(--deck-text);background:var(--deck-bg);margin:0;padding:16px} label{display:block;margin:6px 0}</style></head><body><section id=\"headline\"><h1>3 flaky tests hold up the release</h1></section><section id=\"ask\"><form id=\"pick\"><label><input type=\"checkbox\" value=\"login_002\" checked> login_002, failed 4 of 20 runs</label><label><input type=\"checkbox\" value=\"sync_011\" checked> sync_011, failed 3 of 20 runs</label><label><input type=\"checkbox\" value=\"menu_005\"> menu_005, failed 1 of 20 runs</label><button>Fix these</button></form><p id=\"said\" role=\"status\"></p></section><script>const say = (text) => { document.getElementById('said').textContent = text; }; document.addEventListener('submit', async (event) => { event.preventDefault(); const picked = [...document.querySelectorAll('#pick input:checked')].map((box) => box.value); if (picked.length === 0) return say('Choose at least one.'); const { status, reason } = await deck.send(`Fix the flaky tests ${picked.join(', ')}`, { decision: 'flaky-tests' }); say(status === 'sent' ? 'Sent.' : reason ?? 'Not sent.'); });</script></body></html>"}
+  ]}},
+  {"version": "1.0", "updateDataModel": {"surfaceId": "fleet", "path": "/composedAt", "value": "2026-11-28T10:00:00Z"}}
+]

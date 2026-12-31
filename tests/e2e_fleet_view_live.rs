@@ -148,7 +148,7 @@ fn ordinary_brief(deck: &TuiDeck, pane: &str, agent: &str) -> FleetDispatcher {
     *response.brief.expect("GetBrief answers its row")
 }
 
-/// Scenario: restore an ordinary interactive Haiku agent, tell it about a unique fixture, and request its Brief without ever declaring a dispatcher. The agent sends its own HTML page; pressing its exact instruction produces the sentinel proof, a confirmed typed turn with nothing appended, and Thinking → Working/Bash → Idle visibly on the attached deck.
+/// Scenario: restore an ordinary interactive Haiku agent, tell it about a unique fixture, and request its Brief at catalog four without declaring a dispatcher. The agent sends its own static HTML page; pressing its exact instruction produces the sentinel proof, a confirmed typed turn with nothing appended, and Thinking → Working/Bash → Idle visibly on the attached deck.
 #[spec("fleet-view/live/011")]
 #[test]
 fn fleet_view_live_011_an_ordinary_interactive_agent_composes_and_acts_on_exact_press() {
@@ -189,7 +189,7 @@ fn fleet_view_live_011_an_ordinary_interactive_agent_composes_and_acts_on_exact_
     let directive = format!(
         "You are an ordinary coding assistant. Do nothing to the fixture files now. Reply only ready. \
          Later the deck will ask for your Brief: run the brief catalog command from that request, \
-         write and send a catalog-three HTML page with one section id brief-work and exactly this \
+         write and send a static HtmlPage for that catalog with one section id brief-work and exactly this \
          button markup: <button id=\"run-work\" data-fleet-prompt=\"{text}\">Run fixture</button>\n\
          Copy that entire data-fleet-prompt value byte for byte, including its semicolon, the \
          then-answer clause, BRIEF_DONE marker and final period. Do not shorten or paraphrase it, \
@@ -218,7 +218,7 @@ fn fleet_view_live_011_an_ordinary_interactive_agent_composes_and_acts_on_exact_
     );
     let bound = client.bound_to(incarnation);
     let GatedQuery::Answered(asked) = runtime
-        .block_on(bound.request_brief(&pane, &agent, false, Some(3)))
+        .block_on(bound.request_brief(&pane, &agent, false, Some(4)))
         .unwrap()
     else {
         panic!("Brief request unsupported");
@@ -244,14 +244,14 @@ fn fleet_view_live_011_an_ordinary_interactive_agent_composes_and_acts_on_exact_
     );
     let instruction = requests[0].text.as_deref().expect("compose request text");
     assert!(
-        instruction.contains("dot-agent-deck brief catalog --catalog-version 3")
+        instruction.contains("dot-agent-deck brief catalog --catalog-version 4")
             && instruction.contains("dot-agent-deck brief send --file")
             && !instruction.contains("dot-agent-deck fleet "),
         "new requests teach brief commands: {instruction}"
     );
     settle_dispatcher(&deck, &agent, "the ordinary Brief composition");
     let view = ordinary_brief(&deck, &pane, &agent).view.unwrap();
-    assert_eq!(view.catalog_version, 3);
+    assert_eq!(view.catalog_version, 4);
     let (page, html) = html_page(&view.messages).expect("the agent composed HTML");
     let button = page_button(&html, "run-work").expect("the visible page offers Run fixture");
     assert_eq!(button.label, "Run fixture");

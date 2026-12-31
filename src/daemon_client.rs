@@ -5210,6 +5210,7 @@ impl DaemonClient {
                 text: request.text.clone(),
                 values: request.values.clone(),
                 request_id: request.request_id.clone(),
+                decision: request.decision.clone(),
             },
         )
         .await
@@ -5241,9 +5242,22 @@ impl DaemonClient {
         &self,
         request: &crate::typed_delivery::TypedPressRequest,
     ) -> Result<GatedQuery<crate::typed_delivery::TypedPressResult>, ClientError> {
+        self.typed_press_deciding(request, None).await
+    }
+
+    /// PRD #3038: [`Self::typed_press`] of a control that answers `decision`
+    /// ([`crate::fleet_view_store::FleetControlRequest::decision`]). Not
+    /// withheld from a daemon that predates the field: it ignores it, and
+    /// lists the press without one.
+    pub async fn typed_press_deciding(
+        &self,
+        request: &crate::typed_delivery::TypedPressRequest,
+        decision: Option<&str>,
+    ) -> Result<GatedQuery<crate::typed_delivery::TypedPressResult>, ClientError> {
         let attach = AttachRequest::TypedPress {
             request_id: request.request_id.clone(),
             press: request.press.clone(),
+            decision: decision.map(str::to_string),
         };
         if let Some(error) = Self::unsendable(&attach) {
             return Err(error);
@@ -9403,6 +9417,7 @@ mod tests {
                         text: "Merge it".into(),
                         values: Default::default(),
                         request_id: "r-1".into(),
+                        decision: None,
                     })
                     .await,
                 Ok(GatedQuery::Answered(r)) if r.message_id == "m-1"
@@ -11771,6 +11786,7 @@ start = true
                     text: "Merge it".into(),
                     values: Default::default(),
                     request_id: "r-1".into(),
+                    decision: None,
                 }),
             )
             .await

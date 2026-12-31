@@ -764,7 +764,12 @@ jobs:
       - working-directory: desktop
         env:
           DAD_DRIVER_NATIVE_DRIVER: /usr/bin/WebKitWebDriver
-        timeout-minutes: 10
+        # The scenarios add up to 11m25s in runs 52628513135 and 52636152398
+        # (2026-12-29), where most waited some 25 s for a desktop portal that
+        # does not answer. `driver/harness.ts` spares them that by leaving them
+        # without a session bus; the limit also holds where it does not, with
+        # about a third more.
+        timeout-minutes: 15
         run: xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" pnpm test:driver
       # The harness writes a failing scenario's screenshot, page text,
       # terminal text and every sandbox log under `desktop/driver-results/`.
@@ -944,7 +949,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
-      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
+      - uses: taiki-e/install-action@2e53f2042a857e0917426871cbe3f2a9280eba17 # v2
         with:
           tool: cargo-nextest@0.9.152
       # The Pi extension's Node suites run from the fast tier
@@ -964,12 +969,21 @@ jobs:
         working-directory: pi-extension
       - run: npm run typecheck
         working-directory: pi-extension
+      # PRD #3038: the libraries a page with scripts may load, for the page view's
+      # step below to draw with. Before the first compile of the desktop crate,
+      # whose build embeds them where they are installed. `--prod` as they are
+      # dependencies of the app; pnpm's cache is left to the jobs that build it.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 12.9.0
+      - run: pnpm install --frozen-lockfile --prod --ignore-scripts
+        working-directory: desktop
       # The desktop crate's Linux build deps — the comment on `clippy`'s copy of
       # this step has why, and where else the same set is declared.
       - uses: ./.github/actions/apt-install
         with:
           cache-name: desktop-build
-          packages: ${{ env.DESKTOP_BUILD_DEBS }}
+          packages: ${{ env.DESKTOP_BUILD_DEBS }} xvfb
       # Issue #324: `release_channel_vars_005` runs the Homebrew/Scoop tasks
       # through go-task itself, since go-task's built-in shell — not bash — is
       # what executes them in release-publish.yml's `publish`. It skips where
@@ -1031,6 +1045,19 @@ jobs:
           # the debug info, which is most of a test build's `target/`: it links
           # faster and leaves a smaller cache entry for the 10 GB repository limit.
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # PRD #3038: the view that holds a page with scripts, on the real web engine
+      # (docs/develop/agent-page.md). In this job because `build` aggregates it, so
+      # a hole blocks the merge, and because the step above has compiled it: same
+      # `--workspace` selection, same profile. Not through nextest, whose JUnit file
+      # the upload below would then hold this step's results in place of the tier's.
+      # `-noreset`: the X server otherwise starts over whenever its last window
+      # closes, which is between any two of these.
+      - name: The page view keeps a page in (WebKitGTK)
+        timeout-minutes: 30
+        run: xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo test --workspace --test engine
+        env:
+          DAD_PAGE_ENGINE_TESTS: "1"
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
       # The patched crossterm's own test (vendor/crossterm/VENDORED.md), which
       # the step above does not run: the crate is outside the workspace.
       # `--locked` to the crate's own Cargo.lock, which pins the dev-dependencies
@@ -1085,7 +1112,7 @@ jobs:
         with:
           shared-key: build-release
           save-if: false
-      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
+      - uses: taiki-e/install-action@2e53f2042a857e0917426871cbe3f2a9280eba17 # v2
         with:
           tool: cargo-nextest@0.9.152
       # The Pi extension's Node suites in the lib tier, as in `test`.
@@ -1246,7 +1273,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
-      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
+      - uses: taiki-e/install-action@2e53f2042a857e0917426871cbe3f2a9280eba17 # v2
         with:
           tool: cargo-nextest@0.9.152
       # The same Linux deps `clippy` installs, for the same reason: the archive
@@ -1318,7 +1345,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: 1.100.1
-      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
+      - uses: taiki-e/install-action@2e53f2042a857e0917426871cbe3f2a9280eba17 # v2
         with:
           tool: cargo-nextest@0.9.152
       # The desktop crate's test binaries link these libraries at run time.
@@ -1346,12 +1373,19 @@ jobs:
       # and a slow transfer usually goes faster on a fresh connection. So the
       # first attempt gets a short limit and a second attempt a long one; a
       # failure that survives both still fails the shard.
+      #
+      # The pause is for GitHub not answering at all: on 2026-12-27 both attempts,
+      # one right after the other, ended in ETIMEDOUT within 4.5 minutes, so it is
+      # longer than that. With both limits used up it still leaves the tests 30 of
+      # the job's 60 minutes, less the set-up.
       - id: download-archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 5
         continue-on-error: true
         with:
           name: e2e-archive
+      - if: steps.download-archive.outcome != 'success'
+        run: sleep 300
       - if: steps.download-archive.outcome != 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 20
@@ -1746,7 +1780,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
-      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
+      - uses: taiki-e/install-action@2e53f2042a857e0917426871cbe3f2a9280eba17 # v2
         with:
           tool: cargo-nextest@0.9.152
       # Issue #2850: `CARGO_BUILD_WARNINGS=deny` (cargo's `build.warnings`) here
@@ -1768,6 +1802,22 @@ jobs:
       # clippy lint in a test can't fail Windows-only and be unreproducible on
       # the Linux pre-push gate (PRD #42 review S1).
       - run: cargo clippy -- -D warnings
+      # PRD #3038: as in the Linux `test` job.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 12.9.0
+      - run: pnpm install --frozen-lockfile --prod --ignore-scripts
+        working-directory: desktop
+      # PRD #3038: as the Linux `test` job's step of this name. Not blocking while
+      # no release publishes a Windows build: its result is a record. The crate
+      # still has to compile, for the test step below.
+      - name: The page view keeps a page in (WebView2, not blocking)
+        continue-on-error: true
+        timeout-minutes: 30
+        run: cargo test --workspace --test engine
+        env:
+          DAD_PAGE_ENGINE_TESTS: "1"
+          CARGO_BUILD_WARNINGS: deny  # as below, so nothing is compiled twice
       # test-fast tier only (CLAUDE.md #5): protocol/state + L1 render tests.
       # No `e2e` feature (needs real agents + LLM APIs) and no linkage-check /
       # `cargo xtask docs` steps — those stay on the Linux job.
@@ -1938,13 +1988,13 @@ jobs:
       # failure fails the job.
       - id: nextest
         continue-on-error: true
-        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
+        uses: taiki-e/install-action@2e53f2042a857e0917426871cbe3f2a9280eba17 # v2
         with:
           tool: cargo-nextest@0.9.152
       - if: steps.nextest.outcome == 'failure'
         run: sleep 60
       - if: steps.nextest.outcome == 'failure'
-        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
+        uses: taiki-e/install-action@2e53f2042a857e0917426871cbe3f2a9280eba17 # v2
         with:
           tool: cargo-nextest@0.9.152
       # Match the Linux `build` job's clippy invocation (no --all-targets) so a
@@ -1953,6 +2003,26 @@ jobs:
       # package selection, and the nextest step links both of its binaries.
       - id: clippy
         run: cargo clippy -- -D warnings
+      # PRD #3038: as in the Linux `test` job.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 12.9.0
+      - run: pnpm install --frozen-lockfile --prod --ignore-scripts
+        working-directory: desktop
+      # PRD #3038: as the Linux `test` job's step of this name, and this workflow's
+      # run of WKWebView. Ahead of the tests, which take most of this job's
+      # time, so a hole shows first; what it compiles they then need too.
+      - name: The page view keeps a page in (WKWebView)
+        if: ${{ !cancelled() && steps.clippy.outcome != 'skipped' }}
+        timeout-minutes: 30
+        # The file makes macOS ask the test's own name server about one made-up
+        # domain, so the test sees a name looked up.
+        run: |
+          sudo mkdir -p /etc/resolver
+          printf 'nameserver 127.0.0.1\nport 53535\n' | sudo tee /etc/resolver/page-engine.example.com
+          cargo test --workspace --test engine
+        env:
+          DAD_PAGE_ENGINE_TESTS: "1"
       # `--workspace` (issue #489), for the reason spelled out on the
       # build-windows step: the `test-fast` alias carries the flag on every
       # platform, so this job must run the xtask tests to keep "green locally"

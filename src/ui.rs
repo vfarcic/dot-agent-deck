@@ -2590,6 +2590,8 @@ struct UiState {
     copy_mode: Option<crate::copy_mode::CopyMode>,
     /// Screen rect of the focused pane (set during render, used for mouse mapping).
     focused_pane_rect: Option<Rect>,
+    /// Issue #3100: [`DrawnPanes::hidden_cursor`] of the frame being drawn.
+    hidden_cursor: Option<Position>,
     /// PRD #385 M2: every pane the last frame drew, with its outer rect, so a
     /// press selects in the pane under the pointer (set during render).
     drawn_pane_rects: Vec<(String, Rect)>,
@@ -3376,6 +3378,7 @@ impl UiState {
             pending_copy: None,
             copy_mode: None,
             focused_pane_rect: None,
+            hidden_cursor: None,
             drawn_pane_rects: Vec::new(),
             last_click: None,
             star_prompt_state: config::StarPromptState::default(),
@@ -25885,6 +25888,8 @@ fn draw_frame<B: ratatui::backend::Backend>(
         .downcast_ref::<EmbeddedPaneController>();
     let all_pane_ids = embedded_panes.map(|e| e.pane_ids()).unwrap_or_default();
     let focused_pane_id = embedded_panes.and_then(|e| e.focused_pane_id());
+    // Only a frame that draws the pane sets it again.
+    ui.hidden_cursor = None;
     let completed = terminal.draw(|frame| {
         let (frame_area, footer_rows) = FooterRows::reserve(
             frame.area(),
@@ -25932,6 +25937,11 @@ fn draw_frame<B: ratatui::backend::Backend>(
         );
     })?;
     record_flushed_confirmation(ui, completed.buffer);
+    // Issue #3100: this frame left the cursor hidden after the last cell it
+    // drew, and an input method composes at it all the same.
+    if let Some(at) = ui.hidden_cursor {
+        terminal.set_cursor_position(at)?;
+    }
     Ok(())
 }
 
@@ -27486,12 +27496,16 @@ struct DrawnPanes {
     /// PRD #385 M5: the pane copy mode is open on was not drawn (it closed,
     /// or is no longer on screen), so copy mode is to be closed.
     copy_mode_gone: bool,
+    /// Issue #3100: where the terminal's cursor waits, hidden, because the
+    /// agent being typed to hides it: on the one the agent painted, if any.
+    hidden_cursor: Option<Position>,
 }
 
 /// Keep what a frame drew on [`UiState`]: the rects the mouse is hit-tested
 /// against next, and the selection only while it is still showable.
 fn record_drawn_panes(ui: &mut UiState, drawn: DrawnPanes) {
     ui.focused_pane_rect = drawn.focused;
+    ui.hidden_cursor = drawn.hidden_cursor;
     ui.drawn_pane_rects = drawn.panes;
     if drawn.selection_stale {
         ui.selection = None;
@@ -27776,15 +27790,25 @@ fn render_terminal_panes(
         && let Ok(parser) = screen_arc.lock()
     {
         let screen = parser.screen();
-        if !screen.hide_cursor() && screen.scrollback() == 0 {
-            let (crow, ccol) = screen.cursor_position();
+        if screen.scrollback() == 0 {
+            // Issue #3100: an agent that hides the cursor may paint its own, and
+            // that is where an input method has to compose. `draw_frame` moves
+            // the terminal's cursor there without showing it.
+            let hidden = screen.hide_cursor();
+            let (crow, ccol) = crate::painted_cursor::painted_cursor(screen)
+                .unwrap_or_else(|| screen.cursor_position());
             // Inner area: 1-cell border on each side.
             let inner_x = rect.x + 1;
             let inner_y = rect.y + 1;
             let inner_w = rect.width.saturating_sub(2);
             let inner_h = rect.height.saturating_sub(2);
             if ccol < inner_w && crow < inner_h {
-                frame.set_cursor_position(Position::new(inner_x + ccol, inner_y + crow));
+                let at = Position::new(inner_x + ccol, inner_y + crow);
+                if hidden {
+                    drawn.hidden_cursor = Some(at);
+                } else {
+                    frame.set_cursor_position(at);
+                }
             }
         }
     }
@@ -42121,6 +42145,70 @@ mod tests {
         assert!(
             rows[1].starts_with("experimental: on"),
             "the 64x2 frame keeps its footer label on the bottom row: {rows:#?}"
+        );
+    }
+
+    /// Scenario: the focused pane's agent hides the terminal's cursor and paints
+    /// its own after `> ab`, then draws a status row, as Claude Code does in a
+    /// Windows pane. While the user types into the pane, the terminal's cursor
+    /// waits on the painted one, still hidden, so an input method composes at
+    /// the prompt.
+    #[spec("mode/cursor/003")]
+    #[test]
+    fn mode_cursor_003_a_hidden_cursor_waits_where_the_agent_painted_its_own() {
+        use ratatui::backend::TestBackend;
+
+        let pane = crate::embedded_pane::EmbeddedPaneController::for_render_seam_with_focused_pane(
+            "1",
+            20,
+            60,
+            b"\x1b[?25l\x1b[3;1H> ab\x1b[7m \x1b[27m\x1b[5;1Hstatus row",
+        );
+        let mut terminal =
+            Terminal::new(TestBackend::new(100, 30)).expect("TestBackend should construct");
+        let state = AppState::default();
+        let mut ui = default_ui();
+        ui.mode = UiMode::PaneInput;
+        let filtered = filter_sessions(&state, &ui);
+        let tab_view = ActiveTabView::Dashboard {
+            exclude_pane_ids: vec![],
+            zoomed: true,
+        };
+        let tab_bar = TabBarInfo {
+            show: false,
+            labels: vec!["Dashboard".into()],
+            active_index: 0,
+            orchestration_statuses: vec![],
+        };
+        let sources = FrameSources {
+            snapshot: &state,
+            filtered: &filtered,
+            tick: 0,
+            has_pane_control: true,
+            pane: &pane,
+            tab_view: &tab_view,
+            tab_bar: &tab_bar,
+            features: Features::test_with(false),
+            show_hook_notice: false,
+            wall_now: Utc::now(),
+        };
+        draw_frame(&mut terminal, &mut ui, &sources).expect("the frame draws");
+
+        let drawn = terminal.backend().buffer().clone();
+        let (x, y) = (0..drawn.area.height)
+            .flat_map(|y| (0..drawn.area.width - 4).map(move |x| (x, y)))
+            .find(|&(x, y)| {
+                (0u16..4).all(|i| drawn[(x + i, y)].symbol() == [">", " ", "a", "b"][i as usize])
+            })
+            .expect("the pane shows the agent's prompt");
+        assert_eq!(
+            terminal.backend().cursor_position(),
+            Position::new(x + 4, y),
+            "an input method composes at the terminal's cursor, so it belongs on the painted one"
+        );
+        assert!(
+            !terminal.backend().cursor_visible(),
+            "the agent paints its own cursor, so the terminal's stays hidden"
         );
     }
 

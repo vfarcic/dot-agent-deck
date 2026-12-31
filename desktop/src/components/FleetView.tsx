@@ -6,8 +6,10 @@ import { exactTextString } from "../lib/exactText";
 import { cardStatusClass, cardStatusLabel } from "../lib/statusWords";
 import { checkedRefLabels, isCommitUrl, openableReference, referenceView } from "../lib/checkedReferences";
 import { DISPLAY_LIMITS, clampAfter, clampText, codePointPrefix, displayActivity, displayText, displayTitle, domIdentity, quotedText, sanitizeText } from "../lib/displayText";
+import { agentPageNeedsNative, agentPageOwnPress, agentPageSend, type AgentPagePlace, type AgentPageSendCallback } from "../lib/agentPage";
+import { appAgentPageNative } from "../lib/agentPageApp";
 import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, FLEET_TOO_LONG, fleetLeadingCommandProblem, fleetProse, fleetTypedProblem } from "../lib/fleetLimits";
-import { FLEET_PAGE_COMPONENT, FLEET_PAGE_MAX_DECISION, FLEET_PAGE_MAX_TEXT, FLEET_PAGE_PREVIEW, fleetPageButtons, fleetPageMessage, fleetPageChoiceButton, fleetPagePressed, fleetPageSends, fleetPageTarget, fleetPageTargetKey, fleetPageTargetKeyValid, fleetPageTooLarge, type FleetPageButton, type FleetPageButtonAt, type FleetPageChoice } from "../lib/fleetPage";
+import { FLEET_PAGE_MAX_DECISION, FLEET_PAGE_MAX_TEXT, FLEET_PAGE_PREVIEW, fleetPageButtons, fleetPageMessage, fleetPageChoiceButton, fleetPagePressed, fleetPageSends, fleetPageTarget, fleetPageTargetKey, fleetPageTargetKeyValid, fleetPageTooLarge, isFleetPage, type FleetPageButton, type FleetPageButtonAt, type FleetPageChoice } from "../lib/fleetPage";
 import { FLEET_REFUSED_STALE_VIEW, newFleetRequestId } from "../lib/bridge";
 import type { FleetForgotten, FleetLostPress } from "../lib/fleetPresses";
 import { fleetDispatcherBlocked, fleetDispatcherBusy, fleetListedUnconfirmed, fleetListedWaiting, fleetPageDeliveredPast } from "../lib/fleetPageAnswer";
@@ -18,8 +20,11 @@ import { inboxHandoffUncertainWords, typedRouteWords, typedStatus } from "../lib
 import { reportRefusal } from "../lib/appControls";
 import { linkAnswers, type LinkAnswer } from "../lib/githubLinks";
 import type { CheckedRef, FleetDelivery, FleetDispatcher, FleetViewRequestAnswer, FleetViews } from "../types";
+import { OVERLAY_LAYER, useNoOverlayAbove } from "../hooks/useInertBackground";
+import { AgentPageHost } from "./AgentPageHost";
 import { BRIEF_SCROLL_REGION, BriefPageFrame, type FleetPageMarks, type FleetPageReport, type FleetPagesHeld } from "./BriefPageFrame";
 import { ExactText, ExactTextNote, IssueLabelChip } from "./ExactText";
+import { SendReview } from "./SendReview";
 import { Prose } from "./Prose";
 import { PullRequestBadge } from "./PullRequestBadge";
 
@@ -32,7 +37,8 @@ import { PullRequestBadge } from "./PullRequestBadge";
  * nothing else (an unknown type, or a child id that names nothing, draws
  * nothing), every string as text (never markup), and the deck's own facts
  * wherever a DeckRef or AgentRef names a pull request, issue, CI or agent.
- * A page designed in HTML is drawn by `BriefPageFrame`. The names here keep
+ * A page designed in HTML is drawn by `BriefPageFrame`, or by `AgentPageHost`
+ * when it runs scripts (PRD #3038). The names here keep
  * the wire's: a "dispatcher" is the agent whose Brief it is, and `fleet` the
  * feature's name on the wire and in what a page may write.
  */
@@ -45,6 +51,8 @@ const FLEET_VIEW_COMPONENTS = [
   "Item",
   /* Catalog version 3 (PRD #2737): a page the dispatcher designs in HTML. */
   "HtmlPage",
+  /* Catalog version 4 (PRD #3038): such a page with scripts of its own. */
+  "ScriptPage",
 ] as const;
 /**
  * Issue #2616: what the desktop puts in place of a component its catalog does
@@ -66,6 +74,8 @@ export interface FleetRefreshBy {
 
 /** What a press of a view's control or Refresh does, bound by the overview to the deck it is on. */
 export interface FleetDeckControls {
+  /** PRD #3038 — the deck these are of: agents of two decks can have one pane and agent id. */
+  deckId?: string;
   /** Ask the dispatcher for a fresh view (Refresh). Answers why not, or `undefined`. */
   refresh: (dispatcher: FleetDispatcher, by?: FleetRefreshBy) => string | undefined;
   /** PRD #3014 — whether the deck said, since this Brief was opened, that it asked the agent for a page and has no answer yet. */
@@ -83,8 +93,9 @@ export interface FleetDeckControls {
   /**
    * `ownButton`: a page press the page keeps by its button and guards itself, so no press of another button of the page
    * holds it (PRD #2737). `heard` is told what the deck answered; it is not called for a press refused before it was sent.
+   * `decision`: what a page's press answers, which the deck keeps with it (PRD #3038).
    */
-  press: (dispatcher: FleetDispatcher, sourceComponentId: string, text: string, values: FleetControlValues, requestId?: string, ownButton?: boolean, heard?: (answered: FleetPressAnswered) => void) => Promise<string | undefined>;
+  press: (dispatcher: FleetDispatcher, sourceComponentId: string, text: string, values: FleetControlValues, requestId?: string, ownButton?: boolean, heard?: (answered: FleetPressAnswered) => void, decision?: string) => Promise<string | undefined>;
   /**
    * PRD #2737 — where a press is in the deck's answer by its own request id:
    * awaiting it (`sending`), or its answer was lost (`uncertain`). `undefined`
@@ -278,6 +289,9 @@ export const FLEET_CONTROL_UNCERTAIN = "Not confirmed: the deck's answer did not
 
 /** Issue #2620 — the same for a press that went the typed way: Check again settles it. */
 export const FLEET_CONTROL_UNCERTAIN_TYPED = "Not confirmed: the deck's answer did not arrive, so this may have been sent. If it was, it shows below as sent and the button stays pressed until the agent sends an updated view. Check again asks the deck about this same press and sends nothing.";
+
+/** PRD #3038 — what a page with scripts hears of either: it can show no more than this, and the whole of it is under the page. */
+const FLEET_PAGE_UNCERTAIN_TOLD = "Not confirmed: this may have been sent. See the note under this page.";
 
 /** Issue #2620 — the label of the Check again an unconfirmed press offers: it asks the deck about that same press by its request id and sends nothing (review D1). What follows it is the text the press sent. */
 const FLEET_SEND_AGAIN = "Check again";
@@ -772,6 +786,14 @@ function drawnOf(view: ParsedView, kind: string): Component[] {
   });
 }
 
+/** Every page the agent designed that a parsed view draws, in the order it draws them. */
+function drawnPages(view: ParsedView): Component[] {
+  return view.drawn.flatMap((id) => {
+    const node = view.byId.get(id);
+    return node && isFleetPage(node) ? [node] : [];
+  });
+}
+
 /** Every PromptButton a parsed view draws, reachable from its root, in the order it draws them. */
 function promptButtons(view: ParsedView): Component[] {
   return drawnOf(view, "PromptButton");
@@ -984,7 +1006,7 @@ interface DrawContext {
 }
 
 /** PRD #2737 — press a page's button that sends exactly `text`, as if the user had: the one with the key `button` when it still sends it, else the first. Answers why nothing was sent, or the deck's answer as `press` does. */
-type FleetPressText = (text: string, button?: string) => Promise<string | undefined>;
+type FleetPressText = (text: string, button?: string, decision?: string) => Promise<string | undefined>;
 
 /** A dispatcher's page frames and their previews, by the page's component id. */
 interface FleetPageElements {
@@ -1075,6 +1097,20 @@ function ClearPress({ onClear, title = "Sends nothing. Use it once you have chec
   return <button type="button" className="button secondary compact fleet-dismiss-uncertain" title={title} onClick={onClear}>{FLEET_DISMISS_UNCERTAIN}</button>;
 }
 
+/** PRD #3038 — Press again on an unconfirmed text that a script of a page made up, so no button of the page sends it: the deck asks the user to confirm the exact text first. */
+function PressOwnAgain({ text, onPress }: { text: string; onPress: () => void }) {
+  const shown = clampText(text, FLEET_LIMITS.sentText);
+  return (
+    <button
+      type="button"
+      className="button secondary compact fleet-press-again"
+      aria-label={`${FLEET_PRESS_AGAIN}: ${exactTextString(shown).replace(/\s+/g, " ").trim()}`}
+      title="Asks you to confirm this text, then sends it to the agent as a new press. The first one was not confirmed, so the agent may get it twice."
+      onClick={onPress}
+    >{FLEET_PRESS_AGAIN}</button>
+  );
+}
+
 /**
  * Whether `delivery` is a press that reads Not confirmed and holds the buttons that send its text until the user lets go
  * of it (issue #2876): its line offers "I checked, clear this". An older desktop's message holds no button.
@@ -1089,7 +1125,7 @@ function pressLetGo(delivery: FleetDelivery, controls: FleetDeckControls): boole
 }
 
 /** The receipt of a sent text: the text exactly as sent, every invisible or reordering character as a marker (review of 2026-11-28, blocker 1). */
-function DeliveryLine({ delivery, controls, onDismiss, clamp = false }: { delivery: FleetDelivery; controls?: FleetDeckControls; onDismiss?: () => void; clamp?: boolean }) {
+function DeliveryLine({ delivery, controls, onDismiss, onPressAgain, clamp = false }: { delivery: FleetDelivery; controls?: FleetDeckControls; onDismiss?: () => void; onPressAgain?: () => void; clamp?: boolean }) {
   const words = deliveryWords(delivery);
   const text = clampText(delivery.text, FLEET_LIMITS.sentText);
   const clear = pressNotConfirmed(delivery) ? controls?.clearKeptPress : undefined;
@@ -1103,6 +1139,7 @@ function DeliveryLine({ delivery, controls, onDismiss, clamp = false }: { delive
       {delivery.state === "not_delivered" && delivery.typedState === undefined && <span className="fleet-delivery-why">Not sent: {displayText(delivery.detail ?? "the agent did not get it", DISPLAY_LIMITS.message)}</span>}
       {/* Keyed by the press: why an earlier one was not cancelled is never said of the one drawn in its place. */}
       {words.cancellable && <CancelPress key={delivery.requestId} delivery={delivery} controls={controls} testId={`fleet-view-cancel-${domIdentity(delivery.sourceComponentId)}`} />}
+      {onPressAgain !== undefined && <PressOwnAgain text={delivery.text} onPress={onPressAgain} />}
       {clear !== undefined && <ClearPress onClear={() => clear(delivery.requestId)} />}
       {clear === undefined && onDismiss !== undefined && <button type="button" className="fleet-restart-lost-dismiss" aria-label="Dismiss" title="Sends nothing. Use it once you have checked the agent's terminal." onClick={onDismiss}><X size={13} aria-hidden="true" /></button>}
     </div>
@@ -1418,7 +1455,7 @@ export function fleetPressHeld(dispatcher: FleetDispatcher, values: ReadonlyMap<
   const viewKey = fleetViewKey(dispatcher);
   const stillSends = (componentId: string, press: PagePress): boolean => {
     const node = view.drawn.includes(componentId) ? view.byId.get(componentId) : undefined;
-    if (node?.component === FLEET_PAGE_COMPONENT) return typeof node.html === "string" && fleetPageButtons(node.html).some((button) => button.text === press.text && fleetPressOnButton(press, button.key));
+    if (isFleetPage(node)) return typeof node?.html === "string" && fleetPageButtons(node.html).some((button) => button.text === press.text && fleetPressOnButton(press, button.key));
     return node?.component === "PromptButton" && (press.view === viewKey || fleetControlsOnScreen([dispatcher], () => values).some((control) => control.sourceComponentId === componentId && control.text === press.text));
   };
   return fleetPressHolding(pressed, viewKey, kept, (entry: FleetKeptPressStage) => mayStillArrive(entry.stage), stillSends);
@@ -1589,10 +1626,12 @@ interface FleetPageReview {
 }
 
 /**
- * PRD #2737 — a page the dispatcher designed (`HtmlPage`): what the deck keeps
- * and says about its presses and links, around the frame that draws it
- * ({@link BriefPageFrame}, which owns the sandbox and tells this component
- * what the user pressed). A press of
+ * PRD #2737 — a page the dispatcher designed (`HtmlPage`, `ScriptPage`): what
+ * the deck keeps and says about its presses and links, around what draws it:
+ * {@link BriefPageFrame}, which owns the sandbox and tells this component
+ * what the user pressed, or, for a page with scripts (PRD #3038),
+ * {@link AgentPageHost}, which asks the user about each text and address the
+ * page wants sent or opened before it comes here. A press of
  * a page's prompt button sends exactly its declared text to this dispatcher,
  * through the same press as a PromptButton's, and the frame writes where the
  * press is on that button itself; pressing a button whose press may still
@@ -1609,6 +1648,10 @@ interface FleetPageReview {
 function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const html = typeof node.html === "string" ? node.html : "";
   const tooLarge = useMemo(() => fleetPageTooLarge(html), [html]);
+  const scripted = agentPageNeedsNative(node);
+  const native = scripted ? appAgentPageNative() : undefined;
+  /* A native view is drawn over everything of the app's, so it is hidden while a dialog is open over the pane. */
+  const covered = !useNoOverlayAbove(OVERLAY_LAYER.pane);
   const [openWhy, setOpenWhy] = useState<string | undefined>(undefined);
   const [linkClicked] = useState(() => linkAnswers(setOpenWhy));
   const latest = useRef(ctx);
@@ -1739,12 +1782,15 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
     const apart = fleetStructuredKey(was.requestId);
     changePress(apart, () => ({ ...was, key: apart, button: key }));
   };
+  /* The button of the page shown that is `choice`, the one with `key` first; for a text only a script of the page makes up, which no button declares, that text as it was asked for (PRD #3038). */
+  const choiceNow = (choice: FleetPageChoice, key: string | undefined): FleetPageButton | undefined =>
+    fleetPageChoiceButton(htmlNow.current, choice, key) ?? (scripted ? agentPageOwnPress(htmlNow.current, choice, key) : undefined);
   /* The deck's confirm step for a button marked for review: `send` runs only once the user chooses Send for exactly that text, with the button of the page shown then that is the same choice. The page may have changed while the step was open: a choice it no longer has sends nothing. */
   const confirmFirst = (choice: FleetPageChoice, key: string | undefined, send: (button: FleetPageButton) => void) => latest.current.setPageReview?.(node.id, {
     text: choice.text,
     send: () => {
       latest.current.setPageReview?.(node.id, undefined);
-      const button = fleetPageChoiceButton(htmlNow.current, choice, key);
+      const button = choiceNow(choice, key);
       if (button === undefined) { latest.current.setPageRefused?.(node.id, fleetPageChoiceGone(choice.text)); return; }
       send(button);
     },
@@ -1812,7 +1858,7 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
     const answered = now.controls.press(now.dispatcher, node.id, text, {}, requestId, key !== undefined, (answer) => {
       heard = true;
       keep(answer);
-    }).then((why) => {
+    }, ...(decision !== undefined ? [decision] : [])).then((why) => {
       /* The deck was never asked: the press was refused before it was sent, for the reason returned. */
       if (!heard) keep(why === undefined ? { answer: "sent" } : { answer: "refused", why });
       return why;
@@ -1833,12 +1879,12 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
     const sending = fleetPageButtons(htmlNow.current).filter((one) => one.text === text);
     return sending.find((one) => one.key === button) ?? sending[0];
   };
-  /* Whether any of the page's buttons that send `text` is marked for review: Press again sends the text, whichever of them it presses, so the user confirms it first. */
-  const textReviewed = (text: string) => fleetPageButtons(htmlNow.current).some((one) => one.text === text && one.review === true);
+  /* Whether any of the page's buttons that send `text` is marked for review: Press again sends the text, whichever of them it presses, so the user confirms it first. So does every text of a page with scripts. */
+  const textReviewed = (text: string) => scripted || fleetPageButtons(htmlNow.current).some((one) => one.text === text && one.review === true);
   /* Press again on a press whose dispatcher stopped: the page's button that sends its text, the one pressed then if it still does. One marked for review is confirmed first: no answer comes until the user sends it, and none if they cancel, so the caller's warning stays. */
   const pressTextNow = useRef<FleetPressText>(async () => undefined);
-  pressTextNow.current = async (text, button) => {
-    const target = buttonSending(text, button);
+  pressTextNow.current = async (text, button, decision) => {
+    const target = buttonSending(text, button) ?? choiceNow({ text, decision }, button);
     if (target === undefined) return fleetPageChoiceGone(text);
     const send = async (one: FleetPageButton) => pressNow.current(one.key, text, one.decision, false, true);
     if (!textReviewed(text)) return send(target);
@@ -1867,13 +1913,17 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
     if (press === undefined) return false;
     const again = (button: FleetPageButton) => {
       const later = latest.current;
-      const why = later.controls.dismissUncertain?.(later.dispatcher, node.id, requestId);
-      if (why !== undefined) { later.setPageRefused?.(node.id, why); return; }
-      changePress(press.key, (one) => (one?.requestId === requestId ? undefined : one));
+      /* The answer still awaited here is let go of through its own warning, which can refuse. One of an earlier view, or that only the deck lists, has none. */
+      const { pressStateFor } = later.controls;
+      if (pressStateFor === undefined || pressStateFor(later.dispatcher, node.id)?.uncertainPresses?.some((one) => one.requestId === requestId) === true) {
+        const why = later.controls.dismissUncertain?.(later.dispatcher, node.id, requestId);
+        if (why !== undefined) { later.setPageRefused?.(node.id, why); return; }
+        changePress(press.key, (one) => (one?.requestId === requestId ? undefined : one));
+      } else clearPress(press);
       void pressNow.current(button.key, press.text, button.decision, false);
     };
     now.setPageRefused?.(node.id, undefined);
-    const button = fleetPageChoiceButton(htmlNow.current, press, fleetPressButton(press));
+    const button = choiceNow(press, fleetPressButton(press));
     if (button === undefined) now.setPageRefused?.(node.id, fleetPageChoiceGone(press.text));
     else if (textReviewed(press.text)) confirmFirst(press, button.key, again);
     else again(button);
@@ -1940,6 +1990,24 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
       }
       reportRefusal(now.controls.openWebPage?.(message.url) ?? Promise.resolve(FLEET_CANNOT_OPEN_PAGE), answer);
   };
+  /* A text a page with scripts asked to send, which the user has read in full and confirmed in the deck's own question (`AgentPageHost`): that question says why it was not sent. */
+  const sendAsked: AgentPageSendCallback = async (request) => {
+    const result = await agentPageSend(html, ({ key, text, decision }) => pressNow.current(key, text, decision, false, true))(request);
+    const uncertain = !result.ok && (result.reason === FLEET_CONTROL_UNCERTAIN || result.reason === FLEET_CONTROL_UNCERTAIN_TYPED);
+    return uncertain ? { ...result, told: FLEET_PAGE_UNCERTAIN_TOLD } : result;
+  };
+  /* A place such a page asked to open, and the user agreed to. */
+  const openAsked = async (place: AgentPagePlace): Promise<string | undefined> => {
+    const { controls, dispatcher } = latest.current;
+    if (place.kind === "web") return controls.openWebPage === undefined ? FLEET_CANNOT_OPEN_PAGE : controls.openWebPage(place.address);
+    /* The deck keys its facts by the target as the page wrote it, whose kind may be in any case. */
+    const { kind, value } = place.target;
+    const written = Object.keys(dispatcher.checkedRefs ?? {}).find((key) => {
+      const target = fleetPageTarget(key);
+      return target?.kind === kind && target.value === value;
+    });
+    return controls.openTarget === undefined ? FLEET_CANNOT_OPEN_TARGET : controls.openTarget(dispatcher, written ?? `${kind}:${value}`);
+  };
   const frameDrawn = (drawn: HTMLIFrameElement) => { latest.current.pageElements?.frames.set(node.id, drawn); };
   const frameGone = (drawn: HTMLIFrameElement, win: Window | undefined, held: FleetPagesHeld) => {
     const elements = latest.current.pageElements;
@@ -1957,7 +2025,7 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
     const settledHere = (requestId: string, how: "cleared" | "checked", answered?: FleetPressAnswered) => pressSettledNow.current(requestId, how, answered);
     settledMap?.set(node.id, settledHere);
     const textMap = latest.current.pageElements?.pressText;
-    const pressTextHere: FleetPressText = (text, button) => pressTextNow.current(text, button);
+    const pressTextHere: FleetPressText = (text, button, decision) => pressTextNow.current(text, button, decision);
     textMap?.set(node.id, pressTextHere);
     return () => {
       if (again?.get(node.id) === pressAgainHere) again.delete(node.id);
@@ -1978,30 +2046,52 @@ function FleetPage({ node, ctx }: { node: Component; ctx: DrawContext }) {
   });
   return (
     <div className="fleet-page" data-testid={`fleet-view-page-${domIdentity(node.id)}`}>
-      <BriefPageFrame componentId={node.id} html={html} name={name} brought={ctx.arrived === true} marks={marks} onReport={heard} onDrawn={frameDrawn} onGone={frameGone} />
+      {native !== undefined
+        ? <AgentPageHost
+            /* The page itself and not its version: a new version is merged into the open page, which keeps what the user typed. */
+            page={{ key: JSON.stringify([ctx.controls.deckId ?? "", ctx.dispatcher.dispatcherPaneId, ctx.dispatcher.agentId, ctx.dispatcher.incarnation ?? "", node.id]), html }}
+            visible={ctx.behind !== true}
+            obscured={covered}
+            native={native}
+            onSend={sendAsked}
+            onOpen={openAsked}
+            marks={marks}
+          />
+        : scripted
+        ? <p className="fleet-empty" role="note" data-testid={`fleet-view-page-needs-app-${domIdentity(node.id)}`}>This page runs scripts, so it is shown only in the DOT Deck desktop app. Open this agent&apos;s Brief there.</p>
+        : <BriefPageFrame componentId={node.id} html={html} name={name} brought={ctx.arrived === true} marks={marks} onReport={heard} onDrawn={frameDrawn} onGone={frameGone} />}
       {!tooLarge && openWhy !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-page-open-${domIdentity(node.id)}`}>{displayText(openWhy, DISPLAY_LIMITS.message)}</div>}
-      <UnplacedPresses kept={forgotten} name={name} clear={clearPress} testId={`fleet-view-page-forgotten-${domIdentity(node.id)}`} />
+      <UnplacedPresses kept={forgotten} name={name} again={(press) => (fleetOwnText(node, press) ? () => { pressAgainNow.current(press.requestId); } : undefined)} clear={clearPress} testId={`fleet-view-page-forgotten-${domIdentity(node.id)}`} />
     </div>
   );
 }
 
-/** PRD #2737 (issue #2876) — the presses nothing can place, each with what is known of it and "I checked, clear this", which sends nothing and lets its button go. */
-function UnplacedPresses({ kept, name, clear, testId }: { kept: readonly FleetKeptPressStage[]; name: string; clear: (press: PagePress) => void; testId: string }) {
+/** PRD #3038 — whether `press` sent a text that only a script of the page `node` makes up: no button there presses it again, so its warning offers that. */
+function fleetOwnText(node: Component, press: PagePress): boolean {
+  return agentPageNeedsNative(node) && agentPageOwnPress(node.html as string, press, fleetPressButton(press)) !== undefined;
+}
+
+/** PRD #2737 (issue #2876) — the presses nothing can place, each with what is known of it and "I checked, clear this", which sends nothing and lets its button go. `again` answers what presses it again, where no button does. */
+function UnplacedPresses({ kept, name, again, clear, testId }: { kept: readonly FleetKeptPressStage[]; name: string; again?: (press: PagePress) => (() => void) | undefined; clear: (press: PagePress) => void; testId: string }) {
   if (kept.length === 0) return null;
   /* Longer than a hold sentence quotes: two presses that begin alike are told apart here, where the user picks which to clear, and nothing follows the sentence but its button. */
   const text = (press: PagePress) => quotedText(press.text, DISPLAY_LIMITS.name);
   return (
     <ul className="fleet-page-forgotten" data-testid={testId}>
-      {kept.map(({ press, stage }) => (
+      {kept.map(({ press, stage }) => {
+        const pressAgain = again?.(press);
+        return (
         <li key={press.requestId} className="fleet-delivery is-uncertain" role="status">
           {stage?.forgotten !== true
             ? <>Not confirmed: the deck could not confirm your press of {text(press)}, so it may have reached {name}. Check its terminal.</>
             : press.answer === "uncertain"
             ? <>Not confirmed: the deck's answer to your press of {text(press)} was lost, so nothing can say whether it reached {name}. If it did, {name} answers it in this view.</>
             : <>Not confirmed: the deck no longer lists your press of {text(press)}, so it cannot say whether it reached {name}. If it did, {name} answers it in this view.</>}{" "}
+          {pressAgain !== undefined && <PressOwnAgain text={press.text} onPress={pressAgain} />}{" "}
           <ClearPress onClear={() => clear(press)} />
         </li>
-      ))}
+        );
+      })}
     </ul>
   );
 }
@@ -2032,13 +2122,13 @@ function PageReview({ node, ctx }: { node: Component; ctx: DrawContext }) {
         close();
       }}
     >
-      <span className="fleet-page-review-label">The page asks you to check this before it is sent to {name}:</span>
-      <span className="fleet-delivery-text"><ExactText text={shown} /></span>
-      <ExactTextNote text={shown} />
-      <div className="fleet-page-review-actions">
-        <button ref={cancel} type="button" className="button secondary compact" onClick={close}>Cancel</button>
-        <button type="button" className="button primary compact" title={`Sends exactly this text to ${name}`} onClick={() => review.send()}>Send this text</button>
-      </div>
+      <SendReview
+        asks={agentPageNeedsNative(node) ? `Check this before it is sent to ${name}:` : `The page asks you to check this before it is sent to ${name}:`}
+        text={shown}
+        cancel={cancel}
+        onCancel={close}
+        accept={<button type="button" className="button primary compact" title={`Sends exactly this text to ${name}`} onClick={() => review.send()}>Send this text</button>}
+      />
     </div>
   );
 }
@@ -2082,6 +2172,11 @@ function PageProgress({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const kept = ctx.dispatcher.deliveries.slice(-FLEET_LIMITS.deliveries).filter((entry) => entry.sourceComponentId === node.id && entry !== drawnByStage
     && (fleetListedWaiting(entry) || (pageOutcomeKept(entry) && !isDismissed(entry))));
   const dismiss = ctx.controls.dismissPageReceipt;
+  /* PRD #3038 — an unconfirmed text of the page's own script, learned from the deck's list: no button of the page sends it, so its line offers Press again. */
+  const againOf = (entry: FleetDelivery) => {
+    const press = pressNotConfirmed(entry) ? ctx.controls.keptPressesFor?.(ctx.dispatcher).find((one) => one.press.requestId === entry.requestId)?.press : undefined;
+    return press !== undefined && fleetOwnText(node, press) ? () => { ctx.pageElements?.pressAgain?.get(node.id)?.(entry.requestId); } : undefined;
+  };
   const dismissOf = (entry: FleetDelivery) => dismiss !== undefined && pageOutcomeKept(entry) ? () => dismiss(ctx.dispatcher, entry.requestId) : undefined;
   const again = state?.uncertainText === undefined ? undefined : clampText(state.uncertainText, FLEET_LIMITS.sentText);
   const name = displayText(ctx.dispatcher.name, DISPLAY_LIMITS.name) || "the agent";
@@ -2119,7 +2214,7 @@ function PageProgress({ node, ctx }: { node: Component; ctx: DrawContext }) {
   if (stage === null && refusal === undefined && early === undefined && lines.length === 0) return null;
   return (
     <div className="fleet-page-progress" data-testid={`fleet-view-page-progress-${domIdentity(node.id)}`}>
-      {lines.map((entry) => <DeliveryLine key={entry.requestId} delivery={entry} controls={ctx.controls} onDismiss={dismissOf(entry)} clamp />)}
+      {lines.map((entry) => <DeliveryLine key={entry.requestId} delivery={entry} controls={ctx.controls} onDismiss={dismissOf(entry)} onPressAgain={againOf(entry)} clamp />)}
       {stage}
       {/* Last: the receipts open at their foot, so why the press just made was not sent is in view however many earlier outcomes are kept (issue #3007). */}
       {early !== undefined && early !== refusal && <PageRefused id={node.id} why={early} />}
@@ -2443,6 +2538,14 @@ function Item({ node, ctx }: { node: Component; ctx: DrawContext }) {
   );
 }
 
+/** PRD #3038 — whether a page is drawn in a native view, which needs a place that does not scroll: not among the other components, but beside them (`DispatcherView`). */
+function drawnNative(node: Component): boolean {
+  return agentPageNeedsNative(node) && appAgentPageNative() !== undefined;
+}
+
+/** The components that only place others: with nothing in them they show nothing. */
+const PLACES_ONLY = new Set(["Column", "Row", "List"]);
+
 /**
  * One component and what it draws. Only components the parse admitted to the
  * drawn tree are drawn, each once (`ParsedView.childrenOf`, bounded in size
@@ -2589,7 +2692,8 @@ function Node({ id, ctx, bare = false }: { id: string; ctx: DrawContext; bare?: 
     case "ChoicePicker": return <ChoicePicker node={node} ctx={ctx} />;
     case "TextField": return <TextField node={node} ctx={ctx} />;
     case "PromptButton": return <PromptButton node={node} ctx={ctx} bare={bare} />;
-    case "HtmlPage": return <FleetPage node={node} ctx={ctx} />;
+    case "HtmlPage":
+    case "ScriptPage": return drawnNative(node) ? null : <FleetPage node={node} ctx={ctx} />;
     case FLEET_PLACEHOLDER_COMPONENT: return <p className="fleet-text-run v-caption tone-muted fleet-needs-newer-app" data-testid={`fleet-view-needs-newer-app-${domIdentity(node.id)}`}>{FLEET_PLACEHOLDER_TEXT}</p>;
     default: return null;
   }
@@ -2665,15 +2769,20 @@ export function fleetRestartLostWords(): string {
  * A page the dispatcher designed (PRD #2737) is one control whose buttons
  * each send their `data-fleet-prompt`: it is a target when one of its
  * buttons sends exactly that text (PR #2759 review).
+ * A text a page's script made up (PRD #3038) is on no button: its target is the
+ * page of the same id, which has the user confirm it.
  * `undefined` when none, or more than one control, shows that text.
  */
 function fleetRestartPressTarget(entry: FleetLostPress, dispatcher: FleetDispatcher, values: ReadonlyMap<string, unknown> | undefined): FleetControlOnScreen | undefined {
   const view = parsedFleetView(dispatcher.view?.messages);
-  const pages = drawnOf(view, FLEET_PAGE_COMPONENT)
+  const pages = drawnPages(view)
     .filter((page) => typeof page.html === "string" && fleetPageSends(page.html, entry.text))
     .map((page): FleetControlOnScreen => ({ dispatcher, sourceComponentId: page.id, text: entry.text, values: {}, cut: false }));
   const same = [...fleetControlsOnScreen([dispatcher], () => values).filter((control) => !control.cut && control.text === entry.text), ...pages];
-  return same.find((control) => control.sourceComponentId === entry.sourceComponentId) ?? (same.length === 1 ? same[0] : undefined);
+  const target = same.find((control) => control.sourceComponentId === entry.sourceComponentId) ?? (same.length === 1 ? same[0] : undefined);
+  if (target !== undefined || same.length > 0) return target;
+  const asked = drawnPages(view).find((page) => page.id === entry.sourceComponentId && agentPageNeedsNative(page) && agentPageOwnPress(page.html as string, entry, entry.button) !== undefined);
+  return asked && { dispatcher, sourceComponentId: asked.id, text: entry.text, values: {}, cut: false };
 }
 
 /** Issue #2620 — one press not confirmed when its dispatcher stopped: its text, Press again where a dispatcher is shown in its pane, and a Dismiss that sends nothing. */
@@ -2802,7 +2911,16 @@ function DispatcherView({ dispatcher, arrived, behind, controls, values, setValu
   };
   /* A control's delivery is drawn under its button; one whose button the
      current view no longer has is listed after the view. */
-  const pages = drawnOf(view, FLEET_PAGE_COMPONENT);
+  const pages = drawnPages(view);
+  /* PRD #3038 — the pages in native views, and whether the view draws anything else: those fill the place left, and the rest scrolls in an area of its own. */
+  const natives = pages.filter(drawnNative);
+  const beside = view.cut || view.drawn.some((id) => {
+    const node = view.byId.get(id);
+    return node !== undefined && !PLACES_ONLY.has(node.component) && !natives.includes(node);
+  });
+  const composed = natives.length === 0 || beside
+    ? <><Node id="root" ctx={ctx} />{view.cut && <p className="fleet-empty" role="note" data-testid="fleet-view-cut">Part of this view is not drawn: it is larger or deeper than Brief draws. Ask the agent for a smaller view.</p>}</>
+    : null;
   const pageIds = new Set(pages.map((page) => page.id));
   /* What the view shown has for a page of the view before. */
   const pageAfter = (componentId: string): FleetPageAfter => {
@@ -2863,14 +2981,14 @@ function DispatcherView({ dispatcher, arrived, behind, controls, values, setValu
   const latestOf = new Map(leftOver.map((delivery) => [delivery.sourceComponentId, delivery]));
   const orphaned = leftOver.filter((delivery) => fleetListedWaiting(delivery) || (!promptIds.has(delivery.sourceComponentId) && latestOf.get(delivery.sourceComponentId) === delivery));
   return (
-    <article className={`fleet-dispatcher${pages.length > 0 ? " has-page" : ""}${fleetBriefWaiting(dispatcher, controls) ? " is-waiting" : ""}`} data-testid={`fleet-view-dispatcher-${dispatcher.dispatcherPaneId}`} aria-label={`Brief of ${displayText(dispatcher.name, DISPLAY_LIMITS.name) || "the agent"}`}>
+    <article className={`fleet-dispatcher${pages.length > 0 ? " has-page" : ""}${natives.length > 0 ? " has-native-page" : ""}${fleetBriefWaiting(dispatcher, controls) ? " is-waiting" : ""}`} data-testid={`fleet-view-dispatcher-${dispatcher.dispatcherPaneId}`} aria-label={`Brief of ${displayText(dispatcher.name, DISPLAY_LIMITS.name) || "the agent"}`}>
       <DeckLine dispatcher={dispatcher} controls={controls} />
       <RestartLostLines entries={(controls.restartLost?.() ?? []).filter((entry) => entry.dispatcherPaneId === dispatcher.dispatcherPaneId)} dispatcher={dispatcher} values={values} controls={controls} pageElements={pageElements} testId={`fleet-view-restart-lost-${domIdentity(dispatcher.dispatcherPaneId)}`} />
       {typeof dispatcher.refused === "string" && dispatcher.view === null
         ? <p className="fleet-empty" role="note" data-testid="fleet-view-refused">The deck could not draw this agent's view: {displayText(dispatcher.refused, DISPLAY_LIMITS.message)}. Press Refresh to ask it for a new one.</p>
         : dispatcher.view
         /* What the dispatcher composed is drawn anew for each publication (keyed by view id and revision), except a view with a page: its frame stays, and each later page is merged into it (PRD #2737). */
-        ? <div className="fleet-surface" key={pages.length > 0 ? "page" : `${dispatcher.view.viewId}\u0000${dispatcher.view.revision}`}><Node id="root" ctx={ctx} />{view.cut && <p className="fleet-empty" role="note" data-testid="fleet-view-cut">Part of this view is not drawn: it is larger or deeper than Brief draws. Ask the agent for a smaller view.</p>}</div>
+        ? <div className="fleet-surface" key={pages.length > 0 ? "page" : `${dispatcher.view.viewId}\u0000${dispatcher.view.revision}`}>{natives.length === 0 ? composed : <>{composed !== null && <div className="fleet-beside">{composed}</div>}{natives.map((page) => <FleetPage key={page.id} node={page} ctx={ctx} />)}</>}</div>
         : <BriefEmpty dispatcher={dispatcher} controls={controls} />}
       <UnplacedPresses kept={unplaced} name={displayText(dispatcher.name, DISPLAY_LIMITS.name) || "the agent"} clear={(press) => controls.clearKeptPress?.(press.requestId)} testId={`fleet-view-unplaced-${domIdentity(dispatcher.dispatcherPaneId)}`} />
       {orphaned.length > 0 && <div className="fleet-sent">{orphaned.map((delivery) => <DeliveryLine key={delivery.requestId} delivery={delivery} controls={controls} />)}</div>}
