@@ -702,6 +702,47 @@ fn the_console_files_of_an_installer_ended_half_way_are_undone() {
     }
 }
 
+/// Scenario: a console file cannot be read when the update starts, and the
+/// installer then fails. The file was there, so it stays, and the message names it
+/// instead of saying that nothing was changed. A folder at its name stands in for
+/// a file that cannot be read.
+#[test]
+fn a_console_file_that_could_not_be_read_is_not_removed() {
+    use super::replace_running::CONPTY_DLL;
+    let root = tempfile::tempdir().unwrap();
+    let machine = Machine::new(root.path(), |dir| {
+        std::fs::remove_dir(dir.join(CONPTY_DLL)).unwrap();
+        std::fs::write(dir.join(CONPTY_DLL), "there").unwrap();
+        exited(2)
+    });
+    let file = machine.dir.join(CONPTY_DLL);
+    std::fs::create_dir(&file).unwrap();
+    let error = machine.update(root.path(), &good_manifest()).unwrap_err();
+    let text = error.to_string();
+    assert_eq!(std::fs::read_to_string(file).ok().as_deref(), Some("there"));
+    assert!(text.contains("conpty.dll could not be read"), "{text}");
+    assert!(!text.contains("Nothing was changed"), "{text}");
+}
+
+/// Scenario: the installer fails after it wrote a console file the previous version
+/// did not have, and that file cannot be removed. The message says that it is still
+/// there, not that nothing was changed. A folder at its name stands in for a file
+/// that cannot be removed.
+#[test]
+fn a_new_console_file_that_cannot_be_removed_is_named() {
+    use super::replace_running::CONPTY_DLL;
+    let root = tempfile::tempdir().unwrap();
+    let machine = Machine::new(root.path(), |dir| {
+        std::fs::create_dir(dir.join(CONPTY_DLL)).unwrap();
+        exited(2)
+    });
+    let error = machine.update(root.path(), &good_manifest()).unwrap_err();
+    let text = error.to_string();
+    assert!(text.contains("conpty.dll"), "{text}");
+    assert!(text.contains("could not be removed"), "{text}");
+    assert!(!text.contains("Nothing was changed"), "{text}");
+}
+
 /// Scenario: the installer is ended after it wrote the new version to Windows'
 /// list of apps, which then cannot be written. The message says what the list has
 /// wrong, not that nothing was changed, whether the list named the old version

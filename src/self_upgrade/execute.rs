@@ -1518,9 +1518,14 @@ pub fn run_installer(
     dir: &Path,
     version: &str,
 ) -> Result<(), UpgradeError> {
+    // `Ok(None)` is a file that was not there. One that could not be read was.
     let with_hash = |name: &str| {
         let path = dir.join(name);
-        let previous = verify::file_sha256(&path).ok();
+        let previous = match verify::file_sha256(&path) {
+            Ok(hash) => Ok(Some(hash)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        };
         (path, previous)
     };
     let programs = [WINDOWS_APP_EXE, WINDOWS_CLI_EXE].map(with_hash);
@@ -1574,16 +1579,29 @@ pub fn run_installer(
             None => format!("Windows did not start it ({error})"),
         },
     };
+    let mut problems = Vec::new();
     // A console file the previous version did not have is taken away again: the
     // deck would use the two, one of them possibly half written.
-    for (path, _) in console.iter().filter(|(_, previous)| previous.is_none()) {
-        let _ = std::fs::remove_file(path);
+    for (path, _) in console.iter().filter(|(_, was)| matches!(was, Ok(None))) {
+        if let Err(error) = std::fs::remove_file(path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            problems.push(format!(
+                "{} is new and could not be removed: {error}",
+                path.display()
+            ));
+        }
     }
-    let mut problems: Vec<String> = programs
-        .iter()
-        .chain(&console)
-        .filter_map(|(path, previous)| replace_running::put_back(path, previous.as_deref()?).err())
-        .collect();
+    for (path, previous) in programs.iter().chain(&console) {
+        match previous {
+            Ok(Some(hash)) => problems.extend(replace_running::put_back(path, hash).err()),
+            Ok(None) => {}
+            Err(error) => problems.push(format!(
+                "{} could not be read before the update, so it may be another version's: {error}",
+                path.display()
+            )),
+        }
+    }
     let now_listed = listed_windows_version(host);
     if now_listed != listed
         && let Err(error) =
