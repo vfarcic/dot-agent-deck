@@ -3132,6 +3132,24 @@ pub(crate) mod antigravity_tests {
         assert_eq!(agy.holds(&unindented, LINE), Some(ComposerText::Other));
     }
 
+    /// `agy` 1.6.5 redraws its model's name while the line is typed, then goes
+    /// back with whichever sequence is shorter, `CSI D` or a back tab
+    /// (`CSI Z`). The bytes are what it drew for the deck's line at 180 columns
+    /// in a sandbox (2026-12-31), under a header made up here.
+    #[test]
+    fn antigravity_line_drawn_with_a_back_tab_is_read_whole() {
+        let rule = "\u{2500}".repeat(180);
+        let bytes = format!(
+            "\x1b[2J\x1b[H Antigravity CLI 1.6.5\r\n\x1b[90m{rule}\x1b[m\r\n\x1b[94m>\x1b[m\r\n\x1b[90m{rule}\x1b[m\r\n\x1b[90m? for shortcuts\x1b[m\x1b[145X\x1b[145C\x1b[2mGemini 4 Neon \u{b7} high\r\x1b[m\x1b[2A\x1b[2C(\x1b[?25h\x1b[?25lvrgvxr) dot-agent-deck: messa\n\n\x1b[127C\x1b[1K \x1b[2mG\x1b[m\x1b[2A\x1b[17Z\x1b[?25h\x1b[?25lge m-lwrfeqyp-c0\x1b[?25h\x1b[?25l4008b134f5d893 waiting,\x1b[C\x1b[?25h\x1b[?25lrun: /var/tmp/dad-e2e-1000/dad-tes\x1b[?25h\x1b[?25lt\x1b[?25h\x1b[?25ls-1455742-rZIIFc/deck-under-test/dot-a\x1b[?25h\x1b[?25lgent-deck inbox fetch\x1b[?25h"
+        );
+        let line = "(vrgvxr) dot-agent-deck: message m-lwrfeqyp-c04008b134f5d893 waiting, run: /var/tmp/dad-e2e-1000/dad-tests-1455742-rZIIFc/deck-under-test/dot-agent-deck inbox fetch";
+        let grid = Grid::parse(bytes.as_bytes(), 40, 180);
+        assert_eq!(
+            ANTIGRAVITY_PROFILE.holds(&grid, line),
+            Some(ComposerText::Exact)
+        );
+    }
+
     /// #2629: `agy` 1.5.21 breaks a word too long for its row at the last
     /// cell, `cols - 3` characters from the indent, with nothing between the
     /// parts, and a word that ends there carries its blank to the next row.

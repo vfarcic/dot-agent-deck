@@ -17,7 +17,7 @@ members = [
 ]
 # The patched crates below are path dependencies inside the workspace root,
 # which cargo would otherwise make members and lint as our own code.
-exclude = ["vendor/crossterm", "vendor/portable-pty"]
+exclude = ["vendor/crossterm", "vendor/portable-pty", "vendor/vt100"]
 
 # Issue #451 — the minimum supported Rust toolchain, inherited by every member
 # through `rust-version.workspace = true`. Without it, a build on an older
@@ -107,7 +107,8 @@ semver = "1"
 # The deck builds against the patched copy in `vendor/portable-pty`
 # (`[patch.crates-io]` below), so a bump also means re-applying that patch.
 portable-pty = "=0.8.1"
-vt100 = "0.18"
+# Exact, because `[patch.crates-io]` below supplies this version alone.
+vt100 = "=0.18.1"
 # PRD #1666 part 3, round 5-wake (Q25): `src/vt_work.rs` prices each byte with
 # the tokenizer `vt100` runs on, before `vt100` parses it. Already in the graph
 # through `vt100` 0.18; it must stay the one version `vt100` uses, which
@@ -487,3 +488,7 @@ crossterm = { path = "vendor/crossterm" }
 # helper outside it, which then outlived the agent.
 # vendor/portable-pty/VENDORED.md has the change and when to drop it.
 portable-pty = { path = "vendor/portable-pty" }
+# vt100 0.18.1 with the two tab moves it ignores, `CSI I` and `CSI Z`: agents
+# draw with them, and the deck then read and drew their screens wrongly.
+# vendor/vt100/VENDORED.md has the change and when to drop it.
+vt100 = { path = "vendor/vt100" }
