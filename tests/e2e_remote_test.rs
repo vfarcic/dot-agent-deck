@@ -1049,3 +1049,27 @@ fn remote_test_019_a_daemon_that_never_answers_is_not_reported_as_absent() {
     assert_eq!(fixture.registry(), before, "the deck list changed");
     fixture.assert_ssh_reaped();
 }
+
+/// Scenario: Register a deck whose `socket` is a nondefault named pipe and whose platform nobody recorded, as somebody writes it by hand, on a cmd.exe host with a running sandbox daemon answering only on that pipe. remote test points the host's deck at that pipe, reports Reachable, exits 0, and leaves the row as it was.
+#[spec("remote/test/020")]
+#[test]
+fn remote_test_020_a_pipe_without_a_platform_is_what_gets_tested() {
+    let daemon = common::spawn_daemon_serve(None, "0");
+    let registry =
+        format!("{SANDBOX_ROW}windows_binary = '{SCOOP_SHIM}'\nsocket = '{CUSTOM_ATTACH_PIPE}'\n");
+    let fixture = Fixture::windows_host_with(
+        &registry,
+        &WindowsHost {
+            attach_pipe: Some(CUSTOM_ATTACH_PIPE),
+            ..WindowsHost::cmd(&daemon.attach_socket, RemoteDeck::Current)
+        },
+    );
+    let before = fixture.registry();
+    let output = fixture.run("sandbox");
+    let text = output_text(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(text.contains("remote test sandbox: Reachable"), "{text}");
+    fixture.assert_proxy_stdio_transport(&text);
+    assert_eq!(fixture.registry(), before, "the deck list changed");
+    fixture.assert_ssh_reaped();
+}

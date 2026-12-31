@@ -93,6 +93,12 @@ describe("a daemon with Windows at either end", () => {
       .toEqual({ ...windows, platform: "linux-arm64", windows_binary: undefined, socket: "/run/deck.sock" });
   });
 
+  it("takes a pipe for a Windows host's before the platform is known", () => {
+    const pipe = { host: "win", id: ID, port: 22, socket: "\\\\.\\pipe\\mine" };
+    expect(rowWithLearned(pipe, { platform: "windows-amd64" })).toEqual({ ...pipe, platform: "windows-amd64" });
+    expect(rowWithLearned(pipe, { platform: "linux-amd64" })).toEqual({ ...pipe, platform: "linux-amd64", socket: undefined });
+  });
+
   it("keeps the row itself when there is nothing new, and never replaces what it holds", () => {
     const row = { ...windows, windows_binary: "C:\\mine.exe", socket: "\\\\.\\pipe\\mine" };
     expect(rowWithLearned(row, {})).toBe(row);

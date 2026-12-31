@@ -2473,6 +2473,35 @@ mod tests {
         );
     }
 
+    /// PRD #2829: a row whose socket is a named pipe and whose platform nobody
+    /// recorded, or this build does not know, is a Windows host's, for every
+    /// command written for it, so its pipe is kept and not looked for again. A
+    /// recorded platform decides otherwise. `remote/test/020` runs the test.
+    #[test]
+    fn a_pipe_typed_before_the_platform_is_known_is_a_windows_hosts() {
+        use crate::remote::{HostPlatform, RemoteShell};
+        let mut row = entry("box", Some(r"\\.\pipe\dot-agent-deck-attach-custom"));
+        assert_eq!(super::stored_socket(&row), Ok(None));
+        for (platform, host, shell) in [
+            (None, HostPlatform::Windows, RemoteShell::Cmd),
+            (Some("beos-ppc"), HostPlatform::Windows, RemoteShell::Cmd),
+            (Some("linux-amd64"), HostPlatform::Unix, RemoteShell::Posix),
+        ] {
+            row.platform = platform.map(str::to_string);
+            assert_eq!(
+                (row.host_platform(), row.remote_shell()),
+                (host, shell),
+                "{platform:?}"
+            );
+        }
+        row.platform = None;
+        let mut relearned = row.clone();
+        apply_relearned(&mut relearned, "windows-amd64", None);
+        assert_eq!(relearned.socket, row.socket);
+        apply_relearned(&mut relearned, "linux-amd64", None);
+        assert_eq!(relearned.socket, None);
+    }
+
     /// PRD #164 re-check C2: a probe that reached the deck still fails the
     /// test when the deck list could not take the platform or the binary the
     /// run learned and `connect` needs: the row was removed, re-routed, or

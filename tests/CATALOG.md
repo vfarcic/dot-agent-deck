@@ -11018,6 +11018,13 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** the `daemon proxy-stdio` route, or the desktop app's report (a unit test in `desktop/src-tauri/src/endpoint_test.rs`).
 - **Platform coverage:** mac+linux (needs Python 3).
 
+##### remote/test/020 — A named pipe in a row that records no platform is what gets tested (PRD #2829).
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
+- **Agent:** none; the `ssh-windows-host` stand-in with `attach_pipe` set, as in `remote/test/012`.
+- **Asserts:** for a row with `socket = '\\.\pipe\dad-custom-attach'` and no `platform`, `remote test` exits 0, reports Reachable over `daemon proxy-stdio` (never `-L`), leaves the deck list unchanged and reaps the stand-in.
+- **Does not assert:** a real Windows named pipe, or the desktop app's Test connection, which reads the row by the same rule (`a_pipe_typed_before_the_platform_is_known_is_a_windows_hosts`).
+- **Platform coverage:** mac+linux (needs Python 3).
+
 #### remote/proxy-stdio
 
 ##### remote/proxy-stdio/001 — A Hello through the proxy reaches the daemon and its reply comes back unchanged.

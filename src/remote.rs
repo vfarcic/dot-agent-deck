@@ -2136,9 +2136,19 @@ pub fn cmd_value_is_safe(value: &str) -> bool {
 }
 
 impl RemoteEntry {
-    /// The host's platform, from [`Self::platform`].
+    /// The host's platform, from [`Self::platform`]. A named pipe in
+    /// [`Self::socket`] says Windows by itself, where no platform this build
+    /// knows is recorded: the desktop app reads its rows the same way.
     pub fn host_platform(&self) -> HostPlatform {
-        HostPlatform::from_tag(self.platform.as_deref())
+        let recorded = HostPlatform::from_tag(self.platform.as_deref());
+        let pipe = |socket: &String| {
+            crate::remote_tunnel::RemoteAttachAddress::parse(socket)
+                .is_ok_and(|address| address.is_pipe())
+        };
+        if recorded == HostPlatform::Unknown && self.socket.as_ref().is_some_and(pipe) {
+            return HostPlatform::Windows;
+        }
+        recorded
     }
 
     /// Reconstruct an [`SshTarget`] from this entry's stored host/port/key. The

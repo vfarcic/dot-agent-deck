@@ -404,6 +404,14 @@ function isWindowsPlatform(platform: string | undefined): boolean {
 }
 
 /**
+ * Whether the row is a Windows host's. A named pipe says so by itself, for a
+ * row that records no platform (`RemoteEntry::host_platform`).
+ */
+function isWindowsRow(row: RemoteEndpointDto): boolean {
+  return row.platform ? isWindowsPlatform(row.platform) : row.socket?.startsWith("\\") ?? false;
+}
+
+/**
  * `row` with what a Test connection learned about its host written in, or `row`
  * itself when there is nothing new: the rule `remote test` records by
  * (`apply_relearned`).
@@ -417,7 +425,7 @@ export function rowWithLearned(row: RemoteEndpointDto, report: Pick<EndpointTest
   let next = row;
   if (report.platform && report.platform !== row.platform) {
     next = { ...next, platform: report.platform };
-    if (isWindowsPlatform(report.platform) !== isWindowsPlatform(row.platform)) next = { ...next, socket: undefined };
+    if (isWindowsPlatform(report.platform) !== isWindowsRow(row)) next = { ...next, socket: undefined };
     if (!isWindowsPlatform(report.platform)) next = { ...next, windows_binary: undefined };
   }
   if (report.windowsBinary && !next.windows_binary) next = { ...next, windows_binary: report.windowsBinary };
