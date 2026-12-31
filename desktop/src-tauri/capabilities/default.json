@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Core permissions for the app's own webview only, by its label rather than its window's, so a webview added to that window would match no capability. Never add `remote` here.",
   "webviews": ["main"],
-  "permissions": ["core:default", "clipboard-manager:allow-write-text", "clipboard-manager:allow-read-text", "notification:allow-notify"]
+  "permissions": ["core:default", "clipboard-manager:allow-write-text", "clipboard-manager:allow-read-text"]
 }

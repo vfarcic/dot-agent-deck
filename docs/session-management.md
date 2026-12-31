@@ -50,7 +50,7 @@ When an agent asks something (a permission prompt, a menu or a form), its card s
 
 - The TUI card's title ends with `QUESTION` and its age, for example `QUESTION 12m`; the desktop tile shows the same badge.
 - After 10 minutes, the deck sends one notification, titled `Question waiting 10m`, naming the agent and its question.
-- In the desktop app, clicking the notification brings the app to the front and opens the agent that asked. On Windows this works while the notification is on screen, not once it has moved to the notification centre. On Linux your desktop decides whether an app may come to the front, so some only mark the app as wanting attention. In the TUI, a click goes to your terminal, which cannot tell the deck which agent to select: look for the card marked `QUESTION`.
+- In the desktop app, clicking the notification brings the app to the front and opens the agent that asked. On Windows this also works from the notification centre, and the click starts the app if you closed it. After signing in to Windows again, open the app once before you click an older notification. On Linux your desktop decides whether an app may come to the front, so some only mark the app as wanting attention. In the TUI, a click goes to your terminal, which cannot tell the deck which agent to select: look for the card marked `QUESTION`.
 
 To change the wait, or turn the notification off:
 

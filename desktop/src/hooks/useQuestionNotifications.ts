@@ -10,7 +10,7 @@
  * timer, so a question that has been waiting quietly is noticed within one
  * tick of its N minutes without any daemon event to prompt it.
  */
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { DesktopSettingsDto } from "../lib/bridge";
 import { questionNotifyAfterMinutes } from "../lib/bridge";
 import { sanitizeText } from "../lib/displayText";
@@ -89,14 +89,27 @@ export function useQuestionNotifications(
 }
 
 /**
+ * How long the click that started the app waits for its agent's deck, before
+ * opening the agent would only interrupt what the user went on to do.
+ */
+export const EARLY_CLICK_WAIT_MS = 60_000;
+
+/**
  * Issue #3099 — call `open` with the agent a clicked notification was about.
  * The crate has already brought the window forward.
+ *
+ * A click that started the app comes before any deck has answered, so it waits
+ * until its deck is connected in `fleet` (issue #3111).
  */
-export function useQuestionNotificationClicks(open: (agent: NotifiedAgent) => void): void {
+export function useQuestionNotificationClicks(fleet: DeckFleet, open: (agent: NotifiedAgent) => void): void {
+  const [early, setEarly] = useState<NotifiedAgent>();
   useEffect(() => {
     let stopped = false;
     let stop: (() => void) | undefined;
-    onNotificationClick(open).then((unsubscribe) => {
+    onNotificationClick((agent) => {
+      setEarly(undefined);
+      open(agent);
+    }, setEarly).then((unsubscribe) => {
       if (stopped) unsubscribe();
       else stop = unsubscribe;
     }, () => undefined);
@@ -105,4 +118,16 @@ export function useQuestionNotificationClicks(open: (agent: NotifiedAgent) => vo
       stop?.();
     };
   }, [open]);
+
+  useEffect(() => {
+    if (!early) return;
+    const timer = window.setTimeout(() => setEarly(undefined), EARLY_CLICK_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [early]);
+
+  useEffect(() => {
+    if (!early || !fleet.some((deck) => deck.connection.deckId === early.deckId && deck.connection.status === "connected")) return;
+    setEarly(undefined);
+    open(early);
+  }, [early, fleet, open]);
 }

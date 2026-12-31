@@ -100,12 +100,9 @@ tauri-plugin-clipboard-manager = "2.3.3"
 # Issue #2075: ONE operating-system notification per question an agent has
 # left unanswered for the `[questions] notify` minutes. A webview cannot post
 # one itself on every platform — WKWebView has no Notification API — so it
-# goes through this plugin's `notify` command, invoked by name from
-# `src/lib/osNotification.ts` through `@tauri-apps/api/core`'s `invoke`,
-# exactly as the clipboard plugin above is, and for the same reason: no npm
-# half for Renovate's two lanes to move out of step with this crate.
-# `capabilities/default.json` grants `allow-notify` and nothing else. The
-# desktop backends are `notify-rust` (D-Bus through `zbus`, pure Rust, so no
+# goes through this plugin, which `src/question_notification.rs` alone calls:
+# no npm half and no permission for the page. An installed app on Windows posts
+# without it (issue #3111). The desktop backends are `notify-rust` (D-Bus through `zbus`, pure Rust, so no
 # system package on Linux) and `mac-notification-sys` on macOS. The
 # requirement is the latest 2.x when this was added; `Cargo.lock` decides the
 # version built.
@@ -116,6 +113,22 @@ tauri-plugin-notification = "2.8.0"
 # which the notification plugin above already brings in. The requirement is the
 # latest 2.x when this was added; `Cargo.lock` decides the version built.
 tauri-plugin-single-instance = "2.5.5"
+
+# Issue #3111: a question's notification on Windows (`windows_toast.rs`). The
+# version is the root package's, so the lockfile keeps one; `windows-core` is
+# what the `implement` macro names.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101", features = [
+    "Data_Xml_Dom",
+    "UI_Notifications",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Registry",
+    "Win32_UI_Notifications",
+] }
+windows-core = "0.101"
+
 [dev-dependencies]
 spec = { path = "../../xtask/spec" }
 # The `#[tokio::test]` attribute needs `macros` + `rt`, and the scripted-socket

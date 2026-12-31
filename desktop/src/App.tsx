@@ -316,7 +316,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     const agents = fleetNow.current.find((deck) => deck.connection.deckId === target.deckId)?.agents ?? [];
     if (viewAgent(agents, { kind: "agent", from: "overview", ...target })) openAgentView(railContext, { ...target, from: "overview" });
   }, [railContext]);
-  useQuestionNotificationClicks(openNotifiedAgent);
+  useQuestionNotificationClicks(runtime.fleet, openNotifiedAgent);
   /**
    * Issue #2663 — Add a deck opens over whichever screen is up, as Settings
    * does, so finishing or cancelling it returns to that screen. The

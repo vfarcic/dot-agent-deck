@@ -3,13 +3,10 @@ import type { NotifiedAgent } from "./questionNotifier";
 /**
  * Issue #2075 — post one operating-system notification.
  *
- * Inside the app this is the notification plugin's `notify`, invoked by name
- * through `@tauri-apps/api/core` exactly as `clipboard.ts` invokes the
- * clipboard plugin, so there is no `@tauri-apps/plugin-notification` npm half
- * to drift from the crate's version. The capability grants that one command.
- * `agent` travels in the notification's `extra`: when the user clicks it, the
- * crate (`question_notification.rs`) brings the window forward and hands
- * `agent` back to {@link onNotificationClick} (issue #3099).
+ * Inside the app the crate posts it (`question_notification.rs`). `agent`
+ * travels with the notification: when the user clicks it, the crate brings the
+ * window forward and hands `agent` back to {@link onNotificationClick}
+ * (issue #3099).
  *
  * Outside the app (the browser tier and the `vite` preview, which have no Tauri
  * bridge) it uses the web Notification API when the page may, and otherwise
@@ -19,14 +16,14 @@ import type { NotifiedAgent } from "./questionNotifier";
  * user did not ask about; the badge is the record. Resolves `false` when it
  * could not post, so the caller can try again later.
  */
-let pluginInvoke: Promise<typeof import("@tauri-apps/api/core")["invoke"]> | undefined;
+let coreInvoke: Promise<typeof import("@tauri-apps/api/core")["invoke"]> | undefined;
 
 export async function postOsNotification(title: string, body: string, agent: NotifiedAgent): Promise<boolean> {
   try {
     if (window.__TAURI_INTERNALS__) {
-      pluginInvoke ??= import("@tauri-apps/api/core").then((core) => core.invoke);
-      const invoke = await pluginInvoke;
-      await invoke("plugin:notification|notify", { options: { title, body, extra: { agent } } });
+      coreInvoke ??= import("@tauri-apps/api/core").then((core) => core.invoke);
+      const invoke = await coreInvoke;
+      await invoke("desktop_question_notification_post", { title, body, agent });
       return true;
     }
     if (typeof Notification !== "undefined" && Notification.permission === "granted") {
@@ -43,9 +40,20 @@ export async function postOsNotification(title: string, body: string, agent: Not
 /**
  * Issue #3099 — hear which agent a clicked notification was about, until the
  * returned function is called. Outside the app there is nothing to hear.
+ *
+ * `early` hears instead the agent of a click from before this page listened: on
+ * Windows a click starts the app when it is not running (issue #3111).
  */
-export async function onNotificationClick(listener: (agent: NotifiedAgent) => void): Promise<() => void> {
+export async function onNotificationClick(
+  listener: (agent: NotifiedAgent) => void,
+  early: (agent: NotifiedAgent) => void,
+): Promise<() => void> {
   if (!window.__TAURI_INTERNALS__) return () => undefined;
-  const { listen } = await import("@tauri-apps/api/event");
-  return listen<NotifiedAgent>("desktop://question-notification-clicked", (event) => listener(event.payload));
+  const [{ listen }, { invoke }] = await Promise.all([import("@tauri-apps/api/event"), import("@tauri-apps/api/core")]);
+  const stop = await listen<NotifiedAgent>("desktop://question-notification-clicked", (event) => listener(event.payload));
+  // Asked for only now, so that no click falls between the two.
+  invoke<NotifiedAgent | null>("desktop_question_notification_early_click").then((agent) => {
+    if (agent) early(agent);
+  }, () => undefined);
+  return stop;
 }
