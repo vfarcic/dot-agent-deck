@@ -11025,6 +11025,13 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** a real Windows named pipe, or the desktop app's Test connection, which reads the row by the same rule (`a_pipe_typed_before_the_platform_is_known_is_a_windows_hosts`).
 - **Platform coverage:** mac+linux (needs Python 3).
 
+##### remote/test/021 — Nothing in a pipe's name is run on a host that is not Windows (PRD #2829).
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
+- **Agent:** none; an ssh stand-in that hands the `daemon proxy-stdio` line to a real `/bin/sh`, as a Linux host's sshd does, and answers `uname -s -m`.
+- **Asserts:** for a row with a named pipe and no `platform`, a pipe whose name holds `$(…)` or backticks is refused with the character named, before any ssh, and the deck list stays as it was; a pipe holding `&`, `;`, `|`, `(`, `)` and `'` reaches the shell, and the test fails after learning that the host is `linux-amd64`. A command in the name never runs, and each case exits non-zero.
+- **Does not assert:** PowerShell, which no host here runs (`an_attach_address_is_a_socket_path_or_a_named_pipe` pins the refused characters).
+- **Platform coverage:** mac+linux (needs Python 3).
+
 #### remote/proxy-stdio
 
 ##### remote/proxy-stdio/001 — A Hello through the proxy reaches the daemon and its reply comes back unchanged.

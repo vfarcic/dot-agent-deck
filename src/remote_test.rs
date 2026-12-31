@@ -587,14 +587,18 @@ pub fn run(
 /// `daemon proxy-stdio` is pointed at through `DOT_AGENT_DECK_ATTACH_SOCKET`
 /// on a `cmd.exe` line ([`proxy_stdio_command`]), so it is checked as that
 /// line needs, by [`windows_attach_pipe`], and `None` is returned: no tunnel
-/// forwards it.
+/// forwards it. So is a value that opens as a pipe in a row without a known
+/// platform, whose refusal then names what is wrong with the pipe.
 fn stored_socket(
     entry: &RemoteEntry,
 ) -> Result<Option<crate::remote_tunnel::RemoteSocketPath>, String> {
+    use crate::remote::HostPlatform;
     let Some(socket) = entry.socket.as_deref() else {
         return Ok(None);
     };
-    if entry.host_platform() == crate::remote::HostPlatform::Windows {
+    let host = entry.host_platform();
+    if host == HostPlatform::Windows || (host == HostPlatform::Unknown && socket.starts_with('\\'))
+    {
         return windows_attach_pipe(socket).map(|_| None);
     }
     crate::remote_tunnel::RemoteSocketPath::parse(socket)

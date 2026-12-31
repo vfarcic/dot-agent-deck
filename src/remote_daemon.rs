@@ -763,11 +763,17 @@ mod tests {
     }
 
     /// PRD #164: what cannot be put on a `cmd.exe` line safely is refused
-    /// before anything reaches the host: a socket holding a `"` or a `%`, and
-    /// the POSIX detached start.
+    /// before anything reaches the host: a socket holding a `"` or a `%`, one
+    /// another shell would run something of where the row's Windows tag is
+    /// wrong (PRD #2829), and the POSIX detached start.
     #[test]
     fn a_windows_row_refuses_what_cmd_cannot_carry_before_any_ssh() {
-        for socket in [r#"\\.\pipe\a" & calc & ""#, r"\\.\pipe\%PATH%"] {
+        for socket in [
+            r#"\\.\pipe\a" & calc & ""#,
+            r"\\.\pipe\%PATH%",
+            r"\\.\pipe\$(id)",
+            r"\\.\pipe\`id`",
+        ] {
             let p = SshDaemonPort::for_entry(replying(0, "{}"), &windows_row(Some(socket)));
             assert!(
                 matches!(p.probe(), Err(RemoteDaemonError::NotSent(_))),

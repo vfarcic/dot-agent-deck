@@ -144,7 +144,7 @@ pub enum SshArgumentError {
     NotANamedPipe { field: &'static str },
     #[error(
         "{field} is a named pipe whose name holds {what}: use printable ASCII without '\"', '%', \
-         '!', '/' or a further '\\'"
+         '!', '$', '`', '/' or a further '\\'"
     )]
     PipeNameByte { field: &'static str, what: String },
     /// The one value a `u16` can hold and a TCP port cannot. Its own variant
@@ -366,9 +366,11 @@ ssh_argument! {
 /// What a deck-list row's `socket` holds. A path is checked exactly as
 /// [`RemoteSocketPath`] checks it, because it becomes one when the deck is
 /// reached through `ssh -L`; that type stays strict and never holds a pipe. A
-/// pipe is only ever handed to `daemon proxy-stdio` inside double quotes on a
-/// `cmd.exe` line, so its name takes printable ASCII without the characters
-/// `cmd.exe` acts on there (`"`, `%`, `!`) and without a path separator.
+/// pipe is handed to the host's deck inside double quotes on a line written for
+/// `cmd.exe`, which another shell reads where the host is not the Windows one its
+/// row was taken for. So its name takes printable ASCII without the characters
+/// `cmd.exe` (`"`, `%`, `!`) or a POSIX shell or PowerShell (`$`, a backtick)
+/// acts on there, and without a path separator.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RemoteAttachAddress(String);
 
@@ -401,7 +403,7 @@ impl RemoteAttachAddress {
             .ok_or(SshArgumentError::NotANamedPipe { field: Self::FIELD })?;
         let refused = name.bytes().find(|byte| {
             !(byte.is_ascii_graphic() || *byte == b' ')
-                || matches!(byte, b'"' | b'%' | b'!' | b'/' | b'\\')
+                || matches!(byte, b'"' | b'%' | b'!' | b'$' | b'`' | b'/' | b'\\')
         });
         match refused {
             Some(byte) => Err(SshArgumentError::PipeNameByte {
@@ -3934,7 +3936,8 @@ mod tests {
     }
 
     /// PRD #2829: where a Unix socket path is taken, so is a named pipe, and
-    /// nothing `cmd.exe` would act on inside its quotes. The forward's own type
+    /// nothing a shell would act on inside double quotes: `cmd.exe`, or the
+    /// POSIX shell or PowerShell of a host taken for Windows by its pipe. The forward's own type
     /// still refuses a pipe.
     #[test]
     fn an_attach_address_is_a_socket_path_or_a_named_pipe() {
@@ -3964,6 +3967,8 @@ mod tests {
             "\\\\.\\pipe\\a\"b",
             r"\\.\pipe\%USERNAME%",
             r"\\.\pipe\a!b",
+            r"\\.\pipe\a$(id)",
+            r"\\.\pipe\a`id`",
             r"\\.\pipe\a\b",
             "\\\\.\\pipe\\a\nb",
             "\\\\.\\pipe\\d\u{e9}ck",

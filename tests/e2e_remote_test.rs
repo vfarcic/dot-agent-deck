@@ -1073,3 +1073,57 @@ fn remote_test_020_a_pipe_without_a_platform_is_what_gets_tested() {
     assert_eq!(fixture.registry(), before, "the deck list changed");
     fixture.assert_ssh_reaped();
 }
+
+/// An ssh to a Linux host that hands the deck's `daemon proxy-stdio` line to a real POSIX shell, in `dir`, as sshd does, and names its platform. It opens no tunnel and answers nothing else.
+fn posix_shell_standin(dir: &Path) -> String {
+    format!(
+        r#"#!/bin/sh
+cd '{}' || exit 1
+for line; do :; done
+printf '%s\n' "$line" >> ssh-lines
+case "$line" in
+    'uname -s -m') echo 'Linux x86_64' ;;
+    *'daemon proxy-stdio'*) exec /bin/sh -c "$line" ;;
+    *) exit 1 ;;
+esac
+"#,
+        dir.display()
+    )
+}
+
+/// Scenario: Register a deck whose `socket` is a named pipe and whose platform nobody recorded, on a host that is really Linux and hands each command to its POSIX shell. A pipe holding a `$(…)` or backticks is refused, naming the character, before any ssh. One holding other shell characters reaches the shell inside its quotes: remote test learns that the host is Linux and fails. No command inside a pipe's name is run.
+#[spec("remote/test/021")]
+#[test]
+fn remote_test_021_nothing_in_a_pipe_runs_on_a_unix_host() {
+    for (pipe, refused) in [
+        (r"\\.\pipe\a$(touch ran)", Some("metacharacter '$'")),
+        (r"\\.\pipe\a`touch ran`", Some("metacharacter '`'")),
+        (r"\\.\pipe\a & touch ran; touch ran | (touch ran) 'b", None),
+    ] {
+        let registry = format!("{SANDBOX_ROW}socket = {}\n", toml::Value::from(pipe));
+        let fixture = Fixture::unix_host(&registry, Path::new("/nonexistent"), "Linux x86_64");
+        fs::write(&fixture.ssh, posix_shell_standin(fixture.root.path())).unwrap();
+        let output = fixture.run("sandbox");
+        let text = output_text(&output);
+        let lines = fs::read_to_string(fixture.root.path().join("ssh-lines")).unwrap_or_default();
+        assert!(
+            !fixture.root.path().join("ran").exists(),
+            "a command in the pipe's name was run: {pipe}\n{lines}\n{text}"
+        );
+        assert_ne!(output.status.code(), Some(0), "{pipe}\n{text}");
+        if let Some(character) = refused {
+            assert!(
+                text.contains("a named pipe whose name holds") && text.contains(character),
+                "{pipe}\n{text}"
+            );
+            assert_eq!(lines, "", "ssh ran for a refused row: {pipe}\n{text}");
+            assert_eq!(fixture.registry(), registry, "{pipe}");
+        } else {
+            assert!(
+                lines.contains(pipe) && lines.contains("uname -s -m"),
+                "the pipe never reached the host's shell: {lines}\n{text}"
+            );
+            assert!(text.contains("linux-amd64"), "{lines}\n{text}");
+        }
+    }
+}

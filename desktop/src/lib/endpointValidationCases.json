@@ -97,6 +97,8 @@
     { "field": "socket", "value": "\\\\.\\pipe\\%USERNAME%", "accepted": false, "why": "cmd.exe expands '%' inside quotes too" },
     { "field": "socket", "value": "\\\\.\\pipe\\a\"b", "accepted": false, "why": "a quote would end the quoted value" },
     { "field": "socket", "value": "\\\\.\\pipe\\a!b", "accepted": false, "why": "cmd.exe can expand '!'" },
+    { "field": "socket", "value": "\\\\.\\pipe\\a$(id)", "accepted": false, "why": "a POSIX shell or PowerShell expands '$' inside double quotes" },
+    { "field": "socket", "value": "\\\\.\\pipe\\a`id`", "accepted": false, "why": "a POSIX shell runs what is between backticks, and PowerShell reads one as an escape" },
     { "field": "socket", "value": "\\\\.\\pipe\\a\\b", "accepted": false, "why": "a pipe's name holds no further backslash" },
     { "field": "socket", "value": "\\\\.\\pipe\\d\u00e9ck", "accepted": false, "why": "printable ASCII only" },
     { "field": "socket", "value": "\\\\.\\pipe\\a\nb", "accepted": false, "why": "a line break would end the command" },

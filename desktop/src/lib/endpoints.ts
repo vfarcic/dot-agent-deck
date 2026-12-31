@@ -268,7 +268,9 @@ export function jumpProblem(raw: string): FieldProblem {
  * re-interpret the forward specification.
  *
  * Or, for a Windows daemon, a named pipe (`RemoteAttachAddress`): `\\.\pipe\`
- * and a name of printable ASCII that `cmd.exe` takes as written inside quotes.
+ * and a name of printable ASCII that every shell which may read it takes as
+ * written inside double quotes: `cmd.exe`, or a POSIX shell or PowerShell where
+ * the host is not the Windows one the pipe says.
  */
 export function socketProblem(raw: string): FieldProblem {
   if (!raw) return undefined;
@@ -278,8 +280,8 @@ export function socketProblem(raw: string): FieldProblem {
     if (raw.slice(0, PIPE_PREFIX.length).toLowerCase() !== PIPE_PREFIX || !name) {
       return "A Windows daemon's socket is a named pipe such as \\\\.\\pipe\\dot-agent-deck.";
     }
-    if (/[^\x20-\x7e]|["%!/\\]/.test(name)) {
-      return "A named pipe's name is printable ASCII without “\"”, “%”, “!”, “/” or a further “\\”.";
+    if (/[^\x20-\x7e]|["%!$`/\\]/.test(name)) {
+      return "A named pipe's name is printable ASCII without “\"”, “%”, “!”, “$”, “`”, “/” or a further “\\”.";
     }
     return undefined;
   }

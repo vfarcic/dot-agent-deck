@@ -2127,12 +2127,14 @@ pub(crate) fn as_windows_sshd_runs(line: &str) -> Command {
 
 /// Whether `value` can go inside double quotes on a `cmd.exe` command line
 /// and reach the program as written: no `"`, which ends the quoted span, no
-/// `%` or `!`, which `cmd.exe` expands there, and no control character.
+/// `%` or `!`, which `cmd.exe` expands there, and no control character. Nor a
+/// `$` or a backtick, which `cmd.exe` takes as written: a host that is not the
+/// Windows one its row says hands the line to a shell that acts on them.
 pub fn cmd_value_is_safe(value: &str) -> bool {
     !value.is_empty()
         && !value
             .chars()
-            .any(|c| c.is_control() || matches!(c, '"' | '%' | '!'))
+            .any(|c| c.is_control() || matches!(c, '"' | '%' | '!' | '$' | '`'))
 }
 
 impl RemoteEntry {
@@ -6894,7 +6896,7 @@ mod windows_host_tests {
             RemoteDeckBinary::DefaultInstall.command("--version"),
             "~/.local/bin/dot-agent-deck --version"
         );
-        for unsafe_value in ["", "a\"b", "%PATH%", "a!b!", "a\r\nb"] {
+        for unsafe_value in ["", "a\"b", "%PATH%", "a!b!", "a\r\nb", "a$(b)", "a`b`"] {
             assert!(!cmd_value_is_safe(unsafe_value), "{unsafe_value:?}");
         }
         assert!(cmd_value_is_safe(r"\\.\pipe\dot-agent-deck (me)"));
