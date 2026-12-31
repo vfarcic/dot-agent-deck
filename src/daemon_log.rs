@@ -22,15 +22,17 @@
 //! **What bounds it.** The file is renamed to `<name>.1`, over the one before,
 //! when the next line would take it past [`MAX_BYTES`], and one line is cut at
 //! [`MAX_LINE_BYTES`], so the two files stay within twice [`MAX_BYTES`]. A
-//! line that can be neither rotated for nor written is dropped.
+//! line that can be neither rotated for nor written is dropped, as is one that
+//! would wait on another daemon's lock ([`LOCK_WAIT`]).
 //!
 //! The writer is synchronous and starts no thread: it is installed in the
 //! single-threaded window `daemon serve` changes its environment in (PRD #170).
 
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tracing::level_filters::LevelFilter;
 use tracing::{Event, Level, Metadata, Subscriber};
@@ -75,17 +77,71 @@ struct RotatingFile {
     file: File,
 }
 
+/// How long a line waits for another daemon's to be written.
+const LOCK_WAIT: Duration = Duration::from_millis(50);
+
 fn open(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
-    options.create(true).append(true);
+    // Read as well: Windows does not lock a file opened only to append.
+    options.create(true).append(true).read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         // Nobody else can write to the directory; a link there is refused all
-        // the same, as `daemon.log`'s opener does.
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        // the same, as `daemon.log`'s opener does, and a pipe is not waited
+        // on.
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    options.open(path)
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    Ok(file)
+}
+
+/// What tells a file from another that took its name.
+fn identity(file: &File) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        file.metadata().ok().map(|meta| (meta.dev(), meta.ino()))
+    }
+    #[cfg(windows)]
+    {
+        crate::platform::held_dir::file_identity(file)
+    }
+}
+
+/// [`identity`] of the file at `path`, which is not made by asking.
+fn named(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(windows)]
+    {
+        identity(&File::open(path).ok()?)
+    }
+}
+
+/// Lock `file` against the other daemons on this state directory. Not for
+/// longer than [`LOCK_WAIT`], so a stopped one never stops this one: `false`
+/// then. A filesystem without locks counts as locked.
+fn lock(file: &File) -> bool {
+    let deadline = Instant::now() + LOCK_WAIT;
+    loop {
+        match file.try_lock() {
+            Ok(()) | Err(TryLockError::Error(_)) => return true,
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(TryLockError::WouldBlock) => return false,
+        }
+    }
 }
 
 impl RotatingFile {
@@ -97,24 +153,10 @@ impl RotatingFile {
     /// Whether the open file is still the one at the path: another daemon on
     /// the same state directory may have rotated it, or a person removed it.
     fn is_current(&self) -> bool {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            matches!(
-                (self.file.metadata(), std::fs::symlink_metadata(&self.path)),
-                (Ok(ours), Ok(named)) if (ours.dev(), ours.ino()) == (named.dev(), named.ino())
-            )
-        }
-        #[cfg(not(unix))]
-        {
-            self.path.exists()
-        }
+        named(&self.path).is_some_and(|id| Some(id) == identity(&self.file))
     }
 
     fn line(&mut self, line: &[u8]) -> io::Result<()> {
-        if !self.is_current() {
-            self.file = open(&self.path)?;
-        }
         let cut;
         let line = if line.len() > MAX_LINE_BYTES {
             cut = [&line[..MAX_LINE_BYTES - 1], b"\n"].concat();
@@ -122,11 +164,32 @@ impl RotatingFile {
         } else {
             line
         };
+        // The lock is on the open file, so it says who may rotate it only
+        // while that file is still the one at the path: asked again with the
+        // lock held. A few turns are enough, as each needs another rotation.
+        for _ in 0..4 {
+            if !lock(&self.file) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            if self.is_current() {
+                let written = self.append(line);
+                let _ = self.file.unlock();
+                return written;
+            }
+            self.file = open(&self.path)?;
+        }
+        Err(io::ErrorKind::WouldBlock.into())
+    }
+
+    /// Write `line` with the file locked, rotating first when it is full.
+    fn append(&mut self, line: &[u8]) -> io::Result<()> {
         let held = self.file.metadata()?.len();
         if held > 0 && held + line.len() as u64 > self.max {
             let mut previous = self.path.clone().into_os_string();
             previous.push(".1");
             std::fs::rename(&self.path, previous)?;
+            // The new file is locked by nobody. Another daemon can be writing
+            // to it already, but not have filled it.
             self.file = open(&self.path)?;
         }
         self.file.write_all(line)
@@ -248,7 +311,7 @@ mod tests {
         );
         assert!(!log.contains("SECRET"), "{log}");
         assert!(
-            log.contains("WARN dot_agent_deck::daemon: at src/daemon_log.rs:"),
+            log.contains(&format!("WARN dot_agent_deck::daemon: at {}:", file!())),
             "{log}"
         );
         assert!(log.contains("fields: message, body"), "{log}");
@@ -289,7 +352,6 @@ mod tests {
     /// Two daemons on one state directory: once one has rotated the file, the
     /// other goes on in the new one instead of growing the old one. A file a
     /// person removed is made again.
-    #[cfg(unix)]
     #[test]
     fn a_file_rotated_or_removed_by_another_is_opened_again() {
         let dir = crate::test_temp::tempdir().unwrap();
@@ -303,5 +365,51 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         two.line(b"again\n").unwrap();
         assert_eq!(read(&path), "again\n");
+    }
+
+    /// Two daemons filling one log at once: each rotation keeps a full file as
+    /// the previous one, never the fresh one the other has just started.
+    #[test]
+    fn two_daemons_rotating_at_once_keep_a_full_archive() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let path = path_in(dir.path());
+        let archive = dir.path().join(format!("{FILE_NAME}.1"));
+        const MAX: u64 = 2000;
+        std::thread::scope(|scope| {
+            for writer in ["a", "b"] {
+                let mut log = RotatingFile::open(path.clone(), MAX).unwrap();
+                scope.spawn(move || {
+                    for n in 0..1000 {
+                        let _ =
+                            log.line(format!("{writer} {n:04} {}\n", "x".repeat(92)).as_bytes());
+                    }
+                });
+            }
+            for _ in 0..200 {
+                if let Ok(meta) = std::fs::metadata(&archive) {
+                    // One line is 100 bytes, so a full file is within one.
+                    assert!(
+                        meta.len() > MAX - 100 && meta.len() <= MAX,
+                        "{}",
+                        meta.len()
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        assert!(std::fs::metadata(&path).unwrap().len() <= MAX);
+        assert!(read(&archive).lines().all(|line| line.len() == 99));
+    }
+
+    /// A pipe or a folder where the log should be is refused at once.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_at_the_path_is_refused_without_waiting() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let path = path_in(dir.path());
+        let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: `name` is a NUL-terminated path that lives for the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert!(open(&path).is_err());
     }
 }

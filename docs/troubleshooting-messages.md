@@ -158,10 +158,10 @@ Run `dot-agent-deck daemon status`: a line under the table names the cause, for 
 | `agent_not_supported` (OpenCode, Pi) | They take messages through their own integration. |
 | `unknown_agent` | Send the agent a prompt. |
 | `unknown_release`, `pane release` says `closed at first prompt` | The agent was resumed or started outside the deck. Start it afresh from the deck; if it persists, update the deck. (`unknown_release` at start, followed by a `pane release` line naming a version, is normal.) |
-| `unknown_release`, `pane release` says `closed at byte limit` | The launcher printed a lot first (Devbox or Nix installing). Restart the agent once installed. |
+| `unknown_release`, `pane release` says `closed at byte limit` | The launcher printed a lot first (Devbox or Nix installing). Once installed, send the agent a prompt so it takes its messages, then restart it. |
 | `agent_unproven` | Update the deck. |
 | `scanner_geometry`, `scanner_budget` | The pane was very large. Make the window smaller and start the agent afresh. |
-| `release_conflict`, `input_mode_conflict` | Restart the agent from the deck. |
+| `release_conflict`, `input_mode_conflict`, `attempt_exhausted` | Send the agent a prompt so it takes its messages, then restart it from the deck. |
 | `box_not_checked` (Codex) | Something was typed into a Codex whose box the deck can't check (a shell pane, a launcher not naming Codex, macOS or Windows). Your answer to a question Codex asks as it starts, such as whether to trust the folder, counts. For a launcher, add `agent = "codex"` beside the role's `command` ([Declaring the agent behind a launcher command](orchestration-config.md#declaring-the-agent-behind-a-launcher-command)) and restart the agent. |
 | `key_binding` (Codex) | [A key binding uses a letter the deck types](#a-codex-card-says-a-key-binding-uses-a-letter-the-deck-types). |
 | `paste_as_keys` (Codex on Windows) | [The deck can't type its notice](#a-codex-card-on-windows-says-the-deck-cant-type-its-notice). |

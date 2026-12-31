@@ -386,6 +386,46 @@ pub fn ring_admitted(
             .is_none_or(|at| now >= at + config.arm_grace)
 }
 
+/// Issue #2468: whether a message [`ring_admitted`] keeps from the doorbell is
+/// left to an integration that takes it: not one that waits out the person's
+/// interrupt, nor one whose integration the deck refuses.
+fn integration_takes(inbox: &DoorbellFacts, now: Instant) -> bool {
+    !inbox.blocked && !interrupt_holds(inbox, now)
+}
+
+/// Issue #2468: whether the agent took the deck's line. One that was typed and
+/// withdrawn counts as a ring ([`ring_effect`]), but the agent never had it.
+fn agent_took(outcome: RingOutcome) -> bool {
+    outcome == RingOutcome::Txn(crate::doorbell_txn::Outcome::Submitted)
+}
+
+/// Issue #2468: why the last ring wrote nothing, and why the last check of the
+/// box was refused.
+type Verdicts = (Option<RingOutcome>, Option<&'static str>);
+
+/// The verdicts behind `shown`, as the log keeps them: a line is due when they
+/// differ from the `logged` ones, or when what is shown `changed`. While it has
+/// not, a verdict that is missing is a try under way, which is no change.
+fn verdicts_to_log(
+    shown: Option<crate::inbox_display::WakeHold>,
+    refused_try: Option<RingOutcome>,
+    check_refused: Option<&'static str>,
+    changed: bool,
+    logged: Verdicts,
+) -> Verdicts {
+    use crate::inbox_display::WakeHold;
+    let (ring, check) = match shown {
+        Some(WakeHold::CannotCheck) => (None, check_refused),
+        Some(WakeHold::AwaitingPrompt | WakeHold::NotWoken) => (refused_try, None),
+        _ => (None, None),
+    };
+    if changed {
+        (ring, check)
+    } else {
+        (ring.or(logged.0), check.or(logged.1))
+    }
+}
+
 /// Issue #2944: whether an interrupt still holds the agent's messages back.
 fn interrupt_holds(inbox: &DoorbellFacts, now: Instant) -> bool {
     inbox.interrupt_hold_until.is_some_and(|until| now < until)
@@ -918,7 +958,7 @@ struct WhyHeld {
     receiver: bool,
     /// The last try typed nothing.
     try_failed: bool,
-    /// The deck rang for a message that is still queued.
+    /// The agent took the deck's line for a message that is still queued.
     rang: bool,
 }
 
@@ -938,8 +978,10 @@ impl WhyHeld {
             },
             WakeHold::AwaitingPrompt if self.waiting_for_input => None,
             WakeHold::AwaitingPrompt => Some(self.screen.unwrap_or(HoldCause::ScreenChanged)),
-            WakeHold::CannotCheck if self.check_failing => Some(HoldCause::CheckFailing),
+            // A refusal is forgotten once a check is written, so one still
+            // held came after the last check that ran.
             WakeHold::CannotCheck if self.check_refused => Some(HoldCause::CheckRefused),
+            WakeHold::CannotCheck if self.check_failing => Some(HoldCause::CheckFailing),
             WakeHold::NotWoken => [
                 (self.errored, HoldCause::AgentError),
                 (!self.live, HoldCause::NoLiveTerminal),
@@ -1215,6 +1257,11 @@ struct Slot {
     /// Issue #2468: what the last ring that typed nothing ended in, until one
     /// types or the queue empties.
     refused_try: Option<RingOutcome>,
+    /// Issue #2468: the first message the agent took a line of the deck's for,
+    /// and when, while it is still queued.
+    submitted: Option<(String, Instant)>,
+    /// Issue #2468: the last verdicts written to the log beside `told`.
+    logged: Verdicts,
     /// Issue #2468: the screen [`Self::unrecognised`] was set for.
     refused_screen: Option<crate::inbox_display::HoldCause>,
     /// The last ring found no screen it could type into, and none has written
@@ -1593,9 +1640,24 @@ async fn run_tick(
             // what the deck last found.
             slot.settling_since = settling.then(|| slot.settling_since.unwrap_or(now));
             let settled_for = slot.settling_since.map(|since| now - since);
+            if slot
+                .submitted
+                .as_ref()
+                .is_some_and(|(id, _)| !inbox.queued.contains(id))
+            {
+                slot.submitted = None;
+            }
+            // A ring under way, or one the agent took a moment ago, may still
+            // wake it.
+            let ringing = slot.busy
+                || slot.submitted.as_ref().is_some_and(|(_, at)| {
+                    now.saturating_duration_since(*at) < config.wake_stall_after
+                });
             let shown = slot.hold.published.or_else(|| {
-                (queued && not_woken(slot.stall.raised, settled_for, config.wake_stall_after))
-                    .then_some(crate::inbox_display::WakeHold::NotWoken)
+                (queued
+                    && !ringing
+                    && not_woken(slot.stall.raised, settled_for, config.wake_stall_after))
+                .then_some(crate::inbox_display::WakeHold::NotWoken)
             });
             let check_refused = registry.composer_probe_refused_why(&agent);
             let why = WhyHeld {
@@ -1611,9 +1673,9 @@ async fn run_tick(
                 after_dialog,
                 settling,
                 ready,
-                receiver,
+                receiver: receiver && integration_takes(&inbox, now),
                 try_failed: slot.refused_try.is_some(),
-                rang: slot.bell.rings > 0,
+                rang: slot.submitted.is_some(),
             };
             let detail = shown.and_then(|shown| {
                 // Q35-27: a box the deck can't check because it refused the
@@ -1633,8 +1695,10 @@ async fn run_tick(
                         .map(|cause| crate::inbox_display::HoldDetail::new(cause, None, None))
                 })
             });
-            // Once per change of what is shown, not once per try.
-            if slot.told != (shown, detail.clone()) {
+            let changed = slot.told != (shown, detail.clone());
+            let verdicts =
+                verdicts_to_log(shown, slot.refused_try, check_refused, changed, slot.logged);
+            if changed || slot.logged != verdicts {
                 info!(
                     pane_id = %pane,
                     agent_id = %agent,
@@ -1646,6 +1710,11 @@ async fn run_tick(
                     "doorbell hold"
                 );
                 slot.told = (shown, detail.clone());
+                slot.logged = verdicts;
+            }
+            // Every tick a reason stands: the inbox drops a `not_woken` with
+            // the message it was about, and does nothing for one it has.
+            if changed || shown.is_some() {
                 hub.set_wake_hold_with_detail(&pane, &agent, shown, detail);
             }
             if slot.busy {
@@ -1792,6 +1861,9 @@ async fn run_tick(
             slot.refused_screen = screen_refused(report.outcome).or(slot.refused_screen);
             let effect = ring_effect(report.outcome, report.cr_reached);
             slot.refused_try = (!effect.rang).then_some(report.outcome);
+            if agent_took(report.outcome) && slot.submitted.is_none() {
+                slot.submitted = Some((id.to_string(), Instant::now()));
+            }
             if effect.rang {
                 slot.bell.rang(Instant::now(), covered);
                 registry.inbox().note_ring(&pane, &agent);
@@ -2224,7 +2296,8 @@ mod tests {
             }
             .cause(WakeHold::CannotCheck)
         };
-        assert_eq!(check(true, true), Some(HoldCause::CheckFailing));
+        assert_eq!(check(true, true), Some(HoldCause::CheckRefused));
+        assert_eq!(check(false, true), Some(HoldCause::CheckFailing));
         assert_eq!(check(true, false), Some(HoldCause::CheckRefused));
         assert_eq!(check(false, false), None);
 
@@ -2291,6 +2364,52 @@ mod tests {
         let long = 4 * SETTLE_STUCK;
         assert!(!not_woken(true, Some(SETTLE_STUCK), long));
         assert!(not_woken(true, Some(long), long));
+    }
+
+    /// Issue #2468: the log gets a line when the verdict behind a hold
+    /// changes, and none for the same one again or for a try under way.
+    #[test]
+    fn the_log_follows_a_changed_verdict_and_not_a_repeated_one() {
+        use crate::inbox_display::WakeHold;
+        let check = |why, changed, logged| {
+            verdicts_to_log(Some(WakeHold::CannotCheck), None, why, changed, logged)
+        };
+        let screen = check(Some("the screen"), true, (None, None));
+        assert_eq!(screen, (None, Some("the screen")));
+        assert_eq!(check(Some("the screen"), false, screen), screen);
+        assert_eq!(check(None, false, screen), screen, "a try under way");
+        assert_ne!(check(Some("the writer"), false, screen), screen);
+        let refused = Some(RingOutcome::NotReading);
+        assert_eq!(
+            verdicts_to_log(Some(WakeHold::NotWoken), refused, Some("x"), true, screen),
+            (refused, None),
+            "only what is behind the hold shown"
+        );
+    }
+
+    /// Issue #2468: a line the deck withdrew is not one the agent ignored.
+    #[test]
+    fn only_a_submitted_line_was_taken_by_the_agent() {
+        use crate::doorbell_txn::Outcome;
+        assert!(agent_took(RingOutcome::Txn(Outcome::Submitted)));
+        for outcome in [Outcome::Withdrawn, Outcome::Retired] {
+            assert!(!agent_took(RingOutcome::Txn(outcome)));
+        }
+        assert!(!agent_took(RingOutcome::NotReading));
+    }
+
+    /// Issue #2468: a message held back after an interrupt, or from an
+    /// integration the deck refuses, is not said to wait for an integration.
+    #[test]
+    fn an_interrupts_hold_is_not_an_integrations() {
+        let now = Instant::now();
+        let mut inbox = facts(&["m-1"]).inbox;
+        assert!(integration_takes(&inbox, now));
+        inbox.interrupt_hold_until = Some(now + Duration::from_secs(5));
+        assert!(!integration_takes(&inbox, now));
+        assert!(integration_takes(&inbox, now + Duration::from_secs(5)));
+        inbox.blocked = true;
+        assert!(!integration_takes(&inbox, now + Duration::from_secs(5)));
     }
 
     /// Issue #2468: every clause the deck may refuse to type for has a cause,

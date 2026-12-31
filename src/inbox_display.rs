@@ -984,16 +984,16 @@ impl HoldCause {
                 "waiting: the deck's notice is turned off for this agent. Send it a prompt."
             }
             HoldCause::UnknownRelease => {
-                "waiting: the deck didn't see this agent's version when it started. Send it a prompt, or restart it."
+                "waiting: the deck didn't see this agent's version when it started. Send it a prompt."
             }
             HoldCause::ReleaseConflict => {
-                "waiting: the deck saw two versions when this agent started. Send it a prompt, or restart it."
+                "waiting: the deck saw two versions when this agent started. Send it a prompt."
             }
             HoldCause::ScannerGeometry => {
-                "waiting: the pane's size kept the deck from reading this agent's version when it started. Send it a prompt, or restart it."
+                "waiting: the pane's size kept the deck from reading this agent's version when it started. Send it a prompt."
             }
             HoldCause::ScannerBudget => {
-                "waiting: the deck stopped reading this agent's start-up screen before it saw a version. Send it a prompt, or restart it."
+                "waiting: the deck stopped reading this agent's start-up screen before it saw a version. Send it a prompt."
             }
             HoldCause::AgentUnproven => {
                 "waiting: the deck can't tell whether typing into this agent is safe. Send it a prompt."
@@ -1008,13 +1008,13 @@ impl HoldCause {
                 "waiting: the deck's last reading of this agent's terminal is too old. Send it a prompt."
             }
             HoldCause::InputModeConflict => {
-                "waiting: two processes report on this agent's terminal. Send it a prompt, or restart it."
+                "waiting: two processes report on this agent's terminal. Send it a prompt."
             }
             HoldCause::ClockNamespace => {
                 "waiting: this agent runs on a different clock than the deck. Send it a prompt."
             }
             HoldCause::AttemptExhausted => {
-                "waiting: the deck has used all its tries for this agent. Send it a prompt, or restart it."
+                "waiting: the deck has used all its tries for this agent. Send it a prompt."
             }
             HoldCause::NoSubmitRoute => {
                 "waiting: the deck couldn't see whether this agent took its notice. Send it a prompt."

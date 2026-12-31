@@ -297,6 +297,16 @@ fn status_047_a_refused_idle_agent_names_the_reason_and_the_log_keeps_it() {
             .count()
     };
     assert!(common::wait_until(WAIT, || holds() == 1), "{}", logged());
+    // The line names the cause the status does, in the log's own spelling.
+    let named: dot_agent_deck::inbox_display::HoldCause =
+        serde_json::from_value(json!(cause)).unwrap();
+    assert!(
+        logged()
+            .lines()
+            .any(|l| l.contains("doorbell hold") && l.contains(&format!("cause=Some({named:?})"))),
+        "{}",
+        logged()
+    );
     // Many ticks later the reason has not changed, so nothing more is written.
     unchanged(&refused, Duration::from_millis(500));
     assert_eq!(holds(), 1, "{}", logged());
