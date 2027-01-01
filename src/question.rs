@@ -294,7 +294,11 @@ pub fn mint_question_id() -> String {
 }
 
 fn clean(raw: &str, max_bytes: usize, keep_newlines: bool) -> String {
-    let stripped = crate::untrusted_text::strip_control_and_bidi(raw, keep_newlines);
+    let stripped = if keep_newlines {
+        crate::untrusted_text::strip_control_and_bidi(raw, true)
+    } else {
+        crate::untrusted_text::one_safe_line(raw)
+    };
     crate::submitted_prompt::truncate_on_char_boundary(stripped.trim(), max_bytes)
 }
 
@@ -1454,6 +1458,16 @@ mod tests {
     /// to JSON and read back unchanged; a snapshot written without a pending
     /// question omits the key, and one read without it holds no question.
     #[spec("question/model/001")]
+    /// PRD #2829: a one-line field of several lines keeps its words apart.
+    #[test]
+    fn a_one_line_field_keeps_the_words_of_its_lines_apart() {
+        assert_eq!(
+            clean("Yes,\nand do not ask\n", 200, false),
+            "Yes, and do not ask"
+        );
+        assert_eq!(clean("first\nsecond", 200, true), "first\nsecond");
+    }
+
     #[test]
     fn question_model_001_round_trips_and_is_additive_on_the_snapshot() {
         let mut question = form();

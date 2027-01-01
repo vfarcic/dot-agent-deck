@@ -40,7 +40,7 @@ use crate::daemon_protocol::{
     AttachResponse, ContractComparison, PROTOCOL_VERSION, compare_contract_breaks,
 };
 use crate::remote::RemoteEntry;
-use crate::untrusted_text::strip_control_and_bidi;
+use crate::untrusted_text::{one_safe_line, strip_control_and_bidi};
 
 /// What a `Test connection` found, as one named state.
 ///
@@ -232,7 +232,7 @@ pub fn state_from_hello(resp: &AttachResponse) -> EndpointTestState {
 /// stamps. Every byte the daemon sent is scrubbed of control and bidi
 /// characters.
 fn hello_detail(resp: &AttachResponse) -> String {
-    let scrub = |text: &str| strip_control_and_bidi(text, false);
+    let scrub = one_safe_line;
     let mut parts = Vec::new();
     if !resp.ok {
         parts.push(format!(
@@ -369,7 +369,7 @@ pub fn discover_socket(
             return Err(DiscoveryFailure {
                 state,
                 remedy,
-                detail: Some(strip_control_and_bidi(&error.to_string(), false)),
+                detail: Some(one_safe_line(&error.to_string())),
             });
         }
     };
@@ -390,7 +390,7 @@ pub fn discover_socket(
         &destination.host_key_remedy(),
     );
     let detail = output.stderr_text();
-    let detail = (!detail.is_empty()).then(|| strip_control_and_bidi(&detail, false));
+    let detail = (!detail.is_empty()).then(|| one_safe_line(&detail));
     let (state, remedy) = state_from_tunnel_error(&TunnelError::Ssh {
         deck: destination.describe(),
         source: classified,
@@ -884,7 +884,7 @@ fn tunnel_probe(
         Ok(ssh) => ssh,
         Err(error) => {
             probe.state = Some(EndpointTestState::SshUnavailable);
-            probe.detail = Some(strip_control_and_bidi(&error.to_string(), false));
+            probe.detail = Some(one_safe_line(&error.to_string()));
             return probe;
         }
     };
@@ -921,7 +921,7 @@ fn tunnel_probe(
             let (state, remedy) = state_from_tunnel_error(&error);
             probe.state = Some(state);
             probe.remedy = remedy;
-            probe.detail = Some(strip_control_and_bidi(&error.to_string(), false));
+            probe.detail = Some(one_safe_line(&error.to_string()));
             return probe;
         }
     };
@@ -948,7 +948,7 @@ fn tunnel_probe(
         }
         Ok(Err(error)) => {
             probe.state = Some(EndpointTestState::DeckNotAnswering);
-            probe.detail = Some(strip_control_and_bidi(&error.to_string(), false));
+            probe.detail = Some(one_safe_line(&error.to_string()));
         }
         Err(_) => {
             probe.state = Some(EndpointTestState::DeckNotAnswering);
@@ -1172,9 +1172,7 @@ pub(crate) fn proxy_failure(
     }
     let (state, remedy, note) = state_from_proxy_exit(exit, name);
     let said = if stderr.is_empty() {
-        error
-            .map(|error| strip_control_and_bidi(error, false))
-            .unwrap_or_default()
+        error.map(one_safe_line).unwrap_or_default()
     } else {
         stderr
     };
@@ -1459,7 +1457,7 @@ fn proxy_probe_with(
         Ok(ssh) => ssh,
         Err(error) => {
             probe.state = Some(EndpointTestState::SshUnavailable);
-            probe.detail = Some(strip_control_and_bidi(&error.to_string(), false));
+            probe.detail = Some(one_safe_line(&error.to_string()));
             return probe;
         }
     };
@@ -1470,7 +1468,7 @@ fn proxy_probe_with(
             let (state, remedy) = state_from_tunnel_error(&error);
             probe.state = Some(state);
             probe.remedy = remedy;
-            probe.detail = Some(strip_control_and_bidi(&error.to_string(), false));
+            probe.detail = Some(one_safe_line(&error.to_string()));
             return probe;
         }
     };
@@ -1491,7 +1489,7 @@ fn proxy_probe_with(
     };
     let refused = |mut probe: Probe, refusal: &str| {
         probe.state = Some(EndpointTestState::TransportFailed);
-        probe.detail = Some(strip_control_and_bidi(refusal, false));
+        probe.detail = Some(one_safe_line(refusal));
         probe
     };
 
@@ -1544,7 +1542,7 @@ fn proxy_probe_with(
             let (state, remedy) = state_from_tunnel_error(&error);
             probe.state = Some(state);
             probe.remedy = remedy;
-            probe.detail = Some(strip_control_and_bidi(&error.to_string(), false));
+            probe.detail = Some(one_safe_line(&error.to_string()));
             return probe;
         }
     };
@@ -1881,7 +1879,7 @@ fn relearn_and_retry(
         Err(refusal) => {
             first.state = Some(EndpointTestState::TransportFailed);
             first.remedy = None;
-            first.detail = Some(strip_control_and_bidi(&refusal, false));
+            first.detail = Some(one_safe_line(&refusal));
             return first;
         }
     };
@@ -2056,6 +2054,16 @@ mod tests {
         let mut undeclared = hello();
         undeclared.contract_breaks = None;
         assert_eq!(state_from_hello(&undeclared), EndpointTestState::Reachable);
+    }
+
+    /// PRD #2829: a daemon's refusal of several lines keeps its words apart
+    /// in the one line it is shown on.
+    #[test]
+    fn hello_detail_keeps_the_lines_of_a_refusal_apart() {
+        let mut refused = hello();
+        refused.ok = false;
+        refused.error = Some("not now\ntry later".into());
+        assert!(hello_detail(&refused).contains("The daemon's reply: not now try later."));
     }
 
     /// The detail line scrubs every byte the daemon sent of control and bidi

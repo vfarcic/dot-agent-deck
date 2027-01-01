@@ -31,6 +31,15 @@ describe("escapeControlAndBidi", () => {
   });
 });
 
+describe("displayText", () => {
+  /// Scenario (PRD #2829): a message of several lines is shown on one line with a space between the lines, and what else cannot be shown is dropped.
+  it("keeps the words of several lines apart", () => {
+    expect(displayText("Permission denied.\r\n\n\tConnection\u202e closed.\n", 200)).toBe("Permission denied. Connection closed.");
+    expect(displayText("  git status  ", 200)).toBe("  git status  ");
+    expect(displayText("Run:\r\n\u202e\u2028", 200)).toBe("Run:");
+  });
+});
+
 describe("sanitizeText", () => {
   it("drops every bidi formatting codepoint the Rust policy names", () => {
     for (const codepoint of BIDI_CODEPOINTS) {

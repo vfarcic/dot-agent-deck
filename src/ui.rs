@@ -31326,7 +31326,7 @@ fn render_scheduled_tasks(
                     "  Last fire refused at {}:",
                     crate::untrusted_text::strip_control_and_bidi(&refusal.at, false)
                 )];
-                let text = crate::untrusted_text::strip_control_and_bidi(&refusal.message, false);
+                let text = crate::untrusted_text::one_safe_line(&refusal.message);
                 let mut line = String::from("   ");
                 for word in text.split_whitespace() {
                     if line.chars().count() + 1 + word.chars().count() > width && line.len() > 3 {
@@ -33507,7 +33507,7 @@ fn collect_recent_prompts(session: &SessionState, max: usize) -> Vec<String> {
         .filter_map(|e| e.user_prompt.as_ref())
         .filter(|p| !crate::injected_prompt::is_harness_turn(p))
         .take(max)
-        .map(|p| crate::untrusted_text::prompt_on_one_line(p))
+        .map(|p| crate::untrusted_text::on_one_line(p))
         .collect();
     prompts.reverse();
 
@@ -33515,7 +33515,7 @@ fn collect_recent_prompts(session: &SessionState, max: usize) -> Vec<String> {
         && let Some(ref p) = session.last_user_prompt
         && !crate::injected_prompt::is_harness_turn(p)
     {
-        prompts.push(crate::untrusted_text::prompt_on_one_line(p));
+        prompts.push(crate::untrusted_text::on_one_line(p));
     }
     prompts
 }
@@ -43856,6 +43856,23 @@ mod tests {
         let lines_compact = recent_tool_lines(&session, 1);
         assert_eq!(lines_compact.len(), 1);
         assert_eq!(lines_compact[0].to_string(), "  Grep — pattern");
+    }
+
+    /// Scenario (PRD #2829): an agent starts a tool whose detail is two lines.
+    /// Its card shows them on one line with a space between them.
+    #[test]
+    fn a_tool_detail_of_several_lines_keeps_its_words_apart() {
+        let mut state = AppState::default();
+        state.register_pane("pane".to_string());
+        let event: AgentEvent = serde_json::from_value(serde_json::json!({
+            "session_id": "s1", "agent_type": "claude_code", "event_type": "tool_start",
+            "tool_name": "Task", "tool_detail": "first line\nsecond line",
+            "timestamp": Utc::now(), "pane_id": "pane",
+        }))
+        .expect("an event");
+        state.apply_event(event);
+        let lines = recent_tool_lines(&state.sessions["s1"], 1);
+        assert_eq!(lines[0].to_string(), "  Task — first line second line");
     }
 
     #[test]
@@ -66104,7 +66121,7 @@ mod hook_notice_tests {
             assert!(!rendered.chars().any(is_unsafe), "{width}: {rendered:?}");
         }
         let text = line_text(&hook_notice_line(std::slice::from_ref(&notice), 400).unwrap());
-        assert!(text.contains("/opt/old[2J/dot-agent-deck"), "{text}");
+        assert!(text.contains("/opt/old[2J /dot-agent-deck"), "{text}");
         // The altered command is dropped, not shown, and the remedy no longer
         // leads in to it.
         assert!(!text.contains("brew upgrade"), "{text}");

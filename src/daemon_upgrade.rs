@@ -4566,7 +4566,7 @@ mod tests {
         );
         assert_eq!(lines[1], "  Agents:");
         assert!(lines[2].starts_with("    coder[2J[H]52;c;"), "{asked}");
-        assert!(lines[2].contains("(pane p1Restart now?"), "{asked}");
+        assert!(lines[2].contains("(pane p1 Restart now?"), "{asked}");
         assert!(lines[2].ends_with("in /work/gnp.exe)"), "{asked}");
         assert_eq!(lines[3], "  Orchestration roles:");
         assert!(

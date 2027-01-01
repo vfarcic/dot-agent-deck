@@ -25,8 +25,8 @@
 //!
 //! This is now the single implementation of the control+bidi filter.
 //! [`crate::build_version_handshake`] carried a byte-identical copy until issue
-//! #670 and delegates here instead. [`crate::daemon_client`] still has its own
-//! `strip_control_chars`, which drops control characters but NOT bidi — that is
+//! #670 and delegates here instead. [`crate::daemon_client`] uses
+//! [`on_one_line`], which drops control characters but NOT bidi — that is
 //! a different seam (the `list_agents` wire boundary, on records the daemon has
 //! already validated) with its own audit, and folding it in here is deliberately
 //! not part of #670. Reach for this module rather than writing a third copy: it
@@ -92,22 +92,35 @@ pub fn strip_control_and_bidi(s: &str, keep_newlines: bool) -> String {
         .collect()
 }
 
-/// A prompt as one line for display (issue #3116): each line break or tab,
-/// with the white space around it, becomes one space, so the words on both
-/// sides stay apart. Every other control character is dropped.
-pub fn prompt_on_one_line(prompt: &str) -> String {
-    prompt
-        .split(|c| {
-            matches!(
-                c,
-                '\n' | '\r' | '\t' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
-            )
-        })
-        .map(|line| line.chars().filter(|c| !c.is_control()).collect::<String>())
-        .map(|line| line.trim().to_string())
+/// Text of several lines as one line for display (issue #3116): each line
+/// break or tab, with the white space around it, becomes one space, so the
+/// words on both sides stay apart. Every other control character is dropped,
+/// and a text of one line keeps its own spacing. Bidi characters are kept;
+/// [`one_safe_line`] strips them too.
+pub fn on_one_line(text: &str) -> String {
+    let breaks = |c| {
+        matches!(
+            c,
+            '\n' | '\r' | '\t' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+        )
+    };
+    let clean = |line: &str| line.chars().filter(|c| !c.is_control()).collect::<String>();
+    if !text.contains(breaks) {
+        return clean(text);
+    }
+    text.split(breaks)
+        .map(|line| clean(line).trim().to_string())
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// [`on_one_line`] without bidi characters: for a sentence or a command from
+/// elsewhere that is shown on one line. They go first, so a line of nothing
+/// else leaves no space behind.
+pub fn one_safe_line(text: &str) -> String {
+    let text: String = text.chars().filter(|&c| !is_bidi_format_char(c)).collect();
+    on_one_line(&text)
 }
 
 /// Escape, rather than drop, every character [`strip_control_and_bidi`] would
@@ -245,17 +258,17 @@ pub const MAX_TOOL_TEXT_BYTES: usize = 65536;
 /// Sanitize a producer-supplied tool name or tool detail into something safe to
 /// store and render.
 ///
-/// Strips control and bidi characters, then clamps to [`MAX_TOOL_TEXT_BYTES`]
+/// Puts it on one line with [`one_safe_line`], then clamps to [`MAX_TOOL_TEXT_BYTES`]
 /// on a character boundary via [`truncate_on_char_boundary`], marking the cut
 /// with a trailing `…` exactly as [`sanitize_display_name`] does.
 ///
 /// Unlike [`sanitize_display_name`] this returns a `String` rather than an
 /// `Option`, and does NOT trim: an empty result is a meaningful value here (the
 /// tool simply reported no detail) where an empty card title is not, and the
-/// leading/trailing whitespace of a tool detail is the producer's own
+/// leading/trailing whitespace of a one-line tool detail is the producer's own
 /// formatting of a command line rather than padding around a name.
 pub fn sanitize_tool_text(raw: &str) -> String {
-    clamp_including_marker(&strip_control_and_bidi(raw, false), MAX_TOOL_TEXT_BYTES)
+    clamp_including_marker(&one_safe_line(raw), MAX_TOOL_TEXT_BYTES)
 }
 
 /// Byte ceiling for one remote-supplied name shown by a daemon upgrade — an
@@ -273,14 +286,14 @@ pub const REMOTE_MESSAGE_MAX_BYTES: usize = 4096;
 
 /// The DISPLAY copy of one remote-supplied value that has to stay on one line
 /// of a terminal (PRD #1487 audit A3): control and bidi characters stripped —
-/// newlines included, so the value cannot add lines of its own to a list the
-/// user is deciding on — then clamped to `max` bytes, the `…` cut marker
+/// a line break becomes a space ([`one_safe_line`]), so the value cannot add
+/// lines of its own to a list the user is deciding on — then clamped to `max` bytes, the `…` cut marker
 /// included.
 ///
 /// Display only. The restart confirmation a client sends back carries the
 /// original values, because the daemon compares identities, not renderings.
 pub fn display_line(raw: &str, max: usize) -> String {
-    clamp_including_marker(&strip_control_and_bidi(raw, false), max)
+    clamp_including_marker(&one_safe_line(raw), max)
 }
 
 /// Zero-width and invisible formatting marks (Unicode Cf outside the bidi set
@@ -332,6 +345,22 @@ mod tests {
         assert_eq!(
             strip_control_and_bidi("café-日本-🎉", false),
             "café-日本-🎉"
+        );
+    }
+
+    /// PRD #2829: text of several lines shown on one keeps its words apart,
+    /// in a tool's detail and in a sentence, and the producer's own spacing
+    /// around a single line stays.
+    #[test]
+    fn text_of_several_lines_keeps_its_words_apart_on_one() {
+        let text = "git add .\n\n\tgit commit\u{202e}\r\n";
+        assert_eq!(sanitize_tool_text(text), "git add . git commit");
+        assert_eq!(display_line(text, 200), "git add . git commit");
+        assert_eq!(sanitize_tool_text("  ls  "), "  ls  ");
+        assert_eq!(sanitize_tool_text("Run:\r\n\u{202e}\u{2028}"), "Run:");
+        assert_eq!(
+            crate::quota_block::scrub_detail("Limit reached.\nResets at 5pm."),
+            "Limit reached. Resets at 5pm."
         );
     }
 

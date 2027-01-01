@@ -2326,7 +2326,7 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
     // prompt folded from an event never passed the listing's own clean-up.
     let last_user_prompt = live
         .and_then(|snapshot| snapshot.last_user_prompt.as_deref())
-        .map(dot_agent_deck::untrusted_text::prompt_on_one_line);
+        .map(dot_agent_deck::untrusted_text::on_one_line);
     let write_lease = live
         .and_then(|snapshot| snapshot.live_target.as_ref())
         .map(|target| write_lease_name(&target.writable));

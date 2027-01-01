@@ -1314,14 +1314,6 @@ pub async fn issue_command<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
 /// 64 KiB is far above any real first prompt yet bounds the worst case.
 const MAX_FIRST_PROMPT_BYTES: usize = 65536;
 
-/// Drop ASCII/Unicode control characters from a daemon-supplied string so no
-/// raw control byte (ANSI escape, NUL, DEL, C1) survives into a rendered cell.
-/// Mirrors the `char::is_control` policy `login_shell` / the build-handshake
-/// render seam apply elsewhere on untrusted wire input.
-fn strip_control_chars(s: &str) -> String {
-    s.chars().filter(|c| !c.is_control()).collect()
-}
-
 /// Truncate `s` to at most `max_bytes`, snapping back to the nearest char
 /// boundary so a multi-byte UTF-8 sequence is never split.
 fn clamp_bytes(mut s: String, max_bytes: usize) -> String {
@@ -1405,7 +1397,7 @@ pub struct AgentListing {
 /// each above `0x20`. Deliberately out of scope for #833, which names two
 /// seams, and stated here rather than left for the next reader to rediscover.
 /// - `live` snapshot (PRD #162): prompts are put on one line
-///   ([`crate::untrusted_text::prompt_on_one_line`]), control bytes are stripped from
+///   ([`crate::untrusted_text::on_one_line`]), control bytes are stripped from
 ///   `last_user_prompt`, every `first_prompts` entry, and `active_tool.name` /
 ///   `.detail`, and each of those strings is length-bounded to
 ///   [`MAX_FIRST_PROMPT_BYTES`]; `first_prompts` is additionally clamped to at
@@ -1461,14 +1453,20 @@ fn sanitize_record_tab_membership(rec: &mut AgentRecord) {
     if let Some(live) = rec.live.as_mut() {
         if let Some(prompt) = live.last_user_prompt.as_mut() {
             *prompt = clamp_bytes(
-                crate::untrusted_text::prompt_on_one_line(prompt),
+                crate::untrusted_text::on_one_line(prompt),
                 MAX_FIRST_PROMPT_BYTES,
             );
         }
         if let Some(tool) = live.active_tool.as_mut() {
-            tool.name = clamp_bytes(strip_control_chars(&tool.name), MAX_FIRST_PROMPT_BYTES);
+            tool.name = clamp_bytes(
+                crate::untrusted_text::on_one_line(&tool.name),
+                MAX_FIRST_PROMPT_BYTES,
+            );
             if let Some(detail) = tool.detail.as_mut() {
-                *detail = clamp_bytes(strip_control_chars(detail), MAX_FIRST_PROMPT_BYTES);
+                *detail = clamp_bytes(
+                    crate::untrusted_text::on_one_line(detail),
+                    MAX_FIRST_PROMPT_BYTES,
+                );
             }
         }
         // Clamp the count first, then scrub + length-bound each survivor so we
@@ -1476,7 +1474,7 @@ fn sanitize_record_tab_membership(rec: &mut AgentRecord) {
         live.first_prompts.truncate(crate::state::MAX_FIRST_PROMPTS);
         for prompt in live.first_prompts.iter_mut() {
             *prompt = clamp_bytes(
-                crate::untrusted_text::prompt_on_one_line(prompt),
+                crate::untrusted_text::on_one_line(prompt),
                 MAX_FIRST_PROMPT_BYTES,
             );
         }
@@ -11503,6 +11501,7 @@ start = true
             "tool_count": 0,
             "first_prompts": ["one\r\ntwo"],
             "last_user_prompt": "one\n\n\ttwo\u{1b}[31m three\n",
+            "active_tool": { "name": "Task", "detail": "first line\nsecond line" },
         }))
         .expect("a snapshot");
         let mut rec: AgentRecord =
@@ -11513,6 +11512,8 @@ start = true
         let live = rec.live.expect("the snapshot is kept");
         assert_eq!(live.last_user_prompt.as_deref(), Some("one two[31m three"));
         assert_eq!(live.first_prompts, ["one two"]);
+        let tool = live.active_tool.expect("the tool is kept");
+        assert_eq!(tool.detail.as_deref(), Some("first line second line"));
     }
 
     #[test]
