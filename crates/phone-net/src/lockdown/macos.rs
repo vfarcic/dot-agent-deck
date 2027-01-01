@@ -14,7 +14,8 @@
 //! - Make a local socket. It cannot be connected, bound or sent from.
 //! - Learn whether a path exists, if it guesses it: a local socket that is
 //!   connected, bound or sent to a path answers with another error when
-//!   nothing is there. It learns no contents and gets no listing.
+//!   nothing is there, and so do `link` and `clonefile`, which are refused. It
+//!   learns no contents and gets no listing.
 //! - Make itself the sender of `SIGIO` and `SIGURG` to another process of the
 //!   same account, as what happens on a socket (`FIOSETOWN`). A process that
 //!   does not ask for these two ignores them.
@@ -251,8 +252,8 @@ pub(crate) fn confine(start: &Start, layers: Layers) -> Result<Applied, Refusal>
         Some(_) => Tcp::RelayPort,
     };
     if layers.check {
-        selfcheck::all_refused(start, tcp, &[])?;
         selfcheck::local_sockets_refused(&listener.address)?;
+        selfcheck::all_refused(start, tcp, &[])?;
     }
     drop(listener);
     Ok(Applied { landlock: 0, tcp })

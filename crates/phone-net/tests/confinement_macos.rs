@@ -103,6 +103,8 @@ const PROCESSES: &[&str] = &[
     "victims_data",
     "victims_files",
     "victims_program",
+    "victims_usage",
+    "all_processes",
 ];
 const TCP_HERE: &[&str] = &[
     "tcp_relay_here",
@@ -343,7 +345,7 @@ fn confine_003_the_systems_services_are_out_of_reach() {
 }
 
 /// Scenario: The process sends signals to its parent and to another process of
-/// the same user, makes itself the sender of a socket's
+/// the same user, ends it in three ways, makes itself the sender of a socket's
 /// signals to it, and reads and changes its priority. Without the lockdown it
 /// can; with it each attempt is refused and the other process lives on.
 #[spec("phone/confine/004")]
@@ -351,15 +353,24 @@ fn confine_003_the_systems_services_are_out_of_reach() {
 fn confine_004_other_processes_get_no_signal() {
     refused_only_when_confined(|_| owned(SIGNALS));
 
-    for (lockdown, survives) in [(BARE, false), (CONFINED, true)] {
-        let mut targets = Targets::new(false);
-        let run = targets.run(lockdown, &owned(&["terminate_victim"]));
-        drop(run);
-        if survives {
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            assert!(targets.victim.lives());
-        } else {
-            assert_eq!(targets.victim.wait().signal(), Some(libc::SIGTERM));
+    // Three ways to end it, each on a process of its own.
+    for name in [
+        "terminate_victim",
+        "terminate_with_reason",
+        "terminate_by_info",
+    ] {
+        for lockdown in [BARE, CONFINED] {
+            let mut targets = Targets::new(false);
+            let run = targets.run(lockdown, &owned(&[name]));
+            let got = run.answers().get(name).copied();
+            if lockdown == BARE {
+                assert_eq!(got, Some(Ok(())), "{name}");
+                assert!(targets.victim.wait().signal().is_some(), "{name}");
+            } else {
+                assert_eq!(got, Some(Err(EPERM)), "{name}");
+                std::thread::sleep(Duration::from_millis(200));
+                assert!(targets.victim.lives(), "{name}");
+            }
         }
     }
 }
@@ -546,10 +557,7 @@ fn confine_008_the_self_check_finds_a_hole() {
             "(allow file-read*) (allow syscall-unix (syscall-number 5 398))",
             Refusal::CheckFiles,
         ),
-        (
-            "(allow network-outbound (remote unix-socket))",
-            Refusal::CheckLocalSockets,
-        ),
+        ("(allow network-outbound)", Refusal::CheckLocalSockets),
         (
             "(allow signal) (allow syscall-unix (syscall-number 37))",
             Refusal::CheckSignals,
@@ -563,7 +571,10 @@ fn confine_008_the_self_check_finds_a_hole() {
             Refusal::CheckPrograms,
         ),
         ("(allow network-outbound (remote tcp))", Refusal::CheckTcp),
-        ("(allow default) (allow syscall-unix)", Refusal::CheckFiles),
+        (
+            "(allow default) (allow syscall-unix)",
+            Refusal::CheckLocalSockets,
+        ),
     ] {
         let run = targets.run(&format!("rules={rules}\n"), &owned(&["udp"]));
         assert_refused(run, refusal, rules);

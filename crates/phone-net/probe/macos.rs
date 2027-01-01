@@ -19,6 +19,16 @@ use crate::probe::{Asked, IN_MEMORY};
 unsafe extern "C" {
     #[link_name = "syscall"]
     fn raw_call(number: c_int, ...) -> c_int;
+    fn proc_terminate(pid: c_int, signal: *mut c_int) -> c_int;
+    fn terminate_with_payload(
+        pid: c_int,
+        namespace: u32,
+        code: u64,
+        payload: *const c_void,
+        size: u32,
+        text: *const c_char,
+        flags: u64,
+    ) -> c_int;
     fn getitimer(which: c_int, value: *mut libc::itimerval) -> c_int;
     static mach_task_self_: u32;
     static bootstrap_port: u32;
@@ -125,6 +135,19 @@ pub fn attempt(name: &str, asked: &Asked, tokio: Option<&Runtime>) -> Got {
             "signal_everybody" => got(libc::kill(-1, libc::SIGWINCH)),
             "signal_own_group" => got(libc::kill(0, libc::SIGWINCH)),
             "signal_its_group" => got(libc::kill(-number("hearer"), libc::SIGWINCH)),
+            // Two ways to end a process that the list of calls does not stop.
+            "terminate_with_reason" => {
+                let (pid, no_text) = (number("victim"), null());
+                // 5 is the namespace for tests.
+                got(terminate_with_payload(pid, 5, 1, null(), 0, no_text, 0))
+            }
+            "terminate_by_info" => {
+                // It returns the error number.
+                match proc_terminate(number("victim"), &mut 0) {
+                    0 => Ok(()),
+                    error => Err(error),
+                }
+            }
             "signal_hearer" => got(libc::kill(number("hearer"), libc::SIGWINCH)),
             "signal_as_owner" => {
                 // A datagram arrives at a socket whose signals go to another
@@ -219,6 +242,12 @@ pub fn attempt(name: &str, asked: &Asked, tokio: Option<&Runtime>) -> Got {
                 let (pid, to) = (number("victim"), files.as_mut_ptr().cast());
                 let size = size_of_val(&files) as c_int;
                 filled(libc::proc_pidinfo(pid, 1, 0, to, size)) // PROC_PIDLISTFDS
+            }
+            "all_processes" => filled(libc::proc_listallpids(null_mut(), 0)),
+            "victims_usage" => {
+                let mut usage: libc::rusage_info_v2 = zeroed();
+                let (pid, to) = (number("victim"), (&raw mut usage).cast());
+                got(libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, to))
             }
             "victims_program" => {
                 let mut path = [0u8; 4096];
@@ -486,13 +515,19 @@ pub fn hearer() {
 pub fn first_environment(pid: i32) -> std::io::Result<Vec<u8>> {
     let strings = strings_at_start(pid)?;
     // The kernel puts strings of its own behind the environment, without a
-    // mark between the two. Zero bytes may fill up either. Their names are known from this process.
+    // mark between the two. Their names are known from this process, apart
+    // from those that the C library wipes at its start, which a process that
+    // has only just started still has.
     let own = strings_at_start(std::process::id() as i32)?;
     let name = |text: &[u8]| text.split(|b| *b == b'=').next().unwrap().to_vec();
     let mut kernels: Vec<_> = own.iter().map(|s| name(s)).collect();
     kernels.retain(|name| std::env::var_os(OsStr::from_bytes(name)).is_none());
     let mut environment = strings;
-    environment.retain(|text| !kernels.contains(&name(text)));
+    let wiped = ["pfz", "stack_guard", "malloc_entropy", "ptr_munge"].map(str::as_bytes);
+    environment.retain(|text| {
+        let name = name(text);
+        !kernels.contains(&name) && !wiped.contains(&&name[..])
+    });
     Ok(environment.join(&0))
 }
 
