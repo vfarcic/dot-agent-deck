@@ -4,12 +4,29 @@
 
 use std::time::Duration;
 
+use crate::limits::MAX_PAGE_MEMORY;
+
 /// How often a page is asked to answer.
 pub(crate) const BEAT: Duration = Duration::from_secs(1);
 
-/// How often a page's memory is measured. A script can take a good part of a
-/// gigabyte in a second, so well below that.
+/// How long after one measurement of a page's memory the next one is, at most.
 pub(crate) const SAMPLE: Duration = Duration::from_millis(100);
+
+/// And at least, as each takes the processor some time.
+const SOONEST: Duration = Duration::from_millis(10);
+
+/// How much a page is taken to grow by in a second, in bytes: three times the most
+/// seen, as a sleep can take two and a half times as long as was asked for (both on
+/// GitHub's macOS 26 runner, `docs/develop/agent-page.md`).
+const GROWTH: u64 = 12 * 1024 * 1024 * 1024;
+
+/// How long to wait before a page is measured again: shorter the nearer it is to
+/// [`MAX_PAGE_MEMORY`].
+pub(crate) fn next_sample(bytes: Option<u64>) -> Duration {
+    let Some(bytes) = bytes else { return SAMPLE };
+    let room = MAX_PAGE_MEMORY.saturating_sub(bytes);
+    Duration::from_secs_f64(room as f64 / GROWTH as f64).clamp(SOONEST, SAMPLE)
+}
 
 /// How many measurements in a row may fail before a page is ended, as one that
 /// cannot be measured has no limit. Its process takes a while to start.
@@ -85,5 +102,29 @@ mod tests {
             assert_eq!(watchdog.beat(), Beat::Wait);
         }
         assert_eq!(watchdog.beat(), Beat::Hung);
+    }
+
+    /// With the fastest growth and the longest sleeps seen on macOS, from wherever
+    /// the page is when it is first measured.
+    #[test]
+    fn a_page_that_grows_fast_is_seen_soon_after_the_limit() {
+        const MIB: u64 = 1024 * 1024;
+        const A_SECOND: f64 = (3804 * MIB) as f64;
+        for start in (0..MAX_PAGE_MEMORY).step_by(MIB as usize) {
+            let mut bytes = start;
+            while bytes <= MAX_PAGE_MEMORY {
+                let slept = next_sample(Some(bytes)).as_secs_f64() * 2.5;
+                bytes += (A_SECOND * slept) as u64;
+            }
+            let past = (bytes - MAX_PAGE_MEMORY) / MIB;
+            assert!(past < 128, "from {} MiB: {past} MiB past", start / MIB);
+        }
+    }
+
+    #[test]
+    fn a_small_page_or_one_not_seen_yet_is_measured_seldom() {
+        assert_eq!(next_sample(None), SAMPLE);
+        assert_eq!(next_sample(Some(0)), SAMPLE);
+        assert_eq!(next_sample(Some(u64::MAX)), SOONEST);
     }
 }
