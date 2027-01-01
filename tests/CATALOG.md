@@ -5601,19 +5601,19 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 
 #### prompt/permission
 
-##### prompt/permission/001 — `y` approves the pending permission request and clears the WaitingForInput status.
-- **Layer:** L2.
-- **Agent:** none.
-- **Asserts:** badge transitions away from WaitingForInput; the daemon receives the approval over its protocol channel.
-- **Does not assert:** how the daemon routes the approval to the agent process (out-of-scope at the TUI layer).
-- **Platform coverage:** mac+linux.
+##### prompt/permission/001 — `y` on a **Needs Input** card sends nothing to the agent.
+- **Layer:** L1 (`handle_key_event` over a recording pane controller; lives in `src/ui.rs`'s own `#[cfg(test)]` module).
+- **Agent:** none (one synthetic card waiting for input).
+- **Asserts:** `y` in command mode writes nothing to the pane, stays in command mode and reports `Nothing was sent. Press Enter to answer in the agent's pane.`; `Enter` then focuses that pane and still writes nothing.
+- **Does not assert:** the live binary, or the answer given in the pane.
+- **Platform coverage:** mac+linux+windows.
 
-##### prompt/permission/002 — `n` denies the pending permission request.
-- **Layer:** L2.
-- **Agent:** none.
-- **Asserts:** badge transitions away from WaitingForInput; daemon receives a denial.
-- **Does not assert:** retry behavior.
-- **Platform coverage:** mac+linux.
+##### prompt/permission/002 — `n` on a **Needs Input** card sends nothing to the agent.
+- **Layer:** L1 (`handle_key_event` over a recording pane controller; lives in `src/ui.rs`'s own `#[cfg(test)]` module).
+- **Agent:** none (one synthetic card waiting for input).
+- **Asserts:** `n` in command mode writes nothing to the pane, starts no new agent and reports `Nothing was sent. Press Enter to answer in the agent's pane.`; `Enter` then focuses that pane and still writes nothing.
+- **Does not assert:** the live binary, or the answer given in the pane.
+- **Platform coverage:** mac+linux+windows.
 
 ##### prompt/permission/003 — `y`/`n` are no-ops when no session is waiting for input.
 - **Layer:** L2.
@@ -7854,10 +7854,10 @@ without depending on the config struct API.
 - **Does not assert:** the tab scoping applied at the live call site (the same scoping as the chords, covered by `orchestration/layout/005`, `/007`); `n` (covered by `keybindings/letters/003`).
 - **Platform coverage:** mac+linux+windows.
 
-##### keybindings/letters/003 — `n` denies a pending permission, and starts a new agent otherwise.
+##### keybindings/letters/003 — `n` on a **Needs Input** card sends nothing, and starts a new agent otherwise.
 - **Layer:** unit (`handle_normal_key` in `src/ui.rs`).
 - **Agent:** none.
-- **Asserts:** with the selected card in `WaitingForInput`, `n` sends a deny; with it working, idle or unknown, or with no card, `n` returns `NewPane`; with `deny_permission` moved to another key, `n` is a new agent even on a waiting card; with `new_pane` remapped, `n` does nothing on an idle card.
+- **Asserts:** with the selected card in `WaitingForInput`, `n` only says to answer in the pane; with it working, idle or unknown, or with no card, `n` returns `NewPane`; with `deny_permission` moved to another key, `n` is a new agent even on a waiting card; with `new_pane` remapped, `n` does nothing on an idle card.
 - **Does not assert:** the new-agent flow that follows (covered by its own tests).
 - **Platform coverage:** mac+linux+windows.
 

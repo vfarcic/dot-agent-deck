@@ -319,14 +319,14 @@ pub const ACTIONS: &[ActionSpec] = &[
         section: Section::Dashboard,
         name: "approve_permission",
         default: "y",
-        description: "Approve permission",
+        description: "Needs Input: sends nothing",
     },
     ActionSpec {
         action: Action::DenyPermission,
         section: Section::Dashboard,
         name: "deny_permission",
         default: "n",
-        description: "Deny permission",
+        description: "Needs Input: sends nothing",
     },
     ActionSpec {
         action: Action::GenerateConfig,
@@ -570,7 +570,7 @@ fn removed_action_note(section: Section, name: &str) -> Option<&'static str> {
 ///
 /// The rule ([`KeybindingConfig::plain_alias`]): an action has its alias only
 /// while it is still on its default chord — a remapped action gets none — and
-/// only while no other action is bound to that letter. Deny permission's `n`
+/// only while no other action is bound to that letter. The deny key's `n`
 /// is the one binding that shares a letter instead of taking it.
 pub const PLAIN_LETTER_ALIASES: [Action; 4] = [
     Action::Dashboard,
@@ -874,8 +874,8 @@ impl KeybindingConfig {
         let alias = normalize_chord(KeyCode::Char(letter), to);
         let taken = ACTIONS.iter().any(|spec| {
             spec.action != action
-                // `n` denies a pending permission and makes a new agent
-                // otherwise, so deny's own binding of `n` shares the letter
+                // `n` on a Needs Input card is the deny key and makes a new
+                // agent otherwise, so deny's own binding of `n` shares the letter
                 // rather than taking it.
                 && !(action == Action::NewPane && spec.action == Action::DenyPermission)
                 && self

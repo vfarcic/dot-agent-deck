@@ -38,7 +38,7 @@ expression: buf
    │  esc                clear filter                                                                    │    
    │  r / ctrl+r         rename agent                    session                                         │    
    │  g / ctrl+g         generate .dot-agent-deck.toml                                                   │    
-   │  y / n              approve / deny permission       panes auto-saved continuously.                  │    
+   │  y / n              needs input: sends nothing      panes auto-saved continuously.                  │    
    │  s / ctrl+s         schedules manager               restored automatically on launch.               │    
    │  m / ctrl+m         host of this deck                                                               │    
    │  i                  deck messages: retry or cancel  updates                                         │    
