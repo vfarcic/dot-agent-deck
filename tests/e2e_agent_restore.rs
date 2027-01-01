@@ -2308,10 +2308,7 @@ fn saved_team_tui_on(decks: &Decks, snapshot: &Path, attach: &Path) -> common::T
 }
 
 fn detach_saved_team(tui: &mut common::TuiDeck) {
-    if tui.snapshot_grid().contains("[Command Mode Ctrl+D]") {
-        tui.send_keys(b"\x04");
-        tui.wait_for_absence("[Command Mode Ctrl+D]");
-    }
+    tui.leave_pane_input();
     tui.send_keys(b"\x03");
     tui.wait_for_in_grid("Quit dot-agent-deck?");
     tui.send_keys(b"\r");
@@ -2901,10 +2898,7 @@ fn journal_restore_231_external_start_role_close_consumes_the_replaced_hold() {
         .into_iter()
         .find(|agent| agent.display_name.as_deref() == Some("orchestrator"))
         .unwrap();
-    if tui.snapshot_grid().contains("[Command Mode Ctrl+D]") {
-        tui.send_keys(b"\x04");
-        tui.wait_for_absence("[Command Mode Ctrl+D]");
-    }
+    tui.leave_pane_input();
     // Wait for the visible cards to age beyond the previous snapshot's 750ms
     // throttle. The dashboard pane creation dirties it before the next frame.
     // Its delayed RPC holds only the renderer; the event subscriber can
