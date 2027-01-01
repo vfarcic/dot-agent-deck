@@ -728,7 +728,7 @@ fn watch(page: &Live) {
     let (shared, meter) = (page.core.shared.clone(), page.view.meter());
     let limited = page.core.protections.hold(Boundary::Memory);
     std::thread::spawn(move || {
-        let (mut since_beat, mut unseen) = (watchdog::BEAT, 0);
+        let (mut last_beat, mut unseen) = (None::<Instant>, 0);
         let mut before = 0;
         while !shared.over.load(Relaxed) {
             let bytes = meter.bytes();
@@ -745,8 +745,10 @@ fn watch(page: &Live) {
                 main(Box::new(move || end(id, End::Unprotected(why))));
                 return;
             }
-            if since_beat >= watchdog::BEAT {
-                since_beat = std::time::Duration::ZERO;
+            // By the clock, as many short sleeps that end late add up. However long one
+            // took, one beat follows.
+            if last_beat.is_none_or(|beat| beat.elapsed() >= watchdog::BEAT) {
+                last_beat = Some(Instant::now());
                 if !shared.asked.swap(true, Relaxed) {
                     let shared = shared.clone();
                     main(Box::new(move || {
@@ -758,7 +760,6 @@ fn watch(page: &Live) {
             let pause = watchdog::next_sample(before, bytes);
             before = bytes.unwrap_or(before);
             std::thread::sleep(pause);
-            since_beat += pause;
         }
     });
 }
