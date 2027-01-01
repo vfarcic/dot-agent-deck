@@ -476,3 +476,35 @@ fn key_forwarding_003_editing_shortcuts_reach_the_pane_as_the_desktop_sends_them
         deck.snapshot_grid()
     );
 }
+
+/// Scenario: In a focused `cat` pane, paste one byte more than the deck takes, without the end a terminal sends, then keep pasting a line. The bar must say the paste was dropped and why, and nothing of it may reach the pane. Once the end arrives, a typed line must reach `cat` as before.
+#[spec("prompt/pane-input/045")]
+#[test]
+fn pane_input_045_a_paste_over_the_limit_is_dropped_with_a_notice() {
+    let deck = TuiDeck::builder()
+        .with_continue_session("paste-limit", "cat")
+        .launch_with_fixture("minimal");
+    deck.wait_for_string("[Command Mode Ctrl+D]");
+
+    let mut paste = b"\x1b[200~".to_vec();
+    paste.resize(paste.len() + crossterm::event::MAX_PASTE_BYTES + 1, b'p');
+    deck.send_keys(&paste);
+    assert!(
+        deck.wait_for_grid_string_within(
+            "Paste dropped: it is longer than 8 MiB",
+            Duration::from_secs(30)
+        ),
+        "a paste over the limit must be dropped and said so\nFinal grid:\n{}",
+        deck.snapshot_grid()
+    );
+
+    deck.send_keys(b"PASTED-TAIL\r");
+    deck.send_keys(b"\x1b[201~");
+    deck.send_keys(b"typed-after\r");
+    deck.wait_for_string("typed-after");
+    let grid = deck.snapshot_grid();
+    assert!(
+        !grid.contains("PASTED-TAIL") && !grid.contains("pppp"),
+        "no part of a dropped paste may reach the pane\nFinal grid:\n{grid}"
+    );
+}

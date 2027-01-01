@@ -1,0 +1,19 @@
+---
+source: tests/render_substrate_connection.rs
+expression: outside
+---
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+    ┌ Substrate connection ────────────────────────────────────────────────────────────────────────────────────────┐    
+    │  Agents run in Substrate only on a deck installed in the cluster.                                            │    
+    │                                                                                                              │    
+    │  [Close Esc]                                                                                                 │    
+    │  Esc close                                                                                                   │    
+    └──────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

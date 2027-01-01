@@ -3,8 +3,11 @@ import { describe, expect, it, vi } from "vitest";
 
 import { createFixtureFleet, FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID, FIXTURE_UNREACHABLE_DAEMON_ID } from "../data/fixture";
 import type { UpgradeOutcome } from "../lib/upgrade";
+import { upgradeAllOffered } from "../lib/upgradeAll";
 import type { DeckRuntimeState, DeckSnapshot } from "../types";
 import { AgentOverview } from "./AgentOverview";
+import { ClusterManageOpener } from "./ClusterManageDialog";
+import { CLUSTER_SETUP_WORDS } from "../lib/clusterSetup";
 import type { SelfUpgradeCheck, SelfUpgradePlan, SelfUpgradeResult } from "../lib/selfUpgrade";
 import { CLI_LEAVES_DAEMON, COLLECTOR_LEAVES_DAEMON } from "./LocalUpgradeFlow";
 
@@ -86,6 +89,46 @@ describe("the dashboard's Upgrade action", () => {
     render(<AgentOverview runtime={runtime(createFixtureFleet("upgrade"), { upgradeDaemon: undefined })} onNavigate={vi.fn()} />);
     expect(screen.queryByTestId("daemon-upgrade")).not.toBeInTheDocument();
     expect(screen.queryByTestId("overview-upgrade")).not.toBeInTheDocument();
+  });
+});
+
+describe("a deck in a cluster (PRD #2662 M9e)", () => {
+  /** The upgrade fleet with its connected remote deck on this computer's list of decks in clusters. */
+  const inCluster = (overrides: Partial<DeckSnapshot["connection"]> = {}) => createFixtureFleet("upgrade").map((deck) => (deck.connection.deckId === FIXTURE_REMOTE_DAEMON_ID ? { ...deck, connection: { ...deck.connection, clusterEntry: true, ...overrides } } : deck));
+  const openMore = () => {
+    const section = group(FIXTURE_REMOTE_DAEMON_ID);
+    fireEvent.click(within(section).getByTestId("daemon-more"));
+  };
+
+  /** Scenario: On a deck in a cluster that is older than the app, Upgrade opens the upgrade through its cluster and never the ssh one, and the top bar's Upgrade all does not count it. */
+  it("desktop/cluster-setup/013: Upgrade on its section goes through its cluster", () => {
+    const opener = vi.fn();
+    const deck = runtime(inCluster());
+    render(<ClusterManageOpener.Provider value={opener}><AgentOverview runtime={deck} onNavigate={vi.fn()} /></ClusterManageOpener.Provider>);
+    fireEvent.click(within(group(FIXTURE_REMOTE_DAEMON_ID)).getByTestId("daemon-upgrade"));
+    expect(opener).toHaveBeenCalledWith({ request: { kind: "upgrade", selections: [FIXTURE_REMOTE_DAEMON_ID] } });
+    expect(screen.queryByTestId("upgrade-dialog")).not.toBeInTheDocument();
+    expect(upgradeAllOffered(inCluster().filter((d) => d.connection.clusterEntry).map((d) => d.connection))).toBe(false);
+  });
+
+  /** Scenario: Open the ⋯ menu of a deck in a cluster that is not answering. It offers Upgrade, Upgrade decks in a cluster and Remove deck, each opening its question; a deck that is not in a cluster offers none. */
+  it("desktop/cluster-setup/012: its menu offers Upgrade, Upgrade decks in a cluster and Remove deck", () => {
+    const opener = vi.fn();
+    render(<ClusterManageOpener.Provider value={opener}><AgentOverview runtime={runtime(inCluster({ status: "disconnected" }))} onNavigate={vi.fn()} /></ClusterManageOpener.Provider>);
+    const press = (name: string) => { openMore(); fireEvent.click(screen.getByRole("menuitem", { name })); };
+    press(CLUSTER_SETUP_WORDS.upgrade);
+    press(CLUSTER_SETUP_WORDS.upgradeAll);
+    press(CLUSTER_SETUP_WORDS.removeDeck);
+    expect(opener.mock.calls.map(([opening]) => opening.request)).toEqual([
+      { kind: "upgrade", selections: [FIXTURE_REMOTE_DAEMON_ID] },
+      { kind: "upgrade", selections: [] },
+      { kind: "remove", selection: FIXTURE_REMOTE_DAEMON_ID },
+    ]);
+    const local = within(group(FIXTURE_DAEMON_ID)).queryByTestId("daemon-more");
+    if (local) {
+      fireEvent.click(local);
+      expect(screen.queryByRole("menuitem", { name: CLUSTER_SETUP_WORDS.removeDeck })).not.toBeInTheDocument();
+    }
   });
 });
 

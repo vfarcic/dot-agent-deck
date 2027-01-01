@@ -24,7 +24,10 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
-pub use ask::{ASK_AGENT_NAME, ASK_INTRO, ASK_NO_FOLDER, ask_command, ask_dir, ask_seed_for_notes};
+pub use ask::{
+    ASK_AGENT_NAME, ASK_INTRO, ASK_NO_FOLDER, ASK_NOT_IN_A_CLUSTER, ask_command, ask_dir,
+    ask_seed_for_notes,
+};
 pub use entries::{
     ENTRIES_PATH, EntriesError, EntriesFile, Entry, EntryKind, Release, ReleaseVersion, UNRELEASED,
 };

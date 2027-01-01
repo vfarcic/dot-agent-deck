@@ -44,6 +44,33 @@ mod tests {
         assert_eq!(size(p.screen()), (1, 40));
     }
 
+    /// The tab moves `vendor/vt100` adds: `CSI Z` goes back over tab stops
+    /// and `CSI I` forward, one without a count, neither past the row's ends.
+    #[test]
+    fn tabs_move_over_stops_in_both_directions() {
+        let column = |cols, moves: &str| {
+            let mut p = parser(2, cols, 0);
+            p.process(moves.as_bytes());
+            p.screen().cursor_position().1
+        };
+        for (moves, at) in [
+            ("\x1b[21G\x1b[Z", 16),
+            ("\x1b[17G\x1b[Z", 8),
+            ("\x1b[21G\x1b[0Z", 16),
+            ("\x1b[21G\x1b[2Z", 8),
+            ("\x1b[21G\x1b[65535Z", 0),
+            ("\x1b[Z", 0),
+            ("\x1b[I", 8),
+            ("\x1b[9G\x1b[I", 16),
+            ("\x1b[3G\x1b[2I", 16),
+            ("\x1b[3G\x1b[65535I", 79),
+        ] {
+            assert_eq!(column(80, moves), at, "{moves:?}");
+        }
+        // A full row leaves the cursor past its last cell until the next one.
+        assert_eq!(column(81, &format!("{}\x1b[Z", "x".repeat(81))), 72);
+    }
+
     #[test]
     fn non_zero_dimensions_pass_through() {
         let mut p = parser(24, 80, 0);

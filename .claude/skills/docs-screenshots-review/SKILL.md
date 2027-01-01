@@ -14,7 +14,7 @@ The user docs under `docs/` (not `docs/develop/`) and the site's home page descr
 
 **Every page explains both the TUI and the desktop app, unless the feature works in only one of them.** Most features live in the daemon, so both clients have them and present them differently (a card or a row, a tab or a group, `Ctrl+n` or **New agent**). Name both where they differ, and do not leave the other client implied.
 
-When one client lacks a feature, say which client has it, so a reader of the other knows why they do not see it. Known examples when this was last checked: the Schedules manager is TUI-only; several daemons on one dashboard and Add a deck (which a terminal reaches with `dot-agent-deck remote setup`) are desktop-only. That list goes stale as features move, so check the code before writing "both have it" or "only one has it" (CLAUDE.md rule 17).
+When one client lacks a feature, say which client has it, so a reader of the other knows why they do not see it. Known examples when this was last checked: the Schedules manager is TUI-only; several daemons on one dashboard is desktop-only. That list goes stale as features move, so check the code before writing "both have it" or "only one has it" (CLAUDE.md rule 17).
 
 **The desktop app comes first** in every pair of images, on the left or on top when stacked, and in text that names both clients (the maintainer's decision of 2026-12-05, issue #2664).
 

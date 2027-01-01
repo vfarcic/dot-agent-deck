@@ -80,7 +80,7 @@ With no confirmation dialog, `close` refuses what a dialog would make you think 
 | `not-your-unit` | An agent asked to close something it did not dispatch. | Close it from a shell, or ask its dispatcher. |
 | `own-pane` | An agent asked to close itself or its own team. | Close it from a shell or a client. |
 | `not-attested` / `superseded` | The request came from a pane the deck cannot confirm, or from a replaced agent. | Run `close` from the agent now in that pane, or from a shell. |
-| `unknown-unit` | No running unit has that name. | Check with `close --all`. After a restart, `dot-agent-deck interrupted list` shows interrupted units ([Interrupted Work](interrupted-work.md)). |
+| `unknown-unit` | No running unit has that name, or the message says the deck is still starting it. | If it is still starting, run the command again in a moment. Otherwise check with `close --all`. After a restart, `dot-agent-deck interrupted list` shows interrupted units ([Interrupted Work](interrupted-work.md)). |
 | `already-ended` | The unit already ended. | Nothing to close. |
 | `ambiguous` | Units with that name run in more than one repository; the refusal lists each with its unit id. | Use `--unit-id`. |
 | `unknown-pane` | No agent is in that pane. | Check with `daemon status`. |
@@ -138,7 +138,7 @@ Units a daemon restart interrupted are listed in [Interrupted Work](interrupted-
 
 Both clients close the same things and clean up worktrees the same way, with a confirmation instead of refusals.
 
-**Desktop app:** press the stop control on the agent's row and then **Close agent**, or **Close** on an orchestration's group header and then **Close all N roles**. On a role, the confirmation offers **Close agent** (that role only) and **Close orchestration**. For a dispatched unit it has a **Keep the worktree** checkbox, and it warns when uncommitted changes or worktrees inside will keep the worktree. A notice afterwards names any directory kept; dismiss it with **×**. See [Desktop App → Dashboard](desktop/dashboard.md#closing-agents-and-orchestrations).
+**Desktop app:** press the stop control on the agent's row and then **Close agent**, or **Close** on an orchestration's group header and then **Close all N roles**. On a role, the confirmation offers **Close agent** (that role only) and **Close orchestration**, which asks about the whole team before it closes anything. For a dispatched unit it has a **Keep the worktree** checkbox, and it warns when uncommitted changes or worktrees inside will keep the worktree. A notice afterwards names any directory kept; dismiss it with **×**. See [Desktop App → Dashboard](desktop/dashboard.md#closing-agents-and-orchestrations).
 
 **TUI:** select the card, or go to the orchestration's tab, and press `Ctrl+W` in command mode, or click `[Close]` or the tab's `[×]`, then choose **Close**, or **Close, keep worktree** to keep it whatever its state. The confirmation warns of a kept worktree (`Holds other worktrees, so it is KEPT:`), and the status line reports what happened, such as `Worktree kept on request:`. Closing a declared role closes its whole orchestration; in an orchestration with `on_demand = true`, `Ctrl+W` on an instance's card closes that instance only ([On-demand workers](orchestration-on-demand.md#seeing-and-closing-instances-yourself)).
 

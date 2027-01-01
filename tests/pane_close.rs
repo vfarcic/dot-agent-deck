@@ -354,6 +354,7 @@ async fn handle_connection(
             let records = replacement_id
                 .map(|replacement_id| {
                     vec![AgentRecord {
+                        placement: None,
                         input_held: None,
                         input_discarded: None,
                         project_config_exists: None,
@@ -1020,6 +1021,7 @@ fn six_role_orchestration() -> OrchestrationConfig {
     OrchestrationConfig {
         default: false,
         on_demand: false,
+        branches: Default::default(),
         name: "six-role-close".to_string(),
         roles: (0..6)
             .map(|index| OrchestrationRoleConfig {
@@ -1030,6 +1032,7 @@ fn six_role_orchestration() -> OrchestrationConfig {
                 description: None,
                 prompt_template: None,
                 clear: false,
+                size: None,
             })
             .collect(),
     }

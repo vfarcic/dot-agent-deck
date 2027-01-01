@@ -23,14 +23,33 @@ A place that is not in this table is unclassified, not safe.
 
 ## Which credential a Claude run uses, and who pays
 
-The order is a usable OAuth login in `~/.claude/.credentials.json`, then the macOS Keychain, then `ANTHROPIC_API_KEY`. A login with less than an hour left counts as unusable, so with the key set in your shell the run falls through to the key and is billed to it.
+The order is a usable OAuth login in `~/.claude/.credentials.json`, then the macOS Keychain, then a [long-lived subscription token](#a-long-lived-claude-subscription-token), then `ANTHROPIC_API_KEY`. A login with less than an hour left counts as unusable, so with no such token and the key set in your shell the run falls through to the key and is billed to it.
 
 **The harness does not put a run on metered API billing while a usable login exists, or against a refusal you recorded in Claude Code.** Keep that rule when you change `seed_claude_project_trust`:
 
-- **A usable login:** the key is recorded as rejected in the test's `~/.claude.json`, even if your own file approves it. Claude Code prefers an approved key to a login it already has (measured on 2.1.252), so keeping the approval would bill you.
+- **A usable login or subscription token:** the key is recorded as rejected in the test's `~/.claude.json`, even if your own file approves it. Claude Code prefers an approved key to a login it already has (measured on 2.1.252), so keeping the approval would bill you.
 - **Only a key:** it is recorded as approved. If you once declined this key in Claude Code, the preflight skips and says so. `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1` overrides that refusal, because it states that the run must reach a real agent.
 
 One of the two answers must be recorded. Otherwise an interactive Claude Code stops at "Detected a custom API key in your environment", which defaults to No, and the test hangs.
+
+### A long-lived Claude subscription token
+
+`claude setup-token` makes one, so a run on it does not need an hour left on your login. The harness reads it from `CLAUDE_CODE_OAUTH_TOKEN` when that is set and not blank, and otherwise from `~/.config/dot-agent-deck/claude-oauth-token`; `DOT_AGENT_DECK_CLAUDE_OAUTH_TOKEN_FILE` names another file. It must be a regular file (a symlink is not followed); keep its mode `600`. The token is registered for redaction before any agent starts.
+
+These belong together, so change them as one:
+
+- `import_claude_credentials` writes the token into the test HOME as an access-only `~/.claude/.credentials.json`, with no refresh token and no lifetime check. That file is what reaches an agent whose environment the deck does not pass on, such as one in a Substrate sandbox (`substrate/live/004`).
+- A deck whose own Claude import used the token gets `CLAUDE_CODE_OAUTH_TOKEN`, with the value that import read. A deck without a Claude import does not, even when another deck in the same test process had one. `without_agent_credentials()` removes the variable; the credentials file stays in the test HOME.
+- Claude Code asks nothing about the token, so `seed_claude_project_trust` records no answer for it (measured on 2.1.346, 2026-12-13).
+
+To run lane 2 on the token alone, unset the key and point `HOME` at a directory without a Claude login. Cargo's directories move with `HOME`, so name yours:
+
+```sh
+env -u ANTHROPIC_API_KEY HOME=/var/tmp/token-only-home \
+  CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup" \
+  DOT_AGENT_DECK_CLAUDE_OAUTH_TOKEN_FILE="$HOME/.config/dot-agent-deck/claude-oauth-token" \
+  DOT_AGENT_DECK_REQUIRE_REAL_E2E=1 cargo test-e2e-live live_002
+```
 
 ## What a test HOME gets from your login
 
@@ -44,7 +63,7 @@ One of the two answers must be recorded. Otherwise an interactive Claude Code st
 | Pi (`pi_scratch_login`) | the provider's entry without its refresh keys |
 | Antigravity (`tests/support/antigravity_live.rs`) | the token file unchanged; whether it holds a refresh token has not been examined |
 
-The access token therefore has to outlast the test: a copy is refused when it expires within an hour (`SCRATCH_LOGIN_RUN_MARGIN`) or, for an OAuth login, when no expiry can be read. The refusal says how to refresh your own login. Three host variables reach a deck that a test launches, and so its agents: `PATH`, `ANTHROPIC_API_KEY` and `GEMINI_API_KEY` (`INHERIT_PASS`). `without_agent_credentials()` removes the keys.
+The access token therefore has to outlast the test: a copy is refused when it expires within an hour (`SCRATCH_LOGIN_RUN_MARGIN`) or, for an OAuth login, when no expiry can be read. The refusal says how to refresh your own login. Three host variables reach a deck that a test launches, and so its agents: `PATH`, `ANTHROPIC_API_KEY` and `GEMINI_API_KEY` (`INHERIT_PASS`); the subscription token reaches it as described above. `without_agent_credentials()` removes the keys.
 
 ## Changing the harness
 

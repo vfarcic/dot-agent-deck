@@ -1024,17 +1024,11 @@ pub struct HooksListing {
 /// returning. EVERY failure — codex absent, non-zero exit, protocol drift, timeout
 /// — is an `Err` so the caller degrades quietly (no spawn is ever blocked).
 pub fn list_hooks_in(home: &Path, cwd: &Path) -> std::io::Result<HooksListing> {
-    list_hooks_in_within(home, cwd, HOOKS_LIST_TIMEOUT)
+    list_hooks_with(Path::new(CODEX), home, cwd, HOOKS_LIST_TIMEOUT)
 }
 
-/// [`list_hooks_in`] with the caller choosing how long to wait for the reply.
-fn list_hooks_in_within(
-    home: &Path,
-    cwd: &Path,
-    timeout: Duration,
-) -> std::io::Result<HooksListing> {
-    list_hooks_with(Path::new("codex"), home, cwd, timeout)
-}
+/// Codex's program, found on the PATH.
+pub(crate) const CODEX: &str = "codex";
 
 /// The `codex app-server` command [`list_hooks_with`] runs, in `cwd` with
 /// `CODEX_HOME` = `home`, given the names of the variables in this process's
@@ -1087,8 +1081,8 @@ fn probe_command(
     command
 }
 
-/// [`list_hooks_in_within`] with the `codex` program named, so a test can hand
-/// it a stand-in without rewriting this process's `PATH`.
+/// [`list_hooks_in`] with the `codex` program and how long to wait for its reply
+/// named.
 fn list_hooks_with(
     codex: &Path,
     home: &Path,
@@ -1797,18 +1791,21 @@ pub fn trust_deck_hooks_for(
     cwd: &Path,
     binary_paths: &[String],
 ) -> std::io::Result<TrustOutcome> {
-    trust_deck_hooks_for_within(home, cwd, binary_paths, HOOKS_LIST_TIMEOUT)
+    let codex = Path::new(CODEX);
+    trust_deck_hooks_for_within(codex, home, cwd, binary_paths, HOOKS_LIST_TIMEOUT)
 }
 
-/// [`trust_deck_hooks_for`] with the caller choosing how long to wait for Codex's
-/// `hooks/list` reply; the wrapper passes [`SPAWN_HOOKS_LIST_TIMEOUT`].
+/// [`trust_deck_hooks_for`] with the caller choosing which `codex` is asked and
+/// how long to wait for its `hooks/list` reply; the wrapper passes
+/// [`SPAWN_HOOKS_LIST_TIMEOUT`].
 pub(crate) fn trust_deck_hooks_for_within(
+    codex: &Path,
     home: &Path,
     cwd: &Path,
     binary_paths: &[String],
     hooks_list_timeout: Duration,
 ) -> std::io::Result<TrustOutcome> {
-    trust_deck_hooks(home, cwd, binary_paths, hooks_list_timeout, false)
+    trust_deck_hooks(codex, home, cwd, binary_paths, hooks_list_timeout, false)
 }
 
 /// [`trust_deck_hooks_for_within`], and with `recheck_hooks_json` publishing
@@ -1818,6 +1815,7 @@ pub(crate) fn trust_deck_hooks_for_within(
 /// of its own and its listing can be seconds old by then (issue #1665): an
 /// uninstall or another install may have changed `hooks.json` meanwhile.
 fn trust_deck_hooks(
+    codex: &Path,
     home: &Path,
     cwd: &Path,
     binary_paths: &[String],
@@ -1834,7 +1832,7 @@ fn trust_deck_hooks(
     let Some(expected) = expected_commands.first().cloned() else {
         return Ok(TrustOutcome::NothingListed);
     };
-    let listing = list_hooks_in_within(home, cwd, hooks_list_timeout)?;
+    let listing = list_hooks_with(codex, home, cwd, hooks_list_timeout)?;
     let entries = &listing.entries;
     let eligible = trust_eligible(entries, home, &expected_commands);
     // Issue #559: taken from the same eligible set the records are, so it can
@@ -2540,6 +2538,7 @@ impl StartupInstall {
     /// Record scoped trust for what was installed, and log what that came to.
     fn trust(&self) -> std::io::Result<TrustOutcome> {
         let trusted = trust_deck_hooks(
+            Path::new(CODEX),
             &self.home,
             &self.cwd,
             &self.binary_paths,

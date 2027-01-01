@@ -1084,6 +1084,7 @@ impl Fixture {
             cols: None,
             geometry_updates: false,
             client_id: None,
+            shown: None,
         };
         watch.frame(KIND_REQ, &serde_json::to_vec(&request).unwrap());
         watch
@@ -1141,6 +1142,27 @@ impl Fixture {
             "Q35-20 requires generation-bound {operation}: {reply}"
         );
         reply
+    }
+    /// The daemon's log lines refusing the helper this fixture's agent last
+    /// started a connection, by their step: the observer's refusals and a
+    /// capability the daemon withheld. Every hook of the agent asks for
+    /// capabilities too and is refused as not the helper, so only a line naming
+    /// the helper's own pid counts.
+    pub fn helper_refused(&self) -> Vec<String> {
+        let started = read_json(&self.path("helper-started"));
+        let peer = format!(
+            "peer_pid={}",
+            started["pid"].as_u64().expect("the helper's pid")
+        );
+        self.log_text()
+            .lines()
+            .filter(|line| {
+                (line.contains("editor helper connection refused")
+                    || line.contains("editor helper capability withheld"))
+                    && line.split_whitespace().any(|field| field == peer)
+            })
+            .map(str::to_owned)
+            .collect()
     }
     pub fn epoch(&self) -> (u64, u64, u64) {
         let r = self.control("epoch");
@@ -1289,8 +1311,13 @@ impl Fixture {
 
 pub struct HelperPause(File);
 impl HelperPause {
+    /// Let the helper go on, also one that has not reached its pause yet: the
+    /// FIFO stays open until the test process ends, because the byte in it is
+    /// lost with its last open end, and a helper that comes later would wait
+    /// for ever.
     pub fn release(mut self) {
         self.0.write_all(b"x").unwrap();
+        std::mem::forget(self);
     }
 }
 impl Drop for HelperPause {

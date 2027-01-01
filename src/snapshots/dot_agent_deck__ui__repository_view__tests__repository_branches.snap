@@ -1,0 +1,26 @@
+---
+source: src/ui_repository_form.rs
+expression: "drawn(&ui, 100, 30).0"
+---
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+            ┌ Advanced ────────────────────────────────────────────────────────────────┐            
+            │ How this start names the team's branches in the repository. {run} is     │            
+            │ new for every start and must be in both; {role} is the worker's name     │            
+            │ and must be in the second; {orchestration} is the team's name. The       │            
+            │ project file sets them for every start, under                            │            
+            │ [orchestrations.branches].                                               │            
+            │                                                                          │            
+            │ Base branch:     deck/{orchestration}/{run}/base                         │            
+            │ Worker branches: deck/{orchestration}/{run}/{role}                       │            
+            │                                                                          │            
+            │                                                                          │            
+            │ [Use] [Back]                                                             │            
+            │ Tab/↑↓: fields  Enter: next  Ctrl+u: clear  Esc: back                    │            
+            └──────────────────────────────────────────────────────────────────────────┘

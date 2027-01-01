@@ -53,6 +53,51 @@ pub fn refused_clause(verdict: &Activation<'_>) -> Option<&'static str> {
     }
 }
 
+/// PRD #2662 M3: a generation whose terminal is on an agent host, as its
+/// doorbell reads it: the host attests the terminal's mode and the
+/// keystrokes it wrote, since this machine has neither the PTY master nor
+/// the PTY ([`crate::agent_link::remote_pty`] implements it).
+pub trait RemoteTerminal: Send + Sync {
+    /// The terminal's input-mode evidence now: `Ok` when a fresh answer of
+    /// the host's reads `ICANON` and `ECHO` both clear.
+    fn mode_now(&self) -> Result<(), crate::input_mode::ModeClause>;
+    /// `ICANON` as a fresh answer read it.
+    fn canonical(&self) -> Option<bool>;
+    /// Where the keystrokes sent so far end, on the live connection; `None`
+    /// while the link is down.
+    fn input_mark(&self) -> Option<InputMark>;
+    /// Whether the host has written everything up to `mark` into the
+    /// agent's terminal, on the same connection.
+    fn input_settled(&self, mark: InputMark) -> InputSettled;
+    /// What the host finds of this generation's Codex key bindings when it
+    /// is asked now; `None` where it gives no answer. It waits for one.
+    fn ring_keys(&self) -> Option<crate::agent_link::frame::RingKeys>;
+}
+
+/// The keystrokes sent to a remote terminal so far, and the connection they
+/// were sent on ([`RemoteTerminal::input_mark`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputMark {
+    pub sent: u64,
+    pub connection: u64,
+    /// The host's count of keystrokes it discarded, unwritten, when these
+    /// were sent: one past it means some of them may be among them.
+    pub discarded: u64,
+}
+
+/// What became of keystrokes up to an [`InputMark`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputSettled {
+    /// The host wrote them to the agent's terminal.
+    Done,
+    /// Not confirmed yet.
+    Pending,
+    /// The link was cut, or the generation ended, before the host confirmed
+    /// them, or the host discarded keystrokes since they were sent: whether
+    /// they reach the agent is not known here.
+    Cut,
+}
+
 /// How long Codex's empty ready composer must have stood since the last
 /// frame that showed a dialog before the doorbell checks its box or rings
 /// (PRD #2905, [`DialogQuiet`]).
@@ -206,6 +251,8 @@ pub struct GenerationDoorbell {
     /// The per-agent doorbell switch as the daemon read it when it started
     /// this generation ([`crate::doorbell_switch::at_spawn`]).
     switch: DoorbellSwitch,
+    /// PRD #2662 M3: the generation's terminal is on an agent host.
+    remote: Option<std::sync::Arc<dyn RemoteTerminal>>,
     /// PRD #2905: the hold after a Codex dialog.
     dialog_quiet: Mutex<DialogQuiet>,
     /// What the last attempt may have left in the agent's box.
@@ -260,6 +307,7 @@ impl GenerationDoorbell {
             standin: None,
             on_moved: OnceLock::new(),
             switch: DoorbellSwitch::default(),
+            remote: None,
             dialog_quiet: Mutex::new(DialogQuiet::default()),
             left_in_box: Mutex::new(None),
             ring_keys: None,
@@ -315,6 +363,23 @@ impl GenerationDoorbell {
     /// generation built without one, whose bindings nobody can read.
     pub fn ring_keys(&self) -> Option<&Arc<CodexRingKeys>> {
         self.ring_keys.as_ref()
+    }
+
+    /// PRD #2662 M3: this generation's terminal is `remote`'s, on an agent
+    /// host: its input-mode evidence and its writes are the host's, and the
+    /// key bindings its Codex loads are read there.
+    pub fn with_remote(mut self, remote: Option<std::sync::Arc<dyn RemoteTerminal>>) -> Self {
+        if let Some(remote) = remote.clone() {
+            let keys = CodexRingKeys::of_host(move || remote.ring_keys());
+            self.ring_keys = Some(Arc::new(keys));
+        }
+        self.remote = remote;
+        self
+    }
+
+    /// The agent host's terminal, for a generation that runs on one.
+    pub fn remote(&self) -> Option<&std::sync::Arc<dyn RemoteTerminal>> {
+        self.remote.as_ref()
     }
 
     /// This generation with the doorbell switch the daemon read at its spawn.
@@ -463,6 +528,12 @@ impl GenerationDoorbell {
     /// `ECHO` clear on the deck's own PTY master, read now. A wrapped pane's
     /// evidence comes from its wrapper's reports instead.
     pub fn unwrapped_mode(&self) -> Result<(), &'static str> {
+        // PRD #2662 M3: the agent host's PTY master, as the host read it.
+        if let Some(remote) = self.remote.as_ref().filter(|_| !self.wrapped) {
+            return remote
+                .mode_now()
+                .map_err(crate::input_mode::ModeClause::as_str);
+        }
         #[cfg(unix)]
         {
             if self.wrapped {
@@ -555,6 +626,9 @@ impl GenerationDoorbell {
         use std::os::fd::AsRawFd;
         if self.wrapped {
             return None;
+        }
+        if let Some(remote) = &self.remote {
+            return remote.canonical();
         }
         master_canonical(self.master.as_ref()?.as_raw_fd())
     }

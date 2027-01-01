@@ -20,6 +20,11 @@
 # `leave_out`: its packages may be missing, and the release body then says so
 # at the top. Without `leave_out`, a missing asset leaves the release a draft.
 #
+# The images and the chart of a cluster deck (PRD #2662) are not assets but
+# packages on ghcr.io. They are held to the same rule: each readable by somebody
+# with no account, the chart installing exactly these images, each attested.
+# `leave_out` does not cover them.
+#
 # What "attested" means here is narrower than what a user's
 # `gh attestation verify --signer-workflow` checks: an attestation exists in
 # this repository for the asset's digest. It is a completeness check, not a
@@ -39,7 +44,8 @@
 #         triggering event and actor; a non-empty <leave-out> is refused unless
 #         a person dispatched the run), RUN_URL (linked from the release body),
 #         BODY_OUT (where to write the release body to publish with; required
-#         unless --expected).
+#         unless --expected), and RELEASE_IMAGES_CHECK (the command that reads
+#         the images and the chart back; scripts/release-images.sh check).
 #
 # Prints what it checked, then one line, `PUBLISH v<version>` or
 # `REFUSE <reason>`. Exit 0 PUBLISH, 1 REFUSE, 2 the release or an asset's
@@ -189,6 +195,15 @@ if [ "${#missing[@]}" -gt 0 ]; then
   refuse "$tag lacks $(commas "${missing[@]}"). It stays a draft until a rerun uploads them, or until a person publishes it without that platform (release-publish.yml's leave_out)"
 fi
 
+# The check's last line on stderr is its reason.
+packages="$("${RELEASE_IMAGES_CHECK:-$(dirname "$0")/release-images.sh}" check "$version" 2>"$BODY_OUT.images")" || {
+  why="$(tail -n 1 "$BODY_OUT.images")"
+  rm -f "$BODY_OUT.images"
+  refuse "$tag's images or chart are not ready: $why. Rerun release.yml's images job; for a private package, a person makes it public first (docs/develop/release-process.md)"
+}
+rm -f "$BODY_OUT.images"
+printf '%s\n' "$packages"
+
 # Every asset on the release, whether expected or not, carries provenance: the
 # release body says so of every asset (desktop-publish's note), and a file that
 # reached the release some other way is exactly the one to stop on.
@@ -213,9 +228,12 @@ while IFS=$'\x1f' read -r name digest; do
       ;;
   esac
   case "$attested_yes" in *" $digest "*) ;; *) unattested+=("$name") ;; esac
-done < <(jq -r '.assets[] | [.name, (.digest // "")] | join("\u001f")' <<<"$release")
+done < <(
+  jq -r '.assets[] | [.name, (.digest // "")] | join("\u001f")' <<<"$release"
+  tr ' ' '\037' <<<"$packages"
+)
 if [ "${#unattested[@]}" -gt 0 ]; then
-  refuse "no provenance attestation found for $(commas "${unattested[@]}"); rerun release.yml's attest job"
+  refuse "no provenance attestation found for $(commas "${unattested[@]}"); rerun release.yml's attest job, or its images job for an image or the chart"
 fi
 
 # The platforms left out that are in fact missing: those are what the release

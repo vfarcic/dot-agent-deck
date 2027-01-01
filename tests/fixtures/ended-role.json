@@ -2,9 +2,11 @@
   "status": "Exited",
   "lastOutput": "Last output",
   "headline": "{role} exited: {reason}",
+  "headlineLinkLost": "{role} ended: {reason}",
   "reasons": {
     "pane_command_exited": "its command exited (code {code})",
     "connection_ended": "the deck's connection to its pane ended",
-    "unknown": "its pane ended"
+    "unknown": "its pane ended",
+    "link_lost": "its Substrate link was lost"
   }
 }

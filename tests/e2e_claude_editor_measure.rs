@@ -131,7 +131,7 @@ fn count(modes: &Value, wanted: &str) -> usize {
         .unwrap_or(0)
 }
 
-/// Scenario: On the installed Claude Code, type a draft and press Ctrl+G five times with the user's editor set in VISUAL to a logging stand-in that rewrites the file, then once with the stand-in exiting 37; launch again with only EDITOR set, and twice with neither, the stand-in installed as vi and nano and then as code, vi and nano. Each invocation's argv, export path and contents, and the bracketed-paste mode writes Claude makes around it, are recorded.
+/// Scenario: On the installed Claude Code, type a draft and press Ctrl+G five times with the user's editor set in VISUAL to a logging stand-in that rewrites the file, then once with the stand-in exiting 37; launch again with only EDITOR set, and twice with neither, the stand-in installed as vi and nano and then as code, vi and nano. Each invocation's argv, export path (in the per-user claude or claude-host temp directory) and contents, and the bracketed-paste mode writes Claude makes around it, are recorded.
 #[spec("inbox/probe/088")]
 #[test]
 fn probe_088_live_claude_editor_export_selection_and_paste_toggles() {
@@ -154,8 +154,8 @@ fn editor_export_selection_and_paste_toggles() {
         );
         let rule = &row["export_rule"];
         assert_eq!(rule["last_argument"], true, "trial {trial}: {rule}");
-        assert_eq!(
-            rule["under_tmpdir_claude_uid"], true,
+        assert!(
+            rule["under_tmpdir_claude_uid"] == true || rule["under_tmpdir_claude_host_uid"] == true,
             "trial {trial}: {rule}"
         );
         assert_eq!(row["export_had_draft"], row["draft"], "trial {trial}");

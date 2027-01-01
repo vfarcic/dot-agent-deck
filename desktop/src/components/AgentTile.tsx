@@ -29,6 +29,7 @@ import { agentTitle } from "../lib/agentNames";
 import { configActionVerb, OVERVIEW_CLOCK_TICK_MS } from "./AgentOverview";
 import { PullRequestBadge } from "./PullRequestBadge";
 import { OpenPullRequest } from "../lib/githubLinks";
+import { StartAgainContext, isStartAgainKey, startAgainLabel } from "../lib/startAgain";
 import { questionBadgeText } from "../lib/questionAge";
 import { TerminalViewport } from "./TerminalViewport";
 import { reportRefusal, type AppControls } from "../lib/appControls";
@@ -216,7 +217,9 @@ export function AgentTile({
   // Issue #1042: one derivation for the terminal's state, its read-only gate
   // and the sentence beside it, so the three cannot disagree the way the tile's
   // inline status condition and the composer's own copy of it could.
-  const input = terminalInputState(agent);
+  const startAgain = useContext(StartAgainContext);
+  const offered = startAgain !== undefined && agent.startAgain === true && recordFreshness !== "held";
+  const input = terminalInputState(agent, offered);
   const fixture = mode === "fixture";
   /* Issue #1143 — read once, so the header's two live-colour cues and its
      wording cannot disagree about the same record. */
@@ -272,6 +275,9 @@ export function AgentTile({
     (fixture || agent.tab.kind === "orchestration" || !agent.cli) && !nameIs(agent.role) && !sameWord(agent.role, agent.cli) ? agent.role : undefined,
     agent.cli && !nameIs(agent.cli) ? agent.cli : undefined,
     fixture ? agent.model : undefined,
+    // PRD #2662 M9g — the TUI card's `Size:` row.
+    agent.sandboxSize,
+    agent.sandboxImage && `Image: ${agent.sandboxImage}`,
   ].filter((part): part is string => Boolean(part));
   const badge = inboxBadge(agent.inbox);
   /* Issue #2387: the deck holds a message for this agent — the header names
@@ -451,6 +457,30 @@ export function AgentTile({
     target.focus();
   };
   const terminalNeedsYou = brief?.needsYou === true;
+  /*
+   * PRD #2662 M9h: `t` starts again an agent that did not start, from inside
+   * its tile, or from its open pane with nothing focused. Never while text is
+   * typed.
+   */
+  const again = offered ? () => startAgain({ deckId: agent.daemonId, agentId: agent.id }) : undefined;
+  const pressAgain = useRef(again);
+  pressAgain.current = again;
+  useEffect(() => {
+    if (!offered) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const tileNode = tileRef.current;
+      if (!isStartAgainKey(event) || event.defaultPrevented || !tileNode) return;
+      const focused = document.activeElement;
+      if (focused instanceof Element && focused.closest("input, textarea, select, [contenteditable='true']")) return;
+      const pane = focused?.closest("[aria-modal='true']");
+      const here = focused && focused !== document.body ? tileNode.contains(focused) || (pane?.contains(tileNode) ?? false) : focusOnOpen.current;
+      if (!here) return;
+      event.preventDefault();
+      pressAgain.current?.();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [offered]);
 
   return (
     <article
@@ -494,7 +524,11 @@ export function AgentTile({
                       ))}
                     </span>
                   )}
+              {/* PRD #2662 M9i — what the sandbox uses of its size, the TUI card's line. Not on a held record: that use is a past reading. */}
+              {agent.sandboxUse && !held && <span className={agent.closeToLimit ? "sandbox-use is-close" : "sandbox-use"} data-testid={`sandbox-use-${agent.id}`}>{agent.sandboxUse}</span>}
               {agent.isStartRole && <span className="coordinator-badge" title="Orchestration start role">ORCHESTRATOR</span>}
+              {/* PRD #2662 M2 — where the agent runs, in the TUI's words: the card and the pane's top border there. */}
+              {agent.placement && <span className="placement-badge" data-testid={`placement-badge-${agent.id}`} title={`Runs in ${agent.placement}`}>{agent.placement}</span>}
               {/* Issue #2075 — the TUI card's badge, in the same words. */}
               {question && <span className="question-badge" data-testid={`question-badge-${agent.id}`} title="A question is waiting for an answer">{questionBadgeText(question, now)}</span>}
               {/*
@@ -574,6 +608,37 @@ export function AgentTile({
             {restoreWarningRow && !held && (
               <p className="agent-delivery-notice" data-testid={`restore-warning-${agent.id}`}>{restoreWarningRow}</p>
             )}
+            {/* PRD #2662 M5a: hosts the agent's network refused, the TUI
+                card's line. Display here; the dashboard row's line opens the
+                list with the allows. */}
+            {agent.blockedLine && (
+              <p className="agent-delivery-notice" data-testid={`blocked-line-${agent.id}`}>{agent.blockedLine}</p>
+            )}
+            {/* PRD #2662 M9a: the agent never started, in the TUI card's
+                words. Display only; the tile's close is how it ends. */}
+            {agent.startFailedLine && (
+              <p className="agent-delivery-notice" role="status" data-testid={`start-failed-line-${agent.id}`}>{agent.startFailedLine}</p>
+            )}
+            {/* PRD #2662 M9h: New agent, filled in with what that start was given. */}
+            {again && (
+              <button type="button" className="button secondary compact start-again" data-testid={`start-again-${agent.id}`} aria-keyshortcuts="t" onClick={again}><kbd aria-hidden="true">t</kbd> {startAgainLabel(agent)}</button>
+            )}
+            {/* PRD #2662 M9b, M9i: the agent ended, its sandbox kept or not, in
+                the TUI card's words. Display only; closing the agent deletes it. */}
+            {agent.keptLine && (
+              <p className="agent-delivery-notice" role="status" data-testid={`kept-line-${agent.id}`}>{agent.keptLine}</p>
+            )}
+            {/* PRD #2662: what a person can do for an agent close to its memory
+                limit, in the TUI card's words; gone with the use line. */}
+            {agent.closeToLimit && agent.sizeAdvice && !held && (
+              <p className="agent-status-reason" role="status" data-testid={`size-advice-${agent.id}`}>{agent.sizeAdvice}</p>
+            )}
+            {/* PRD #2662 M9a: the deck restarted and took the agent back, in
+                the TUI card's words; drawn here, outside the terminal, so
+                nothing the agent draws hides them. Display only. */}
+            {agent.restartLines?.map((line, index) => (
+              <p key={index} className="agent-delivery-notice" role="status" data-testid={`restart-line-${agent.id}-${index}`}>{line}</p>
+            ))}
             {/* Issue #1678: the agent's turn is over and something it started
                 is still running — the TUI card's words, counts only. */}
             {backgroundText && (

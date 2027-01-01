@@ -4,6 +4,10 @@ mod agent_view;
 // PRD #211: the Antigravity experimental notice, the TUI's in the desktop's dialog.
 mod antigravity_notice;
 mod appearance;
+mod cluster_decks;
+#[cfg(all(test, unix))]
+mod cluster_kind_tests;
+mod cluster_setup;
 mod daemon_bridge;
 mod deck_list_watch;
 mod decks;
@@ -43,10 +47,12 @@ mod selection_capture;
 mod selection_saves;
 // Issue #1635: noticing a newer release and upgrading this machine's copies
 // (the app and the CLI beside it) on the root crate's shared core.
+mod repository_start;
 mod self_upgrade;
 mod settings;
 mod single_instance;
 mod star_prompt;
+mod substrate;
 mod terminal;
 mod trust_review;
 // PRD #2974: the startup notice, the TUI's in the desktop's dialog.
@@ -75,6 +81,7 @@ use dot_agent_deck::daemon_client::{
 };
 use dot_agent_deck::daemon_stop::{StopError, StopOutcome, WireStopOutcome, run_daemon_stop};
 use dot_agent_deck::event::{AgentType, BroadcastMsg, PreparedOrchestration, ProjectRole};
+use dot_agent_deck::substrate::repository::RepositorySource;
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Emitter, Manager, State, Webview};
 
@@ -83,9 +90,9 @@ use crate::daemon_bridge::{DaemonLinks, bootstrap, get_snapshot, snapshot_with};
 use crate::dto::{
     BootstrapOptions, ConnectionStatus, DesktopAction, DesktopActionError, DesktopActionResult,
     DesktopAgentOption, DesktopDirectoryListing, DesktopListingOptions, DesktopNewAgentOptions,
-    DesktopNewAgentOrchestrations, DesktopSnapshot, TerminalAttachResult, desktop_agent_registry,
-    map_resolved_project, mint_desktop_pane_id, safe_message, validate_agent_id,
-    validate_dimensions, validate_pasted_project_path, validate_start_fields,
+    DesktopNewAgentOrchestrations, DesktopSnapshot, RepositoryTeamStart, TerminalAttachResult,
+    desktop_agent_registry, map_resolved_project, mint_desktop_pane_id, safe_message,
+    validate_agent_id, validate_dimensions, validate_pasted_project_path, validate_start_fields,
 };
 use crate::settings::DesktopSettings;
 use crate::terminal::DesktopState;
@@ -315,6 +322,14 @@ impl OrchestrationDaemon for DaemonClient {
         options: StartAgentOptions,
         prep_token: &str,
     ) -> Result<GatedQuery<String>, RoleStartFailure> {
+        // PRD #2662 M9f: a repository's team names what was prepared itself.
+        if options.repository.is_some() {
+            return self
+                .start_agent(options)
+                .await
+                .map(GatedQuery::Answered)
+                .map_err(RoleStartFailure::from_client);
+        }
         self.start_prepared_role(options, prep_token)
             .await
             .map_err(RoleStartFailure::from_client)
@@ -833,6 +848,7 @@ fn configured_role_start_options(
     cols: u16,
 ) -> StartAgentOptions {
     StartAgentOptions {
+        repository: None,
         command: None,
         cwd: Some(cwd.to_string()),
         display_name: Some(role.name.clone()),
@@ -886,6 +902,33 @@ async fn launch_configured_orchestration<D: OrchestrationDaemon + Sync>(
     cols: u16,
     orchestration_id: &str,
 ) -> Result<OrchestrationLaunchResult, LaunchFailure> {
+    launch_orchestration(
+        daemon,
+        orchestration,
+        display_title,
+        prepared,
+        None,
+        rows,
+        cols,
+        orchestration_id,
+    )
+    .await
+}
+
+/// [`launch_configured_orchestration`], or with `repository` a team of one on
+/// a deck in a cluster (PRD #2662 M9f), whose orchestrator the deck gives its
+/// first message itself.
+#[allow(clippy::too_many_arguments)]
+async fn launch_orchestration<D: OrchestrationDaemon + Sync>(
+    daemon: &D,
+    orchestration: &str,
+    display_title: Option<&str>,
+    prepared: &PreparedOrchestration,
+    repository: Option<&RepositorySource>,
+    rows: u16,
+    cols: u16,
+    orchestration_id: &str,
+) -> Result<OrchestrationLaunchResult, LaunchFailure> {
     if prepared.roles.iter().filter(|role| role.start).count() != 1 {
         return Err(
             "the daemon prepared an orchestration without exactly one start role; nothing was started"
@@ -905,7 +948,7 @@ async fn launch_configured_orchestration<D: OrchestrationDaemon + Sync>(
             continue;
         }
         let pane_id = mint_desktop_pane_id();
-        let options = configured_role_start_options(
+        let mut options = configured_role_start_options(
             orchestration,
             &prepared.path,
             role,
@@ -916,6 +959,10 @@ async fn launch_configured_orchestration<D: OrchestrationDaemon + Sync>(
             rows,
             cols,
         );
+        if let Some(repository) = repository {
+            options.repository = Some(repository.clone());
+            options.cwd = None;
+        }
         // Every role that had started before this one — named in the error
         // whatever the rollback then manages, because it is what the user has
         // to know was touched. Taken before any reconciliation adds the failed
@@ -1003,6 +1050,7 @@ async fn launch_configured_orchestration<D: OrchestrationDaemon + Sync>(
         ));
     };
     let delivered_by_deck = match daemon.launched_agent_type(&start_agent_id).await {
+        _ if repository.is_some() => true,
         Ok(agent_type) => agent_type == Some(AgentType::Pi),
         Err(error) => {
             let rollback = rollback_orchestration_agents(daemon, &started).await;
@@ -2010,6 +2058,117 @@ const FLEET_CONTROL_REFUSED: &str = "fleet_control_refused";
 /// reads this line).
 const FLEET_CONTROL_UNANSWERED: &str = "fleet_control_unanswered";
 
+/// PRD #2662: deck `deck_id`'s Substrate settings, read from its own daemon.
+/// `unsupported` (with the sentence to show) when the deck is not one in a
+/// cluster.
+#[tauri::command]
+async fn substrate_settings(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+) -> Result<
+    crate::substrate::SubstrateReply<dot_agent_deck::substrate::settings::SubstrateSettingsView>,
+    String,
+> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    crate::substrate::settings(&daemon.client).await
+}
+
+/// PRD #2662: set Substrate setting `key` of deck `deck_id` to `value` (empty
+/// clears it) in that deck's daemon, answering the settings afterwards. A
+/// refusal is the daemon's reason, and nothing was written. The webview names
+/// no file: the daemon writes only its own `substrate.toml`.
+#[tauri::command]
+async fn substrate_set(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    key: String,
+    value: String,
+) -> Result<
+    crate::substrate::SubstrateReply<dot_agent_deck::substrate::settings::SubstrateSettingsView>,
+    String,
+> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    crate::substrate::set(&daemon.client, &key, &value).await
+}
+
+/// PRD #2662 M5a: allow `host` through the network of agent `agent_id` of
+/// deck `deck_id` (bound to the daemon process `incarnation` that listed
+/// it), or of every agent on that deck when `agent_id` is absent. The host
+/// leaves the agents' blocked lists.
+#[tauri::command]
+async fn substrate_allow(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    host: String,
+    agent_id: Option<String>,
+    incarnation: Option<Incarnation>,
+) -> Result<crate::substrate::SubstrateReply<bool>, String> {
+    ensure_main_webview(&webview)?;
+    dot_agent_deck::substrate::egress::validate_pattern(&host).map_err(safe_message)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    match agent_id {
+        Some(agent_id) => {
+            validate_agent_id(&agent_id)?;
+            // Bound to the daemon process that listed the agent, as a stop
+            // is: a successor that numbered another agent with this id is
+            // sent nothing.
+            let client = daemon.client.bound_to(incarnation.unwrap_or_default());
+            crate::substrate::allow(&client, &host, Some(&agent_id)).await
+        }
+        None => crate::substrate::allow(&daemon.client, &host, None).await,
+    }
+}
+
+/// PRD #2662 M9d: the readiness of cluster deck `deck_id`, from its own
+/// connection check, for the readiness lines on its section of the Dashboard.
+#[tauri::command]
+async fn cluster_setup_deck_readiness(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+) -> Result<crate::cluster_setup::ReadinessDto, String> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    Ok(crate::cluster_setup::deck_readiness(&daemon.client, registry_row(scope.endpoint())).await)
+}
+
+/// The registry row of the deck at `endpoint`, when it is one in a cluster.
+fn registry_row(
+    endpoint: &dot_agent_deck::daemon_client::Endpoint,
+) -> Option<&dot_agent_deck::cluster_link::registry::ClusterDeckEntry> {
+    match endpoint {
+        dot_agent_deck::daemon_client::Endpoint::Cluster(entry) => Some(entry),
+        _ => None,
+    }
+}
+
+/// PRD #2662: run the Substrate connection check on deck `deck_id`'s daemon.
+#[tauri::command]
+async fn substrate_test(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+) -> Result<crate::substrate::SubstrateReply<crate::substrate::SubstrateReportDto>, String> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    crate::substrate::test(&daemon.client, registry_row(scope.endpoint())).await
+}
+
 /// PRD #1790 stage 2: deck `deck_id`'s interrupted work, from daemon
 /// process `instance_id` (the deck's connection's incarnation), with each
 /// item's Git and pull request facts when `git` is set. `unsupported` when
@@ -2992,6 +3151,19 @@ async fn desktop_terminal_resize(
     terminal::resize(&state, &session_id, cols, rows).await
 }
 
+/// PRD #2662 M4: whether this session's terminal is on screen (shown) or
+/// kept attached off screen (warm).
+#[tauri::command]
+async fn desktop_terminal_set_shown(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    session_id: String,
+    shown: bool,
+) -> Result<(), String> {
+    ensure_main_webview(&webview)?;
+    terminal::set_shown(&state, &session_id, shown).await
+}
+
 #[tauri::command]
 async fn desktop_terminal_detach(
     webview: Webview,
@@ -3499,6 +3671,7 @@ async fn worktree_close_preview_on(
         Some(crate::dto::WorktreeCloseReport {
             kept: preview.kept_worktree,
             keep_worktree,
+            left_branches: preview.left_branches.map(Into::into),
         })
     })
     .await
@@ -3605,6 +3778,8 @@ fn pid_stop_message(outcome: Result<StopOutcome, StopError>) -> Result<String, S
         Ok(StopOutcome::NoDaemonRunning) => Ok("No daemon was running.".into()),
         Ok(StopOutcome::Stopped { pid }) => Ok(format!("Daemon stopped gracefully (pid {pid}).")),
         Ok(StopOutcome::ForceKilled { pid }) => Ok(format!("Daemon force-killed (pid {pid}).")),
+        // Returned only to an agent in a Substrate actor, never to this app.
+        Ok(StopOutcome::Requested) => Ok("The daemon accepted the stop.".into()),
         Err(error) => Err(stop_refusal_text(&error)),
     }
 }
@@ -3908,6 +4083,9 @@ struct StartAgentRequest {
     /// PRD #1223 M7: `Some` starts an authoring agent — see
     /// [`start_agent_action`]'s authoring section.
     authoring_kind: Option<AuthoringKind>,
+    /// PRD #2662 M9a: what a deck in a cluster starts the agent from. The
+    /// client library refuses it for another deck.
+    repository: Option<RepositorySource>,
     /// PRD #2905: `Some` is What's new's Ask your agent, seeded with this
     /// prompt — see [`start_agent_action`]'s What's new section.
     whats_new_seed: Option<String>,
@@ -3915,13 +4093,15 @@ struct StartAgentRequest {
 
 impl StartAgentRequest {
     /// This request as What's new's Ask your agent (PRD #2905): its seed, its
-    /// directory and its name are `ask`'s, whatever the webview sent for them.
+    /// directory and its name are `ask`'s, whatever the webview sent for them,
+    /// and it starts from no repository, which is a deck in a cluster's start.
     /// The command stays the user's, the one field the form shows.
     fn for_whats_new(self, ask: whats_new::AskStart) -> Self {
         Self {
             cwd: Some(ask.cwd),
             display_name: Some(ask.name),
             whats_new_seed: Some(ask.seed),
+            repository: None,
             ..self
         }
     }
@@ -4002,8 +4182,9 @@ struct StartedAgent {
 /// The command must already be resolved. A blank one means the deck's default
 /// shell, which cannot act on a seed, so the dialog resolves it the way the
 /// TUI's `resolve_authoring_command` does and this refuses one that arrives
-/// blank rather than resolving it a second, divergent way. A `cwd` is required
-/// for the deck's reason: the seed names the directory the agent works in.
+/// blank rather than resolving it a second, divergent way. A `cwd` or, on a
+/// deck in a cluster, a repository is required for the deck's reason: the seed
+/// names where the agent works.
 ///
 /// # A named directory must be absolute (PRD #1223 audit D2)
 ///
@@ -4038,8 +4219,12 @@ async fn start_agent_action(
         rows,
         cols,
         authoring_kind,
+        repository,
         whats_new_seed,
     } = request;
+    // As the TUI's form does: an agent given no name takes its repository's.
+    let display_name =
+        display_name.or_else(|| repository.as_ref().and_then(RepositorySource::name));
     let (rows, cols) = validate_start_fields(
         command.as_deref(),
         cwd.as_deref(),
@@ -4057,7 +4242,7 @@ async fn start_agent_action(
                 kind.as_str()
             ));
         }
-        if cwd.is_none() {
+        if cwd.is_none() && repository.is_none() {
             return Err(format!(
                 "a `{}` agent needs a directory for its seed to name",
                 kind.as_str()
@@ -4100,19 +4285,24 @@ async fn start_agent_action(
         cols,
         env: vec![(DOT_AGENT_DECK_PANE_ID.into(), pane_id)],
         agent_type,
+        repository,
         seed: whats_new_seed,
         ..Default::default()
     };
+    let within = ORCHESTRATION_ROLE_START_TIMEOUT;
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
     // PRD #1223 audit F4: bounded like every role start, so the New agent
     // dialog — which cannot be closed while a start is in flight (audit F5) —
     // always gets an answer.
     let started = match authoring_kind {
-        None => bounded_plain_start(daemon.client.start_form_agent(options)).await?,
+        None => bounded_plain_start(within, daemon.client.start_form_agent(options)).await?,
         Some(kind) => {
-            match bounded_plain_start(daemon.client.start_form_authoring_agent(options, kind))
-                .await?
+            match bounded_plain_start(
+                within,
+                daemon.client.start_form_authoring_agent(options, kind),
+            )
+            .await?
             {
                 GatedQuery::Answered(started) => started,
                 GatedQuery::Unsupported => return Err(authoring_unsupported_message(kind)),
@@ -4131,19 +4321,19 @@ async fn start_agent_action(
     })
 }
 
-/// One plain or authoring start under [`ORCHESTRATION_ROLE_START_TIMEOUT`] (PRD #1223
-/// audit F4). The elapsed case says what it is: the deck may still start the
+/// One plain or authoring start `within` its time (PRD #1223 audit F4). The elapsed case says what it is: the deck may still start the
 /// agent, so the user is told to look before starting a second one.
 async fn bounded_plain_start<T, E: std::fmt::Display>(
+    within: Duration,
     start: impl std::future::Future<Output = Result<T, E>>,
 ) -> Result<T, String> {
-    match tokio::time::timeout(ORCHESTRATION_ROLE_START_TIMEOUT, start).await {
+    match tokio::time::timeout(within, start).await {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(error)) => Err(safe_message(error.to_string())),
         Err(_) => Err(format!(
             "the daemon did not answer the start within {}s; the agent may still appear, so check \
              the daemon before starting it again",
-            ORCHESTRATION_ROLE_START_TIMEOUT.as_secs()
+            within.as_secs()
         )),
     }
 }
@@ -4302,6 +4492,53 @@ async fn start_orchestration_on(
         &prepared,
         rows,
         cols,
+        &mint_orchestration_id(),
+    )
+    .await
+    .map_err(|failure| DesktopActionError::launch(failure.message, failure.unconfirmed_stops))?;
+    Ok(StartedOrchestration {
+        start_agent_id: launched.start_agent_id,
+        agent_ids: launched.agent_ids,
+        scope,
+        incarnation: launched.incarnation,
+    })
+}
+
+/// PRD #2662 M9f: start the team `start`, which the deck `deck_id` names
+/// prepared as `repository.prepared` in `project_dir`.
+async fn start_repository_team(
+    state: &DesktopState,
+    deck_id: &str,
+    team: RepositoryTeamStart,
+) -> Result<StartedOrchestration, DesktopActionError> {
+    let RepositoryTeamStart {
+        repository,
+        project_dir,
+        start,
+        display_title,
+        rows,
+        cols,
+    } = team;
+    let request = validate_orchestration_start(StartOrchestrationRequest {
+        path: project_dir,
+        orchestration: start.orchestration.clone().unwrap_or_default(),
+        display_title,
+        config_revision: None,
+        rows,
+        cols,
+    })?;
+    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    let client = bind_launch(&daemon.client).await?;
+    let launched = launch_orchestration(
+        &client,
+        &request.orchestration,
+        request.display_title.as_deref(),
+        &repository_start::as_prepared(&start, request.path),
+        Some(&repository),
+        request.rows,
+        request.cols,
         &mint_orchestration_id(),
     )
     .await
@@ -5121,6 +5358,7 @@ async fn desktop_run_action(
             rows,
             cols,
             authoring_kind,
+            repository,
             whats_new,
         } => {
             // PRD #2905: the list the What's new dialog showed, checked
@@ -5134,6 +5372,7 @@ async fn desktop_run_action(
                 rows,
                 cols,
                 authoring_kind,
+                repository,
                 whats_new_seed: None,
             };
             if let Some(shown) = whats_new {
@@ -5174,6 +5413,16 @@ async fn desktop_run_action(
             )
             .await?;
             // The target deck directly, as after a plain start (PRD #1223 M3).
+            if let Some(snapshot) = target_deck_snapshot(&state.daemon, &started.scope).await {
+                emit_snapshot(&app, &snapshot);
+            }
+            state.request_refetch(&started.scope.identity());
+            result_agent_id = Some(started.start_agent_id);
+            result_agent_incarnation = Some(started.incarnation);
+            result_agent_ids = started.agent_ids;
+        }
+        DesktopAction::StartRepositoryTeam { deck_id, team } => {
+            let started = start_repository_team(&state, &deck_id, team).await?;
             if let Some(snapshot) = target_deck_snapshot(&state.daemon, &started.scope).await {
                 emit_snapshot(&app, &snapshot);
             }
@@ -5408,6 +5657,9 @@ pub fn run() {
             init_features();
             old_github_sign_in::delete_in_background(app.handle());
             question_notification::listen(app.handle());
+            // PRD #2662 M9b: the decks in clusters go into force first, so a
+            // stored selection naming one resolves.
+            cluster_decks::load_at_start();
             let stored = settings::load_snapshot().settings;
             // PRD #741 M7: the stored deck selection goes into force before the
             // first snapshot, so the app connects to the deck the user chose
@@ -5471,6 +5723,12 @@ pub fn run() {
             trust_review::desktop_project_trust_state,
             trust_review::desktop_approve_project_trust,
             trust_review::desktop_deny_trust_request,
+            repository_start::desktop_resolve_repository,
+            repository_start::desktop_name_repository_branches,
+            repository_start::desktop_start_from_repository,
+            repository_start::desktop_review_waiting_start,
+            repository_start::desktop_revoke_repository_trust,
+            repository_start::desktop_read_failed_start,
             agent_permission::desktop_answer_agent_permission,
             agent_page::desktop_agent_page_open,
             agent_page::desktop_agent_page_set_bounds,
@@ -5500,6 +5758,23 @@ pub fn run() {
             cancel_typed_press,
             typed_press_status,
             interrupted_work_list,
+            substrate_settings,
+            substrate_set,
+            substrate_allow,
+            substrate_test,
+            cluster_setup_deck_readiness,
+            cluster_setup::cluster_setup_tools,
+            cluster_setup::cluster_setup_contexts,
+            cluster_setup::cluster_setup_review,
+            cluster_setup::cluster_setup_check,
+            cluster_setup::cluster_setup_found,
+            cluster_setup::cluster_setup_add_found,
+            cluster_setup::cluster_setup_install,
+            cluster_setup::cluster_setup_show_command_writes,
+            cluster_setup::cluster_setup_readiness,
+            cluster_setup::cluster_setup_blanket_approval,
+            cluster_setup::cluster_manage_question,
+            cluster_setup::cluster_manage_run,
             interrupted_work_show,
             interrupted_work_reclaim,
             interrupted_work_dismiss,
@@ -5514,6 +5789,7 @@ pub fn run() {
             desktop_terminal_attach,
             desktop_terminal_write,
             desktop_terminal_resize,
+            desktop_terminal_set_shown,
             desktop_terminal_detach,
             desktop_get_settings,
             desktop_set_settings,
@@ -6996,6 +7272,57 @@ command = "configured-planner"
         );
     }
 
+    /// Scenario: start a team of a repository on a deck in a cluster (PRD #2662
+    /// M9f). Each role's start names what the deck prepared and no folder, and
+    /// the deck is left to tell the orchestrator its task. When the second role
+    /// is refused, the error names it, why, and the role before it, which is
+    /// stopped.
+    #[tokio::test]
+    async fn a_repositorys_team_starts_from_what_was_prepared_and_a_failed_role_is_named() {
+        let repository = RepositorySource {
+            url: "https://github.com/acme/widgets".into(),
+            prepared: Some("0123456789abcdef0123456789abcdef".into()),
+            ..Default::default()
+        };
+        let launch = async |daemon: &FakeOrchestrationDaemon| {
+            launch_orchestration(
+                daemon,
+                "loop",
+                None,
+                &prepared_orchestration(),
+                Some(&repository),
+                32,
+                120,
+                "orchestration-1",
+            )
+            .await
+        };
+        let daemon = FakeOrchestrationDaemon::new([], Ok(()));
+        launch(&daemon).await.unwrap();
+        for role in daemon.started.lock().unwrap().iter() {
+            assert_eq!(role.repository.as_ref(), Some(&repository));
+            assert_eq!(role.cwd, None);
+        }
+        assert!(daemon.submissions.lock().unwrap().is_empty());
+
+        let daemon = FakeOrchestrationDaemon::new([], Ok(()));
+        daemon
+            .start_results
+            .lock()
+            .unwrap()
+            .extend([Ok("agent-0".to_string()), refused("no room for it")]);
+        let failure = launch(&daemon).await.unwrap_err();
+        let second = daemon.started.lock().unwrap()[1].display_name.clone();
+        let named = format!("role {}: no room for it", second.unwrap());
+        assert!(failure.message.contains(&named), "{}", failure.message);
+        assert!(
+            failure.message.contains("roles already started: "),
+            "{}",
+            failure.message
+        );
+        assert_eq!(*daemon.stopped.lock().unwrap(), ["agent-0"]);
+    }
+
     /// PRD #819 audit fix. Scenario: connect to a daemon that speaks this exact
     /// protocol version, offers the read-only project verbs and withholds
     /// `prepare-orchestration` (and its legacy `prepare-workflow`). The launch must stop with the daemon's own
@@ -7815,7 +8142,7 @@ command = "configured-planner"
     fn the_close_preview_report_reaches_the_webview_in_its_own_words() {
         assert_eq!(
             serde_json::to_value(crate::dto::WorktreeCloseReport::default()).unwrap(),
-            serde_json::json!({"kept": null, "keepWorktree": null})
+            serde_json::json!({"kept": null, "keepWorktree": null, "leftBranches": null})
         );
         let report = crate::dto::WorktreeCloseReport {
             kept: Some(dot_agent_deck::daemon_protocol::KeptWorktree {
@@ -7825,10 +8152,30 @@ command = "configured-planner"
                 nested_worktrees: Vec::new(),
             }),
             keep_worktree: Some("/w/unit".into()),
+            left_branches: Some(
+                dot_agent_deck::substrate::repository::LeftBranches {
+                    url: "https://github.com/acme/widgets".into(),
+                    branches: ["base", "coder"]
+                        .map(|role| format!("deck/build/1a2b3c4d/{role}"))
+                        .into(),
+                }
+                .into(),
+            ),
         };
         assert_eq!(
             serde_json::to_value(report).unwrap(),
-            serde_json::json!({"kept": {"path": "/w/unit", "confirmed_dirty": true}, "keepWorktree": "/w/unit"})
+            serde_json::json!({
+                "kept": {"path": "/w/unit", "confirmed_dirty": true},
+                "keepWorktree": "/w/unit",
+                "leftBranches": {
+                    "note": "The team's branches may still be in https://github.com/acme/widgets. \
+                             Take the finished work from deck/build/1a2b3c4d/base first. This then \
+                             deletes them, run in a clone:",
+                    "command": "git push https://github.com/acme/widgets --delete \\\n  \
+                                refs/heads/deck/build/1a2b3c4d/base \\\n  \
+                                refs/heads/deck/build/1a2b3c4d/coder",
+                },
+            })
         );
     }
 
@@ -7928,6 +8275,7 @@ command = "configured-planner"
 
         let client = DaemonClient::new(socket);
         let options = || StartAgentOptions {
+            repository: None,
             command: None,
             cwd: Some("/canonical/project".into()),
             display_name: Some("builder".into()),

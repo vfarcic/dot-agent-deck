@@ -93,8 +93,9 @@ export function upgradingLine(stage: UpgradeStage | undefined): string {
 /**
  * Whether the Dashboard offers **Upgrade all**: at least one remote deck the
  * crate says runs an older daemon than this app (PRD #1487 D8, the rule each
- * deck's own Upgrade follows). The batch checks every deck again when it opens.
+ * deck's own Upgrade follows). A deck in a cluster is upgraded through helm
+ * from its own menu, and is no part of this batch. The batch checks every deck again when it opens.
  */
 export function upgradeAllOffered(connections: readonly ConnectionView[]): boolean {
-  return connections.some((connection) => connection.deckKind === "remote" && upgradeOffered(connection));
+  return connections.some((connection) => connection.deckKind === "remote" && !connection.clusterEntry && upgradeOffered(connection));
 }

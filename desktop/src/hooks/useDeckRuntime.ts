@@ -2,7 +2,7 @@ import { AGENT_IDENTITY_UNKNOWN } from "../lib/agentIdentity";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createFixtureSnapshot } from "../data/fixture";
 import { createDeckBridge, selectRuntimeMode } from "../lib/bridge";
-import type { DesktopSettingsDto, RemoteEndpointDto } from "../lib/bridge";
+import type { ClusterDecksUpdate, DesktopSettingsDto, RemoteEndpointDto } from "../lib/bridge";
 import { agentKey, boundAgentKey, sameIncarnation } from "../lib/agentKey";
 import { LaunchCleanupError, StopRefusedError } from "../lib/actionError";
 import type { ProjectTrustTarget } from "../lib/projectTrust";
@@ -17,7 +17,7 @@ import type { UpgradeAllEvent } from "../lib/upgradeAll";
 const EMPTY_TERMINAL_DATA: Record<string, TerminalBuffer> = {};
 import { startRefusalWords } from "../lib/startRefusal";
 import { useInterruptedWork } from "./useInterruptedWork";
-import { type FleetControlRequest, type FleetDispatcher, type AgentTarget, type CleanupWarningEntry, type DeckAction, type DeckFleet, type DeckListingOptions, type DeckRuntimeState, type DeckSnapshot, type RuntimeMode, type SavedTaskTarget, type TerminalBuffer } from "../types";
+import { type FleetControlRequest, type FleetDispatcher, type AgentTarget, type CleanupWarningEntry, type DeckAction, type DeckFleet, type DeckListingOptions, type DeckRuntimeState, type DeckSnapshot, type RuntimeMode, type SavedTaskTarget, type BlockedHostTarget, type TerminalBuffer } from "../types";
 
 /** PRD #3014 — the reads of one agent's Brief, as the daemon process `incarnation` listed it. */
 interface BriefRead {
@@ -437,6 +437,7 @@ export function useDeckRuntime(): DeckRuntimeState {
   const openGithubPage = useMemo(() => (typeof bridge.openGithubPage === "function" ? (url: string) => bridge.openGithubPage!(url) : undefined), [bridge]);
   // Issue #2663: a bridge without the deck-list event leaves it absent, and the
   // settings show the deck list they loaded and saved.
+  const subscribeClusterDecks = useMemo(() => (typeof bridge.subscribeClusterDecks === "function" ? (listener: (update: ClusterDecksUpdate) => void) => bridge.subscribeClusterDecks!(listener) : undefined), [bridge]);
   const subscribeDeckList = useMemo(() => (typeof bridge.subscribeDeckList === "function" ? (listener: (settings: DesktopSettingsDto) => void) => bridge.subscribeDeckList!(listener) : undefined), [bridge]);
   const starPromptChoose = useMemo(() => (typeof bridge.starPromptChoose === "function" ? (choice: StarChoice) => bridge.starPromptChoose!(choice) : undefined), [bridge]);
   // PRD #211: the Antigravity notice, on the same terms.
@@ -655,6 +656,11 @@ export function useDeckRuntime(): DeckRuntimeState {
       return refused;
     }
     : undefined), [bridge, interruptedWork]);
+  /* PRD #2662 M5a — allow a blocked host for one agent (bound to the process
+     that listed it) or, with `deck`, for every agent on its deck. */
+  const allowSubstrateHost = useMemo(() => (typeof bridge.allowSubstrateHost === "function"
+    ? (target: BlockedHostTarget & { host: string }, deck: boolean): Promise<string | undefined> => bridge.allowSubstrateHost!(target.deckId, target.host, deck ? undefined : { agentId: target.agentId, incarnation: target.incarnation })
+    : undefined), [bridge]);
   return {
     appliedGeometry,
     mode,
@@ -680,6 +686,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     ...(sendFleetControl ? { fleetPresses } : {}),
     ...(interruptedWork ? { interruptedWork } : {}),
     ...(sendSavedTask ? { sendSavedTask } : {}),
+    ...(allowSubstrateHost ? { allowSubstrateHost } : {}),
     sendTerminalInput,
     resizeTerminal,
     previewWorktreeClose,
@@ -710,7 +717,11 @@ export function useDeckRuntime(): DeckRuntimeState {
     getSettings,
     saveSettings,
     ...(subscribeDeckList ? { subscribeDeckList } : {}),
+    ...(subscribeClusterDecks ? { subscribeClusterDecks } : {}),
     testEndpoint,
+    ...(bridge.substrate ? { substrate: bridge.substrate } : {}),
+    ...(bridge.repositoryStart ? { repositoryStart: bridge.repositoryStart } : {}),
+    ...(bridge.clusterSetup ? { clusterSetup: bridge.clusterSetup } : {}),
     renameDeck,
     defaultDeckName,
     checkDeckName,

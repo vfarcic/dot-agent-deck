@@ -4795,10 +4795,10 @@ async fn boundary_058_a_batch_superseded_before_its_release_is_not_handed() {
     let id = listed_id(&hub, "superseded meanwhile");
     let mut newer = open_once(&hub, Some(HOOK_INTEGRATION));
     assert!(newer.next().await.registered.is_some());
-    assert!(
-        older.next().await.superseded,
-        "the older waiter is superseded"
-    );
+    // The older waiter's own line comes only after the held write: whichever
+    // caller's spool work takes the staged batch writes it, and that can be
+    // the older waiter's task, whose dispatch after its registration line
+    // runs as the post stages the batch. Its supersession shows here already.
     assert_eq!(
         attempt_state(&hub, "p", "a", &id, 1, 1).0,
         Stage::Fenced,
@@ -4816,6 +4816,10 @@ async fn boundary_058_a_batch_superseded_before_its_release_is_not_handed() {
     go.send(()).unwrap();
     assert_eq!(posting.join().unwrap().as_str(), id);
     *hub.hold_caps.lock().unwrap() = None;
+    assert!(
+        older.next().await.superseded,
+        "the older waiter is superseded"
+    );
     let batch = newer.handout().await;
     assert_eq!(batch[0].id, id);
     assert_eq!((attempt(&batch[0]).a, attempt(&batch[0]).e), (1, 2));
@@ -5196,6 +5200,35 @@ fn hub_staged_by_its_clock(
     hub.lock().receipts.arm_deadline = Duration::from_millis(50);
     let ticker = hub.spawn_ticker();
     (hub, state, ticker)
+}
+
+/// The test knob that pauses hand-overs also holds on the deck's clock, which
+/// hands over at the end of every tick: `inbox/status/003` failed on a starved
+/// disk, where a tick begun for an earlier message ended while a Pi stream was
+/// armed. The control, the knob without the engine's half, is that failure.
+#[tokio::test]
+async fn paused_hand_overs_are_paused_on_the_clock_too() {
+    for paused in [false, true] {
+        let mut hub = InboxHub::new(deck(), InboxLimits::default(), Duration::from_secs(30));
+        hub.pause_waiter_delivery = true;
+        hub.lock().receipts.paused = paused;
+        let hub = Arc::new(hub);
+        let mut stream = Peer::open(&hub, "p", "a", InboxComponent::PiExtension, INTEGRATION).await;
+        assert!(stream.next().await.registered.is_some());
+        let id = hub
+            .post_direct(Recipient::bound("p", "a"), content("PAUSED"))
+            .unwrap();
+        assert_eq!(hub.summary("p", "a").queued, 1, "{id:?}");
+        hub.tick_receipts();
+        let summary = hub.summary("p", "a");
+        let queued = usize::from(paused);
+        assert_eq!(
+            (summary.queued, summary.fetched),
+            (queued, 1 - queued),
+            "paused on the clock: {paused}"
+        );
+        stream.close().await;
+    }
 }
 
 /// Scenario: A Claude once-waiter is armed, and a task posted for it is issued and staged by the deck's own clock, whose tick then starts writing the batch's caps file, and the write hangs. Nothing else drives the clock. With the write still hung, the clock runs past one ack-wait from staging: the attempt is recorded not handed by the deck, the task goes back to the queue, and the card says receipts are degraded. When the write finally returns, the waiter it was meant for is sent nothing, and a waiter armed afterwards is handed the task as attempt 1.2, not marked as a possible repeat. In a second pane, a task whose clock-owned caps write hangs is cancelled: once the staging deadline passes it ends cancelled and its evidence is returned while the write is still hung, and when the write returns the caps file it linked is removed.

@@ -1,0 +1,27 @@
+---
+source: src/ui_repository_form.rs
+expression: "drawn(&ui, 100, 30).0"
+---
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+            ┌ New Agent ───────────────────────────────────────────────────────────────┐            
+            │ Repository:   https://github.com/acme/widgets                            │            
+            │ Branch:       feature                                                    │            
+            │ Subdirectory: packages/app                                               │            
+            │ Start:        a team from the repository  (←/→: a dispatcher)            │            
+            │ CPU:          each agent: the project file's, or 2, the deck's default   │            
+            │ Memory:       16Gi, for each agent                                       │            
+            │ Image:        each agent: the project file's, or the deck's default      │            
+            │ Name:         the team's name                                            │            
+            │ Task:         optional: what the orchestrator is asked to do             │            
+            │                                                                          │            
+            │ Review shows what would run, before anything starts.                     │            
+            │                                                                          │            
+            │ [Review] [Cancel]                                                        │            
+            │ Tab/↑↓: fields  Enter: next  Ctrl+u: clear  Esc: cancel                  │            
+            └──────────────────────────────────────────────────────────────────────────┘

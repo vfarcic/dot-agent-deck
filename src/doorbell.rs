@@ -931,6 +931,9 @@ fn screen_refused(outcome: RingOutcome) -> Option<crate::inbox_display::HoldCaus
 /// hold. Decides nothing about a ring.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct WhyHeld {
+    /// PRD #2662: the deck can't reach the agent's sandbox now
+    /// ([`AgentPtyRegistry::sandbox_hold`]).
+    sandbox: Option<crate::inbox_display::HoldCause>,
     /// The clause the deck may not type into the generation for
     /// ([`HoldFacts::cannot_type`]).
     clause: Option<&'static str>,
@@ -982,6 +985,7 @@ impl WhyHeld {
             // held came after the last check that ran.
             WakeHold::CannotCheck if self.check_refused => Some(HoldCause::CheckRefused),
             WakeHold::CannotCheck if self.check_failing => Some(HoldCause::CheckFailing),
+            WakeHold::NotWoken if self.sandbox.is_some() => self.sandbox,
             WakeHold::NotWoken => [
                 (self.errored, HoldCause::AgentError),
                 (!self.live, HoldCause::NoLiveTerminal),
@@ -1010,6 +1014,26 @@ const SETTLE_STUCK: Duration = Duration::from_secs(30);
 /// hold clock, so inside an ordinary one nothing is shown.
 fn not_woken(stalled: bool, settling_for: Option<Duration>, stall_after: Duration) -> bool {
     stalled && settling_for.is_none_or(|held| held >= stall_after.max(SETTLE_STUCK))
+}
+
+/// The hold told to the inbox: the episode's (`published`), or for a wake that
+/// stalled with none in front of it (`not_woken`)
+/// [`crate::inbox_display::WakeHold::NotWoken`]. PRD #2662: while the deck
+/// can't reach the agent's sandbox, `NotWoken` with that as its cause takes the
+/// place of either, and waits for the same window (`stalled`): what the deck
+/// last read of the agent's terminal explains nothing then, and no prompt
+/// reaches the agent before it is back.
+fn shown_hold(
+    published: Option<crate::inbox_display::WakeHold>,
+    out_of_reach: bool,
+    stalled: bool,
+    not_woken: bool,
+) -> Option<crate::inbox_display::WakeHold> {
+    use crate::inbox_display::WakeHold;
+    if out_of_reach {
+        return (published.is_some() || stalled).then_some(WakeHold::NotWoken);
+    }
+    published.or(not_woken.then_some(WakeHold::NotWoken))
 }
 
 /// How long after each Enter the agent did not take the doorbell may ring
@@ -1372,7 +1396,15 @@ async fn run_tick(
     let mut keys: Vec<AgentKey> = Vec::new();
     for pane in hub.panes_with_queued() {
         if let Some(agent) = registry.pane_current_agent_id(&pane) {
+            // PRD #2662 M4: work waits for it, so a sleeping agent wakes.
+            // Nothing for an agent that is awake or cannot sleep.
+            registry.wake_agent_for_delivery(&pane, &agent);
             keys.push((pane, agent));
+        }
+    }
+    for (pane, agent) in registry.typed_deliveries().open_generations() {
+        if registry.pane_current_agent_id(&pane).as_deref() == Some(agent.as_str()) {
+            registry.wake_agent_for_delivery(&pane, &agent);
         }
     }
     let presses: Vec<AgentKey> = registry.typed_deliveries().awaiting_screen();
@@ -1653,14 +1685,18 @@ async fn run_tick(
                 || slot.submitted.as_ref().is_some_and(|(_, at)| {
                     now.saturating_duration_since(*at) < config.wake_stall_after
                 });
-            let shown = slot.hold.published.or_else(|| {
-                (queued
+            let sandbox = queued.then(|| registry.sandbox_hold(&agent)).flatten();
+            let shown = shown_hold(
+                slot.hold.published,
+                sandbox.is_some(),
+                slot.stall.raised,
+                queued
                     && !ringing
-                    && not_woken(slot.stall.raised, settled_for, config.wake_stall_after))
-                .then_some(crate::inbox_display::WakeHold::NotWoken)
-            });
+                    && not_woken(slot.stall.raised, settled_for, config.wake_stall_after),
+            );
             let check_refused = registry.composer_probe_refused_why(&agent);
             let why = WhyHeld {
+                sandbox,
                 clause: hold.cannot_type,
                 waiting_for_input: hold.waiting_for_input,
                 screen: slot.refused_screen.filter(|_| slot.unrecognised),
@@ -2349,6 +2385,47 @@ mod tests {
             }),
             Some(HoldCause::NotReported)
         );
+    }
+
+    /// PRD #2662: while the deck can't reach an agent's sandbox, that is the
+    /// one reason shown, in front of whatever its terminal last read as and
+    /// not before the stall window has passed; once it is back, the reason is
+    /// its terminal's again.
+    #[test]
+    fn a_sandbox_out_of_reach_is_the_reason_shown() {
+        use crate::inbox_display::{HoldCause, WakeHold};
+        let not_woken = Some(WakeHold::NotWoken);
+        for terminal in [
+            WakeHold::CannotType,
+            WakeHold::AwaitingPrompt,
+            WakeHold::PossibleDraft,
+            WakeHold::NoActivity,
+        ] {
+            assert_eq!(shown_hold(Some(terminal), true, false, false), not_woken);
+            assert_eq!(
+                shown_hold(Some(terminal), false, true, true),
+                Some(terminal)
+            );
+        }
+        assert_eq!(shown_hold(None, true, true, false), not_woken);
+        assert_eq!(shown_hold(None, true, false, false), None, "not at once");
+        assert_eq!(shown_hold(None, false, true, true), not_woken);
+        assert_eq!(shown_hold(None, false, true, false), None);
+        for cause in [
+            HoldCause::SandboxStarting,
+            HoldCause::SandboxReconnecting,
+            HoldCause::SandboxWaking,
+            HoldCause::SandboxWakeFailed,
+            HoldCause::NoLiveTerminal,
+        ] {
+            let why = WhyHeld {
+                sandbox: Some(cause),
+                clause: Some("input_mode_unverified"),
+                try_failed: true,
+                ..WhyHeld::default()
+            };
+            assert_eq!(why.cause(WakeHold::NotWoken), Some(cause));
+        }
     }
 
     /// Issue #2468: a stalled wake is shown at once outside a settle window,

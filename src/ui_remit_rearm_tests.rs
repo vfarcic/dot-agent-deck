@@ -131,10 +131,12 @@ fn remit_config() -> OrchestrationConfig {
         description: None,
         prompt_template: Some(format!("You are the {name}.")),
         clear: false,
+        size: None,
     };
     OrchestrationConfig {
         default: false,
         on_demand: false,
+        branches: Default::default(),
         name: "remit".to_string(),
         roles: vec![
             role("orchestrator", "claude", true),

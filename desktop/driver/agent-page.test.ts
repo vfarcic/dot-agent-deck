@@ -435,7 +435,7 @@ test("agent_page_001 a page with scripts talks to the user through the deck, and
 });
 
 /// Scenario: a page paints all of its place, and the user's own presses and keys are the display's. While the app hides or covers the page as it opens, a press there is the app's; once the page is shown it is the page's. Enter held on the page's button brings up the deck's question, and neither that key, Enter nor Space sends it. The page's link opens after a press on Open alone. Tauri's own messages, addresses and forged keys, from a page, change nothing in the app. A process that runs on is told of in the app's own notice.
-test("agent_page_002 a page neither covers the deck's question nor answers it", async () => {
+test("agent_page_002 a page neither covers the deck's question nor answers it (desktop/agent-page/032)", async () => {
   await withDeck("agent_page_002", { daemonFirst: true }, async (deck) => {
     level = 1;
     await deck.textOf("body", (text) => text.includes("New agent"), "the dashboard");

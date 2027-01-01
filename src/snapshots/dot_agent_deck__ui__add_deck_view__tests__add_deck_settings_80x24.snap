@@ -1,0 +1,27 @@
+---
+source: src/ui_add_deck.rs
+expression: text
+---
+                                                                                
+ ┌ Add a deck in a Kubernetes cluster ────────────────────────────────────────┐ 
+ │  Kubeconfig      kubectl's default: KUBECONFIG, else ~/.kube/config        │ 
+ │  Cluster         ◀ kind-dot ▶                                              │ 
+ │  Namespace       dot-agent-deck                                            │ 
+ │  Deck name       team-deck                                                 │ 
+ │  Agent CPU       such as 2                                                 │ 
+ │  Agent memory    such as 8Gi                                               │ 
+ │› ▸ Advanced                                                                │ 
+ │                                                                            │ 
+ │  ✓ kubectl v1.31.2 found: Check, Install and the list of decks run it      │ 
+ │  ✓ helm v3.16.2 found: Install runs it                                     │ 
+ │  Check                                                                     │ 
+ │  [ok  ] Cluster: context kind-dot answers, running Kubernetes v1.31.0      │ 
+ │  [warn] Substrate: its version could not be read                           │ 
+ │         → Install anyway installs the deck regardless.                     │ 
+ │                                                                            │ 
+ │  Decks already in this cluster that your kubeconfig can reach:             │ 
+ │    team-deck · namespace dot-agent-deck, running · on this computer as     │ 
+ │                                                                            │ 
+ │  [Check c] [Install anyway i] [Cancel Esc]                                 │ 
+ │  ↑/↓ choose · Enter edit · ◀/▶ change · Tab found decks · Esc cancel       │ 
+ └────────────────────────────────────────────────────────────────────────────┘

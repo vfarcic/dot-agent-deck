@@ -107,3 +107,27 @@ for (const width of WIDTHS) {
     });
   });
 }
+
+/// Scenario: With the system set to reduce motion, open a daemon's ⋯. The menu is drawn beside its button in the same frame, not first at the top of the window.
+test("a ⋯ menu opens in place when motion is reduced", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openScene(page);
+  const gaps = await page.getByTestId("daemon-more").last().evaluate(async (button: HTMLElement) => {
+    // Pressed as a script and measured before a frame passes.
+    const drawn = () => new Promise<void>((done) => { const port = new MessageChannel(); port.port1.onmessage = () => done(); port.port2.postMessage(0); });
+    const measured: number[] = [];
+    for (let press = 0; press < 3; press += 1) {
+      button.click();
+      await drawn();
+      const menu = button.parentElement!.querySelector("[role=menu]")!;
+      measured.push(Math.round(menu.getBoundingClientRect().top - button.getBoundingClientRect().bottom));
+      button.click();
+      await drawn();
+    }
+    return measured;
+  });
+  for (const gap of gaps) {
+    expect(gap).toBeGreaterThanOrEqual(0);
+    expect(gap).toBeLessThanOrEqual(12);
+  }
+});

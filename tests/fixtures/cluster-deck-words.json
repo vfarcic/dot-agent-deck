@@ -1,0 +1,5 @@
+{
+  "_comment": "PRD #2662 M9b: why a deck in a cluster is not connected, as the docs screenshots show it. src/cluster_link/connection.rs checks each sentence against what the link says, and desktop/src/lib/clusterDecks.test.ts that the desktop's docs fixture says the same.",
+  "no-kubectl": "cannot open team-deck: kubectl was not found. DOT Deck reaches a deck in a cluster through kubectl, so install kubectl and make sure it is on your PATH, or set DOT_AGENT_DECK_KUBECTL to its path.",
+  "forward-lost": "The connection to team-deck through kubectl port-forward ended: kubectl port-forward exited; kubectl said: error: lost connection to pod. DOT Deck is starting it again."
+}

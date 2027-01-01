@@ -359,8 +359,8 @@ impl OutcomeStore {
 // ---------------------------------------------------------------------------
 
 /// A posted report or dispatch result, held until its message is
-/// acknowledged or set aside.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// acknowledged or set aside. A cluster deck keeps it on its volume.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcceptedReport {
     pub provenance: ReportProvenance,
     pub phase: OutcomePhase,
@@ -439,14 +439,14 @@ pub enum Destination {
 }
 
 /// Whether the unit's completion was marked before its report was published.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UnitMark {
     Marked,
     UnitEndedFirst,
 }
 
 /// How a unit ended without a report.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EndedHow {
     Exited,
     Closed,
@@ -464,8 +464,8 @@ impl EndedHow {
     }
 }
 
-/// A unit's result.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A unit's result. A cluster deck keeps one that reported or ended on its volume.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UnitEntry {
     /// A report from its terminal generation is being saved.
     Claimed { claim_id: u64 },
@@ -485,6 +485,7 @@ pub enum UnitEntry {
         /// `n` is at index `n - 1`. At most [`MAX_REPORT_UPDATES`].
         updates: Vec<ReportUpdate>,
         /// The claim saving an update now, which a repeat waits on.
+        #[serde(skip)]
         updating: Option<u64>,
     },
     /// It ended without a report.
@@ -493,7 +494,7 @@ pub enum UnitEntry {
 
 /// Issue #2260: one update a unit sent to its report, as it was committed:
 /// what a repeat of it is answered with.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportUpdate {
     pub digest: [u8; 32],
     pub report_id: String,
@@ -598,6 +599,19 @@ impl UnitTable {
         if !self.order.iter().any(|u| u == unit_id) {
             self.order.push_back(unit_id.to_string());
         }
+    }
+
+    /// Every unit that reported, or whose agents ended without a report, by
+    /// id.
+    pub fn reported_or_ended(&self) -> impl Iterator<Item = (&String, &UnitEntry)> {
+        let units = self.units.iter();
+        units.filter(|(_, entry)| {
+            use UnitEntry::{Completed, Ended};
+            let ended = Ended {
+                how: EndedHow::Exited,
+            };
+            matches!(entry, Completed { .. }) || **entry == ended
+        })
     }
 
     /// Every generation indexed to `unit_id`.
@@ -721,7 +735,8 @@ pub type FallbackBodies = HashMap<String, FallbackBody>;
 
 /// What a delegated task is bound to when it is posted. Immutable: a report
 /// is checked against it, never against whoever holds the worker's pane now.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A cluster deck keeps it on its volume.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskBinding {
     pub worker_pane: String,
     pub worker_agent: String,
@@ -782,6 +797,8 @@ pub struct Task {
     pub state: TaskState,
     /// Its worker's exit decided which notices it owed (D12 rule 4).
     pub exit_walked: bool,
+    /// Its orchestrator was told that its worker is blocked by a usage limit.
+    pub block_told: bool,
 }
 
 /// A task that is not open, and the worker generation it was bound to.
@@ -848,6 +865,7 @@ impl TaskLedger {
                 delivery: TaskDelivery::Live,
                 state: TaskState::Open { revision: 0 },
                 exit_walked: false,
+                block_told: false,
             },
         );
         Ok(())
@@ -862,6 +880,11 @@ impl TaskLedger {
             .settled
             .values()
             .any(|task| task.worker_pane == pane_id && task.worker_agent == agent_id)
+    }
+
+    /// Every open task, in no order.
+    pub fn open(&self) -> impl Iterator<Item = (&str, &Task)> {
+        self.open.iter().map(|(id, task)| (id.as_str(), task))
     }
 
     pub fn lookup(&self, task_id: &str) -> TaskLookup<'_> {

@@ -568,7 +568,7 @@ fn bootstrap_assignments(var: &str) -> Vec<(usize, String)> {
 /// The exact version `dir`'s package.json pins `package` at, after checking
 /// that its lockfile records that same version, with an integrity hash, as
 /// the root's dependency and as the installed package.
-fn opencode_pin(dir: &str, package: &str) -> String {
+fn npm_pin(dir: &str, package: &str) -> String {
     let manifest = read_json(&format!("{dir}/package.json"));
     let pinned = manifest["dependencies"][package]
         .as_str()
@@ -600,7 +600,7 @@ fn opencode_pin(dir: &str, package: &str) -> String {
 #[test]
 fn opencode_pins_agree_with_their_lockfiles_and_the_box_bootstrap() {
     for (dir, package, var) in OPENCODE_PINS {
-        let pinned = opencode_pin(dir, package);
+        let pinned = npm_pin(dir, package);
         let bootstrap = bootstrap_assignments(var);
         assert_eq!(
             bootstrap
@@ -614,18 +614,14 @@ fn opencode_pins_agree_with_their_lockfiles_and_the_box_bootstrap() {
     }
 }
 
-/// The two bootstrap lines are where Renovate's regex managers read them, and
-/// as the package each names: a reformatted line would silently stop being
-/// bumped while the npm side moved on, which the test above then reports only
-/// after the fact.
-#[test]
-fn renovate_reads_the_box_bootstraps_opencode_pins() {
+/// What renovate.json's customManagers read in `file`, as `(dependency,
+/// datasource, line, version)`.
+fn renovate_reads(file: &str) -> Vec<(String, String, usize, String)> {
     let config = read_json("renovate.json");
-    let bootstrap = "scripts/box/bootstrap.sh";
-    let text = fs::read_to_string(repo_root().join(bootstrap)).expect("read bootstrap.sh");
+    let text = fs::read_to_string(repo_root().join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
     let mut sites = Vec::new();
     for manager in config["customManagers"].as_array().expect("customManagers") {
-        let reads_bootstrap = manager["managerFilePatterns"]
+        let reads_it = manager["managerFilePatterns"]
             .as_array()
             .into_iter()
             .flatten()
@@ -634,9 +630,9 @@ fn renovate_reads_the_box_bootstraps_opencode_pins() {
             .any(|p| {
                 Regex::new(p)
                     .expect("a managerFilePatterns regex")
-                    .is_match(bootstrap)
+                    .is_match(file)
             });
-        if !reads_bootstrap {
+        if !reads_it {
             continue;
         }
         for matcher in manager["matchStrings"].as_array().expect("matchStrings") {
@@ -644,21 +640,110 @@ fn renovate_reads_the_box_bootstraps_opencode_pins() {
             for caps in matcher.captures_iter(&text) {
                 let value = caps.name("currentValue").expect("captures currentValue");
                 let line = text[..value.start()].matches('\n').count() + 1;
+                let named = |template: &str, group: &str| match manager[template].as_str() {
+                    Some(name) => name.to_string(),
+                    None => caps.name(group).map_or("", |m| m.as_str()).to_string(),
+                };
                 sites.push((
-                    manager["depNameTemplate"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_string(),
-                    manager["datasourceTemplate"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_string(),
+                    named("depNameTemplate", "depName"),
+                    named("datasourceTemplate", "datasource"),
                     line,
                     value.as_str().to_string(),
                 ));
             }
         }
     }
+    sites
+}
+
+/// PRD #2662: the coding agents of the agent image come from
+/// `images/agents`'s lockfile alone, every package of it with its checksum,
+/// and the Dockerfile installs them no other way: no package's install script
+/// runs where it could fetch something else.
+#[test]
+fn the_agent_image_installs_its_agents_from_a_lockfile() {
+    let dir = "images/agents";
+    let agents = [
+        "@anthropic-ai/claude-code",
+        "@earendil-works/pi-coding-agent",
+        "@openai/codex",
+        "@opencode/cli",
+    ];
+    for package in agents {
+        npm_pin(dir, package);
+    }
+    let manifest = read_json(&format!("{dir}/package.json"));
+    let held: Vec<_> = manifest["dependencies"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(held, agents, "each agent is checked here");
+    let lock = read_json(&format!("{dir}/package-lock.json"));
+    for (name, package) in lock["packages"].as_object().unwrap() {
+        if name.is_empty() {
+            continue;
+        }
+        let from_npm = package["resolved"]
+            .as_str()
+            .is_some_and(|url| url.starts_with("https://registry.npmjs.org/"));
+        assert!(
+            from_npm && package["integrity"].is_string(),
+            "{name} has no checksum or is not npm's: {package}"
+        );
+    }
+    let dockerfile = fs::read_to_string(repo_root().join("images/Dockerfile")).unwrap();
+    assert!(dockerfile.contains("&& npm ci --ignore-scripts "));
+    let steps: Vec<_> = dockerfile
+        .split("\n\n")
+        .flat_map(|part| part.split("\nRUN "))
+        .collect();
+    for script in ["install.cjs", "postinstall.mjs"] {
+        let runs: Vec<_> = steps.iter().filter(|step| step.contains(script)).collect();
+        assert!(!runs.is_empty(), "{script}");
+        for step in runs {
+            assert!(step.starts_with("--network=none "), "{step}");
+        }
+    }
+    for unpinned in ["npm install", "npm i ", "npx "] {
+        assert!(!dockerfile.contains(unpinned), "{unpinned}");
+    }
+}
+
+/// PRD #2662: images/Dockerfile.antigravity downloads one release for both
+/// architectures, each asset checked, and Renovate reads both.
+#[test]
+fn renovate_reads_both_antigravity_downloads() {
+    let file = "images/Dockerfile.antigravity";
+    let text = fs::read_to_string(repo_root().join(file)).unwrap();
+    let downloads: Vec<usize> = (1..)
+        .zip(text.lines())
+        .filter(|(_, line)| line.starts_with("ADD "))
+        .map(|(n, _)| n)
+        .collect();
+    assert_eq!(downloads.len(), 2);
+    let sites = renovate_reads(file);
+    let expected: Vec<_> = downloads
+        .iter()
+        .map(|line| {
+            (
+                "google-antigravity/antigravity-cli".to_string(),
+                "github-release-attachments".to_string(),
+                *line,
+                sites[0].3.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(sites, expected);
+}
+
+/// The two bootstrap lines are where Renovate's regex managers read them, and
+/// as the package each names: a reformatted line would silently stop being
+/// bumped while the npm side moved on, which the test above then reports only
+/// after the fact.
+#[test]
+fn renovate_reads_the_box_bootstraps_opencode_pins() {
+    let mut sites = renovate_reads("scripts/box/bootstrap.sh");
     sites.sort();
     let mut expected: Vec<(String, String, usize, String)> = OPENCODE_PINS
         .iter()
@@ -670,7 +755,7 @@ fn renovate_reads_the_box_bootstraps_opencode_pins() {
                 package.to_string(),
                 "npm".to_string(),
                 line,
-                opencode_pin(dir, package),
+                npm_pin(dir, package),
             )
         })
         .collect();

@@ -3,9 +3,10 @@ import { resolve } from "node:path";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { createFixtureFleet, createFixtureStartedAgent, FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID } from "../data/fixture";
-import type { AgentSession, DeckActionResult, DeckFleet, DeckRuntimeState } from "../types";
+import type { AgentSession, DeckActionResult, DeckFleet, DeckRuntimeState, EndedRole } from "../types";
 import { actionErrorFrom, StopRefusedError } from "../lib/actionError";
 import { STOP_ANYWAY_HINT, STOP_REFUSED_TITLE } from "../lib/stopDaemon";
+import { closingDeletes } from "../lib/substrate";
 import { AgentOverview, agentKey } from "./AgentOverview";
 
 /**
@@ -54,18 +55,86 @@ function runtime(runAction: DeckRuntimeState["runAction"], fleet: DeckFleet = fl
 const row = (deckId: string, agentId: string) => screen.getByTestId(`overview-agent-${agentKey({ daemonId: deckId, id: agentId })}`);
 const confirmation = () => screen.queryByRole("alertdialog");
 
-describe("orchestration/on-demand/010: open instances in the orchestration view", () => {
-  function instances(): DeckFleet {
-    return createFixtureFleet("fleet").filter((deck) => deck.connection.deckId === FIXTURE_REMOTE_DAEMON_ID).map((deck) => ({
-      ...deck,
-      agents: [
-        role(FIXTURE_REMOTE_DAEMON_ID, "orch", "orchestrator", 0),
-        { ...role(FIXTURE_REMOTE_DAEMON_ID, "first", "reviewer-1", 1), status: "idle" as const, daemonStatus: "idle" as const },
-        role(FIXTURE_REMOTE_DAEMON_ID, "second", "reviewer-2", 1),
-      ],
-    }));
-  }
+/// Scenario: A cluster deck's orchestration shows Substrate beside its orchestrator and its worker in the table. After a clear replaces the worker, the replacement keeps the same mark.
+it("substrate/pane/001: an orchestration in Substrate keeps each role's mark after clear", () => {
+  const placed = (workerId: string): DeckFleet => createFixtureFleet("fleet").map((deck) => ({
+    ...deck,
+    agents: deck.connection.deckId === FIXTURE_REMOTE_DAEMON_ID
+      ? [{ ...role(FIXTURE_REMOTE_DAEMON_ID, "41", "orchestrator", 0), placement: "Substrate" }, { ...role(FIXTURE_REMOTE_DAEMON_ID, workerId, "worker", 1), placement: "Substrate" }]
+      : [],
+  }));
+  const view = render(<AgentOverview runtime={runtime(vi.fn(), placed("42"))} onNavigate={vi.fn()} />);
+  const check = (workerId: string) => {
+    expect(within(row(FIXTURE_REMOTE_DAEMON_ID, workerId)).getByText("Substrate")).toBeVisible();
+    expect(within(row(FIXTURE_REMOTE_DAEMON_ID, "41")).getByText("Substrate")).toBeVisible();
+    expect(screen.getAllByText("Substrate")).toHaveLength(2);
+  };
+  check("42");
+  view.rerender(<AgentOverview runtime={runtime(vi.fn(), placed("43"))} onNavigate={vi.fn()} />);
+  expect(screen.queryByTestId(`overview-agent-${agentKey({ daemonId: FIXTURE_REMOTE_DAEMON_ID, id: "42" })}`)).toBeNull();
+  check("43");
+});
 
+/// Scenario: On a deck whose agents run in Substrate, press Close on a role, then close the whole orchestration. Each question says that closing deletes the sandbox, or the sandboxes, and everything in it, and offers no worktree to keep. What the deck says of the branches the team leaves is shown where the question closes the whole team, and not where it closes one role, the orchestrator included; Close orchestration in a role's question opens the team's. The same question on a deck outside a cluster says nothing of sandboxes and asks about the worktree.
+it("substrate/work/003: closing agents in Substrate says their sandboxes are deleted and offers no worktree", async () => {
+  // As the deck answers: only a close of the whole team leaves its branches.
+  const preview = vi.fn(async (_deckId: string, panes: { paneId: string }[]) => ({ kept: null, keepWorktree: null, leftBranches: panes.length > 1 ? { note: "The team's branches stay.", command: "git push" } : null }));
+  const ask = (placement: string | undefined, open: () => void) => {
+    const fleet = fleetWithOrchestration().map((deck) => ({ ...deck, agents: deck.agents.map((agent) => (agent.tab.kind === "orchestration" && placement ? { ...agent, placement } : agent)) }));
+    const view = render(<AgentOverview runtime={{ ...runtime(vi.fn(), fleet), previewWorktreeClose: preview } as unknown as DeckRuntimeState} onNavigate={vi.fn()} />);
+    open();
+    return view;
+  };
+  const closeRole = () => fireEvent.click(within(row(FIXTURE_REMOTE_DAEMON_ID, "42")).getByTestId("overview-stop-agent"));
+  const closeLead = () => fireEvent.click(within(row(FIXTURE_REMOTE_DAEMON_ID, "41")).getByTestId("overview-stop-agent"));
+  const closeTeam = () => fireEvent.click(within(row(FIXTURE_REMOTE_DAEMON_ID, "42").closest<HTMLElement>(".overview-card, .overview-group")!).getByTestId("overview-close-orchestration"));
+  const one = "The agent's sandbox and everything in it will be deleted.";
+  const team = "The agents' sandboxes and everything in them will be deleted.";
+
+  let view = ask("Substrate", closeRole);
+  expect(confirmation()).toHaveTextContent(one);
+  expect(within(confirmation()!).queryByRole("checkbox")).toBeNull();
+  await waitFor(() => expect(confirmation()).not.toHaveTextContent("Checking"));
+  expect(preview).toHaveBeenCalledTimes(1);
+  expect(screen.queryByTestId("left-branches")).toBeNull();
+  view.unmount();
+  // Either role's question is about that role; Close orchestration asks the team's own.
+  for (const open of [closeLead, closeRole]) {
+    view = ask("Substrate", open);
+    await waitFor(() => expect(within(confirmation()!).getByRole("button", { name: "Close agent" })).toBeEnabled());
+    expect(confirmation()).toHaveTextContent(one);
+    expect(confirmation()).not.toHaveTextContent(team);
+    expect(screen.queryByTestId("left-branches")).toBeNull();
+    fireEvent.click(within(confirmation()!).getByRole("button", { name: "Close orchestration" }));
+    expect(confirmation()).toHaveTextContent(team);
+    expect(await screen.findByTestId("left-branches")).toHaveTextContent("The team's branches stay.");
+    expect(within(confirmation()!).getAllByRole("button").map((button) => button.textContent)).toEqual(["Cancel", "Close all 2 roles"]);
+    view.unmount();
+  }
+  view = ask("Substrate", closeTeam);
+  expect(confirmation()).toHaveTextContent(team);
+  expect(within(confirmation()!).queryByRole("checkbox")).toBeNull();
+  expect(await screen.findByTestId("left-branches")).toHaveTextContent("The team's branches stay.");
+  expect(preview).toHaveBeenCalled();
+  view.unmount();
+  preview.mockClear();
+  ask(undefined, closeRole);
+  expect(confirmation()).not.toHaveTextContent("sandbox");
+  await waitFor(() => expect(preview).toHaveBeenCalled());
+});
+
+function instances(): DeckFleet {
+  return createFixtureFleet("fleet").filter((deck) => deck.connection.deckId === FIXTURE_REMOTE_DAEMON_ID).map((deck) => ({
+    ...deck,
+    agents: [
+      role(FIXTURE_REMOTE_DAEMON_ID, "orch", "orchestrator", 0),
+      { ...role(FIXTURE_REMOTE_DAEMON_ID, "first", "reviewer-1", 1), status: "idle" as const, daemonStatus: "idle" as const },
+      role(FIXTURE_REMOTE_DAEMON_ID, "second", "reviewer-2", 1),
+    ],
+  }));
+}
+
+describe("orchestration/on-demand/010: open instances in the orchestration view", () => {
   /// Scenario: The daemon lists the orchestrator and two reviewer instances sharing the declared reviewer's role index. The orchestration view shows both by name, including the first's Idle status, and a later listing without reviewer-1 removes only its row.
   it("shows both instance names and removes a closed instance without a declared-role slot", () => {
     const fleet = instances();
@@ -109,6 +178,35 @@ describe("orchestration/on-demand/010: open instances in the orchestration view"
     expect(confirmation()).toBeNull();
   });
 
+});
+
+describe("closing roles that ended or did not start (PRD #2662)", () => {
+  const ended = (roleIndex: number, roleName: string, placement?: string): EndedRole => ({ paneId: `pane-ended-${roleIndex}`, agentId: `ended-${roleIndex}`, roleIndex, roleName, orchestrationId: "orc-loop", orchestrationName: "loop", reason: "Did not start", headline: "", lastOutput: [], ...(placement ? { placement } : {}) });
+  const close = async (live: string[], endedRoles: EndedRole[]) => {
+    const runAction = vi.fn(async (): Promise<DeckActionResult> => ({ ok: true }));
+    const fleet = instances().map((deck) => ({ ...deck, connection: { ...deck.connection, incarnation: "listed-process-a" }, agents: deck.agents.filter((agent) => live.includes(agent.id)), endedRoles }));
+    render(<AgentOverview runtime={runtime(runAction, fleet)} onNavigate={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("overview-close-orchestration"));
+    const said = confirmation()!.textContent!;
+    await act(async () => fireEvent.click(within(confirmation()!).getByRole("button", { name: /^Close (all|1)/ })));
+    return { runAction, said };
+  };
+  const stopped = (agentId: string, name: string) => ({ agentId, name, incarnation: "listed-process-a" });
+
+  /// Scenario: A team in a cluster has a live orchestrator and a coder that did not start. Close on its group names both roles, says their sandboxes are deleted, and stops both.
+  it("closes a role that did not start beside a live one", async () => {
+    const { runAction, said } = await close(["orch"], [ended(1, "coder", "Substrate · start failed")]);
+    expect(said).toContain("all 2 of its roles: orchestrator, coder");
+    expect(said).toContain(closingDeletes(true));
+    expect(runAction).toHaveBeenCalledExactlyOnceWith({ type: "stop_orchestration", deckId: FIXTURE_REMOTE_DAEMON_ID, roles: [stopped("orch", "orchestrator"), stopped("ended-1", "coder")] });
+  });
+
+  /// Scenario: No role of a team started. Its group still has Close, which stops every one of them on the deck that lists them.
+  it("closes a team with no live role", async () => {
+    const { runAction, said } = await close([], [ended(0, "planner", "Substrate · start failed"), ended(1, "coder", "Substrate · start failed")]);
+    expect(said).toContain(closingDeletes(true));
+    expect(runAction).toHaveBeenCalledExactlyOnceWith({ type: "stop_orchestration", deckId: FIXTURE_REMOTE_DAEMON_ID, roles: [stopped("ended-0", "planner"), stopped("ended-1", "coder")] });
+  });
 });
 
 describe("closing an on-demand instance asks the TUI's question (issue #929)", () => {
@@ -219,8 +317,8 @@ describe("stopping from the overview (PRD #1223 U4)", () => {
    * Scenario (issue #2436): press Close on the orchestrator's row (planner).
    * The confirmation names the orchestration and both its roles, and offers
    * Close agent and Close orchestration, leading with Close orchestration.
-   * Pressing it sends one `stop_orchestration` over both roles — what the
-   * group's Close sends.
+   * Pressing it asks the group's own question, and confirming that sends one
+   * `stop_orchestration` over both roles.
    */
   it("leads the orchestrator's close with closing the whole orchestration", async () => {
     const runAction = vi.fn(async (): Promise<DeckActionResult> => ({ ok: true }));
@@ -231,7 +329,9 @@ describe("stopping from the overview (PRD #1223 U4)", () => {
     const whole = within(confirmation()!).getByRole("button", { name: "Close orchestration" });
     expect(whole).toHaveClass("leads");
     expect(within(confirmation()!).getByRole("button", { name: "Close agent" })).not.toHaveClass("leads");
-    await act(async () => fireEvent.click(whole));
+    fireEvent.click(whole);
+    expect(runAction).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(within(confirmation()!).getByRole("button", { name: "Close all 2 roles" })));
     expect(runAction).toHaveBeenCalledExactlyOnceWith({ type: "stop_orchestration", deckId: FIXTURE_REMOTE_DAEMON_ID, roles: [{ agentId: "41", name: "planner", incarnation: "listed-process-a" }, { agentId: "42", name: "builder", incarnation: "listed-process-a" }] });
     expect(confirmation()).toBeNull();
   });

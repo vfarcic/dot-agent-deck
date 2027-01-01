@@ -473,7 +473,11 @@ mod linux {
             let users = self.users;
             self.read_from(
                 || reader::read_processes(users, reader::pids()),
-                |pid| fs::read_link(format!("/proc/{pid}/cwd")).ok(),
+                |pid| {
+                    fs::read_link(format!("/proc/{pid}/cwd"))
+                        .ok()
+                        .filter(|cwd| looks_under(cwd))
+                },
                 wait,
             )
         }
@@ -612,6 +616,20 @@ mod linux {
             };
             self.request(&sample, &usage)
         }
+    }
+
+    /// Test seam: whether a process's working directory is looked at. A test
+    /// names the one folder its runs are in, so its time does not depend on the
+    /// worktrees of the other decks on the machine, which a sample walks too.
+    #[cfg(debug_assertions)]
+    fn looks_under(cwd: &std::path::Path) -> bool {
+        std::env::var_os("DOT_AGENT_DECK_TEST_COLLECT_UNDER")
+            .is_none_or(|folder| cwd.starts_with(folder))
+    }
+
+    #[cfg(not(debug_assertions))]
+    fn looks_under(_: &std::path::Path) -> bool {
+        true
     }
 
     /// How long a sample waits for its worktree lookups.

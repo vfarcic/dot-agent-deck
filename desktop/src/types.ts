@@ -37,9 +37,10 @@ export type AgentStatus = "queued" | "running" | "needs_input" | "waiting" | "id
 /**
  * The daemon's own status words (`DesktopAgentDto["status"]`), which `AgentStatus`
  * merges. A status is SHOWN in these words (`statusWord` in `lib/statusWords.ts`,
- * issue #2411), never in the merged column's.
+ * issue #2411), never in the merged column's. `no_agent` is the crate's own word
+ * for a pane whose command is no agent the deck knows, such as a shell.
  */
-export type DaemonAgentStatus = "running" | "thinking" | "working" | "compacting" | "waiting_for_input" | "waiting" | "idle" | "error" | "blocked" | "unknown";
+export type DaemonAgentStatus = "no_agent" | "thinking" | "working" | "compacting" | "waiting_for_input" | "waiting" | "idle" | "error" | "blocked" | "unknown";
 
 /**
  * Issue #714: why an agent is `blocked` — the agent reported that its provider
@@ -161,6 +162,10 @@ export type HoldCause = "filesystem" | "writable_directory" | "foreign_owner" | 
   | "press_first"
   | "try_failed"
   | "unanswered"
+  | "sandbox_starting"
+  | "sandbox_reconnecting"
+  | "sandbox_waking"
+  | "sandbox_wake_failed"
   | "unknown";
 /** PRD #1666 part 3 (Q35, core §7): the daemon's `InputHeldCause` wire values. */
 export type InputHeldCause =
@@ -347,6 +352,10 @@ export interface ConnectionView {
    * Brief tab says the deck needs updating.
    */
   brief?: boolean;
+  /** PRD #2662 — the deck is installed in a cluster and runs its agents in Substrate (its daemon advertises `cluster-deck`). */
+  clusterDeck?: boolean;
+  /** PRD #2662 M9e — this computer's list of decks in clusters holds the deck, whether or not it answers, so it is upgraded and removed through its cluster. */
+  clusterEntry?: boolean;
   /** True when a daemon answered Hello but failed protocol/build compatibility. */
   daemonDetected?: boolean;
   /** Honest count reported by Hello; undefined when the daemon could not report it. */
@@ -460,6 +469,8 @@ export interface TrustRequest {
   digest: string;
   /** What tried to start it: `dispatch`, a schedule's name, `pane restart`, … Escaped, for display. */
   askedBy: string;
+  /** PRD #2662 M9f — it is about a start from a repository (`lib/repositoryStart.ts`). */
+  fromRepository?: boolean;
 }
 
 /**
@@ -645,7 +656,7 @@ export interface NewAgentOption {
  * `schedule` and `dispatcher` Mode options, spelled as the wire spells them. A closed set: the crate refuses any other value rather
  * than starting a plain agent with no seed.
  */
-export type AuthoringKind = "schedule" | "dispatcher" | "add-deck";
+export type AuthoringKind = "schedule" | "dispatcher" | "add-deck" | "add-cluster-deck";
 
 /**
  * What the New agent form needs to know about one deck (PRD #1223 M4).
@@ -859,6 +870,21 @@ export interface CheckedRef {
  * it is on, its per-daemon id, and the daemon process (`incarnation`) that
  * listed it, carried from the row the person pressed.
  */
+/** PRD #2662 M5a — one host an agent's network refused: how many lookups, and when last (Unix seconds). */
+export interface BlockedHost {
+  host: string;
+  count: number;
+  last: number;
+}
+
+/** PRD #2662 M5a — the agent whose blocked host to allow, and the host; no host means the only one listed. */
+export interface BlockedHostTarget {
+  deckId: string;
+  agentId: string;
+  incarnation?: string;
+  host?: string;
+}
+
 export interface SavedTaskTarget {
   deckId: string;
   agentId: string;
@@ -1209,6 +1235,69 @@ export interface AgentSession {
    */
   restoreWarning?: string;
   /**
+   * HONEST. PRD #2662 M2 — where this agent runs when it is not on its deck's
+   * machine, as the badge the TUI shows on the card and the pane's top
+   * border: `Substrate`, `Substrate · starting`, `Substrate · reconnecting`
+   * or `Substrate · link lost`. Absent for a local agent. Never computed by
+   * this app.
+   */
+  placement?: string;
+  /** HONEST. PRD #2662 M9g — its sandbox's size and who named it, as the TUI's card says it. */
+  sandboxSize?: string;
+  /** PRD #2662: its sandbox's image and who named it, in the TUI card's words; absent while that is the deck's. */
+  sandboxImage?: string;
+  /** PRD #2662 M9i: what it uses of that, in the TUI card's words, and whether that is close to its memory limit. */
+  sandboxUse?: string;
+  closeToLimit?: boolean;
+  /** PRD #2662: what a person can do then, in the TUI card's words. */
+  sizeAdvice?: string;
+  /**
+   * HONEST. PRD #2662 M5a — the hosts this agent's network refused, the most
+   * recent first, as its deck reported them. Absent when there are none.
+   */
+  blockedHosts?: BlockedHost[];
+  /**
+   * HONEST. PRD #2662 M5a — the line the TUI's card shows for them,
+   * `Blocked: pypi.org (+2 more)`, in the crate's words. Absent when there
+   * are none.
+   */
+  blockedLine?: string;
+  /**
+   * HONEST. PRD #2662 M5a (audit A12-1, A12-2) — what the deck could not put
+   * in force for the agent's network (a deck network change it missed, a
+   * refused restart's network that could not be put back), the sentence the
+   * TUI's Blocked hosts list shows. Absent when nothing.
+   */
+  networkNote?: string;
+  /**
+   * HONEST. PRD #2662 M9a — the card's line for an agent whose start failed
+   * for good, `Did not start: <why>`, in the crate's words, the same the
+   * TUI's card shows. Present only while the agent reads that way; its
+   * terminal then takes no input ({@link terminalInputState}) and the person
+   * closes it to start over.
+   */
+  startFailedLine?: string;
+  /** PRD #2662 M9h: a person may start this agent, which did not start, again. */
+  startAgain?: boolean;
+  /**
+   * HONEST. PRD #2662 M9b — the card's line for an agent that ended without
+   * being closed, whose sandbox was kept: `Ended: <why>. Its sandbox was
+   * kept…`, in the crate's words, the same the TUI's card shows. Its terminal
+   * then takes no input and closing the agent deletes the sandbox.
+   */
+  keptLine?: string;
+  /** PRD #2662 M9i: with `keptLine`, its sandbox ended with it, and that it was for using more than its memory. */
+  sandboxLost?: boolean;
+  outOfMemory?: boolean;
+  /**
+   * HONEST. PRD #2662 M9a — the lines for an agent the daemon took back after
+   * the deck restarted, in the crate's words, the same the TUI's card shows:
+   * that the deck restarted, then the deck messages that may not have reached
+   * the agent. The pane's header shows them, outside its terminal, so nothing
+   * the agent draws hides them. Present for the agent's run under that daemon.
+   */
+  restartLines?: string[];
+  /**
    * HONEST. Issue #1678: background work still running after the agent's turn
    * ended, copied from the daemon's aggregate and validated at the bridge.
    * Rendering goes through `displayBackgroundWork`, which words it exactly as
@@ -1331,6 +1420,14 @@ export interface EndedRole {
   reason: string;
   headline: string;
   lastOutput: string[];
+  /**
+   * PRD #2662 M3 — the badge of a role that ran in Substrate, in the daemon
+   * crate's words: `Substrate · link lost` when the deck lost its link for
+   * good, `Substrate` when it ended otherwise. Absent for a local role.
+   */
+  placement?: string;
+  /** PRD #2662 M9h: a person may start its team, which did not start, again. */
+  startAgain?: boolean;
 }
 
 export interface DeckSnapshot {
@@ -1434,6 +1531,24 @@ export interface HandoffEdge {
   at: string;
 }
 
+/** PRD #2662 M9a — the git repository an agent in a cluster starts from. */
+export interface AgentRepository {
+  url: string;
+  /** The repository's default branch when absent. */
+  branch?: string;
+  /** The folder in it the agent starts in; its top when absent. */
+  subdirectory?: string;
+  /** PRD #2662 M9f — what the deck prepared once the review was approved. */
+  prepared?: string;
+}
+
+/** PRD #2662 M9a — one agent's own size; what is absent is the deck's. */
+export interface AgentSize {
+  cpu?: string;
+  memory?: string;
+  image?: string;
+}
+
 export type DeckAction =
   /**
    * Start the daemon of deck `deckId` (issue #1490), on this machine or on a
@@ -1469,6 +1584,9 @@ export type DeckAction =
    * `cwd` and a resolved `command` — a blank one would start the deck's
    * default shell, which cannot act on a seed — and a deck that cannot compose
    * the seed refuses it and starts nothing.
+   *
+   * `repository` and `size` (PRD #2662 M9a) are a start on a deck in a
+   * cluster, which clones the repository instead of using a `cwd`.
    */
   /*
    * `whatsNew` (PRD #2905) is What's new's Ask your agent: the list the What's
@@ -1476,7 +1594,7 @@ export type DeckAction =
    * and turns into the agent's seed. Only on this machine's deck, and only for
    * a plain agent with a command.
    */
-  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: AuthoringKind; whatsNew?: readonly import("./lib/whatsNew").WhatsNewRelease[] }
+  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: AuthoringKind; repository?: AgentRepository; size?: AgentSize; whatsNew?: readonly import("./lib/whatsNew").WhatsNewRelease[] }
   /**
    * Launch one of a project's orchestrations on the deck `deckId` names, the
    * TUI's way (PRD #1223 M6): no task prompt, `displayTitle` (the form's Name)
@@ -1486,6 +1604,8 @@ export type DeckAction =
    * spellings from `newAgentOrchestrations`. The START role's id comes back as
    * `DeckActionResult.agentId`.
    */
+  /** PRD #2662 M9f — a team of a repository, on a deck in a cluster; `start` is the deck's own description of it. */
+  | { type: "start_repository_team"; deckId: string; repository: AgentRepository; projectDir: string; start: import("./lib/repositoryStart").DeckRepositoryStart; displayTitle?: string; rows?: number; cols?: number }
   | { type: "start_orchestration"; deckId: string; path: string; orchestration: string; displayTitle?: string; configRevision?: string; rows?: number; cols?: number }
   /**
    * PRD #1223 U4 — stop one agent on the deck `deckId` names, which the crate
@@ -1786,6 +1906,8 @@ export interface DeckRuntimeState {
    * not. Absent where the bridge offers none.
    */
   sendSavedTask?: (target: SavedTaskTarget) => Promise<string | undefined>;
+  /** PRD #2662 M5a — allow a blocked host for the agent, or with `deck` for every agent on its deck: `undefined` once allowed, else why not. */
+  allowSubstrateHost?: (target: BlockedHostTarget & { host: string }, deck: boolean) => Promise<string | undefined>;
   sendTerminalInput: (target: AgentTarget, data: string) => Promise<void>;
   resizeTerminal: (target: AgentTarget, cols: number, rows: number) => Promise<void>;
   /**
@@ -1864,6 +1986,8 @@ export interface DeckRuntimeState {
    * without it shows no request.
    */
   denyTrustRequest?: (deckId: string, id: number, digest: string) => Promise<void>;
+  /** PRD #2662 M9f — reading, approving and revoking a repository on a deck in a cluster. */
+  repositoryStart?: import("./lib/repositoryStart").RepositoryStartApi;
   /**
    * PRD #1886 part B — answer the deck `deckId`'s question `requestId`:
    * `allow` lets agents stop the deck from now on. The deck stores it for
@@ -1940,6 +2064,14 @@ export interface DeckRuntimeState {
     listener: (settings: import("./lib/bridge").DesktopSettingsDto) => void,
   ) => Promise<() => void>;
   /**
+   * PRD #2662 M9b — the decks in clusters each time `cluster-decks.toml`
+   * changes outside this app, already in force on the backend. Optional: a
+   * runtime without it lists the decks it loaded with the settings.
+   */
+  subscribeClusterDecks?: (
+    listener: (update: import("./lib/bridge").ClusterDecksUpdate) => void,
+  ) => Promise<() => void>;
+  /**
    * Test one deck end to end and resolve with a named state (PRD #741 M10).
    *
    * Rejects only when the call itself could not be made: a deck that failed is
@@ -1951,6 +2083,18 @@ export interface DeckRuntimeState {
     settings: import("./lib/bridge").DesktopSettingsDto,
     selection: string,
   ) => Promise<import("./lib/bridge").EndpointTestReportDto>;
+  /**
+   * PRD #2662 — a deck's Substrate settings and connection check, asked of
+   * that deck's daemon. Optional: a render-only runtime offers no Substrate
+   * controls.
+   */
+  substrate?: import("./lib/substrate").SubstrateApi;
+  /**
+   * PRD #2662 M9d — Add a deck in a Kubernetes cluster by hand on this
+   * computer, and a cluster deck's readiness. Optional: a render-only runtime
+   * offers neither.
+   */
+  clusterSetup?: import("./lib/clusterSetup").ClusterSetupApi;
   /**
    * Deck naming (issue #1426): rename a stored deck, derive the name an added
    * one would get, and check a name against the shared library's rule.

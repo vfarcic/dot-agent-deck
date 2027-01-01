@@ -35,6 +35,7 @@ Everything inside the page is the agent's choice: what it shows, how it is laid 
 | **This agent has not sent a page yet.** | No page was asked for, or the request failed; the reason is shown. | Press **Refresh**. |
 | **This deck does not support Brief yet.** | The daemon is from an earlier release. Nothing was sent to the agent. | Upgrade the deck ([a remote one](desktop/daemons.md#upgrade-a-remote-daemon) from the Dashboard). |
 | **This agent has ended or was replaced** | There is no Brief to show, and nothing can be asked. The pane stays open so you can read any warning about a press. | Choose **Terminal** to close the pane. |
+| **This agent did not start** | An agent in [Substrate](remote-kubernetes-troubleshooting.md#when-an-agent-does-not-start) whose start failed. There is nobody to ask. | Read why in its pane, and press **Start again** where it is offered. |
 | The daemon's name and **is not answering** | The page may be out of date, and the agent cannot be asked. | Wait for the daemon, or see [When a daemon is not there](desktop/dashboard.md#when-a-daemon-is-not-there). |
 | **This may be out of date** | The deck could not read the page again, so the last one stays. | Press **Refresh**. |
 | **This agent has no pane on its deck** | It cannot be asked for a Brief. | Nothing to do here. |
@@ -218,6 +219,7 @@ What some agents need:
 
 - **Codex** in its `workspace-write` sandbox needs network access for `brief send`: start it with `-c "sandbox_workspace_write.network_access=true"` ([Codex as a role or worker](troubleshooting-agents.md#codex-as-a-role-or-worker-allow-sandbox-network-access)).
 - **Antigravity** gets the request too, but has not been checked composing a Brief.
+- **An agent in [Substrate](substrate.md)** sends its Brief as a local one does. Ask it to name pull requests and issues with ordinary links: a deck in a cluster has no GitHub access of its own, so it cannot check their badges, and an unchecked one does not open. Codex, OpenCode and other agents there see the deck's request, and what you press, once you ask them in their terminal to run `dot-agent-deck inbox fetch`.
 - An agent whose own sandbox stops it running `dot-agent-deck` cannot send a Brief.
 
 ### Tell agents in this repository what to show

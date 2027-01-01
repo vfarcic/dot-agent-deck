@@ -34,6 +34,7 @@ These go **above the first table header**; below one, TOML attaches the key to t
 | `default` | boolean | no | `false` | Marks the orchestration a run opens when nothing names one. See [Which orchestration a schedule opens](#which-orchestration-a-schedule-opens). |
 | `extends` | string | no | — | The `name` of another orchestration in the same file whose roles this one inherits. See [Sharing a workflow with `extends`](#sharing-a-workflow-with-extends). |
 | `on_demand` | boolean | no | `false` | Starts only the orchestrator when the orchestration opens; each task to a role starts a new instance of it. Inherited through `extends`. Recommended: set `true`. Without it, every role starts when the orchestration opens. See [On-demand workers](orchestration-on-demand.md). |
+| `branches` | table | no | see the link | `base` and `role`: how a team started from a repository names its git branches, on a deck in a Kubernetes cluster. Each is inherited through `extends`. See [The team's branches](substrate-teams.md#the-teams-branches). |
 | `subscribe` | array of strings | no | `[]` | Announcement topics received by roles in this orchestration. See [Announcements and pooled jobs](orchestration-delegation.md#announcements-and-pooled-jobs). |
 | `roles` | array of tables | yes | — | The roles, written as `[[orchestrations.roles]]` entries. `validate` requires at least two after inheritance. A block that `extends` another may list only the roles it changes. |
 
@@ -44,6 +45,8 @@ These go **above the first table header**; below one, TOML attaches the key to t
 | `name` | string | yes | — | Shown on its card and passed to `delegate --to`, `pane restart` and `pane spawn`. Unique within the orchestration, case-sensitive, without `/`, `\` or `..`. |
 | `command` | string | yes | — | The shell command that starts the role's agent in the orchestration's directory, such as `claude --model sonnet`, `codex`, `agy` or `devbox run agent-coder`. Optional only for a role inherited through `extends`. |
 | `agent` | string | no | derived from `command` | Which agent `command` starts, when `command` runs it through a launcher: one of `claude`, `opencode`, `pi`, `codex`, `agy`. See [Declaring the agent behind a launcher command](#declaring-the-agent-behind-a-launcher-command). |
+| `size` | table | no | the deck's default | `cpu` and `memory` of the role's sandbox on a deck in a Kubernetes cluster, ignored on any other deck. See [How big each sandbox is](substrate-teams.md#how-big-each-sandbox-is). |
+| `image` | string | no | the deck's image | The container image of the role's sandbox on a deck in a Kubernetes cluster, pinned by digest (`name@sha256:…`), ignored on any other deck. See [An image for one role](substrate-teams.md#an-image-for-one-role). |
 | `start` | boolean | no | `false` | `true` marks the orchestrator. `validate` requires exactly one role with `start = true`. |
 | `description` | string | no | — | What the role is for; the orchestrator reads it to choose a worker. |
 | `prompt_template` | string | no | — | Standing instructions: at the top of every task a worker receives, or in the orchestrator's context when it starts. |
@@ -53,7 +56,7 @@ These go **above the first table header**; below one, TOML attaches the key to t
 
 ### Declaring the agent behind a launcher command
 
-The deck identifies the agent from the start of `command` (`claude --model opus`, `/usr/local/bin/codex`, `env FOO=1 codex`, `sh -c 'codex …'`), but cannot see what a launcher starts (`devbox run -- codex`, `mise exec -- codex`, `make codex`, `./run-codex.sh`). Such a role, unless it runs Claude Code, which identifies itself when it starts, shows a blank **CLI** column in the desktop app and **No agent** on its TUI card (a Codex role until its first task, an Antigravity role until its first prompt), and gets no doorbell until its integration identifies itself. `dot-agent-deck validate` warns about it. Declare the agent:
+The deck identifies the agent from the start of `command` (`claude --model opus`, `/usr/local/bin/codex`, `env FOO=1 codex`, `sh -c 'codex …'`), but cannot see what a launcher starts (`devbox run -- codex`, `mise exec -- codex`, `make codex`, `./run-codex.sh`). Such a role, unless it runs Claude Code, which identifies itself when it starts, shows **No agent** in both clients, with a blank **CLI** column in the desktop app's table (a Codex role until its first task, an Antigravity role until its first prompt), and gets no doorbell until its integration identifies itself. `dot-agent-deck validate` warns about it. Declare the agent:
 
 ```toml
 [[orchestrations.roles]]
@@ -114,6 +117,8 @@ Roles are yours to define; the deck imposes no fixed set. When it [generates a c
 | `documenter` | Writes and updates documentation only — never modifies source code | `true` |
 | `release` | Runs the project's release/PR/merge workflow; never modifies code | `false` |
 | `researcher` | Investigates the codebase or external sources to gather context | `true` |
+
+On a deck in a Kubernetes cluster, the agent also proposes a [`size`](substrate-teams.md#how-big-each-sandbox-is) for a role when the repository shows that the role needs one, and tells you why.
 
 Each suggested `prompt_template` has the worker report to the orchestrator (opening with done, blocked or needs a decision) rather than ask you, stay on the branch its task names, and stage only the files it changed. A `release` role keeps `clear = false` because a release spans several tasks (open the PR, wait for CI, merge). With `on_demand = true`, `clear` has no effect: the orchestrator continues with the same worker by sending the next task to its name, such as `release-1`.
 

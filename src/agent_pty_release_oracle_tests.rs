@@ -672,6 +672,17 @@ impl Rig {
         }));
     }
 
+    /// Wait for `armed` mid-pass steps to have landed: the bytes a step waits
+    /// for can all be there already while the driver has not run the pass
+    /// yet, and the model has the step applied. One that never lands fails
+    /// the script's own count of them.
+    async fn landed(&self, armed: usize) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while self.mid_fired.load(Ordering::SeqCst) < armed && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+
     /// What the generation shows once a script is over, for comparing
     /// orders (A-20d-3): the bytes taken and numbers published, the
     /// liability count, the schedule (due, failures, broken), the open
@@ -2252,6 +2263,10 @@ async fn run_with(
             Step::MidPass { on_held, step } => {
                 rig.mid_pass(on_held.clone(), (**step).clone()).await;
             }
+        }
+        if let Step::Type(b) = step {
+            let armed = |s: &&Step| matches!(s, Step::MidPass { on_held, .. } if on_held == b);
+            rig.landed(steps[..i].iter().filter(armed).count()).await;
         }
         let settled = model.settled;
         apply_model(&mut model, step, &mut pending);

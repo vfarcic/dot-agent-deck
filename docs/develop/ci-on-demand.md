@@ -77,7 +77,7 @@ gh run list --workflow ci.yml --branch <branch> --event workflow_dispatch --limi
 
 ### Where `build-windows` runs
 
-On pull requests, on `main` and on a dispatch, for x86_64. From a Linux host, [`windows-cross-check.md`](windows-cross-check.md) type-checks the workspace for Windows in minutes, but links nothing and runs no test.
+On pull requests, on `main` and on a dispatch, for x86_64. From a Linux host, [`windows-cross-check.md`](windows-cross-check.md) type-checks the workspace for Windows in minutes and runs that job's clippy command, but links nothing and runs no test.
 
 ### Where `build-windows-release` runs
 

@@ -78,7 +78,7 @@ impl Checked {
                 let slot = upgrades.begin(id).map_err(|_| {
                     format!(
                         "An upgrade of {} is already running in this app. Wait for it to finish, then press Upgrade all again.",
-                        safe_message(&planned.deck)
+                        safe_message(dot_agent_deck::deck_list::shown_field(&planned.deck))
                     )
                 })?;
                 slots.push(slot);
@@ -312,7 +312,7 @@ impl UpgradeAllPlanDto {
                 .iter()
                 .zip(&checked.deck_ids)
                 .map(|(planned, id)| PlannedDeckDto {
-                    deck: safe_message(&planned.deck),
+                    deck: safe_message(dot_agent_deck::deck_list::shown_field(&planned.deck)),
                     deck_id: id.clone(),
                     kind: match planned.check {
                         DeckCheck::Upgrade { .. } => PlannedKind::Upgrade,
@@ -343,7 +343,7 @@ pub(crate) struct DeckReportDto {
 impl DeckReportDto {
     pub(crate) fn new(report: &DeckReport, deck_id: Option<&String>) -> Self {
         Self {
-            deck: safe_message(&report.deck),
+            deck: safe_message(dot_agent_deck::deck_list::shown_field(&report.deck)),
             deck_id: deck_id.cloned(),
             status: report.status,
             line: safe_message(&report.line),

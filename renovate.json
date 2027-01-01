@@ -94,6 +94,30 @@
       "matchStrings": ["OPENCODE_2_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
       "datasourceTemplate": "npm",
       "depNameTemplate": "@opencode/cli"
+    },
+    {
+      "customType": "regex",
+      "description": "PRD #2662: the BuildKit image scripts/release-images.sh builds a release's images with, pinned by tag and digest. The base images themselves are in images/Dockerfile, which Renovate's own dockerfile manager reads.",
+      "managerFilePatterns": ["/^scripts/release-images\\.sh$/"],
+      "matchStrings": ["BUILDKIT_IMAGE=moby/buildkit:(?<currentValue>v\\d+\\.\\d+\\.\\d+)@(?<currentDigest>sha256:[0-9a-f]{64})"],
+      "datasourceTemplate": "docker",
+      "depNameTemplate": "moby/buildkit"
+    },
+    {
+      "customType": "regex",
+      "description": "PRD #2662: the Syft image scripts/release-images.sh writes a release's SBOMs with, pinned as BuildKit is above.",
+      "managerFilePatterns": ["/^scripts/release-images\\.sh$/"],
+      "matchStrings": ["SYFT_IMAGE=ghcr\\.io/anchore/syft:(?<currentValue>v\\d+\\.\\d+\\.\\d+)@(?<currentDigest>sha256:[0-9a-f]{64})"],
+      "datasourceTemplate": "docker",
+      "depNameTemplate": "ghcr.io/anchore/syft"
+    },
+    {
+      "customType": "regex",
+      "description": "PRD #2662: Antigravity's release, which images/Dockerfile.antigravity adds to the agent image, once per architecture. `github-release-attachments` finds the new release's asset of the same name and its SHA-256.",
+      "managerFilePatterns": ["/^images/Dockerfile\\.antigravity$/"],
+      "matchStrings": ["--checksum=sha256:(?<currentDigest>[0-9a-f]{64}) https://github\\.com/(?<depName>google-antigravity/antigravity-cli)/releases/download/(?<currentValue>\\d+\\.\\d+\\.\\d+)/"],
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "semver"
     }
   ],
   "packageRules": [
@@ -245,10 +269,10 @@
       "description": "Issue #2790: the npm half of Tauri (`@tauri-apps/api`, `@tauri-apps/cli`, and any `@tauri-apps/*` package added later) is held for a person, as the crate half is by the rule above. Before the npm automerge rule existed this hold was implicit, because no npm update automerged. With that rule, the npm half would merge on its own, and it becomes eligible a day before the crates (three days against four), so it would reach `main` alone and `tauri build` would refuse the pair ('Found version mismatched Tauri packages'), which is #1358 the other way round. MUST STAY AFTER the npm automerge rule, which it overrides because later packageRules override earlier ones."
     },
     {
-      "matchPackageNames": ["crossterm", "futures-util", "insta"],
+      "matchPackageNames": ["crossterm", "futures-util", "insta", "vt100"],
       "automerge": false,
       "labels": ["dependencies", "manual-review"],
-      "description": "Deliberate EXACT pins in Cargo.toml, never automerged. crossterm's pin is load-bearing: `ui::ctrl_c0_byte` documents crossterm 0.28.1's decoder behaviour and `keyevent_ctrl_c0_matches_crossterm_decoder` guards it (PRD #227). The deck also builds against a patched copy of crossterm in vendor/crossterm through `[patch.crates-io]`, which a version bump outgrows: `tests/vendored_crates.rs` then fails the PR until the patch is re-applied to the new version or dropped (vendor/crossterm/VENDORED.md). Updates stay enabled on purpose, so that the release which makes the patch unnecessary is proposed. portable-pty has a patched copy too, under the same test (vendor/portable-pty/VENDORED.md), and is pinned at =0.8.1 because 0.9.0 sets PSUEDOCONSOLE_INHERIT_CURSOR, which makes ConPTY withhold a Windows pane's output until a terminal answers ESC[6n — see the Cargo.toml comment. WITHOUT this entry a 0.8 -> 0.9 bump counts as a `minor` for the cargo rule above and would AUTOMERGE, silently reintroducing the stall; that is how 0.9.0 landed the first time."
+      "description": "Deliberate EXACT pins in Cargo.toml, never automerged. crossterm's pin is load-bearing: `ui::ctrl_c0_byte` documents crossterm 0.28.1's decoder behaviour and `keyevent_ctrl_c0_matches_crossterm_decoder` guards it (PRD #227). The deck also builds against a patched copy of crossterm in vendor/crossterm through `[patch.crates-io]`, which a version bump outgrows: `tests/vendored_crates.rs` then fails the PR until the patch is re-applied to the new version or dropped (vendor/crossterm/VENDORED.md). Updates stay enabled on purpose, so that the release which makes the patch unnecessary is proposed. vt100 has a patched copy too, under the same test (vendor/vt100/VENDORED.md), and so has portable-pty (vendor/portable-pty/VENDORED.md), which is pinned at =0.8.1 because 0.9.0 sets PSUEDOCONSOLE_INHERIT_CURSOR, which makes ConPTY withhold a Windows pane's output until a terminal answers ESC[6n — see the Cargo.toml comment. WITHOUT this entry a 0.8 -> 0.9 bump counts as a `minor` for the cargo rule above and would AUTOMERGE, silently reintroducing the stall; that is how 0.9.0 landed the first time."
     },
     {
       "matchUpdateTypes": ["major"],
@@ -357,13 +381,30 @@
       "description": "Issues #2790 and #2948: OpenCode 2.x PATCH AND MINOR releases automerge, both halves of the `OpenCode 2.x (lane-1 pin and box bootstrap)` group together (scripts/opencode-pins/v2 and bootstrap.sh's `OPENCODE_2_VERSION`). Its majors stay with the OpenCode 2.x rule above, which this rule overrides for patches and minors only, and OpenCode 1.x (`opencode-ai`) stays held by its own rule. So it MUST STAY AFTER the OpenCode 2.x rule, because later packageRules override earlier ones, and before the release.yml artifact-actions hold, which the release-workflow wiring guard requires to stay the last rule. The three-day `minimumReleaseAge` that the OpenCode 2.x rule sets on both halves still applies, so they become eligible together (#2566). What green means here: the `e2e-deterministic` shards install the v2 pin and run tests/e2e_opencode_real_binary.rs against it, and pin_lockstep fails a PR that moves one half alone. What green does not cover: no test in CI runs OpenCode against a model, so a minor that changes how a real OpenCode agent behaves is found by the next lane-2 run on a developer's machine, after it is on `main`. The maintainer accepted that for minors on 2026-12-21 (#2948); #2790 had held them. `platformAutomerge: false` for the reason the npm automerge rule gives, and `labels` drops the `manual-review` label the OpenCode 2.x rule sets."
     },
     {
+      "matchManagers": ["npm", "custom.regex"],
+      "matchFileNames": ["images/agents/package.json", "images/Dockerfile.antigravity"],
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "groupName": null,
+      "minimumReleaseAge": "3 days",
+      "automerge": false,
+      "labels": ["dependencies", "manual-review"],
+      "description": "PRD #2662: the coding agents a deck's agents run in the cluster, one PR each. A person runs the agent's real-agent test before merging, because lane 2 runs in no CI job. This rule MUST STAY AFTER the npm, custom.regex and OpenCode 2.x automerge rules, which it overrides; `groupName: null` keeps the image's OpenCode out of the lane-1 pin's group. The three days are the npm lane's, here for Antigravity too. Lock file maintenance is not held: it moves only what the agents depend on, never an agent, whose version package.json pins exactly."
+    },
+    {
+      "matchManagers": ["custom.regex"],
+      "matchPackageNames": ["moby/buildkit", "ghcr.io/anchore/syft"],
+      "automerge": false,
+      "labels": ["dependencies", "manual-review"],
+      "description": "PRD #2662: BuildKit builds the images people install, and Syft reads them with the release's registry login, in release.yml's `images` job, so a person reads its update, as with that job's actions in the rule below."
+    },
+    {
       "matchManagers": ["github-actions"],
       "matchFileNames": [".github/workflows/release.yml"],
-      "matchPackageNames": ["actions/download-artifact", "actions/upload-artifact"],
+      "matchPackageNames": ["actions/download-artifact", "actions/upload-artifact", "sigstore/cosign-installer"],
       "groupName": null,
       "automerge": false,
       "labels": ["dependencies", "manual-review"],
-      "description": "The two artifact actions in release.yml are held for a human even on a digest, pin, patch or minor update, overriding the automerging `GitHub Actions` rule above. WHY: `desktop-sign` (PRD #757) is the one job that holds the Apple Developer ID private key, and it runs `actions/download-artifact` and `actions/upload-artifact` — the download before anything else, where it can change what every later step executes (through `$GITHUB_PATH` or `$GITHUB_ENV`, for instance), and the upload while the throwaway keychain holding that key and `AuthKey.p8` are still on the runner. Those two actions are the only third-party code in that job; everything else is its own inline steps and the macOS runner's system tools. An automerged digest bump is a change to code that runs next to the key, landed with no human reading it, which is exactly what the job was split out of `desktop-bundle` to avoid. `matchFileNames` scopes it to release.yml, so these actions keep automerging in every other workflow; within release.yml it also holds every other job's uses of the same two actions, because the rule matches by file rather than by job, and holding a few extra PRs is the cheap direction to be wrong in. `groupName: null` takes these updates out of the `GitHub Actions` group, so they get their own PR rather than riding a grouped, automerged one — the same shape as the `Devbox toolchain packages` rule. It is LAST in the list on purpose: later packageRules override earlier ones, so nothing below can hand these back to the group. BEFORE MERGING one of these PRs, verify the new digest is the commit the release tag names in the action's own repository (`gh api repos/actions/upload-artifact/commits/<tag> --jq .sha`, which dereferences an annotated tag), and read the diff between the old and new digest. docs/develop/desktop-signing.md, 'Dependency updates on the signing runner'. If `desktop-sign` gains another action, add it here."
+      "description": "The two artifact actions in release.yml are held for a human even on a digest, pin, patch or minor update, overriding the automerging `GitHub Actions` rule above. WHY: `desktop-sign` (PRD #757) is the one job that holds the Apple Developer ID private key, and it runs `actions/download-artifact` and `actions/upload-artifact` — the download before anything else, where it can change what every later step executes (through `$GITHUB_PATH` or `$GITHUB_ENV`, for instance), and the upload while the throwaway keychain holding that key and `AuthKey.p8` are still on the runner. Those two actions are the only third-party code in that job; everything else is its own inline steps and the macOS runner's system tools. An automerged digest bump is a change to code that runs next to the key, landed with no human reading it, which is exactly what the job was split out of `desktop-bundle` to avoid. `matchFileNames` scopes it to release.yml, so these actions keep automerging in every other workflow; within release.yml it also holds every other job's uses of the same two actions, because the rule matches by file rather than by job, and holding a few extra PRs is the cheap direction to be wrong in. `groupName: null` takes these updates out of the `GitHub Actions` group, so they get their own PR rather than riding a grouped, automerged one — the same shape as the `Devbox toolchain packages` rule. It is LAST in the list on purpose: later packageRules override earlier ones, so nothing below can hand these back to the group. BEFORE MERGING one of these PRs, verify the new digest is the commit the release tag names in the action's own repository (`gh api repos/actions/upload-artifact/commits/<tag> --jq .sha`, which dereferences an annotated tag), and read the diff between the old and new digest. docs/develop/desktop-signing.md, 'Dependency updates on the signing runner'. If `desktop-sign` gains another action, add it here. PRD #2662: the last two run in the `images` job, beside the token that can push the images and the chart people install and the identity that signs them, so they are held for the same reason."
     }
   ]
 }

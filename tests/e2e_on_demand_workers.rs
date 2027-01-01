@@ -3,6 +3,9 @@
 //! PTY-attached, credential-free coverage for on-demand orchestration instances.
 
 dot_agent_deck_test_harness::link!();
+#[path = "support/directory_repository.rs"]
+#[cfg(target_os = "linux")]
+mod directory;
 #[path = "support/inbox_view.rs"]
 mod view;
 
@@ -221,11 +224,9 @@ impl CliResult {
 }
 
 fn cli(deck: &TuiDeck, actor: &AgentRecord, args: &[&str]) -> CliResult {
-    let workdir = actor
-        .cwd
-        .as_deref()
-        .map(std::path::Path::new)
-        .unwrap_or_else(|| deck.workdir());
+    // An agent of a cluster deck is in its clone, not in a folder of the deck's.
+    let folder = actor.cwd.as_deref().filter(|_| actor.placement.is_none());
+    let workdir = folder.map_or_else(|| deck.workdir().to_path_buf(), Into::into);
     let mut number = 1;
     let mut base = format!("actor-{}-{number}", actor.id);
     while workdir.join(format!("{base}.sh")).exists() {
@@ -2093,4 +2094,67 @@ fn on_demand_023_an_orchestrator_is_reminded_of_idle_instances() {
     );
     assert_live(&deck, "reviewer-1", &first);
     assert_live(&deck, "reviewer-2", &second);
+}
+
+/// Scenario: On a cluster deck, on the direct host stand-in, open New agent, review an on_demand team of a repository and start it, then delegate to reviewer. reviewer-1 must run in Substrate, with its task in its inbox, as the orchestrator does. `instance close reviewer-1` closes it at once and ends its process.
+#[cfg(target_os = "linux")]
+#[test]
+#[spec("orchestration/on-demand/025")]
+fn on_demand_025_an_instance_on_a_cluster_deck_runs_there_and_its_close_ends_it() {
+    let deck = launch_with(
+        TuiDeck::builder()
+            .with_env("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1")
+            .with_env("PATH", directory::path(None))
+            .without_agent_credentials(),
+    );
+    let config_path = deck.workdir().join(".dot-agent-deck.toml");
+    let config = std::fs::read_to_string(&config_path).unwrap();
+    let placed = config.replace(
+        "command = \"sh ./worker.sh\"\n",
+        &format!(
+            "command = \"sh -c 'echo $$ > {}/reviewer.pid; exec cat'\"\nagent = \"pi\"\n",
+            deck.workdir().display()
+        ),
+    );
+    assert_ne!(placed, config, "the fixture's reviewer command");
+    // The orchestrator takes this test's commands from the folder the test has.
+    let placed = placed.replace(
+        "\"sh ./orchestrator.sh\"",
+        &format!(
+            "\"sh -c 'cd {}; exec sh ./orchestrator.sh'\"",
+            deck.workdir().display()
+        ),
+    );
+    std::fs::write(&config_path, placed).unwrap();
+
+    directory::review::review_team(&deck, &directory::serve(deck.workdir(), None), "");
+    directory::review::start(&deck);
+    deck.wait_for_string("ON_DEMAND_ORCHESTRATOR_READY");
+    delegate(&deck, 1);
+    let instance = wait_for_instance(&deck, "reviewer-1", "ON_DEMAND_TASK_1");
+    let actor = orchestrator(&deck);
+    for record in [&instance, &actor] {
+        assert!(record.placement.is_some(), "runs in Substrate: {record:?}");
+    }
+    let pid = || -> Option<i32> {
+        std::fs::read_to_string(deck.workdir().join("reviewer.pid"))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    };
+    assert!(
+        common::wait_until(TIMEOUT, || pid().is_some()),
+        "the instance runs"
+    );
+
+    cli(&deck, &actor, &["instance", "close", "reviewer-1"]).succeeds("instance close");
+    assert!(
+        !roles(&deck).iter().any(|(name, _)| name == "reviewer-1"),
+        "the instance is closed"
+    );
+    assert!(
+        common::wait_until(TIMEOUT, || unsafe { libc::kill(pid().unwrap(), 0) } == -1),
+        "its process is gone"
+    );
 }

@@ -1,0 +1,1 @@
+A message for Antigravity could stay undelivered: the deck typed its "message waiting" line into Antigravity's prompt and never pressed Enter. This happened now and then, depending on how Antigravity drew the line, and the TUI then showed that pane's text in the wrong place. Both are fixed.

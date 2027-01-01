@@ -154,6 +154,7 @@ The desktop app does not edit a role's command. Edit the project's `.dot-agent-d
 - **Programs running as you can approve.** Any program under your account can run `trust` or write the approvals file; the deck refuses `trust approve` only inside its own panes. Treat an agent with shell access as able to approve.
 - **The daemon's environment chooses the approvals file.** Start the daemon from a shell of your own, not from inside a project's environment (such as a `devbox shell` that loads the project's `.env`), which could point `DOT_AGENT_DECK_STATE_DIR` at a file the project chose.
 - **What an approved command runs next.** For `devbox run agent-coder`, the deck does not review `devbox.json`, scripts or build files.
+- **What the agents can reach.** An approved team's agents run as you: [What an agent on your computer or a server can reach](substrate-credentials.md#what-an-agent-on-your-computer-or-a-server-can-reach).
 - **Commands you start yourself**: a single agent's command, `dispatch --command`, or a schedule's own `command`.
 
 ## When it does not work

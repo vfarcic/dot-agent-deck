@@ -5,6 +5,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use dot_agent_deck::keybindings::KeybindingConfig;
+use dot_agent_deck::substrate::repository::LeftBranches;
 use dot_agent_deck::ui::{
     Action, CloseConfirmState, CloseScope, close_confirmation_for_action, global_action,
     handle_close_confirm_key, render_close_confirm_to_buffer,
@@ -87,6 +88,110 @@ fn close_confirm_001_ctrl_w_opens_with_cancel_selected() {
         ),
         Action::ConfirmCloseSelected
     ));
+}
+
+/// Scenario: Close an agent that runs in Substrate, then a tab of them. Each question says that the sandbox, or the sandboxes, and everything in them will be deleted, and offers Cancel and Close only, with no worktree to keep. The question about an agent on the deck's machine says nothing of a sandbox.
+#[spec("substrate/work/003")]
+#[test]
+fn work_003_the_close_question_says_the_sandbox_is_deleted() {
+    let action = Action::CloseSelected;
+    let here = close_confirmation_for_action(&action, true).expect("a close question");
+    for (scope, words) in [
+        (
+            CloseScope::Pane,
+            "The agent's sandbox and everything in it will be deleted.",
+        ),
+        (
+            CloseScope::Tab,
+            "The agents' sandboxes and everything in them will be deleted.",
+        ),
+    ] {
+        let local = CloseConfirmState {
+            scope,
+            ..here.clone()
+        };
+        let sandboxed = CloseConfirmState {
+            in_substrate: true,
+            ..local.clone()
+        };
+        let text = buffer_to_text(&render_close_confirm_to_buffer(&sandboxed, 80, 24));
+        assert!(text.contains(words), "{text}");
+        assert!(!text.contains("keep worktree"), "{text}");
+        let text = buffer_to_text(&render_close_confirm_to_buffer(&local, 80, 24));
+        assert!(!text.contains("sandbox"), "{text}");
+    }
+}
+
+/// Scenario: Close a team whose branches or address are longer than the dialog is wide, on a terminal of ordinary height and on one with room for no part of the command. Each says that c copies the command, and no cut row looks whole.
+#[spec("substrate/branches/006")]
+#[test]
+fn branches_006_a_command_that_is_cut_says_so_and_how_to_get_it_whole() {
+    let long = format!("deck/build/1a2b3c4d/{}", "x".repeat(150));
+    let state = |url: &str, branch: &str| CloseConfirmState {
+        scope: CloseScope::Tab,
+        in_substrate: true,
+        left_branches: Some(LeftBranches {
+            url: url.into(),
+            branches: vec![branch.into()],
+        }),
+        ..Default::default()
+    };
+    let address = format!("https://git.example.com/{}", "a".repeat(80));
+    for (url, branch) in [
+        ("https://github.com/acme/widgets", long.as_str()),
+        (address.as_str(), "deck/build/1a2b3c4d/base"),
+    ] {
+        let state = state(url, branch);
+        let text = buffer_to_text(&render_close_confirm_to_buffer(&state, 80, 30));
+        assert!(text.contains("cut to fit: c copies it whole"), "{text}");
+        assert!(text.contains("\u{2026} "), "{text}");
+        assert!(text.contains("c: copy"), "{text}");
+        let low = buffer_to_text(&render_close_confirm_to_buffer(&state, 80, 17));
+        assert!(!low.contains("git push"), "{low}");
+        assert!(
+            low.contains("c copies how to delete the team's branches"),
+            "{low}"
+        );
+        assert!(low.contains("> Cancel"), "{low}");
+    }
+}
+
+/// Scenario: Close a team started from a repository. The question says that its branches may still be there, which one the finished work goes on, and the command that deletes them, one line for each, below Cancel and Close. On a terminal too low for all of them it says how many it leaves out, and that c copies the whole command.
+#[spec("substrate/branches/006")]
+#[test]
+fn branches_006_the_close_question_names_the_teams_branches() {
+    let branch = |role: &str| format!("deck/build/1a2b3c4d/{role}");
+    let state = CloseConfirmState {
+        scope: CloseScope::Tab,
+        in_substrate: true,
+        left_branches: Some(LeftBranches {
+            url: "https://github.com/acme/widgets".into(),
+            branches: ["base", "coder", "tester", "reviewer"].map(branch).to_vec(),
+        }),
+        ..Default::default()
+    };
+    let text = buffer_to_text(&render_close_confirm_to_buffer(&state, 80, 30));
+    for part in [
+        "The team's branches may still be in",
+        "git push https://github.com/acme/widgets --delete \\",
+        "refs/heads/deck/build/1a2b3c4d/base \\",
+        "refs/heads/deck/build/1a2b3c4d/reviewer ",
+        "> Cancel",
+        "[Close",
+    ] {
+        assert!(text.contains(part), "no {part:?} in\n{text}");
+    }
+    let low = buffer_to_text(&render_close_confirm_to_buffer(&state, 80, 23));
+    assert!(low.contains("more of the team's branches"), "{low}");
+    assert!(
+        low.contains("1a2b3c4d/base ") && !low.contains("reviewer"),
+        "{low}"
+    );
+    let none = buffer_to_text(&render_close_confirm_to_buffer(&state, 80, 17));
+    assert!(
+        none.contains("> Cancel") && !none.contains("git push"),
+        "{none}"
+    );
 }
 
 /// Scenario: Arm the close confirmation for a close that would leave a dispatched worktree on disk, and render it in both probe outcomes — a confirmed-dirty tree and one whose status probe never answered. Each must name the path and say the work is kept before the Cancel/Close options, and a close that leaves nothing behind must render exactly as it did before the warning existed.

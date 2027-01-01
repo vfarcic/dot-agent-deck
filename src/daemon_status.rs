@@ -111,6 +111,21 @@ pub struct StatusAgent {
     /// ([`mark_waiting`]). Absent when not. Additive.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub restore_waiting: bool,
+    /// PRD #2662 M4: where the agent runs, as both clients' badge reads it
+    /// (`Substrate`, `Substrate · asleep`, `Substrate · wake failed`, …);
+    /// absent for an agent on the deck's own machine. Additive, so
+    /// [`SCHEMA_VERSION`] stays.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placement: Option<String>,
+    /// PRD #2662 M4: why the deck could not wake the agent, while its
+    /// placement reads `wake failed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wake_error: Option<String>,
+    /// PRD #2662 M5a: the hosts the agent's network refused, the most recent
+    /// first; absent when there are none. Additive, so [`SCHEMA_VERSION`]
+    /// stays.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<Vec<crate::agent_pty::BlockedView>>,
 }
 
 /// Issue #3029: mark the agents `list` says a restore started and that wait
@@ -183,6 +198,13 @@ pub fn build_status_agents(records: Vec<AgentRecord>) -> Vec<StatusAgent> {
         .map(|record| {
             let live = record.live;
             let inbox = record.inbox;
+            let placement = record.placement.as_ref().map(|p| p.badge());
+            let blocked = record
+                .placement
+                .as_ref()
+                .and_then(|p| p.blocked.clone())
+                .filter(|b| !b.is_empty());
+            let wake_error = record.placement.and_then(|p| p.wake_error);
             StatusAgent {
                 agent_id: record.id,
                 pane_id: record.pane_id_env,
@@ -198,6 +220,9 @@ pub fn build_status_agents(records: Vec<AgentRecord>) -> Vec<StatusAgent> {
                     .map(|tool: ActiveTool| StatusTool { name: tool.name }),
                 inbox,
                 restore_waiting: false,
+                placement,
+                wake_error,
+                blocked,
             }
         })
         .collect()
@@ -224,6 +249,21 @@ fn inbox_cell(inbox: Option<&InboxSummary>) -> String {
     }
 }
 
+/// PRD #2662 M4: where `a` runs: the badge, with why a wake failed after it.
+fn place_cell(a: &StatusAgent) -> String {
+    match (&a.placement, &a.wake_error) {
+        (Some(badge), Some(why)) => format!("{badge}: {why}"),
+        (Some(badge), None) => badge.clone(),
+        (None, _) => DASH.to_string(),
+    }
+}
+
+/// PRD #2662 M5a: the hosts `a`'s network refused, as the card's line names
+/// them.
+fn blocked_cell(a: &StatusAgent) -> String {
+    crate::agent_pty::blocked_names(a.blocked.as_deref()).unwrap_or_else(|| DASH.to_string())
+}
+
 /// `inbox`'s hold as its codes (`cannot_type/scanner_geometry`) and its words,
 /// while messages wait behind it.
 fn held_reason(inbox: &InboxSummary) -> Option<(String, String)> {
@@ -246,13 +286,20 @@ fn held_reason(inbox: &InboxSummary) -> Option<(String, String)> {
 /// Render the concise, one-row-per-agent human table. Never includes prompt
 /// text or scrollback (see the module docs for why) — only the diagnostic
 /// fields on [`StatusAgent`] are candidates for a column here, and the TOOL
-/// column deliberately shows the tool's name without its `detail`.
+/// column deliberately shows the tool's name without its `detail`. PLACE and
+/// BLOCKED (PRD #2662) are there only while an agent runs in Substrate, so a
+/// deck on a machine keeps its columns.
 pub fn format_human(agents: &[StatusAgent]) -> String {
     if agents.is_empty() {
         return "no managed agents\n".to_string();
     }
+    let in_substrate = agents.iter().any(|a| a.placement.is_some());
     let mut out = String::new();
-    out.push_str("PANE\tAGENT\tROLE\tSTATUS\tTOOL\tINBOX\tWAKE\tLABEL\tCWD\n");
+    out.push_str("PANE\tAGENT\tROLE\tSTATUS\tTOOL\tINBOX\tWAKE\t");
+    if in_substrate {
+        out.push_str("PLACE\tBLOCKED\t");
+    }
+    out.push_str("LABEL\tCWD\n");
     for a in agents {
         let status = a
             .status
@@ -266,7 +313,7 @@ pub fn format_human(agents: &[StatusAgent]) -> String {
             .unwrap_or(DASH);
         let wake = a.inbox.as_ref().map_or(DASH, |i| i.wake.label());
         out.push_str(&format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t",
             cell(&a.pane_id),
             a.agent_id,
             cell(&a.role),
@@ -274,8 +321,14 @@ pub fn format_human(agents: &[StatusAgent]) -> String {
             tool,
             inbox_cell(a.inbox.as_ref()),
             wake,
+        ));
+        if in_substrate {
+            out.push_str(&format!("{}\t{}\t", place_cell(a), blocked_cell(a)));
+        }
+        out.push_str(&format!(
+            "{}\t{}\n",
             cell(&a.label),
-            crate::platform::paths::without_verbatim_prefix(cell(&a.cwd)),
+            crate::platform::paths::without_verbatim_prefix(cell(&a.cwd))
         ));
     }
     // Issue #2468: why the deck holds an agent's messages, one line each below
@@ -302,11 +355,78 @@ pub fn format_human(agents: &[StatusAgent]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_pty::{LinkView, PlacementView};
+
+    /// Scenario: `daemon status` lists a local agent, a Substrate agent at
+    /// work, one asleep, and one the deck could not wake. The PLACE column
+    /// reads `-`, `Substrate`, `Substrate · asleep` and
+    /// `Substrate · wake failed: <why>`, and `--json` carries the badge and
+    /// the wake error as `placement` and `wake_error`. With no agent in
+    /// Substrate the table has neither PLACE nor BLOCKED.
+    #[spec("substrate/sleep/014")]
+    #[test]
+    fn sleep_014_daemon_status_shows_where_an_agent_runs_and_whether_it_sleeps() {
+        let placed = |id: &str, link: Option<LinkView>, why: Option<&str>| {
+            let mut r = record(id, &format!("p-{id}"), None);
+            r.placement = link.map(|link| PlacementView {
+                link,
+                wake_error: why.map(str::to_string),
+                ..PlacementView::default()
+            });
+            r
+        };
+        let agents = build_status_agents(vec![
+            placed("local", None, None),
+            placed("busy", Some(LinkView::Connected), None),
+            placed("dozing", Some(LinkView::Asleep), None),
+            placed(
+                "stuck",
+                Some(LinkView::WakeFailed),
+                Some("the cluster has no room for the agent"),
+            ),
+        ]);
+        let table = format_human(&agents);
+        let mut lines = table.lines();
+        let header: Vec<_> = lines.next().unwrap().split('\t').collect();
+        let place = header
+            .iter()
+            .position(|c| *c == "PLACE")
+            .unwrap_or_else(|| panic!("daemon status must show a PLACE column: {table}"));
+        let cells: Vec<String> = lines
+            .map(|line| line.split('\t').nth(place).unwrap().to_string())
+            .collect();
+        assert_eq!(
+            cells,
+            [
+                "-",
+                "Substrate",
+                "Substrate · asleep",
+                "Substrate · wake failed: the cluster has no room for the agent",
+            ],
+            "{table}"
+        );
+        let json = serde_json::to_value(StatusDocument::new(agents)).unwrap();
+        assert!(json["agents"][0].get("placement").is_none(), "{json}");
+        assert_eq!(json["agents"][2]["placement"], "Substrate · asleep");
+        assert_eq!(json["agents"][3]["placement"], "Substrate · wake failed");
+        assert_eq!(
+            json["agents"][3]["wake_error"],
+            "the cluster has no room for the agent"
+        );
+
+        let local = format_human(&build_status_agents(vec![placed("local", None, None)]));
+        assert_eq!(
+            local.lines().next(),
+            Some("PANE\tAGENT\tROLE\tSTATUS\tTOOL\tINBOX\tWAKE\tLABEL\tCWD")
+        );
+        assert_eq!(local.lines().nth(1).unwrap().split('\t').count(), 9);
+    }
     use crate::state::SessionSnapshot;
     use spec::spec;
 
     fn record(id: &str, pane: &str, live: Option<SessionSnapshot>) -> AgentRecord {
         AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,

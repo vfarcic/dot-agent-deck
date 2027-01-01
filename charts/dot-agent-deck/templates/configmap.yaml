@@ -1,0 +1,12 @@
+# The settings fixed at install, mounted read-only into the deck's pod. The
+# pod template carries this ConfigMap's checksum, so a change replaces the pod.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "deck.fullname" . }}-install
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "deck.labels" . | nindent 4 }}
+data:
+  install.toml: |
+    {{- include "deck.installToml" . | nindent 4 }}

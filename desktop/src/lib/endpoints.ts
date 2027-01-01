@@ -41,7 +41,7 @@
  * halves of that are pinned by name in the two test files.
  */
 
-import type { EndpointSettingsDto, RemoteEndpointDto } from "./bridge";
+import type { ClusterDeckDto, EndpointSettingsDto, RemoteEndpointDto } from "./bridge";
 import { ALL_ENDPOINT_SELECTION, DEFAULT_SSH_PORT, LOCAL_ENDPOINT_SELECTION } from "./bridge";
 import { sanitizeText } from "./displayText";
 
@@ -485,7 +485,7 @@ export interface DeckChoice {
  * `DeckChoice`, the `deck-*` testids — because renaming them changes nothing a
  * user sees.
  */
-export function deckChoices(section: EndpointSettingsDto | undefined): DeckChoice[] {
+export function deckChoices(section: EndpointSettingsDto | undefined, clusterDecks: readonly ClusterDeckDto[] = []): DeckChoice[] {
   const choices: DeckChoice[] = [
     { token: ALL_ENDPOINT_SELECTION, selection: ALL_DECKS_SELECTION, label: "All daemons" },
     { token: LOCAL_ENDPOINT_SELECTION, selection: LOCAL_DECK_SELECTION, label: "This machine" },
@@ -498,6 +498,15 @@ export function deckChoices(section: EndpointSettingsDto | undefined): DeckChoic
       selection: { kind: "one", id: row.id },
       label,
       ...(address && address !== label ? { address } : {}),
+    });
+  }
+  /* PRD #2662 M9b: the decks in clusters, reached through kubectl. */
+  for (const deck of clusterDecks) {
+    choices.push({
+      token: deck.id,
+      selection: { kind: "one", id: deck.id },
+      label: sanitizeText(deck.name),
+      address: sanitizeText(`kubectl: ${deck.context}, namespace ${deck.namespace}`),
     });
   }
   return choices;

@@ -110,6 +110,7 @@ fn copymode_live_001_copy_mode_yanks_what_a_live_agent_printed() {
     let response = common::attach_request_on(
         deck.attach_socket_path(),
         &AttachRequest::StartAgent {
+            repository: None,
             command: Some(
                 "claude --ax-screen-reader --model claude-haiku-4-5-20251001 --allowedTools Bash Read"
                     .into(),

@@ -893,7 +893,11 @@ pub(super) struct OnDemandStart {
     /// with why, for the reply to name rather than report the role as
     /// reaching no worker.
     pub(super) start_failures: Vec<crate::event::InstanceStartFailure>,
+    /// What each worker started with a size got.
+    pub(super) sizes: Vec<String>,
 }
+
+const NOTHING_SENT: &str = "Nothing was sent.";
 
 /// Issue #929: for a delegate from an on-demand orchestration, start a new
 /// instance of each declared worker role it names and return the signal with
@@ -920,6 +924,7 @@ pub(super) async fn start_on_demand_instances(
         Ok(OnDemandStart {
             signal,
             start_failures: Vec::new(),
+            sizes: Vec::new(),
         })
     };
     let (guard, configs) = read_guard_with_project_configs(state, |s| {
@@ -934,11 +939,47 @@ pub(super) async fn start_on_demand_instances(
     if !guard.is_orchestrator_caller(&signal.pane_id) {
         return unchanged(signal);
     }
+    let size = signal.size.take();
+    let refused = |error: String| {
+        Err(Box::new(DelegateResponse {
+            error: Some(error),
+            ..Default::default()
+        }))
+    };
+    if size.is_some() && !registry.deck_kind().is_cluster() {
+        return refused(crate::substrate::repository::ONLY_ON_A_CLUSTER_DECK.to_string());
+    }
+    let size = match size.as_ref().map(crate::substrate::sizes::checked) {
+        Some(Err(why)) => return refused(format!("{why}. {NOTHING_SENT}")),
+        size => size.and_then(Result::ok),
+    };
+    // A size is for a worker this delegate starts, so with one that it does
+    // not start nothing is sent to any.
+    let unsized_target = |guard: &AppState, signal: &DelegateSignal, starts: &[PlannedInstance]| {
+        size.as_ref()?;
+        let other = |to: &&String| !starts.iter().any(|plan| plan.requested == **to);
+        let name = signal.to.iter().find(other)?;
+        let runs = !guard
+            .delegate_targets(&signal.pane_id, std::slice::from_ref(name))
+            .is_empty();
+        let shown = escape_id_for_log(name);
+        Some(match runs {
+            true => format!(
+                "`{shown}` already runs, and a delegate does not change its size or its \
+                 image. Send it again without `--cpu`, `--memory` and `--image`. {NOTHING_SENT}"
+            ),
+            false => format!("this team has no worker called `{shown}`. {NOTHING_SENT}"),
+        })
+    };
+    let starts_nothing = |guard: &AppState, signal| match unsized_target(guard, &signal, &[]) {
+        Some(why) => refused(why),
+        None => unchanged(signal),
+    };
     let (Some(identity), Some(cwd)) = (
         guard.pane_orchestration_map.get(&signal.pane_id).cloned(),
         guard.orchestration_cwd_of(&signal.pane_id, registry),
     ) else {
-        return unchanged(signal);
+        return starts_nothing(&guard, signal);
     };
     let Some(orchestration) = configs.get(&cwd).and_then(|config| {
         config
@@ -946,10 +987,10 @@ pub(super) async fn start_on_demand_instances(
             .iter()
             .find(|o| o.name == identity.name())
     }) else {
-        return unchanged(signal);
+        return starts_nothing(&guard, signal);
     };
     if !orchestration.on_demand {
-        return unchanged(signal);
+        return starts_nothing(&guard, signal);
     }
 
     // Starting an instance runs the role's command, unattended, so only from
@@ -959,6 +1000,7 @@ pub(super) async fn start_on_demand_instances(
         .map(str::to_owned)
         .or_else(|| registry.pane_current_agent_id(&signal.pane_id));
     if let Some(refusal) = configs.delegate_trust_refusal(
+        registry,
         &signal.pane_id,
         caller_agent.as_deref(),
         &cwd,
@@ -996,6 +1038,9 @@ pub(super) async fn start_on_demand_instances(
             role_config: role_config.clone(),
         });
     }
+    if let Some(why) = unsized_target(&guard, &signal, &planned) {
+        return refused(why);
+    }
     if planned.is_empty() {
         return unchanged(signal);
     }
@@ -1021,6 +1066,25 @@ pub(super) async fn start_on_demand_instances(
     let names = OrchestrationRoleNames::of(orchestration);
     let display_title = guard.orchestration_display_title(&identity);
     drop(guard);
+    // PRD #2662 M9f: on a deck in a cluster, only from a repository a person
+    // approved. Here, so a delegate to an instance that runs still goes on.
+    let caller = caller_agent
+        .map(|agent| crate::trust_requests::RefusedCaller::new(&signal.pane_id, agent, "delegate"));
+    if let Some(refusal) = registry
+        .team_waits_for_a_person(&cwd, "delegate", caller)
+        .await
+    {
+        return Err(Box::new(DelegateResponse {
+            error: Some(refusal),
+            ..Default::default()
+        }));
+    }
+
+    if let Some(size) = &size
+        && let Some(why) = registry.not_a_workers_image(&cwd, size).await
+    {
+        return refused(format!("{why} {NOTHING_SENT}"));
+    }
 
     let seat = InstanceSeat {
         orchestrator_pane: &signal.pane_id,
@@ -1029,12 +1093,22 @@ pub(super) async fn start_on_demand_instances(
         display_title,
         names: &names,
         reserved: &reserved,
+        size: size.as_ref(),
     };
+    let mut sizes = Vec::new();
     let mut started: Vec<(String, String)> = Vec::new();
     let mut failures: Vec<crate::event::InstanceStartFailure> = Vec::new();
     for plan in planned {
         match start_instance(&plan, &seat, state, registry, event_tx).await {
-            Ok(name) => started.push((plan.requested, name)),
+            Ok((name, got)) => {
+                if let Some(got) = got.filter(|_| size.is_some()) {
+                    sizes.push(format!(
+                        "`{}` has {got}",
+                        crate::untrusted_text::escape_control_and_bidi(&name)
+                    ));
+                }
+                started.push((plan.requested, name));
+            }
             Err(error) => {
                 warn!(
                     role = %escape_id_for_log(&plan.requested),
@@ -1067,6 +1141,7 @@ pub(super) async fn start_on_demand_instances(
     Ok(OnDemandStart {
         signal,
         start_failures: failures,
+        sizes,
     })
 }
 
@@ -1133,17 +1208,20 @@ struct InstanceSeat<'a> {
     names: &'a OrchestrationRoleNames,
     /// The role names the automatic restore is bringing back to it.
     reserved: &'a HashSet<String>,
+    /// The size the delegate names for their sandboxes.
+    size: Option<&'a crate::substrate::settings::SizeSettings>,
 }
 
 /// Start one instance of `plan`'s role, register it under its instance name
-/// and surface it to attached clients. Answers the instance's name.
+/// and surface it to attached clients. Answers the instance's name, and in
+/// words the size of its sandbox, when it has one.
 async fn start_instance(
     plan: &PlannedInstance,
     seat: &InstanceSeat<'_>,
     state: &SharedState,
     registry: &Arc<AgentPtyRegistry>,
     event_tx: &broadcast::Sender<BroadcastMsg>,
-) -> Result<String, String> {
+) -> Result<(String, Option<String>), String> {
     let identity = seat.identity;
     // Audit A2: number after what an earlier daemon handed out, too.
     let numbers_dir = instance_numbers_dir(registry);
@@ -1194,6 +1272,7 @@ async fn start_instance(
             // A worker takes the origin its orchestration was started with,
             // as a role grown with `pane spawn` does.
             origin: registry.origin_of_instance(&identity.id),
+            size: seat.size.cloned(),
             ..crate::agent_pty::SpawnOptions::default()
         })
         .map_err(|e| {
@@ -1202,7 +1281,13 @@ async fn start_instance(
                 crate::untrusted_text::escape_control_and_bidi(&instance.name)
             )
         })?;
-    register_started_instance(
+    #[cfg(unix)]
+    let size = registry
+        .remote_launch_of(&agent_id)
+        .map(|launch| launch.size().words_and_image());
+    #[cfg(not(unix))]
+    let size = None;
+    let name = register_started_instance(
         StartedInstance {
             instance,
             pane_id,
@@ -1214,7 +1299,8 @@ async fn start_instance(
         registry,
         event_tx,
     )
-    .await
+    .await?;
+    Ok((name, size))
 }
 
 /// Qodo finding (PR #2778): the number `read` found for `role`, or the
@@ -2277,6 +2363,7 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: false,
+                size: None,
             },
         }
     }
@@ -2307,6 +2394,7 @@ mod tests {
             display_title: None,
             names: &declared,
             reserved: &reserved,
+            size: None,
         };
         let started = start_instance(
             &reviewer_plan("sleep 30"),
@@ -2319,7 +2407,51 @@ mod tests {
         for (_, agent) in registry.live_pane_agents() {
             let _ = registry.close_agent(&agent);
         }
-        assert_eq!(started.as_deref(), Ok("reviewer-3"));
+        assert_eq!(started, Ok(("reviewer-3".to_string(), None)));
+    }
+
+    /// PRD #2662: an instance a cluster deck cannot place in Substrate, here
+    /// one given a directory rather than a git repository, is refused with
+    /// the reason, and no agent starts on the deck's own machine instead.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_instance_substrate_cannot_place_is_refused_and_not_started_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = crate::agent_pty::cluster_registry_for_test(dir.path());
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        let (event_tx, _) = broadcast::channel(16);
+        let a = identity("a");
+        state.write().await.register_orchestration_role(
+            "p0",
+            "orchestrator",
+            true,
+            a.clone(),
+            None,
+        );
+        let declared = names(&["reviewer"]);
+        let reserved = HashSet::new();
+        let seat = InstanceSeat {
+            orchestrator_pane: "p0",
+            identity: &a,
+            cwd: "/",
+            display_title: None,
+            names: &declared,
+            reserved: &reserved,
+            size: None,
+        };
+        let plan = reviewer_plan("sleep 30");
+        let refused = start_instance(&plan, &seat, &state, &registry, &event_tx).await;
+        let live = registry.live_pane_agents();
+        for (_, agent) in &live {
+            let _ = registry.close_agent(agent);
+        }
+        let refused = refused.expect_err("the instance is refused");
+        assert!(
+            refused.contains("failed to start `reviewer-1`")
+                && refused.contains("from a git repository, not from a directory"),
+            "{refused}"
+        );
+        assert!(live.is_empty(), "nothing started here: {live:?}");
     }
 
     /// Audit A2: when the instance's number cannot be kept on disk, the start
@@ -2358,6 +2490,7 @@ mod tests {
             display_title: None,
             names: &declared,
             reserved: &reserved,
+            size: None,
         };
         let refused = start_instance(
             &reviewer_plan("sleep 30"),
@@ -2478,6 +2611,7 @@ mod tests {
             display_title: None,
             names: &declared,
             reserved: &reserved,
+            size: None,
         };
         let refused = start_instance(
             &reviewer_plan("sleep 30"),
@@ -2774,6 +2908,7 @@ mod tests {
             display_title: None,
             names: &declared,
             reserved: &reserved,
+            size: None,
         };
         let instance = OnDemandInstances::default()
             .allocate(&a, "reviewer", &HashSet::new())

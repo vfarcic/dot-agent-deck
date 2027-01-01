@@ -59,7 +59,13 @@ pub const AREAS: &[Area] = &[
     Area {
         id: "remote",
         title: "Remote machines and the daemon service",
-        slugs: &["remote-*", "daemon-service"],
+        slugs: &[
+            "remote-*",
+            "daemon-service",
+            "substrate",
+            "substrate-teams",
+            "substrate-credentials",
+        ],
     },
     Area {
         id: "config",

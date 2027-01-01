@@ -111,6 +111,8 @@ pub fn host_label(endpoint: &Endpoint) -> String {
     match endpoint {
         Endpoint::Local(_) => THIS_MACHINE.to_string(),
         Endpoint::Remote(remote) => remote.describe(),
+        // PRD #2662 M9b: the cluster deck's own name, as `connect` takes it.
+        Endpoint::Cluster(deck) => crate::deck_list::shown_field(&deck.name),
     }
 }
 
@@ -232,11 +234,16 @@ pub struct StartProblem {
 }
 
 impl StartProblem {
+    /// Both texts quote what ssh and the remote said, and both clients show
+    /// them, so a token in either is hidden (PRD #2662 M9b recheck 2).
     fn new(failure: StartFailure, message: String, detail: Option<String>) -> Self {
+        use crate::deck_list::hide_credentials;
         Self {
             failure,
-            message,
-            detail: detail.filter(|d| !d.trim().is_empty()),
+            message: hide_credentials(&message),
+            detail: detail
+                .filter(|d| !d.trim().is_empty())
+                .map(|d| hide_credentials(&d)),
         }
     }
 }
@@ -640,7 +647,7 @@ fn record_found(deck: &RemoteDeck<impl SshExecutor>) {
     {
         tracing::warn!(
             target: "remote",
-            deck = %entry.name,
+            deck = %crate::deck_list::shown_field(&entry.name),
             %error,
             "found the deck's Homebrew binary but could not record it in the deck list"
         );
@@ -1283,6 +1290,31 @@ mod tests {
         );
     }
 
+    /// PRD #2662 M9b recheck 2, finding A2: neither the message nor the detail
+    /// of a start that failed shows a token the remote printed or the deck
+    /// list's host holds.
+    #[test]
+    fn a_failed_start_never_shows_a_token() {
+        let token = format!("ghp_{}", "F".repeat(36));
+        for answer in [
+            out(1, "", &format!("cannot reach {token}\u{202e}")),
+            Err(SshError::HostKeyVerificationFailed {
+                target: token.clone(),
+                remedy: format!("ssh -J {token} build-box"),
+            }),
+            Err(SshError::Other {
+                target: "build-box".into(),
+                detail: format!("no route to {token}"),
+            }),
+        ] {
+            let fake = FakeSsh::default();
+            fake.version.borrow_mut().push_back(answer);
+            let problem = failed(start_remote(&deck(fake), quick()));
+            let shown = format!("{problem:?}");
+            assert!(!shown.contains(&token), "the token was shown: {shown}");
+        }
+    }
+
     #[test]
     fn an_unreachable_host_is_reported_as_unreachable() {
         let fake = FakeSsh::default();
@@ -1692,5 +1724,30 @@ mod tests {
             host_label(&Endpoint::Remote(endpoint())),
             "deploy@build-box:2222"
         );
+    }
+
+    /// PRD #2662 M9b (recheck 7): the label every client gives a deck hides a
+    /// host or a name holding a token, as the deck list does, while ssh is
+    /// still given the host as written.
+    #[test]
+    fn a_decks_label_never_shows_a_host_or_a_name_the_list_hides() {
+        let token = format!("ghp_{}", "F".repeat(36));
+        let remote = RemoteEndpoint::new(
+            Hostname::parse(&format!("{token}.example")).unwrap(),
+            RemoteSocketPath::parse("/run/deck/attach.sock").unwrap(),
+        );
+        assert!(remote.destination().user_host().contains(&token));
+        let cluster = crate::cluster_link::registry::ClusterDeckEntry {
+            name: format!("{token}.prod"),
+            id: "abcdefgh".into(),
+            kubeconfig: None,
+            context: "c".into(),
+            namespace: "n".into(),
+        };
+        for endpoint in [Endpoint::Remote(remote), Endpoint::Cluster(cluster)] {
+            for label in [host_label(&endpoint), endpoint.describe()] {
+                assert_eq!(label, crate::deck_list::HIDDEN_CREDENTIAL);
+            }
+        }
     }
 }

@@ -14,6 +14,7 @@
 //! line of work" is what produced the gap.
 
 use crate::project_config::OrchestrationConfig;
+use crate::substrate::team_branches::TeamBranches;
 
 /// Whether a human is attending the pane this context is composed for
 /// (issue #703).
@@ -64,7 +65,13 @@ const FRESH_FOR_EVERY_TASK: &str = " (starts fresh for every task)";
 /// Build the orchestrator context file content.
 /// Includes the role's own prompt_template, the available-agents list, and
 /// delegation protocol instructions.
-pub fn build_orchestrator_context(config: &OrchestrationConfig) -> String {
+///
+/// `branches` (PRD #2662) are those of a team on a deck in a cluster, which
+/// runs every role in a sandbox of its own ([`sandboxes_section`]).
+pub fn build_orchestrator_context(
+    config: &OrchestrationConfig,
+    branches: Option<&TeamBranches>,
+) -> String {
     let mut content = String::new();
     // Issue #523: written for the role the one rule seats, not for whichever
     // role carries the bare flag — the pane this file is delivered into.
@@ -99,6 +106,14 @@ pub fn build_orchestrator_context(config: &OrchestrationConfig) -> String {
     let bin = crate::platform::paths::binary_name();
     if config.on_demand {
         content.push_str(&on_demand_instances_section(&bin));
+        content.push_str(if branches.is_some() {
+            "\n"
+        } else {
+            SHARED_CHECKOUT
+        });
+    }
+    if let Some(branches) = branches {
+        content.push_str(&sandboxes_section(branches, config.on_demand));
     }
 
     // 3. Delegation protocol.
@@ -343,8 +358,9 @@ fn on_demand_follow_up_paragraph(bin: &str) -> String {
 
 /// Issue #929: what the orchestrator of an on-demand orchestration needs to
 /// know about instances: how they are named and addressed, how to list and
-/// close them, that closing is its call alone, that they can work at the same
-/// time, and when sharing the orchestration's worktree is safe.
+/// close them, that closing is its call alone, and that they can work at the
+/// same time. Where they work, and when sharing a worktree is safe, is
+/// [`SHARED_CHECKOUT`] or, on a deck in a cluster, [`sandboxes_section`].
 fn on_demand_instances_section(bin: &str) -> String {
     format!(
         "\n## Instances\n\n\
@@ -374,17 +390,54 @@ fn on_demand_instances_section(bin: &str) -> String {
          When instances have been idle for a while, the deck sends you a reminder. Then run \
          `{bin} instance list`, ask an instance what it still holds if you are not sure (a \
          follow-up to its name, as above), close the ones you no longer need, and keep the \
-         ones you will give more work. After the deck restarts, idle instances are not brought \
-         back: only you and the instances that were working, waiting for the user or stopped \
-         on an error are. Delegate to the role's name for a new one.\n\n\
-         Every instance shares this orchestration's worktree: they all work in the same \
-         checkout. That can cause trouble even when they do not edit the same files: while one \
-         instance is partway through an edit, another's build or tests can fail because of it, \
-         and one instance can commit another's unfinished changes. So instances that edit in \
-         parallel usually want separate worktrees (`git worktree add`), with one instance \
-         combining the results. Say in each task which worktree that instance works in; the \
-         deck does not create worktrees for instances. Instances that only read can share a \
-         worktree while nobody is editing it.\n"
+         ones you will give more work."
+    )
+}
+
+/// The end of [`on_demand_instances_section`] on a deck on a machine: which
+/// instances a restart brings back, and, issue #929, that they work in one
+/// checkout. A deck in a cluster stops none of them, so
+/// [`sandboxes_section`] says what a restart does there.
+const SHARED_CHECKOUT: &str = " After the deck restarts, idle instances are not brought back: \
+     only you and the instances that were working, waiting for the user or stopped on an error \
+     are. Delegate to the role's name for a new one.\n\nEvery instance shares this orchestration's worktree: they all \
+     work in the same checkout. That can cause trouble even when they do not edit the same files: \
+     while one instance is partway through an edit, another's build or tests can fail because of \
+     it, and one instance can commit another's unfinished changes. So instances that edit in \
+     parallel usually want separate worktrees (`git worktree add`), with one instance combining \
+     the results. Say in each task which worktree that instance works in; the deck does not \
+     create worktrees for instances. Instances that only read can share a worktree while nobody \
+     is editing it.\n";
+
+/// PRD #2662: what the orchestrator of a deck in a cluster has to know about
+/// where its team works. It runs there too, so nothing it writes reaches a
+/// worker but through a task or one of the team's `branches`. A restart of
+/// that deck leaves each agent running and takes it back in its role.
+fn sandboxes_section(branches: &TeamBranches, on_demand: bool) -> String {
+    let size = match on_demand {
+        true => format!(
+            "A worker's sandbox has the size the project file gives its role, or the deck's. When \
+             a task needs more, name it as you start the worker: `{} delegate … --cpu 4 --memory \
+             16Gi`. `--image` names another image for it, only the deck's or one that the approved \
+             project file gives a role; leave it out unless the task needs that image's tools. A \
+             running worker keeps its size and its image.\n\n",
+            crate::platform::paths::binary_name()
+        ),
+        false => String::new(),
+    };
+    format!(
+        "\n## Sandboxes\n\n\
+         You and every worker run in Agent Substrate, each in a sandbox of its own. No agent sees \
+         another's files, commits or worktrees, so a path in your sandbox means nothing to a \
+         worker: put what it needs in the task itself.\n\n\
+         {}\
+         Closing an agent deletes its sandbox and everything in it, and nothing is saved first: \
+         before you close one, have it push whatever you want to keep.\n\n\
+         {}If the deck restarts, you and every worker keep running in your roles, idle ones \
+         included. A message sent just before may not have arrived: the deck tells you of each \
+         such task, and you decide whether to send it again.\n",
+        crate::substrate::team_branches::orchestrator_section(branches, on_demand),
+        size
     )
 }
 
@@ -564,9 +617,11 @@ pub fn compose_orchestrator_context(
     task: Option<&str>,
     attendance: Attendance,
     main_worktree: Option<&std::path::Path>,
+    branches: Option<&TeamBranches>,
 ) -> String {
-    let mut content = build_orchestrator_context(config);
-    if let Some(main_worktree) = main_worktree {
+    let mut content = build_orchestrator_context(config, branches);
+    // No role in a sandbox can write to the main checkout.
+    if let Some(main_worktree) = main_worktree.filter(|_| branches.is_none()) {
         content.push_str(&durable_output_section(main_worktree));
     }
     if attendance == Attendance::Unattended {
@@ -737,7 +792,8 @@ pub fn prepare_orchestrator_context(
     // it. `None` covers both "not in a linked worktree" and "could not tell",
     // and both mean the same thing to the reader: say nothing.
     let main_worktree = crate::worktree_owner::main_worktree_if_linked(cwd);
-    let content = compose_orchestrator_context(config, task, attendance, main_worktree.as_deref());
+    let content =
+        compose_orchestrator_context(config, task, attendance, main_worktree.as_deref(), None);
     let published = publish_orchestrator_context(cwd, &content)?;
     Ok(PreparedContext {
         prompt: orchestrator_prompt_line(task.is_some(), &published.path),
@@ -4659,6 +4715,7 @@ mod tests {
             description: desc.map(str::to_string),
             prompt_template: tpl.map(str::to_string),
             clear: false,
+            size: None,
         }
     }
 
@@ -4666,6 +4723,7 @@ mod tests {
         OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "digest".to_string(),
             roles: vec![
                 role("orchestrator", true, Some("You lead the team."), None),
@@ -4679,7 +4737,7 @@ mod tests {
     /// orchestrator's own template, every worker by name, and how to delegate.
     #[test]
     fn context_carries_the_template_the_agents_and_the_delegation_protocol() {
-        let c = build_orchestrator_context(&config());
+        let c = build_orchestrator_context(&config(), None);
         assert!(
             c.contains("You lead the team."),
             "orchestrator's own template"
@@ -4703,13 +4761,14 @@ mod tests {
         let unflagged = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "digest".to_string(),
             roles: vec![
                 role("coder", false, None, Some("Implements features")),
                 role("orchestrator", false, Some("You lead the team."), None),
             ],
         };
-        let c = build_orchestrator_context(&unflagged);
+        let c = build_orchestrator_context(&unflagged, None);
         assert!(
             c.contains("You lead the team."),
             "the named orchestrator's own template:\n{c}"
@@ -4723,6 +4782,7 @@ mod tests {
         let flagged_beside_name = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "digest".to_string(),
             roles: vec![
                 role(
@@ -4734,7 +4794,7 @@ mod tests {
                 role("lead", true, Some("You lead the team."), None),
             ],
         };
-        let c = build_orchestrator_context(&flagged_beside_name);
+        let c = build_orchestrator_context(&flagged_beside_name, None);
         assert!(c.contains("You lead the team.") && !c.contains("NOT THE READER"));
         assert!(c.contains("**orchestrator**: A worker") && !c.contains("**lead**:"));
     }
@@ -4796,7 +4856,7 @@ mod tests {
         let written = std::fs::read_to_string(&published.context_path).unwrap();
         assert_eq!(
             written,
-            build_orchestrator_context(&config()),
+            build_orchestrator_context(&config(), None),
             "with no task the file must be exactly the composed context"
         );
         assert!(!written.contains("## Your task"));
@@ -5246,7 +5306,7 @@ mod tests {
         let dir = context_dir_of(project);
         std::fs::create_dir_all(&dir).unwrap();
         let content =
-            compose_orchestrator_context(&config(), Some(task), Attendance::Unattended, None);
+            compose_orchestrator_context(&config(), Some(task), Attendance::Unattended, None, None);
         std::fs::write(dir.join(CONTEXT_FILE_NAME), content).unwrap();
     }
 
@@ -5763,8 +5823,13 @@ mod tests {
     #[test]
     fn the_composed_sections_never_contain_the_task_marker_themselves() {
         for attendance in [Attendance::Attended, Attendance::Unattended] {
-            let c =
-                compose_orchestrator_context(&config(), Some("SENTINEL-TASK"), attendance, None);
+            let c = compose_orchestrator_context(
+                &config(),
+                Some("SENTINEL-TASK"),
+                attendance,
+                None,
+                None,
+            );
             let (before, after) = c
                 .split_once(TASK_SECTION_MARKER)
                 .expect("the composer wrote a task section");
@@ -5789,7 +5854,8 @@ mod tests {
     #[test]
     fn a_linked_worktree_context_names_the_main_checkout_as_a_literal_path() {
         let main = std::path::Path::new("/home/dev/myproject");
-        let c = compose_orchestrator_context(&config(), None, Attendance::Attended, Some(main));
+        let c =
+            compose_orchestrator_context(&config(), None, Attendance::Attended, Some(main), None);
 
         assert!(
             c.contains("## Durable output"),
@@ -5809,7 +5875,7 @@ mod tests {
     /// `worktree_owner::main_worktree_if_linked` returns there.
     #[test]
     fn an_ordinary_checkout_context_says_nothing_about_durable_output() {
-        let c = compose_orchestrator_context(&config(), None, Attendance::Attended, None);
+        let c = compose_orchestrator_context(&config(), None, Attendance::Attended, None, None);
         assert!(!c.contains("## Durable output"));
     }
 
@@ -5825,6 +5891,7 @@ mod tests {
             None,
             Attendance::Attended,
             Some(std::path::Path::new("/home/dev/myproject")),
+            None,
         );
         assert!(
             c.contains("task files and work-done reports are meant to be transient"),
@@ -5842,7 +5909,13 @@ mod tests {
     fn the_durable_output_section_does_not_disturb_the_attendance_read_back() {
         let main = Some(std::path::Path::new("/home/dev/myproject"));
         for has_task in [None, Some("do the thing")] {
-            let c = compose_orchestrator_context(&config(), has_task, Attendance::Unattended, main);
+            let c = compose_orchestrator_context(
+                &config(),
+                has_task,
+                Attendance::Unattended,
+                main,
+                None,
+            );
             let before_task = c.split(TASK_SECTION_MARKER).next().unwrap();
             assert!(
                 before_task.ends_with(&composer_tail(has_task.is_some())),
@@ -5931,7 +6004,7 @@ mod tests {
         // left on disk: the plain composed context, the marker, the task.
         let legacy = format!(
             "{}{TASK_SECTION_MARKER}Verify PR #232 and report.\n",
-            build_orchestrator_context(&config())
+            build_orchestrator_context(&config(), None)
         );
         std::fs::write(&seeded.context_path, &legacy).unwrap();
 
@@ -5989,7 +6062,7 @@ mod tests {
     #[spec("orchestration/delegate/016")]
     #[test]
     fn delegate_016_orchestrator_context_names_the_running_binary() {
-        let c = build_orchestrator_context(&config());
+        let c = build_orchestrator_context(&config(), None);
         let bin = crate::platform::paths::binary_name();
 
         assert_ne!(
@@ -6033,7 +6106,7 @@ mod tests {
     /// not, and structurally cannot, withhold it after a refusal.
     #[test]
     fn context_teaches_the_orchestrator_about_pane_restart_and_pane_spawn() {
-        let c = build_orchestrator_context(&config());
+        let c = build_orchestrator_context(&config(), None);
         let bin = crate::platform::paths::binary_name();
 
         assert!(
@@ -6062,7 +6135,7 @@ mod tests {
     fn context_marks_the_workers_every_delegate_restarts() {
         let mut config = config();
         config.roles[1].clear = true;
-        let c = build_orchestrator_context(&config);
+        let c = build_orchestrator_context(&config, None);
         assert!(
             c.contains(&format!(
                 "- **coder**: Implements features{FRESH_FOR_EVERY_TASK}\n"
@@ -6096,7 +6169,7 @@ mod tests {
         let bin = crate::platform::paths::binary_name();
         insta::assert_snapshot!(
             "orchestrator_context_without_on_demand",
-            build_orchestrator_context(&config).replace(&bin, "dot-agent-deck")
+            build_orchestrator_context(&config, None).replace(&bin, "dot-agent-deck")
         );
     }
 
@@ -6107,7 +6180,7 @@ mod tests {
     fn on_demand_context_says_when_instances_can_work_at_the_same_time() {
         let mut config = config();
         config.on_demand = true;
-        let c = build_orchestrator_context(&config);
+        let c = build_orchestrator_context(&config, None);
         for told in [
             "Several instances of one role can work at the same time when their tasks do not \
              depend on each other.",
@@ -6136,7 +6209,7 @@ mod tests {
         let mut config = config();
         config.on_demand = true;
         config.roles[1].clear = true;
-        let c = build_orchestrator_context(&config);
+        let c = build_orchestrator_context(&config, None);
         assert!(
             c.contains("delegate --to <role>-N --addendum")
                 && c.contains("one work-done, for the task and the addendum together"),
@@ -6146,6 +6219,66 @@ mod tests {
             !c.contains(FRESH_FOR_EVERY_TASK) && !c.contains("*starts fresh for every task*"),
             "no role of an on-demand orchestration starts fresh; got: {c}"
         );
+    }
+
+    /// PRD #2662: the orchestrator of a deck in a cluster is told that each
+    /// worker has a sandbox and a checkout of its own and that work moves
+    /// through the team's branches, and not that instances share its worktree or
+    /// that a worker can write to the main checkout.
+    #[test]
+    fn a_cluster_deck_s_orchestrator_is_told_its_team_shares_no_files() {
+        let mut config = config();
+        let branches = TeamBranches {
+            base: "deck/tdd/1a2b/base".into(),
+            workers: vec![("coder".into(), "deck/tdd/1a2b/coder".into())],
+        };
+        for on_demand in [false, true] {
+            config.on_demand = on_demand;
+            let main = Some(std::path::Path::new("/src/project"));
+            let here =
+                compose_orchestrator_context(&config, None, Attendance::Attended, main, None);
+            assert_eq!(
+                here.contains("shares this orchestration's worktree"),
+                on_demand
+            );
+            assert!(
+                here.contains("/src/project") && !here.contains("Substrate"),
+                "{here}"
+            );
+            let cluster = compose_orchestrator_context(
+                &config,
+                None,
+                Attendance::Attended,
+                main,
+                Some(&branches),
+            );
+            assert!(
+                cluster.contains("each in a sandbox of its own")
+                    && cluster.contains("Exchange work through the team's branches")
+                    && cluster.contains("git switch deck/tdd/1a2b/base")
+                    && cluster.contains("git push origin deck/tdd/1a2b/base")
+                    && !cluster.contains("push origin main")
+                    && cluster.contains("Closing an agent deletes its sandbox"),
+                "{cluster}"
+            );
+            // What a restart does differs: a machine deck brings back the
+            // instances that were not idle, a cluster deck stops none.
+            let brought_back = "idle instances are not brought back";
+            let kept_running =
+                "you and every worker keep running in your roles, idle ones included";
+            assert_eq!(here.contains(brought_back), on_demand, "{here}");
+            assert!(!here.contains(kept_running), "{here}");
+            assert!(
+                cluster.contains(kept_running)
+                    && cluster.contains("may not have arrived")
+                    && !cluster.contains(brought_back),
+                "{cluster}"
+            );
+            assert!(
+                !cluster.contains("worktree add") && !cluster.contains("/src/project"),
+                "{cluster}"
+            );
+        }
     }
 }
 

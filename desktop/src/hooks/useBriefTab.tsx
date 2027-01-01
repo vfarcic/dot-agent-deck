@@ -12,6 +12,7 @@ import type { FleetViewState } from "./useFleetView";
 type AgentView = Extract<DeckView, { kind: "agent" }>;
 
 const BRIEF_AGENT_GONE = "This agent has ended or was replaced, so there is no Brief to show and nothing can be asked of it.";
+const BRIEF_NOT_STARTED = "This agent did not start, so there is no Brief to show and nothing can be asked of it.";
 const BRIEF_NEEDS_DECK_UPDATE = "This deck does not support Brief yet. Update the deck to use it; nothing was sent to the agent.";
 const BRIEF_NO_PANE = "This agent has no pane on its deck, so it cannot be asked for a Brief.";
 const BRIEF_NOT_HERE = "This window cannot show a Brief.";
@@ -99,7 +100,9 @@ export function useBriefTab({ runtime, briefs, view, deck, agent, shown }: {
 
   const connected = deck?.connection.status === "connected";
   const supported = deck?.connection.brief === true;
-  const gone = failure?.gone === true || (connected && agent === undefined) || shown?.status === "stopped";
+  /* PRD #2662: an agent in Substrate that did not start, or that ended with its sandbox kept, stays listed, with nobody to ask. */
+  const notStarted = Boolean(shown?.startFailedLine);
+  const gone = failure?.gone === true || (connected && agent === undefined) || shown?.status === "stopped" || notStarted || Boolean(shown?.keptLine);
   const { getBrief, requestBrief } = runtime;
   const paneId = agent?.paneId;
   const agentId = agent?.id;
@@ -143,7 +146,7 @@ export function useBriefTab({ runtime, briefs, view, deck, agent, shown }: {
   const render = (openTerminal: () => void) => {
     /* Why there is no page to show at all, whatever this pane had. */
     const noPage = !getBrief || !requestBrief ? <BriefNote testId="brief-unavailable">{BRIEF_NOT_HERE}</BriefNote>
-      : gone ? <BriefNote testId="brief-agent-gone">{BRIEF_AGENT_GONE}</BriefNote>
+      : gone ? <BriefNote testId="brief-agent-gone">{notStarted ? BRIEF_NOT_STARTED : BRIEF_AGENT_GONE}</BriefNote>
         : connected && !supported ? <BriefNote testId="brief-needs-update">{BRIEF_NEEDS_DECK_UPDATE}</BriefNote>
           : undefined;
     if (shown === undefined || controls === undefined || deckId === undefined) return noPage ?? null;

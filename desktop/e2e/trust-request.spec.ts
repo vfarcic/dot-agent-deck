@@ -261,6 +261,39 @@ test.describe("An in-deck approval request (issue #2330)", () => {
     await expect(marker).toHaveCount(0);
   });
 
+  /** Scenario: an approval waits while the user is on the dashboard, in an agent's pane, and in New agent, in a wide window, the smallest one and a narrow one. The marker is on screen each time, and no other button, the pane or the dialog is under it. */
+  test("the waiting approval's marker covers nothing", async ({ page }) => {
+    const marker = page.getByTestId("trust-waiting-marker");
+    const covered = () => marker.evaluate((bar) => {
+      const box = bar.getBoundingClientRect();
+      return [...document.querySelectorAll("button, input, .rail, .deck-main, .new-agent-dialog, .agent-pane-overlay > *")]
+        .filter((node) => !bar.contains(node) && node.checkVisibility())
+        .filter((node) => {
+          const at = node.getBoundingClientRect();
+          // What its own scrolling region cuts off is not on screen there.
+          let bottom = at.bottom;
+          for (let up = node.parentElement; up; up = up.parentElement) if (getComputedStyle(up).overflowY !== "visible") bottom = Math.min(bottom, up.getBoundingClientRect().bottom);
+          return at.width > 0 && at.top < box.bottom && bottom > box.top + 0.5 && at.left < box.right && at.right > box.left;
+        })
+        .map((node) => `${node.tagName}.${node.className} ${node.textContent?.slice(0, 30)}`);
+    });
+    for (const [width, height] of [[1600, 1000], [1024, 680], [420, 700]]) {
+      await page.setViewportSize({ width, height });
+      await page.goto("/?fixture=1&state=docs&substrate=1&repository=waiting");
+      await expect(marker.getByRole("button")).toBeInViewport({ ratio: 1 });
+      expect(await covered(), `the dashboard at ${width}`).toEqual([]);
+      await page.getByTestId("overview-new-agent").click();
+      await expect(page.getByTestId("new-agent-repository")).toBeVisible();
+      await expect(marker.getByRole("button")).toBeInViewport({ ratio: 1 });
+      expect(await covered(), `New agent at ${width}`).toEqual([]);
+      await page.getByRole("button", { name: "Discard" }).click();
+      await page.getByRole("row", { name: /^Open / }).first().locator(".overview-state .status-label").click();
+      await expect(page.getByTestId("agent-pane-overlay")).toBeVisible();
+      await expect(marker.getByRole("button")).toBeInViewport({ ratio: 1 });
+      expect(await covered(), `the agent's pane at ${width}`).toEqual([]);
+    }
+  });
+
   /** Scenario: a deck asks for an approval while the user is in an agent's pane, and the user goes back to the dashboard. The review comes up on its own. */
   test("opens a held review once the pane closes", async ({ page }) => {
     await open(page, [REQUEST], async () => {

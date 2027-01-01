@@ -322,6 +322,20 @@ it.each(["offline", "ended"] as const)("desktop/fleet-view/015: waiting stops wi
   expect(screen.queryByTestId("brief-waiting")).toBeNull();
 });
 
+/// Scenario: open Brief for an agent in Substrate that did not start, and for one that ended with its sandbox kept. Each says there is no agent to ask, nothing is read or requested, and no waiting picture shows.
+it.each([
+  ["did not start", { startFailedLine: "Did not start: no room", status: "failed" as const }],
+  ["has ended", { keptLine: "Ended: the agent exited by itself. Its sandbox was kept." }],
+])("desktop/fleet-view/015: an agent that %s is not asked for a page", (words, change) => {
+  const runtime = briefRuntime();
+  for (const deck of [runtime.snapshot, ...runtime.fleet]) Object.assign(deck.agents[0], change);
+  draw(runtime); brief();
+  expect(screen.getByTestId("brief-agent-gone")).toHaveTextContent(`This agent ${words}`);
+  expect(screen.queryByTestId("brief-waiting")).toBeNull();
+  expect(runtime.getBrief).not.toHaveBeenCalled();
+  expect(runtime.requestBrief).not.toHaveBeenCalled();
+});
+
 /// Scenario: an update is asked for while a page is on the screen. The page stays and no waiting picture or status shows.
 it("desktop/fleet-view/015: an update never replaces the page with the waiting picture", async () => {
   const views = fleetViews(); Object.assign(views.dispatchers[0], { askedAt: "2026-12-26T10:00:00Z" });

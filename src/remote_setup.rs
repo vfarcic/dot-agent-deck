@@ -1,5 +1,9 @@
 //! Issue #2663: `dot-agent-deck remote setup` — start the agent that installs
-//! the deck on another machine and registers it here, from a terminal.
+//! the deck on another machine and registers it here, from a terminal. With
+//! `--cluster` (PRD #2662 M9d) it starts the agent that installs the deck in a
+//! Kubernetes cluster instead
+//! ([`crate::authoring_seeds::AuthoringKind::AddClusterDeck`]), in the same
+//! place, for the user's kubeconfig.
 //!
 //! It is the CLI's door to the same briefed agent the desktop's **Add a deck**
 //! button and New agent chip start
@@ -103,7 +107,38 @@ fn mint_pane_id() -> String {
     format!("setup-{}-{nanos:x}", std::process::id())
 }
 
-/// Run `remote setup` against `client`, the local daemon, starting the agent in
+/// What `remote setup` says that depends on which deck the agent adds.
+struct Words {
+    /// The command, as a retry hint names it.
+    again: &'static str,
+    /// "the agent that adds a deck…", for a sentence.
+    agent: &'static str,
+    /// What the agent asks for, after "it asks for".
+    asks: &'static str,
+    /// How to add the deck without an agent.
+    by_hand: &'static str,
+}
+
+fn words(kind: AuthoringKind) -> Words {
+    match kind {
+        AuthoringKind::AddClusterDeck => Words {
+            again: "dot-agent-deck remote setup --cluster",
+            agent: "the agent that adds a deck in a Kubernetes cluster",
+            asks: "the cluster, the namespace and name for the deck, the credentials its agents \
+                   need and their size, and before each command that changes the cluster",
+            by_hand: "set it up by hand with the steps in `dot-agent-deck docs remote-kubernetes`",
+        },
+        _ => Words {
+            again: "dot-agent-deck remote setup",
+            agent: "the agent that adds a deck",
+            asks: "the machine's address, the user to log in as and a name for the deck",
+            by_hand: "add the deck by hand with `dot-agent-deck remote add <name> <user@host>`",
+        },
+    }
+}
+
+/// Run `remote setup` against `client`, the local daemon, starting the agent of
+/// `kind` ([`AuthoringKind::AddDeck`] or [`AuthoringKind::AddClusterDeck`]) in
 /// `home`.
 /// `socket` is the daemon's address, named when no daemon answers there.
 pub async fn run(
@@ -111,8 +146,15 @@ pub async fn run(
     socket: &std::path::Path,
     explicit: Option<&str>,
     home: &str,
+    kind: AuthoringKind,
 ) -> SetupOutput {
     let socket = socket.display();
+    let Words {
+        again,
+        agent,
+        asks,
+        by_hand,
+    } = words(kind);
     let options = match client.new_agent_options().await {
         Ok(GatedQuery::Answered(options)) => Some(options),
         Ok(GatedQuery::Unsupported) => None,
@@ -121,29 +163,25 @@ pub async fn run(
                 "No daemon is running on this machine ({socket}: {error}), so no agent was \
                  started. Start one first: open the TUI (`dot-agent-deck`), or the desktop app \
                  and press Start daemon, or run `dot-agent-deck daemon serve`; then run \
-                 `dot-agent-deck remote setup` again."
+                 `{again}` again."
             ));
         }
         Err(error) => {
             return SetupOutput::failed(format!(
                 "The daemon on this machine ({socket}) could not answer which agents it can \
-                 start ({error}), so no agent was started. Try `dot-agent-deck remote setup` \
-                 again in a moment."
+                 start ({error}), so no agent was started. Try `{again}` again in a moment."
             ));
         }
     };
-    let advertised = options.as_ref().is_some_and(|o| {
-        o.authoring_kinds
-            .iter()
-            .any(|k| k == AuthoringKind::AddDeck.as_str())
-    });
+    let advertised = options
+        .as_ref()
+        .is_some_and(|o| o.authoring_kinds.iter().any(|k| k == kind.as_str()));
     if !advertised {
-        return SetupOutput::failed(
-            "The daemon running on this machine is too old to start the agent that adds a deck, \
-             so nothing was started. Upgrade it onto this build with `dot-agent-deck daemon \
-             restart`, then run `dot-agent-deck remote setup` again."
-                .to_string(),
-        );
+        return SetupOutput::failed(format!(
+            "The daemon running on this machine is too old to start {agent}, so nothing was \
+             started. Upgrade it onto this build with `dot-agent-deck daemon restart`, then run \
+             `{again}` again."
+        ));
     }
     let command = match choose_agent(explicit, options.as_ref()) {
         AgentChoice::Start(command) => command,
@@ -151,18 +189,17 @@ pub async fn run(
             return SetupOutput::failed(format!(
                 "Several agents are installed here ({}), and no `default_command` is set, so \
                  nothing was started. Say which to use with `--command`, for example \
-                 `dot-agent-deck remote setup --command claude`.",
+                 `{again} --command claude`.",
                 labels.join(", ")
             ));
         }
         AgentChoice::None => {
-            return SetupOutput::failed(
+            return SetupOutput::failed(format!(
                 "No supported agent is installed on this machine, so nothing was started. Install \
                  one (see `dot-agent-deck docs installation`), or name the command that starts \
                  yours with `--command` (a launcher such as `devbox run claude` is not detected), \
-                 or add the deck by hand with `dot-agent-deck remote add <name> <user@host>`."
-                    .to_string(),
-            );
+                 or {by_hand}."
+            ));
         }
     };
     let pane_id = mint_pane_id();
@@ -179,10 +216,7 @@ pub async fn run(
         )],
         ..Default::default()
     };
-    match client
-        .start_form_authoring_agent(opts, AuthoringKind::AddDeck)
-        .await
-    {
+    match client.start_form_authoring_agent(opts, kind).await {
         Ok(GatedQuery::Answered(start))
             if stopped_at_launch(client, &start.agent_id, &pane_id, LAUNCH_SETTLE).await =>
         {
@@ -198,8 +232,7 @@ pub async fn run(
                 "Started an agent (`{command}`) to add a deck, in a new pane on this machine's \
                  daemon, in {home}.\nOpen it on the dashboard: in the TUI (`dot-agent-deck`) it is \
                  the card named \"{DISPLAY_NAME}\", and in the desktop app it is on the \
-                 Dashboard. Answer its questions there: it asks for the machine's address, the \
-                 user to log in as and a name for the deck.\n"
+                 Dashboard. Answer its questions there: it asks for {asks}.\n"
             ),
             stderr: String::new(),
             success: true,
@@ -214,10 +247,10 @@ pub async fn run(
         )),
         Err(error) if nothing_listens(&error) => SetupOutput::failed(format!(
             "The daemon on this machine stopped answering before the start was sent ({error}); \
-             nothing was started. Start it again, then run `dot-agent-deck remote setup` again."
+             nothing was started. Start it again, then run `{again}` again."
         )),
         Err(error) => SetupOutput::failed(format!(
-            "The start of the agent that adds a deck could not be confirmed ({error}): the \
+            "The start of {agent} could not be confirmed ({error}): the \
              daemon may have started it. Check the Dashboard, or run `dot-agent-deck list`, for \
              a card named \"{DISPLAY_NAME}\" before you retry, so you do not start a second one."
         )),

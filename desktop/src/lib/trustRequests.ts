@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { overlayStackIsEmpty } from "../hooks/useInertBackground";
 import type { DeckFleet, TrustRequest } from "../types";
 import { deckName } from "./displayText";
+import type { RepositoryStartApi } from "./repositoryStart";
 import {
   requestAnsweredElsewhereNotice,
   requestDeniedNotice,
@@ -53,6 +54,7 @@ import { startRefusalWords } from "./startRefusal";
 
 /** The runtime calls the flow needs. A runtime without `denyTrustRequest` shows no request. */
 export type TrustRequestRuntime = ProjectTrustRuntime & {
+  repositoryStart?: RepositoryStartApi;
   denyTrustRequest?: (deckId: string, id: number, digest: string) => Promise<void>;
 };
 
@@ -89,7 +91,8 @@ export function pendingTrustRequests(fleet: DeckFleet): PendingTrustRequest[] {
     const { connection } = deck;
     const deckId = connection.deckId;
     if (deckId === undefined || connection.status !== "connected") return [];
-    return (connection.trustRequests ?? []).map((request) => ({ key: requestKey(deckId, request), deckId, deckName: deckName(connection), request }));
+    /* A start from a repository is reviewed on its own (`waitingRepositoryStarts`). */
+    return (connection.trustRequests ?? []).filter((request) => !request.fromRepository).map((request) => ({ key: requestKey(deckId, request), deckId, deckName: deckName(connection), request }));
   });
 }
 

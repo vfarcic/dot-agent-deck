@@ -57,7 +57,7 @@ While a filter is set, a line under the header says what you see, such as `Showi
 
 ## Show only the agents that need you
 
-Open the **⋯** menu right of **Refresh** and choose **Needs you only**. The table then shows only the agents whose status is **NEEDS INPUT** or **BLOCKED**.
+Open the **⋯** menu right of **Refresh** and choose **Needs you only**. The table then shows only the agents whose status is **NEEDS INPUT** or **BLOCKED**, and, on a deck in a cluster, those that did not start or ended with their sandbox kept, until you close them.
 
 A **Needs you only ×** chip beside **Filter** turns it off. It combines with [the filter](#filter-the-dashboard). When no agent needs you, a line says so, and names each daemon that is not answering, since its agents are not counted. The TUI has no Needs you only.
 
@@ -70,10 +70,10 @@ The app uses the TUI's words for statuses, on the table and the counters ([Sessi
 | **THINKING**, **WORKING**, **COMPACTING** | Busy: reasoning, running a tool, or compacting its conversation. |
 | **NEEDS INPUT** | Waiting for you. Answer in its pane, or from the app when the deck knows the question; its row then shows `QUESTION` and how long it has waited, and the app sends a notification once it has waited 10 minutes ([When a question waits](../session-management.md#when-a-question-waits)). |
 | **WAITING** | Its turn ended while a command or subagent it started is still running (a hollow mark). It turns **IDLE** when they end ([Work left running after a turn](../session-management.md#work-left-running-after-a-turn)). |
-| **IDLE** | Finished its turn and waiting for a prompt. |
+| **IDLE** | Finished its turn and waiting for a prompt, or it has not reported yet, as an agent without hooks ([Troubleshooting → Hooks](../troubleshooting-agents.md#hooks)). |
 | **ERROR** | Something went wrong, including a message the deck could not deliver. Read the notice and open the pane. |
 | **BLOCKED** | The provider refused it: a usage limit or credit pool is exhausted. The pane says which limit. |
-| **RUNNING** | No status reported yet, such as a plain shell or an agent without hooks ([Troubleshooting → Hooks](../troubleshooting-agents.md#hooks)). |
+| **NO AGENT** | The pane runs no agent the deck recognises, such as a plain shell. It reads **ERROR** instead when a deck message could not be delivered to it. |
 
 ## Message delivery and handoffs
 
@@ -91,7 +91,7 @@ The pane has two tabs, **Terminal** and **Brief**. **Brief** shows the page the 
 
 The header names the agent (`prd-1401 / coder` for an orchestration role), its command in muted text, its status and badges. Rename an agent in the TUI (`r`); the Dashboard has no rename. Below it, a line such as `Background: 2 commands, 1 subagent · 3h 12m` shows work left running after a turn, and **TIME** and **TOOLS** show how long the agent has run and how many tool calls it made.
 
-**Previous agent**, **Next agent** and **Next needing you** in the header (`[`, `]` and `n` when not typing; press `Ctrl+D` first while typing) move between the agents the table shows, in its order. Moving this way leaves the keyboard where it was; press `Ctrl+D` or click the terminal to type. **Generate config** asks the agent to write `.dot-agent-deck.toml` ([Generate a config with an agent](#generate-a-config-with-an-agent)). The red **Close agent** button ends the agent ([Closing agents and orchestrations](#closing-agents-and-orchestrations)).
+**Previous agent**, **Next agent** and **Next needing you** in the header (`[`, `]` and `n` when not typing; press `Ctrl+D` first while typing) move between the agents the table shows, in its order. **Next needing you** also goes to the row of a team's role that did not start or that ended with its sandbox kept. Moving this way leaves the keyboard where it was; press `Ctrl+D` or click the terminal to type. **Generate config** asks the agent to write `.dot-agent-deck.toml` ([Generate a config with an agent](#generate-a-config-with-an-agent)). The red **Close agent** button ends the agent ([Closing agents and orchestrations](#closing-agents-and-orchestrations)).
 
 In the TUI, a mouse drag copies on release and `v` in command mode opens copy mode ([Keyboard Shortcuts → Copying text](../keyboard-shortcuts.md#copying-text)); over ssh the copy depends on your terminal ([Troubleshooting → Copy and paste](../troubleshooting.md#copy-and-paste)). In either client, agents such as Codex and Pi copy to the clipboard of the machine they run on, so with a remote daemon the copy may land there.
 
@@ -122,7 +122,7 @@ Open the agent's pane and press **Generate config**. The dialog asks whether to 
 ## Closing agents and orchestrations
 
 - **Stop one agent:** press **Close** on its row, or **Close agent** in its pane, then **Close agent** in the `Close <name>?` confirmation, which names the daemon.
-- **Stop every role of an orchestration:** press **Close** on its group header and confirm **Close all N roles**. A role's own confirmation offers **Close agent** (that role only) and **Close orchestration** (every role); on the orchestrator, **Close orchestration** is highlighted.
+- **Stop every role of an orchestration:** press **Close** on its group header and confirm **Close all N roles**. Roles that did not start or ended are closed too, and a team with no other role left has the button as well. A role's own confirmation offers **Close agent** (that role only) and **Close orchestration** (every role), which opens the group header's question; on the orchestrator, **Close orchestration** is highlighted.
 - **Keep the worktree:** for a dispatched unit, tick **Keep the worktree** before closing, and the unit's worktree stays on disk so you can start another agent in it. A notice `Worktree kept on request:` names the directory. After an upgrade, restart the daemon to get the checkbox.
 
 **Check it worked:** the row or group disappears. If the app cannot confirm that some roles stopped, it says how many may still run on which daemon; open the TUI against that daemon, or run `dot-agent-deck daemon status` on its host, to see what is still there.

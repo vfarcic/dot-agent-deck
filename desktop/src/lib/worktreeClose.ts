@@ -19,6 +19,8 @@ export interface KeptWorktree {
 export interface WorktreeCloseReport {
   kept: KeptWorktree | null;
   keepWorktree: string | null;
+  /** PRD #2662 M9f: the branches a team started from a repository leaves there, and the command that deletes them. */
+  leftBranches?: { note: string; command: string } | null;
 }
 
 export const NO_WORKTREE_CLOSE_REPORT: WorktreeCloseReport = { kept: null, keepWorktree: null };

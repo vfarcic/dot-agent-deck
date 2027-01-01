@@ -1,6 +1,6 @@
 # Orchestration
 
-An orchestration is a team of agents that DOT Deck (`dot-agent-deck`) starts together from a `.dot-agent-deck.toml` file in your project: one role, the **orchestrator**, takes your request and hands tasks to the other roles, the **workers**, with `dot-agent-deck delegate`; each worker reports back with `dot-agent-deck work-done`. You talk to the orchestrator, and it runs the team. To start one, open **New agent** in the desktop app or press `Ctrl+n` in the TUI, pick the project directory, and choose the `Orch: <name>` mode.
+An orchestration is a team of agents that DOT Deck (`dot-agent-deck`) starts together from a `.dot-agent-deck.toml` file in your project: one role, the **orchestrator**, takes your request and hands tasks to the other roles, the **workers**, with `dot-agent-deck delegate`; each worker reports back with `dot-agent-deck work-done`. You talk to the orchestrator, and it runs the team. On your computer or a server, its agents [run as you](substrate-credentials.md#what-an-agent-on-your-computer-or-a-server-can-reach). To start one, open **New agent** in the desktop app or press `Ctrl+n` in the TUI, pick the project directory, and choose the `Orch: <name>` mode.
 
 The desktop app shows an orchestration as an **ORCHESTRATION** group on its Dashboard, and the TUI opens it as an orchestration tab. It keeps running in the daemon when you close the desktop app or detach the TUI, and the workers' reports are in the orchestrator's pane when you come back. A video walkthrough of a coder → reviewer + auditor → release pipeline is at <https://youtu.be/ZIWWDDu02Ik>.
 
@@ -137,7 +137,7 @@ The deck starts Claude Code workers with prompt suggestions off, to save model r
 
 ### Closing an orchestration
 
-**Desktop:** the group's **Close** button (**Close all N roles**), or **Close orchestration** in any role's own close confirmation, which also offers **Close agent** for that role alone. **TUI:** `Ctrl+w` on the orchestration tab. Either stops every role's agent.
+**Desktop:** the group's **Close** button (**Close all N roles**), or **Close orchestration** in any role's own close confirmation, which then asks the same (**Close agent** there closes that role alone). **TUI:** `Ctrl+w` on the orchestration tab. Either stops every role's agent.
 
 ### Restarting and spawning worker panes
 
@@ -242,9 +242,11 @@ The role's `command` starts the agent through a launcher. Add an [`agent`](orche
 
 ### A role card says "Exited"
 
-The role's command ended on its own: a launcher that fails in that directory, a binary missing from the daemon's `PATH`, or an agent that exits while loading. The desktop row and the TUI card say **Exited**, why (such as `its command exited (code 1)`) and the pane's **Last output**. The desktop app hides exited rows until you press **Show all**; a group whose roles have all exited has no **Close** button, so close it from the TUI ([Closing Agents](closing-agents.md)).
+The role has ended. The desktop row and the TUI card say **Exited**, why, and the pane's **Last output**. Usually the role's command ended on its own: a launcher that fails in that directory, a binary missing from the daemon's `PATH`, or an agent that exits while loading, and the reason reads like `its command exited (code 1)`. The desktop app hides exited rows until you press **Show all**; a group whose roles have all exited has no **Close** button, so close it from the TUI ([Closing Agents](closing-agents.md)).
 
-Run the role's `command` yourself in the orchestration's directory to see the error and fix it, then have the orchestrator run `dot-agent-deck pane restart <role>`, or start the orchestration again.
+When the command ended on its own, run the role's `command` yourself in the orchestration's directory to see the error and fix it, then have the orchestrator run `dot-agent-deck pane restart <role>`, or start the orchestration again.
+
+A role that runs in Agent Substrate can also end because the deck lost its agent. Its card then carries the `Substrate · link lost` mark and says `its Substrate link was lost`, and its **Last output** says what happened. [What an agent's badge says](substrate.md#what-an-agents-badge-says) explains the mark and what to do next.
 
 ### A delegated worker never came up
 

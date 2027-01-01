@@ -150,7 +150,7 @@ This is the doorbell: a message waits and native wake is unavailable. It is expe
 
 The deck is not typing the doorbell into this agent. **Type a prompt in the agent's own pane**: a working integration hands over the messages at that turn; otherwise ask the agent to run `dot-agent-deck inbox fetch`. Sending another message or delegating again waits the same way. **Let the agent take its messages before restarting it**: a restart does not hand them to its replacement.
 
-Run `dot-agent-deck daemon status`: a line under the table names the cause, for example `2: messages held (cannot_type/unknown_release): …`, and `--json` has it in `inbox.hold_detail.cause`. The daemon also writes each change of cause to [its log](troubleshooting.md#the-daemons-own-log) in a `doorbell hold` line, so you can look it up later. The table's `pane release` lines are in that log too.
+Run `dot-agent-deck daemon status`: a line under the table names the cause, for example `2: messages held (cannot_type/unknown_release): …`, and `--json` has it in `inbox.hold_detail.cause`. The daemon also writes each change of cause to [its log](troubleshooting.md#the-daemons-own-log) (for a deck in a cluster, [the pod's](remote-kubernetes-troubleshooting.md#read-the-decks-log)) in a `doorbell hold` line, so you can look it up later. The table's `pane release` lines are in that log too.
 
 | Cause | What to do |
 | --- | --- |
@@ -162,6 +162,8 @@ Run `dot-agent-deck daemon status`: a line under the table names the cause, for 
 | `agent_unproven` | Update the deck. |
 | `scanner_geometry`, `scanner_budget` | The pane was very large. Make the window smaller and start the agent afresh. |
 | `release_conflict`, `input_mode_conflict`, `attempt_exhausted` | Send the agent a prompt so it takes its messages, then restart it from the deck. |
+| `sandbox_starting`, `sandbox_reconnecting`, `sandbox_waking`, `sandbox_wake_failed` | An agent on a deck in a cluster that the deck can't reach now. It gets its messages once the deck does; if that takes long, see [Troubleshoot a Deck in a Cluster](remote-kubernetes-troubleshooting.md#when-messages-wait-for-an-agent). |
+| `box_not_checked` in a cluster | Something was typed into the agent's input box. Send the agent a prompt. |
 | `box_not_checked` (Codex) | Something was typed into a Codex whose box the deck can't check (a shell pane, a launcher not naming Codex, macOS or Windows). Your answer to a question Codex asks as it starts, such as whether to trust the folder, counts. For a launcher, add `agent = "codex"` beside the role's `command` ([Declaring the agent behind a launcher command](orchestration-config.md#declaring-the-agent-behind-a-launcher-command)) and restart the agent. |
 | `key_binding` (Codex) | [A key binding uses a letter the deck types](#a-codex-card-says-a-key-binding-uses-a-letter-the-deck-types). |
 | `paste_as_keys` (Codex on Windows) | [The deck can't type its notice](#a-codex-card-on-windows-says-the-deck-cant-type-its-notice). |

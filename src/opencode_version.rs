@@ -287,14 +287,8 @@ fn run_version_within(
     path_env: Option<&std::ffi::OsStr>,
     timeout: Duration,
 ) -> Option<String> {
-    use std::io::Read as _;
     let mut command = std::process::Command::new(path);
-    command
-        .arg("--version")
-        .env_clear()
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null());
+    command.arg("--version").env_clear();
     if let Some(path_env) = path_env {
         command.env("PATH", path_env);
     }
@@ -322,10 +316,31 @@ fn run_version_within(
     }
     crate::platform::shell::skip_working_directory(&mut command);
     #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        command.current_dir("/").process_group(0);
-    }
+    command.current_dir("/");
+    run_probe(command, timeout)
+}
+
+/// PRD #2662: the version `command`, an OpenCode's `--version` as the caller
+/// has it run (the agent host runs it as the agent), says within `timeout`.
+/// Blocking.
+#[cfg(unix)]
+pub(crate) fn version_said_by(
+    command: std::process::Command,
+    timeout: Duration,
+) -> Option<Version> {
+    parse_version(&run_probe(command, timeout)?)
+}
+
+/// Run `command`, as [`run_version`] describes, in a process group of its
+/// own.
+fn run_probe(mut command: std::process::Command, timeout: Duration) -> Option<String> {
+    use std::io::Read as _;
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command.spawn().ok()?;
     // An npm `opencode.cmd` runs Node under `cmd.exe`, which a kill of the
     // direct child alone would leave running. Every return below but the
@@ -505,11 +520,21 @@ pub fn opencode_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
+/// `command` split after the variables set in front of its program
+/// (`NAME='a value' opencode`).
+#[cfg(unix)]
+pub(crate) fn after_assignments(command: &str) -> (&str, &str) {
+    let words = shell_words(command);
+    let mut words = words.iter();
+    let program = words.find(|w| !crate::event::is_env_assignment(w.text));
+    command.split_at(program.map_or(command.len(), |w| w.start))
+}
+
 /// The program token of `command`: its first whitespace-separated word, when
 /// that names an OpenCode binary ([`opencode_name`], or a path ending in
 /// one). A quoted or otherwise unusual first word is not one: the deck does
 /// not parse shell syntax here.
-fn opencode_program(command: &str) -> Option<&str> {
+pub(crate) fn opencode_program(command: &str) -> Option<&str> {
     let program = command.split_whitespace().next()?;
     if program.contains(['"', '\'', '$', '`', '\\', '=']) {
         return None;
@@ -699,11 +724,33 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--hostname",
 ];
 
+/// Whether `arg`, an OpenCode flag as typed, takes the next word as its value:
+/// a [`VALUE_FLAGS`] flag written without `=`, or short flags given together
+/// whose first one that takes a value is the last (`-cm`, but not `-mc`, where
+/// `c` is the value of `-m`).
+pub(crate) fn takes_next_word(arg: &str) -> bool {
+    if arg.contains('=') {
+        return false;
+    }
+    if arg.starts_with("--") {
+        return VALUE_FLAGS.contains(&arg);
+    }
+    let takes = |c: char| {
+        VALUE_FLAGS
+            .iter()
+            .any(|flag| flag.strip_prefix('-') == Some(c.encode_utf8(&mut [0; 4])))
+    };
+    arg.strip_prefix('-')
+        .and_then(|letters| letters.find(takes).map(|at| &letters[at..]))
+        .is_some_and(|from| from.chars().count() == 1)
+}
+
 /// The index in `args` (a command's words after its program) of the first
 /// word that is not a flag or a flag's value: OpenCode's subcommand, or a
 /// directory, when the command names one. Flags may come before the
 /// subcommand (`opencode --auto mini`, accepted by 2.2.5), so they are
-/// skipped; a [`VALUE_FLAGS`] flag written without `=` skips its value too.
+/// skipped, each with the value it takes from the next word
+/// ([`takes_next_word`]).
 pub fn first_positional<S: AsRef<str>>(args: &[S]) -> Option<usize> {
     let mut n = 0;
     while let Some(arg) = args.get(n).map(AsRef::as_ref) {
@@ -711,11 +758,7 @@ pub fn first_positional<S: AsRef<str>>(args: &[S]) -> Option<usize> {
             return (n + 1 < args.len()).then_some(n + 1);
         }
         if arg.starts_with('-') && arg.len() > 1 {
-            n += if !arg.contains('=') && VALUE_FLAGS.contains(&arg) {
-                2
-            } else {
-                1
-            };
+            n += if takes_next_word(arg) { 2 } else { 1 };
             continue;
         }
         return Some(n);

@@ -128,6 +128,7 @@ pub(super) async fn dispatch_single(
 ) -> SpawnHandle {
     let dir = deck.root.path().join(name);
     let req = SpawnRequest {
+        repository: None,
         work_id: None,
         task_name: format!("dispatch-{name}"),
         working_dir: dir.to_string_lossy().into_owned(),
@@ -171,6 +172,7 @@ pub(super) async fn dispatch_orchestration(
         is_start_role: idx == 0,
     };
     let req = SpawnRequest {
+        repository: None,
         work_id: None,
         task_name: format!("dispatch-{name}"),
         working_dir: dir.to_string_lossy().into_owned(),
@@ -182,6 +184,7 @@ pub(super) async fn dispatch_orchestration(
             config: Box::new(OrchestrationConfig {
                 default: false,
                 on_demand: false,
+                branches: Default::default(),
                 name: name.to_string(),
                 roles: vec![OrchestrationRoleConfig {
                     agent: None,
@@ -191,6 +194,7 @@ pub(super) async fn dispatch_orchestration(
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 }],
             }),
         }),
@@ -911,6 +915,7 @@ fn dispatch_single_task(
     let registry = Arc::clone(&deck.registry);
     let dir = deck.root.path().join(name);
     let req = SpawnRequest {
+        repository: None,
         work_id: None,
         task_name: format!("dispatch-{name}"),
         working_dir: dir.to_string_lossy().into_owned(),

@@ -28,6 +28,7 @@ fn role(name: &str, command: &str, prompt: &str) -> OrchestrationRoleConfig {
         description: Some(format!("The {name} of the team")),
         prompt_template: Some(prompt.to_string()),
         clear: false,
+        size: None,
     }
 }
 
@@ -35,6 +36,7 @@ fn orchestration(roles: Vec<OrchestrationRoleConfig>) -> OrchestrationConfig {
     OrchestrationConfig {
         default: false,
         on_demand: false,
+        branches: Default::default(),
         name: "team".to_string(),
         roles,
     }

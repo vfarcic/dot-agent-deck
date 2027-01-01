@@ -14,11 +14,11 @@ Statuses come from each agent's hooks ([Agent Hooks](agent-hooks.md)). The deskt
 | working | **Working** | `Working` | The agent is running a tool; the card shows which. | Nothing. |
 | compacting | **Compacting** | `Compacting` | The agent is compressing its context window. | Nothing. |
 | needs input | **Needs Input** | `WaitingForInput` | The agent waits for a permission answer, a menu choice or other input. | Answer it in the pane. In the TUI's command mode, `y` / `n` on the selected card type `y` or `n` into the pane (Codex takes them as approve / deny; Claude Code and OpenCode ignore them). |
-| idle | **Idle** | `Idle` | The agent finished its turn, or you interrupted it, and it waits for a prompt. | Give it the next prompt. |
+| idle | **Idle** | `Idle` | The agent finished its turn, or you interrupted it, and it waits for a prompt; or it has not reported yet. | Give it the next prompt. If its status never changes while it works, see [Troubleshooting → Hooks](troubleshooting-agents.md#hooks). |
 | waiting | **Waiting** | `Waiting` | The turn ended while a command or subagent started in it still runs, such as a build, a server or a subagent reviewing code ([Work left running after a turn](#work-left-running-after-a-turn)). | Nothing: it turns **Idle** when they end. You can still prompt it. |
 | error | **Error** | `Error` | The agent reported a failure (an API error, a model the account cannot use), or a deck message could not be delivered. | Read the pane and any `not delivered: …` notice. |
 | blocked | **Blocked** | `Blocked` | The agent's provider refused it because a usage limit or credit pool is exhausted. | Wait for the limit to reset, switch account or provider, or add credit ([Blocked](#blocked)). |
-| running | **No agent** | — | The pane runs no agent the deck recognises (such as a shell), or the agent has not reported yet. | If it is an agent, see [Troubleshooting → Hooks](troubleshooting-agents.md#hooks). |
+| no agent | **No agent** | — | The pane runs no agent the deck recognises, such as a shell. It reads **Error** instead when a deck message could not be delivered to it. | If it is an agent, see [Troubleshooting → Hooks](troubleshooting-agents.md#hooks). |
 
 A status a client does not know (one from a newer daemon) shows as **Idle**.
 

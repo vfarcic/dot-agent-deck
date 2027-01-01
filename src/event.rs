@@ -150,13 +150,25 @@ impl AgentType {
     /// Everything still degrades to `None` for an unrecognized binary, so a
     /// non-agent command is never misclassified.
     pub fn from_command(cmd: Option<&str>) -> Option<Self> {
-        let tokens = tokenize_command(cmd?);
-        detect_from_tokens(&tokens, DETECT_RECURSION_BUDGET)
+        let program = command_program(cmd?)?;
+        crate::agent_registry::detect_from_basename(basename(&program))
     }
 }
 
+/// The word of `cmd` that names the program it runs, looked for as
+/// [`AgentType::from_command`] does.
+pub(crate) fn command_program(cmd: &str) -> Option<String> {
+    program_in_tokens(&tokenize_command(cmd), DETECT_RECURSION_BUDGET)
+}
+
+/// The file name of `token`, or all of it when it has none.
+fn basename(token: &str) -> &str {
+    let name = std::path::Path::new(token).file_name();
+    name.and_then(|s| s.to_str()).unwrap_or(token)
+}
+
 /// PRD #20 finding R20-016: hard cap on shell-launcher recursion, decremented
-/// across [`detect_from_tokens`] calls (NOT reset per call). A deeply nested
+/// across [`program_in_tokens`] calls (NOT reset per call). A deeply nested
 /// `sh -c "sh -c \"sh -c …\""` can otherwise recurse until stack exhaustion;
 /// with an explicit budget each `-c` level costs one unit and the chain
 /// terminates safely at `None`.
@@ -207,9 +219,9 @@ pub(crate) fn is_env_assignment(token: &str) -> bool {
     }
 }
 
-/// Resolve the agent type from an already-tokenized command, looking through
+/// The program an already-tokenized command runs, looking through
 /// `env`/`sudo`/shell-launcher prefixes. See [`AgentType::from_command`].
-fn detect_from_tokens(tokens: &[String], budget: usize) -> Option<AgentType> {
+fn program_in_tokens(tokens: &[String], budget: usize) -> Option<String> {
     // R20-016: the recursion budget is decremented across calls (a `-c` script
     // recurse below spends one unit), so a deeply nested `sh -c "sh -c …"` can no
     // longer recurse until stack exhaustion — it terminates at `None`.
@@ -224,10 +236,7 @@ fn detect_from_tokens(tokens: &[String], budget: usize) -> Option<AgentType> {
             idx += 1;
         }
         let token = tokens.get(idx)?;
-        let basename = std::path::Path::new(token)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(token.as_str());
+        let basename = basename(token);
 
         // `env` / `sudo` prefix: skip the launcher and any of its own flags,
         // `VAR=VALUE` assignments, and — R20-016 — the ARGUMENT of an
@@ -271,18 +280,17 @@ fn detect_from_tokens(tokens: &[String], budget: usize) -> Option<AgentType> {
                         && let Some(script) = tokens.get(j + 1)
                     {
                         let inner = tokenize_command(script);
-                        return detect_from_tokens(&inner, budget - 1);
+                        return program_in_tokens(&inner, budget - 1);
                     }
                     j += 1;
                 } else {
                     break;
                 }
             }
-            return crate::agent_registry::detect_from_basename(basename);
         }
 
-        // An ordinary binary token — resolve it directly.
-        return crate::agent_registry::detect_from_basename(basename);
+        // An ordinary binary token, or a shell that runs no script.
+        return Some(token.clone());
     }
     None
 }
@@ -1995,6 +2003,9 @@ fn agent_event_value(
 /// New message types (e.g. `WorkDone`) include `"message_type": "work_done"` so the
 /// daemon can distinguish them.  The daemon tries `DaemonMessage` first, then falls
 /// back to `AgentEvent`.
+// One is parsed from its line and handed on, never kept in bulk, so boxing the
+// large variant would buy nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "message_type")]
 pub enum DaemonMessage {
@@ -2895,6 +2906,12 @@ pub struct ListTargetsRequest {
     /// [`DispatchSignal::dir`]: an older daemon ignores it and lists the pane's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dir: Option<String>,
+    /// PRD #2662 M9g: list what a deck in a cluster can start from this
+    /// repository. Reading it takes longer than a caller waits here, so the
+    /// listing arrives in the caller's inbox. Same gate as
+    /// [`DispatchSignal::repository`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<crate::substrate::repository::RepositorySource>,
 }
 
 /// PRD #220: the daemon's reply to a [`DaemonMessage::ListTargets`], one JSON
@@ -3216,6 +3233,9 @@ pub struct DelegateResponse {
     /// `dot-agent-deck inbox list`. Additive on the hook socket.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub message_ids: Vec<String>,
+    /// PRD #2662 M9g: what each worker started with a size got, in words.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sizes: Vec<String>,
     /// Issue #545: the worker pane each dispatched role resolved to, one entry
     /// per pane in fan-out order, so `delegate` can tell the orchestrator which
     /// worker the task was queued for. The same claim as [`Self::delivered`]:
@@ -3315,6 +3335,7 @@ impl Default for DelegateResponse {
             superseded: Vec::new(),
             blocked: Vec::new(),
             message_ids: Vec::new(),
+            sizes: Vec::new(),
             delivered_panes: Vec::new(),
             instance_start_failures: Vec::new(),
         }
@@ -3362,6 +3383,10 @@ pub struct DelegateSignal {
     /// regardless, which is what `--supersede` asks for anyway.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supersede: bool,
+    /// PRD #2662 M9g: the size of the sandbox of a worker this delegate
+    /// starts. Same gate as [`DispatchSignal::repository`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<crate::substrate::settings::SizeSettings>,
     pub timestamp: DateTime<Utc>,
 }
 
@@ -3527,6 +3552,16 @@ impl RestartRoleResponse {
     /// restart-role response. See [`Self::kind`].
     pub fn is_restart_role_reply(&self) -> bool {
         self.kind.as_deref() == Some(RESTART_ROLE_RESPONSE_KIND)
+    }
+
+    /// What `pane restart` prints when the restart of `role` failed. The
+    /// reader is an agent, so what the error quotes from outside the deck
+    /// keeps its frame.
+    pub fn failure_line(&self, role: &str) -> String {
+        format!(
+            "Error: restart of role {role} failed: {}",
+            self.error.as_deref().unwrap_or("unknown error")
+        )
     }
 }
 
@@ -3750,6 +3785,16 @@ pub enum BroadcastMsg {
     /// tag as [`Self::Unknown`] and the stream survives.
     #[serde(rename = "restore_warning")]
     RestoreWarning(crate::launch_mark::RestoreWarningNotice),
+    /// PRD #2662 M2: an agent running in Substrate changed link state
+    /// (starting, connected, reconnecting, link lost). Sent once when the
+    /// agent is published and on each change, so a client can badge the
+    /// pane without listing again; the same value rides the agent's record
+    /// ([`crate::agent_pty::AgentRecord::placement`]).
+    ///
+    /// Additive, so no `PROTOCOL_VERSION` bump: a client predating it reads
+    /// the tag as [`Self::Unknown`] and the stream survives.
+    #[serde(rename = "placement")]
+    Placement(crate::agent_pty::PlacementNotice),
     /// PR #2660 fix24: an agent's display name was set through the daemon
     /// ([`crate::daemon_protocol::AttachRequest::SetAgentLabel`]), by any
     /// client: the desktop app's Rename, or a TUI's. Sent only on a
@@ -4075,6 +4120,16 @@ pub struct DispatchSignal {
     /// daemon first, and that case is no `.breaking.md`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dir: Option<String>,
+    /// PRD #2662 M9g: the repository the unit starts from, on a deck in a
+    /// cluster. A daemon that predates it ignores the key and would dispatch
+    /// something else, so a sender includes it (or [`Self::size`]) only on a
+    /// connection whose [`HookCapabilitiesReply::repository_dispatch`] named
+    /// [`REPOSITORY_DISPATCH`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<crate::substrate::repository::RepositorySource>,
+    /// The size of the sandbox of each of the unit's agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<crate::substrate::settings::SizeSettings>,
     pub timestamp: DateTime<Utc>,
 }
 
@@ -5134,6 +5189,11 @@ pub struct HookCapabilitiesReply {
     /// one and cannot take it for a fresh task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegate_addendum: Option<u32>,
+    /// PRD #2662 M9g: this daemon reads the repository and the size of a
+    /// dispatch, a delegate and a listing at this version
+    /// ([`REPOSITORY_DISPATCH`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_dispatch: Option<u32>,
     /// On a refusal (the provenance gate), its stable code and sentence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
@@ -5155,6 +5215,12 @@ pub const EDITOR_FRONTIER: u32 = 1;
 /// A sender requires equality ([`HookCapabilitiesReply::dispatch_launch`]),
 /// never `>=`.
 pub const DISPATCH_LAUNCH: u32 = 1;
+
+/// PRD #2662 M9g: the version of [`DispatchSignal::repository`] and
+/// [`DispatchSignal::size`], and of the same on a delegate and a listing, this
+/// build speaks. A sender requires equality
+/// ([`HookCapabilitiesReply::repository_dispatch`]), never `>=`.
+pub const REPOSITORY_DISPATCH: u32 = 1;
 
 /// PRD #2374: the version of [`DaemonMessage::CardPublish`] this build speaks.
 /// A sender requires equality ([`HookCapabilitiesReply::agent_card`]), never
@@ -6077,6 +6143,7 @@ mod tests {
     #[test]
     fn serialize_deserialize_delegate_signal() {
         let signal = DelegateSignal {
+            size: None,
             pane_id: "pane-1".into(),
             task: "Implement login".into(),
             to: vec!["coder".into()],
@@ -6540,6 +6607,7 @@ mod tests {
         let ts = chrono::Utc::now();
         vec![
             DaemonMessage::Delegate(DelegateSignal {
+                size: None,
                 pane_id: "p".into(),
                 task: "t".into(),
                 to: vec!["worker".into()],
@@ -6560,6 +6628,8 @@ mod tests {
                 token: None,
             }),
             DaemonMessage::Dispatch(DispatchSignal {
+                repository: None,
+                size: None,
                 pane_id: "p".into(),
                 name: "unit".into(),
                 task: None,
@@ -6571,6 +6641,7 @@ mod tests {
                 dir: None,
             }),
             DaemonMessage::ListTargets(ListTargetsRequest {
+                repository: None,
                 pane_id: "p".into(),
                 token: None,
                 dir: None,

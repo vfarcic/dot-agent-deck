@@ -158,6 +158,31 @@ title = "Remote Recipes"
 description = "Bootstrap commands for a Linux or macOS host, the reverse-tunnel recipes, and reading remote doctor's output."
 
 [[page]]
+slug = "remote-kubernetes"
+title = "Run a Deck in a Kubernetes Cluster"
+description = "Install a DOT Deck in a Kubernetes cluster with Agent Substrate and work with it from your computer: what you need, Add a deck (by an agent, by hand or with cluster-deck check, prepare and verify), remote add --kubernetes, connect, the first agent and team from a git repository, closing, upgrading with Helm, changing credentials and removing the deck."
+
+[[page]]
+slug = "substrate"
+title = "Agents on a Deck in a Cluster"
+description = "How AI coding agents run on a DOT Deck in a Kubernetes cluster: what the agent image holds and how to extend it or add Antigravity, which agents run there and their gaps, what cannot run in a sandbox (Docker, KinD), the Substrate badges, sleeping agents, restarts of the deck, each setting (Settings → Substrate, the TUI's `,`, dot-agent-deck substrate show/set/test) and the connection check."
+
+[[page]]
+slug = "substrate-teams"
+title = "Start a Team from a Repository"
+description = "Start an orchestration from a git repository on a DOT Deck in a Kubernetes cluster, from New agent to merged work: the review, the branches each start makes and how to name them ([orchestrations.branches] base and role, or Advanced in the review), what asks a person again and what is only listed, approving an agent's start, Revoke trust, what a worker finds in its clone at its next task, and what a restart of the deck leaves."
+
+[[page]]
+slug = "substrate-credentials"
+title = "Credentials, Network and Isolation"
+description = "What an AI agent can reach: on your computer or a server it runs as you, with everything you have, and how to isolate it; on a DOT Deck in a Kubernetes cluster, model and git credentials from Kubernetes Secrets that the agent never holds (--credential anthropic, claude-subscription, openai, git:<host>, custom:<host>), the sites it may reach (network.allow, network.defaults), allowing a blocked site (b in the TUI, or dot-agent-deck substrate allow), and who can read a sleeping agent's snapshot."
+
+[[page]]
+slug = "remote-kubernetes-troubleshooting"
+title = "Troubleshoot a Deck in a Cluster"
+description = "Fix a DOT Deck in a Kubernetes cluster and its agents: the deck's log with kubectl logs, an agent that did not start (no room, a failed clone), Start again, an agent out of memory, a lost sandbox, a blocked site, a deck that is not ready, a kubectl port-forward that ended, a refused upgrade, a removal that stopped partway, and putting the list of agents back."
+
+[[page]]
 slug = "keyboard-shortcuts"
 title = "Keyboard Shortcuts"
 description = "Every DOT Deck TUI keyboard shortcut and mouse action, the prompt-editing keys shared with the desktop app, and how to customize them in keybindings.toml."

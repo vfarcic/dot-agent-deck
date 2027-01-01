@@ -28,7 +28,10 @@ CASE, HELPER, ROOT = sys.argv[1:]
 ROOT = Path(ROOT)
 INSTANCE = Path(HELPER).parent
 LISTENER = socket.socket(fileno=3)
-TRACE = ROOT / "trace"
+# In memory, never on disk: the helper writes a line around each call it
+# makes, inside the second these cases time, and on a busy disk one such write
+# took two seconds. That is this script's instrument, not the helper.
+TRACE = Path(f"/proc/{os.getpid()}/fd/{os.memfd_create('trace')}")
 FIFO = ROOT / "pause"
 EXPORT = ROOT / "codex/editor/.tmpfault.md"
 EXPORT.parent.mkdir(parents=True)

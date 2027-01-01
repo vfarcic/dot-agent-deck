@@ -1887,6 +1887,7 @@ async fn dispatch_orchestration(
     approve(dir);
     dot_agent_deck::spawn::spawn(
         dot_agent_deck::spawn::SpawnRequest {
+            repository: None,
             work_id: None,
             task_name: format!("dispatch-{name}"),
             working_dir: dir.to_string_lossy().into_owned(),
@@ -3210,6 +3211,7 @@ async fn run_hostile_live_list_server(listener: IpcListener) {
             if let AttachRequest::ListAgents = req {
                 let over_long = "a".repeat(100_000);
                 let hostile = AgentRecord {
+                    placement: None,
                     input_held: None,
                     input_discarded: None,
                     project_config_exists: None,

@@ -23,10 +23,11 @@
  * having two rows, so a later PRD removing one does not silently delete the
  * coverage.
  */
-import { Bell, Palette, Server, Sparkles, ZoomIn } from "lucide-react";
+import { Bell, Boxes, Palette, Server, Sparkles, ZoomIn } from "lucide-react";
 import { AppearancePanel } from "../components/AppearancePanel";
 import { EndpointsPanel } from "../components/EndpointsPanel";
 import { NotificationsPanel } from "../components/NotificationsPanel";
+import { SubstratePanel } from "../components/SubstratePanel";
 import { WhatsNewPanel } from "../components/WhatsNewPanel";
 import { ZoomPanel } from "../components/ZoomPanel";
 import type { SettingsSection } from "./settingsContract";
@@ -40,6 +41,8 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   { id: "zoom", label: "Zoom", icon: ZoomIn, component: ZoomPanel },
   // Issue #2075: when to post the one notification for a question nobody has answered.
   { id: "notifications", label: "Notifications", icon: Bell, component: NotificationsPanel },
+  // PRD #2662: a deck's Substrate connection, read and written through its daemon.
+  { id: "substrate", label: "Substrate", icon: Boxes, component: SubstratePanel },
   // PRD #2905: reopen the What's new list after it was dismissed.
   { id: "whats-new", label: "What's new", icon: Sparkles, component: WhatsNewPanel },
 ];

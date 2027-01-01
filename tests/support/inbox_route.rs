@@ -21,6 +21,9 @@ pub const UNDELIVERED_MS: &str = "DOT_AGENT_DECK_INBOX_UNDELIVERED_NOTICE_AFTER_
 /// (PRD #1666 part 3, round 5: such a report is a note and completes nothing).
 pub const NOTE_LABEL: &str = "names no task, so the deck marked no task complete";
 const CLIENT_LOG: &str = "client-seed.log";
+/// When the deck rings again for a message whose line it took back: the ring
+/// schedule the daemons here run with.
+const RINGS_AGAIN: Duration = Duration::from_secs(30);
 
 fn client_log_tail(endpoint: &impl Endpoint) -> String {
     let path = endpoint.cwd().join(CLIENT_LOG);
@@ -384,9 +387,13 @@ pub fn fetched(
     fetch_enable(pane);
     inbox::status(endpoint, pane, "idle", "codex");
     let path = pane.capture.with_extension("fetches");
+    let arrived = || std::fs::read_to_string(&path).is_ok_and(|text| text.contains(id));
+    // On a machine that stalls the deck can delete a line it typed and ring
+    // again later. What it deleted is checked below.
+    let taken_back = || inbox::bytes(pane).contains(&0x7f);
     assert!(
-        common::wait_until(WAIT, || std::fs::read_to_string(&path)
-            .is_ok_and(|text| text.contains(id))),
+        common::wait_until(WAIT, arrived)
+            || (taken_back() && common::wait_until(RINGS_AGAIN, arrived)),
         "doorbell must make the in-pane CLI fetch {id}; bytes={:?}, screen={}",
         inbox::bytes(pane),
         inbox::screen(endpoint, pane)

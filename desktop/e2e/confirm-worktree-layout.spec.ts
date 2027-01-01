@@ -6,23 +6,27 @@ import { test } from "./support/load-budget";
 
 const LONG_PATH = `/home/dev/${"nested-project-directory/".repeat(90)}dispatch-kept-tail`;
 
-/** [name, the dirty kept-worktree note's path, the worktree the "Keep the worktree" box is offered for]. */
+/** PRD #2662 M9f: what a team of forty started from a repository leaves there. */
+const LEFT_COMMAND = `git push https://github.com/acme/widgets --delete${Array.from({ length: 40 }, (_, at) => ` \\\n  refs/heads/deck/${"long-team-name-".repeat(8)}/1a2b3c4d/coder-${at + 1}`).join("")}`;
+
+/** [name, the dirty kept-worktree note's path, the worktree the "Keep the worktree" box is offered for, the command for the branches a team leaves]. */
 const CASES = [
-  ["no warning", null, null],
-  ["short path", "/home/dev/dispatch-kept", null],
-  ["long path", LONG_PATH, null],
-  ["keep worktree and no warning", null, "/home/dev/dispatch-clean"],
-  ["short path and keep worktree", "/home/dev/dispatch-kept", "/home/dev/dispatch-kept"],
-  ["long path and keep worktree", LONG_PATH, LONG_PATH],
+  ["no warning", null, null, null],
+  ["short path", "/home/dev/dispatch-kept", null, null],
+  ["long path", LONG_PATH, null, null],
+  ["keep worktree and no warning", null, "/home/dev/dispatch-clean", null],
+  ["short path and keep worktree", "/home/dev/dispatch-kept", "/home/dev/dispatch-kept", null],
+  ["long path and keep worktree", LONG_PATH, LONG_PATH, null],
+  ["the branches of a large team", null, null, LEFT_COMMAND],
 ] as const;
 
-for (const [name, path, keepPath] of CASES) {
+for (const [name, path, keepPath, command] of CASES) {
   const offerKeep = keepPath !== null;
-  /** Scenario: close a dispatched agent in a short window, reading either no warning or a short/long kept-worktree path, with or without the "Keep the worktree" checkbox. Every button and the checkbox remain fully on screen; the long warning can be scrolled to its identifying tail, Cancel leaves the agent alone, and Close sends its stop request, keeping the worktree when the box is ticked. */
+  /** Scenario: close a dispatched agent in a short window, reading either no warning a short/long kept-worktree path or the branches a large team leaves, with or without the "Keep the worktree" checkbox. Every button and the checkbox remain fully on screen; the long warning can be scrolled to its identifying tail and the branches to the last one, Cancel leaves the agent alone, and Close sends its stop request, keeping the worktree when the box is ticked. */
   test(`close confirmation stays reachable with ${name}`, async ({ page }) => {
     await page.setViewportSize({ width: 640, height: 320 });
     // Exercise the live preview through Tauri's IPC seam, with no real daemon.
-    await page.addInitScript(({ path, keepPath }) => {
+    await page.addInitScript(({ path, keepPath, command }) => {
       const callbacks = new Map<number, (event: unknown) => void>();
       let notifySnapshot: ((event: unknown) => void) | undefined;
       let next = 0;
@@ -49,7 +53,7 @@ for (const [name, path, keepPath] of CASES) {
           if (command === "desktop_get_settings") return { settings: { version: 1, appearance: { mode: "system" }, zoom: { level: 1 } } };
           if (command === "desktop_set_zoom") return args.level;
           // The report shape `previewWorktreeClose` resolves with (`WorktreeCloseReport`, issue #1958).
-          if (command === "desktop_worktree_close_preview") return { kept: path ? { path, confirmed_dirty: true } : null, keepWorktree: keepPath };
+          if (command === "desktop_worktree_close_preview") return { kept: path ? { path, confirmed_dirty: true } : null, keepWorktree: keepPath, leftBranches: command ? { note: "The team's branches stay.", command } : null };
           if (command === "desktop_run_action" && (args.action as { type?: string })?.type === "stop_agent") {
             (window as unknown as { __stops: unknown[] }).__stops = [...((window as unknown as { __stops?: unknown[] }).__stops ?? []), args.action];
             snapshot.agents = [];
@@ -60,7 +64,7 @@ for (const [name, path, keepPath] of CASES) {
         },
       } });
       Object.defineProperty(window, "__TAURI_EVENT_PLUGIN_INTERNALS__", { value: { unregisterListener: (_event: string, id: number) => callbacks.delete(id) } });
-    }, { path, keepPath });
+    }, { path, keepPath, command });
     await page.goto("/?live=1");
     const stop = page.getByRole("button", { name: "Close Builder agent", exact: true });
     await stop.click();
@@ -91,6 +95,14 @@ for (const [name, path, keepPath] of CASES) {
       expect(scrolled.bottom).toBeCloseTo(scrolled.height, 0);
       await expect(close).toBeInViewport({ ratio: 1 });
       if (offerKeep) await expect(keep).toBeInViewport({ ratio: 1 });
+    }
+    if (command) {
+      const left = confirmation.getByTestId("left-branches");
+      await left.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+      const [shown, last] = await Promise.all([left.boundingBox(), left.locator("pre").boundingBox()]);
+      expect(shown!.height, "a line of the command must have room").toBeGreaterThan(30);
+      expect(last!.y + last!.height).toBeLessThanOrEqual(shown!.y + shown!.height + 1);
+      await expect(close).toBeInViewport({ ratio: 1 });
     }
     await cancel.click();
     await expect(confirmation).toHaveCount(0);

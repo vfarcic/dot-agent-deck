@@ -87,6 +87,10 @@ export const INBOX_WORDS = {
     press_first: "not_woken",
     try_failed: "not_woken",
     unanswered: "not_woken",
+    sandbox_starting: "not_woken",
+    sandbox_reconnecting: "not_woken",
+    sandbox_waking: "not_woken",
+    sandbox_wake_failed: "not_woken",
   },
   /** Issues #2956, #2468: a hold's words by its detail's cause, beside the hold it explains (`holdReasonHolds`). */
   holdReasons: {
@@ -125,6 +129,11 @@ export const INBOX_WORDS = {
     press_first: "waiting: a message you sent from the deck goes in first. Check its pane.",
     try_failed: "waiting: the deck's last try to type its notice failed. Send it a prompt.",
     unanswered: "not taken: the deck typed its notice and the agent didn't fetch the message. Send it a prompt.",
+    /** PRD #2662: an agent in a sandbox the deck can't reach now. */
+    sandbox_starting: "waiting: the deck is still starting this agent. It gets the message once it runs.",
+    sandbox_reconnecting: "waiting: the deck lost its connection to this agent and is reconnecting. It gets the message after that.",
+    sandbox_waking: "waiting: the deck is waking this agent. It gets the message once it is awake.",
+    sandbox_wake_failed: "waiting: the deck couldn't wake this agent, and tries again on its own. Check its pane.",
   } as Partial<Record<string, string>>,
   /**
    * PRD #1666 part 3 (Q35): `cannot_check`'s words with a detail; `{cause}`

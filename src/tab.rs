@@ -56,13 +56,61 @@ pub enum TabError {
     /// was attempted, but their commands may already have run, so a caller
     /// that would retry the whole tab later (a held saved team) must not: it
     /// could run them a second time.
-    #[error("Pane error after {started} of its roles started or may have started: {source}")]
-    PartlyStarted { started: usize, source: PaneError },
+    #[error(
+        "Pane error after {started} of its roles started or may have started: {source}{undone}"
+    )]
+    PartlyStarted {
+        started: usize,
+        undone: Undone,
+        source: PaneError,
+    },
+    /// PRD #2662 M9f: this role of a team of a repository did not start.
+    #[error("role {role} did not start: {source}{undone}")]
+    Role {
+        role: String,
+        undone: Undone,
+        source: PaneError,
+    },
     /// Issue #929: an `on_demand` orchestration refused before any role
     /// started, because the daemon does not support on-demand orchestrations
     /// (or could not be asked). Carries the sentence the user reads.
     #[error("{0}")]
     OnDemandUnsupported(String),
+}
+
+/// PRD #2662 M9f: what became of the roles that a team which did not start
+/// had started.
+#[derive(Debug, Default)]
+pub struct Undone {
+    pub closed: Vec<String>,
+    /// Those that could not be closed: their panes are still there.
+    pub left: Vec<LeftRole>,
+}
+
+#[derive(Debug)]
+pub struct LeftRole {
+    pub role: String,
+    pub pane_id: String,
+    pub why: String,
+}
+
+impl std::fmt::Display for Undone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if !self.closed.is_empty() {
+            write!(f, ". Closed again: {}", self.closed.join(", "))?;
+        }
+        if !self.left.is_empty() {
+            let left = self.left.iter();
+            let left = left.map(|one| format!("{} ({})", one.role, one.why));
+            let left: Vec<String> = left.collect();
+            write!(
+                f,
+                ". Could not be closed, and may still run: {}. Close it from its card",
+                left.join(", ")
+            )?;
+        }
+        Ok(())
+    }
 }
 
 impl TabError {
@@ -71,8 +119,20 @@ impl TabError {
     pub fn start_failure_words(&self) -> String {
         match self {
             Self::Pane(source) => source.start_failure_words(),
-            Self::PartlyStarted { started, source } => format!(
-                "after {started} of its roles started or may have started: {}",
+            Self::PartlyStarted {
+                started,
+                undone,
+                source,
+            } => format!(
+                "after {started} of its roles started or may have started: {}{undone}",
+                source.start_failure_words()
+            ),
+            Self::Role {
+                role,
+                undone,
+                source,
+            } => format!(
+                "role {role} did not start: {}{undone}",
                 source.start_failure_words()
             ),
             _ => self.to_string(),
@@ -82,7 +142,19 @@ impl TabError {
     /// PRD #1790 Stage 4: whether any role of the tab started, or may have
     /// started, before this error ([`TabError::PartlyStarted`]).
     pub fn started_any(&self) -> bool {
-        matches!(self, TabError::PartlyStarted { .. })
+        match self {
+            TabError::PartlyStarted { .. } => true,
+            TabError::Role { undone, .. } => !(undone.closed.is_empty() && undone.left.is_empty()),
+            _ => false,
+        }
+    }
+
+    /// The roles that are left running although their team did not start.
+    pub fn left(&self) -> &[LeftRole] {
+        match self {
+            TabError::PartlyStarted { undone, .. } | TabError::Role { undone, .. } => &undone.left,
+            _ => &[],
+        }
     }
 }
 
@@ -646,6 +718,31 @@ impl TabManager {
             spawn_dims,
             seat,
             None,
+            None,
+        )
+    }
+
+    /// PRD #2662 M9f: a team of `repository`, which the deck prepared as
+    /// `repository.prepared` with its project folder at `project_dir`. The deck
+    /// fills in what each role runs and its first message, so the tab delivers
+    /// none.
+    pub fn open_repository_team(
+        &mut self,
+        team: &OrchestrationConfig,
+        repository: &crate::substrate::repository::RepositorySource,
+        project_dir: &str,
+        display_title: Option<&str>,
+        spawn_dims: (u16, u16),
+    ) -> Result<(usize, Vec<String>), TabError> {
+        self.open_orchestration_tab_inner(
+            team,
+            project_dir,
+            None,
+            display_title,
+            spawn_dims,
+            None,
+            None,
+            Some(repository),
         )
     }
 
@@ -679,6 +776,10 @@ impl TabManager {
         // A role left out gets a dead-slot card instead of a pane; the seated
         // start role is started whatever this says.
         start_roles: Option<&[bool]>,
+        // PRD #2662 M9f: where the roles' work comes from, on a deck in a
+        // cluster; `cwd` then is the deck's own folder for the team, and no
+        // role starts in it.
+        repository: Option<&crate::substrate::repository::RepositorySource>,
     ) -> Result<(usize, Vec<String>), TabError> {
         // Issue #929: an on-demand orchestration opens only against a daemon
         // that starts its workers on delegate; an older one would start none
@@ -831,24 +932,35 @@ impl TabManager {
                 remember_command: false,
                 authoring_kind: None,
                 from_snapshot: false,
+                repository: repository.cloned(),
             };
             let (pane_id, _resolved) = match self.pane_controller.create_pane_with_options(
                 Some(&role.command),
-                Some(cwd),
+                repository.is_none().then_some(cwd),
                 opts,
             ) {
                 Ok(p) => p,
                 Err(e) => {
                     // Try to close any panes already created (a dead slot has
-                    // none); a close that fails is not retried.
-                    let mut started = 0;
-                    for id in role_pane_ids
+                    // none); a close that fails is not retried, and its pane
+                    // stays for the caller to show.
+                    let mut undone = Undone::default();
+                    for (id, role) in role_pane_ids
                         .iter()
-                        .filter(|id| !crate::ui::is_dead_slot_pane_id(id))
+                        .zip(&config.roles)
+                        .filter(|(id, _)| !crate::ui::is_dead_slot_pane_id(id))
                     {
-                        started += 1;
-                        let _ = self.pane_controller.close_pane(id);
+                        let role = role.name.clone();
+                        match self.pane_controller.close_pane(id) {
+                            Ok(()) => undone.closed.push(role),
+                            Err(why) => undone.left.push(LeftRole {
+                                role,
+                                pane_id: id.clone(),
+                                why: why.to_string(),
+                            }),
+                        }
                     }
+                    let mut started = undone.closed.len() + undone.left.len();
                     // PRD #1790 audit 7: this role's own start may have run
                     // although its pane was not created.
                     if matches!(e, PaneError::MayHaveStarted(_)) {
@@ -857,10 +969,20 @@ impl TabManager {
                     // PRD #1790 Stage 4: say whether any role started or may
                     // have, since its command may have run whatever became of
                     // its pane.
-                    return Err(if started == 0 {
+                    return Err(if repository.is_some() {
+                        TabError::Role {
+                            role: role.name.clone(),
+                            undone,
+                            source: e,
+                        }
+                    } else if started == 0 {
                         TabError::Pane(e)
                     } else {
-                        TabError::PartlyStarted { started, source: e }
+                        TabError::PartlyStarted {
+                            started,
+                            undone,
+                            source: e,
+                        }
                     });
                 }
             };
@@ -981,6 +1103,7 @@ impl TabManager {
             spawn_dims,
             seat,
             Some(start_roles),
+            None,
         )
     }
 
@@ -1814,6 +1937,8 @@ mod tests {
         /// Whether a call [`Self::fail_from`] fails reports that its start
         /// may have run ([`PaneError::MayHaveStarted`]).
         fail_may_have_started: Mutex<bool>,
+        /// The panes that do not close.
+        stuck: Mutex<Vec<String>>,
     }
 
     impl MockPaneController {
@@ -1826,6 +1951,7 @@ mod tests {
                 seeds: Mutex::new(Vec::new()),
                 fail_from: Mutex::new(None),
                 fail_may_have_started: Mutex::new(false),
+                stuck: Mutex::new(Vec::new()),
             }
         }
 
@@ -1885,7 +2011,10 @@ mod tests {
         fn focused_pane_id(&self) -> Option<String> {
             self.focused.lock().unwrap().clone()
         }
-        fn close_pane(&self, _pane_id: &str) -> Result<(), PaneError> {
+        fn close_pane(&self, pane_id: &str) -> Result<(), PaneError> {
+            if self.stuck.lock().unwrap().iter().any(|id| id == pane_id) {
+                return Err(PaneError::CommandFailed("no answer".into()));
+            }
             Ok(())
         }
         fn list_panes(&self) -> Result<Vec<PaneInfo>, PaneError> {
@@ -1920,6 +2049,7 @@ mod tests {
         OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: name.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -1930,6 +2060,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -1939,6 +2070,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
             ],
         }
@@ -1960,6 +2092,7 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: false,
+            size: None,
         };
         let cases = [
             // The goal's config: named `orchestrator`, no `start` anywhere.
@@ -1991,6 +2124,7 @@ mod tests {
             let config = OrchestrationConfig {
                 default: false,
                 on_demand: false,
+                branches: Default::default(),
                 name: "seat".to_string(),
                 roles,
             };
@@ -2046,10 +2180,12 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: false,
+            size: None,
         };
         let config = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "seat".to_string(),
             roles: vec![role("coder"), role("orchestrator")],
         };
@@ -2098,12 +2234,14 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: false,
+            size: None,
         };
         let pc = Arc::new(MockPaneController::new());
         let mut tm = TabManager::new(pc.clone());
         let config = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "seat".to_string(),
             roles: vec![role("coder", "echo coder"), role("orchestrator", "pi")],
         };
@@ -2146,6 +2284,75 @@ mod tests {
                 "create {fail_from} refused: {err}"
             );
             assert_eq!(tm.tabs().len(), 1, "no orchestration tab opens");
+        }
+    }
+
+    /// Scenario: one role of a team of a repository does not start (PRD #2662
+    /// M9f). The error names it and why, and says that the roles before it were
+    /// closed when there were any; no tab opens.
+    #[test]
+    fn a_role_of_a_repositorys_team_that_fails_is_named() {
+        for (fail_from, closed) in [(0, false), (1, true)] {
+            let pc = Arc::new(MockPaneController::new());
+            *pc.fail_from.lock().unwrap() = Some(fail_from);
+            let mut tm = TabManager::new(pc);
+            let team = orch_config("team");
+            let err = tm
+                .open_repository_team(&team, &Default::default(), "/runs/1", None, (24, 80))
+                .unwrap_err();
+            let said = err.to_string();
+            let role = &team.roles[fail_from].name;
+            assert!(
+                said.starts_with(&format!("role {role} did not start: ")),
+                "{said}"
+            );
+            assert_eq!(
+                said.ends_with(&format!(". Closed again: {}", team.roles[0].name)),
+                closed,
+                "{said}"
+            );
+            assert_eq!(err.started_any(), closed);
+            assert_eq!(tm.tabs().len(), 1, "no orchestration tab opens");
+        }
+    }
+
+    /// Scenario: the third role of a team does not start, and of the two
+    /// before it one does not close. The error says which was closed and
+    /// which may still run, and hands its pane over to be shown, for a team of
+    /// a repository as for one of a directory.
+    #[test]
+    fn a_role_that_cannot_be_closed_again_is_named_and_handed_over() {
+        let mut team = orch_config("team");
+        let mut third = team.roles[1].clone();
+        third.name = "third".into();
+        team.roles.push(third);
+        for from_repository in [true, false] {
+            let pc = Arc::new(MockPaneController::new());
+            *pc.fail_from.lock().unwrap() = Some(2);
+            let before = MockPaneController::new();
+            let first = before.create_pane(None, None).unwrap();
+            pc.stuck.lock().unwrap().push(first.clone());
+            let mut tm = TabManager::new(pc);
+            let opened = if from_repository {
+                tm.open_repository_team(&team, &Default::default(), "/runs/1", None, (24, 80))
+            } else {
+                tm.open_orchestration_tab(&team, "/work", None, None, (24, 80))
+            };
+            let err = opened.unwrap_err();
+            let (stuck, closed) = (&team.roles[0].name, &team.roles[1].name);
+            let said = err.to_string();
+            assert!(
+                said.contains(&format!(". Closed again: {closed}. ")),
+                "{said}"
+            );
+            assert!(
+                said.contains(&format!("may still run: {stuck} (")),
+                "{said}"
+            );
+            assert!(said.contains("no answer"), "{said}");
+            let left: Vec<_> = err.left().iter().map(|one| &one.pane_id).collect();
+            assert_eq!(left, [&first]);
+            assert!(err.started_any());
         }
     }
 
@@ -2834,6 +3041,7 @@ mod tests {
         OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: name.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -2844,6 +3052,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -2853,6 +3062,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -2862,6 +3072,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -2871,6 +3082,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
             ],
         }

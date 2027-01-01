@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useEffect } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentTileProps } from "./components/AgentTile";
@@ -374,7 +374,7 @@ describe("agent pane overlay", () => {
    * Scenario (issue #2436): open the orchestrator (planner) of a two-role
    * orchestration and press Close agent. The confirmation offers Close agent
    * and Close orchestration, leading with Close orchestration; pressing it
-   * sends one `stop_orchestration` over both roles, and once it is confirmed
+   * asks about both roles, and confirming that sends one `stop_orchestration` over both roles, and once it is confirmed
    * the pane returns to the dashboard.
    */
   it("closes the whole orchestration from the orchestrator's pane", async () => {
@@ -395,6 +395,8 @@ describe("agent pane overlay", () => {
     const whole = within(dialog).getByRole("button", { name: "Close orchestration" });
     expect(whole).toHaveClass("leads");
     fireEvent.click(whole);
+    expect(runAction).not.toHaveBeenCalled();
+    fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Close all 2 roles" }));
     expect(runAction).toHaveBeenCalledExactlyOnceWith({ type: "stop_orchestration", deckId: FIXTURE_DAEMON_ID, roles: [{ agentId: "planner", name: "planner", incarnation: "process-a" }, { agentId: "builder", name: "builder", incarnation: "process-a" }] });
     const ended = { ...snapshot, agents: [] };
     rerender(<DeckShell runtime={{ ...rt, snapshot: ended, fleet: [ended] }} initialView={view} />);
@@ -938,5 +940,24 @@ describe("moving between agents in the pane", () => {
     fireEvent.click(screen.getByTestId("agent-pane-next"));
     shows("Charlie");
     filterBy("");
+  });
+
+  /**
+   * Scenario: one agent runs and needs nothing, and a team's planner in the
+   * cluster did not start. Next agent stays; Next needing you closes the
+   * pane and puts the keyboard on the planner's row, which has no pane.
+   */
+  it("desktop/dashboard-view/008: Next needing you goes to a role that did not start", async () => {
+    const initial = runtime();
+    const alpha = { ...createFixtureStartedAgent({ id: "step-0", daemonId: FIXTURE_DAEMON_ID, displayName: "Alpha", command: "claude", cwd: "/w" }), status: "running" as const };
+    const planner = { paneId: "lead", agentId: "7", roleIndex: 0, roleName: "planner", orchestrationId: "team-1", orchestrationName: "docs", reason: "Did not start", headline: "planner: Did not start", lastOutput: [], placement: "Substrate · start failed" };
+    const snapshot = { ...initial.snapshot, agents: [alpha], endedRoles: [planner] };
+    render(<DeckShell runtime={{ ...initial, snapshot, fleet: [snapshot] } as DeckRuntimeState} initialView={{ kind: "overview" }} />);
+    fireEvent.click(screen.getByRole("row", { name: "Open Alpha agent" }));
+    fireEvent.click(await screen.findByTestId("agent-pane-next"));
+    expect(screen.getByTestId("agent-pane-nav-notice")).toHaveTextContent("There is no other agent to move to.");
+    fireEvent.click(screen.getByTestId("agent-pane-next-needs-you"));
+    await waitFor(() => expect(screen.queryByTestId("agent-pane-overlay")).toBeNull());
+    await waitFor(() => expect(screen.getByTestId("overview-ended-role")).toHaveFocus());
   });
 });

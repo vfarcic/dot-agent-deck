@@ -21,11 +21,13 @@
 //! report already on its way cannot clear or restore one another's state.
 //! [`DispatchedUnit::is_reported`] reads both.
 //!
-//! Like [`crate::dispatch_return`] it is pure data: no locks, no I/O and no
-//! registry access, so every rule is asserted directly rather than through
-//! PTYs. [`crate::agent_pty::AgentPtyRegistry`] owns one behind its own mutex.
+//! Like [`crate::dispatch_return`] it has no locks and no registry access, so
+//! every rule is asserted directly rather than through PTYs.
+//! [`crate::agent_pty::AgentPtyRegistry`] owns one behind its own mutex.
 //!
-//! **Memory-only.** After a daemon restart nothing is recorded, every name
+//! **In memory, except on a cluster deck**, whose agents go on working while
+//! it restarts: there each change is written to its volume
+//! ([`DispatchedUnits::keep_in`]). On a machine, after a daemon restart nothing is recorded, every name
 //! resolves to [`RefusalReason::UnknownUnit`], and a unit id minted by the
 //! previous daemon is recognised as such (its epoch differs) so the refusal can
 //! say why. A persisted record could never be matched to an agent caller anyway:
@@ -36,7 +38,7 @@
 //! ([`DispatchedUnits::carry_over`], [`crate::team_restore`]).
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::event::BackgroundWork;
 use crate::state::SessionStatus;
@@ -138,14 +140,14 @@ impl RefusalReason {
 
 /// The pane that ran `dispatch`, as the record keeps it: the pair captured
 /// from the attested caller's own record at dispatch time.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Dispatcher {
     pub pane_id: String,
     pub agent_id: String,
 }
 
 /// What a unit is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum UnitKind {
     /// One agent, in one pane.
     Single { pane_id: String, agent_id: String },
@@ -296,7 +298,7 @@ impl UnitOrigin {
 }
 
 /// One live dispatched unit.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DispatchedUnit {
     /// Daemon-lifetime-unique, never reused: `u-<epoch>-<n>`.
     pub id: String,
@@ -328,6 +330,16 @@ pub struct DispatchedUnit {
 }
 
 impl DispatchedUnit {
+    /// Where the unit works, for a listing: its worktree, or on a cluster
+    /// deck, which has none, the repository it was started from.
+    pub fn place(&self) -> String {
+        let place = match self.worktree.as_os_str().is_empty() {
+            true => &self.clone_dir,
+            false => &self.worktree,
+        };
+        place.to_string_lossy().into_owned()
+    }
+
     /// Whether the unit has reported and has no follow-up left unanswered:
     /// what a close without `--force` requires.
     pub fn is_reported(&self) -> bool {
@@ -406,8 +418,26 @@ pub struct DispatchedUnits {
     /// of this one, and can be recognised as foreign.
     epoch: String,
     next_seq: u64,
+    next_start: u64,
     live: Vec<DispatchedUnit>,
     tombstones: VecDeque<Tombstone>,
+    /// Dispatches whose agents are being started and whose unit is not
+    /// recorded yet ([`Self::begin_start`]).
+    starting: Vec<StartingUnit>,
+    /// The folder a cluster deck keeps its live units in.
+    kept_in: Option<PathBuf>,
+}
+
+/// The file in [`DispatchedUnits::kept_in`].
+const FILE: &str = "dispatched-units.json";
+
+/// A dispatch in progress: what a name is matched against until its unit is
+/// recorded.
+#[derive(Debug)]
+struct StartingUnit {
+    token: u64,
+    slug: String,
+    dispatcher_agent_id: String,
 }
 
 /// How many hex characters of OS randomness a daemon's epoch keeps: 64 bits.
@@ -435,9 +465,103 @@ impl DispatchedUnits {
         Self {
             epoch: epoch.to_string(),
             next_seq: 1,
+            next_start: 1,
             live: Vec::new(),
             tombstones: VecDeque::new(),
+            starting: Vec::new(),
+            kept_in: None,
         }
+    }
+
+    /// Keep the live units in `dir` from now on, starting with those the
+    /// daemon process before this one left there whose agent `live` says is
+    /// still here (pane, then agent). `reported` says which units' reports are
+    /// kept: a mark without one is of a report the restart cut off. Answers
+    /// the ones that still owe a report. Blocking.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) fn keep_in(
+        &mut self,
+        dir: &Path,
+        live: &dyn Fn(&str, &str) -> bool,
+        reported: &dyn Fn(&str) -> bool,
+    ) -> Vec<DispatchedUnit> {
+        let read = match crate::substrate::cluster_state::read_trusted(&dir.join(FILE)) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|e| crate::substrate::cluster_state::parse_error(&e)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e.to_string()),
+        };
+        let left: Vec<DispatchedUnit> = read.unwrap_or_else(|why| {
+            tracing::error!("the deck's dispatched units could not be read: {why}");
+            Vec::new()
+        });
+        for mut unit in left {
+            let (pane, agent) = unit.kind.terminal();
+            if !live(pane, agent) {
+                continue;
+            }
+            unit.state = UnitState::Running;
+            // The way back for the answer to a follow-up is gone, so the unit
+            // answers with a report, as to its first task.
+            let answered = std::mem::take(&mut unit.pending_follow_ups).is_empty();
+            if !(answered && reported(&unit.id)) {
+                unit.completed_at_ms = None;
+            }
+            self.live.push(unit);
+        }
+        self.kept_in = Some(dir.to_path_buf());
+        self.keep();
+        let owing = self.live.iter().filter(|unit| !unit.is_reported());
+        owing.cloned().collect()
+    }
+
+    /// Write the live units, on a deck that keeps them, after a change.
+    fn keep(&self) {
+        let Some(dir) = &self.kept_in else {
+            return;
+        };
+        let written = serde_json::to_vec_pretty(&self.live)
+            .map_err(std::io::Error::from)
+            .and_then(|bytes| {
+                crate::substrate::cluster_state::write_owner_only(dir, &dir.join(FILE), &bytes)
+            });
+        if let Err(e) = written {
+            tracing::warn!(error = %e, "the deck's dispatched units could not be saved");
+        }
+    }
+
+    /// A dispatch of `name` by `dispatcher` is about to start its agents. They
+    /// are listed as soon as they run, before [`Self::register`] can record the
+    /// unit (its record names their ids), so until [`Self::end_start`] takes
+    /// the returned token a name that matches reads as starting
+    /// ([`Self::is_starting`]) rather than as unknown.
+    pub fn begin_start(&mut self, name: &str, dispatcher: &Dispatcher) -> u64 {
+        let token = self.next_start;
+        self.next_start += 1;
+        self.starting.push(StartingUnit {
+            token,
+            slug: slug_of(name),
+            dispatcher_agent_id: dispatcher.agent_id.clone(),
+        });
+        token
+    }
+
+    /// The dispatch `token` stands for recorded its unit, or failed.
+    pub fn end_start(&mut self, token: u64) {
+        self.starting.retain(|s| s.token != token);
+    }
+
+    /// Whether a dispatch `caller` may name as `name` is starting: any for a
+    /// person, its own for an agent.
+    pub fn is_starting(&self, name: &str, caller: &Caller) -> bool {
+        let slug = slug_of(name);
+        self.starting.iter().any(|s| {
+            s.slug == slug
+                && match caller {
+                    Caller::Person => true,
+                    Caller::Agent { agent_id, .. } => &s.dispatcher_agent_id == agent_id,
+                }
+        })
     }
 
     /// Record a unit and return its new id. Called once the spawn's identities
@@ -462,6 +586,7 @@ impl DispatchedUnits {
             state: UnitState::Running,
             existing_dir: unit.existing_dir,
         });
+        self.keep();
         id
     }
 
@@ -559,7 +684,9 @@ impl DispatchedUnits {
         if unit.completed_at_ms.is_none() {
             unit.completed_at_ms = Some(now_ms);
         }
-        Some(unit.id.clone())
+        let id = unit.id.clone();
+        self.keep();
+        Some(id)
     }
 
     /// PRD #1666 part 3, round 5 (plan D12 rule 8): mark unit `unit_id`
@@ -576,6 +703,7 @@ impl DispatchedUnits {
                 if unit.completed_at_ms.is_none() {
                     unit.completed_at_ms = Some(now_ms);
                 }
+                self.keep();
                 crate::report_recovery::UnitMark::Marked
             }
             None => crate::report_recovery::UnitMark::UnitEndedFirst,
@@ -599,6 +727,7 @@ impl DispatchedUnits {
         if !unit.pending_follow_ups.iter().any(|m| m == message_id) {
             unit.pending_follow_ups.push(message_id.to_string());
         }
+        self.keep();
         true
     }
 
@@ -607,6 +736,7 @@ impl DispatchedUnits {
     pub fn settle_follow_up(&mut self, id: &str, message_id: &str) {
         if let Some(unit) = self.get_mut(id) {
             unit.pending_follow_ups.retain(|m| m != message_id);
+            self.keep();
         }
     }
 
@@ -629,6 +759,7 @@ impl DispatchedUnits {
             return false;
         }
         unit.pending_follow_ups.retain(|m| m != message_id);
+        self.keep();
         true
     }
 
@@ -662,7 +793,9 @@ impl DispatchedUnits {
                 terminal_agent_id, ..
             } => *terminal_agent_id = new_agent_id.to_string(),
         }
-        Some(unit.id.clone())
+        let id = unit.id.clone();
+        self.keep();
+        Some(id)
     }
 
     /// The live unit the generation `agent_id` in `pane_id` belongs to: the
@@ -701,6 +834,10 @@ impl DispatchedUnits {
     /// consulted, so a sibling's old unit never masks this caller's. A name the
     /// caller does not own but a sibling does is [`RefusalReason::NotYourUnit`].
     ///
+    /// While a dispatch the caller may name this way is starting
+    /// ([`Self::is_starting`]), the name is refused as still starting, whatever
+    /// live unit or tombstone also carries it.
+    ///
     /// An ambiguous refusal lists the ids of at most `max_candidates`
     /// candidates, collected without holding more than that, and counts them
     /// all in [`Refused::candidates_total`] (auditor S3).
@@ -710,6 +847,15 @@ impl DispatchedUnits {
         caller: &Caller,
         max_candidates: usize,
     ) -> Result<&DispatchedUnit, Refused> {
+        // Before any recorded unit or tombstone: the caller may mean the unit
+        // that is starting, so another of the same name never answers for it.
+        if self.is_starting(name, caller) {
+            return Err(Refused::new(
+                RefusalReason::UnknownUnit,
+                "the deck is still starting the unit of that name; run the same command again \
+                 in a moment",
+            ));
+        }
         let slug = slug_of(name);
         let mut matched = false;
         let mut first = None;
@@ -850,6 +996,7 @@ impl DispatchedUnits {
     pub fn end(&mut self, id: &str, reason: EndReason, now_ms: i64) -> Option<Tombstone> {
         let pos = self.live.iter().position(|u| u.id == id)?;
         let unit = self.live.remove(pos);
+        self.keep();
         let stone = Tombstone {
             id: unit.id,
             slug: bounded(&unit.slug),
@@ -1109,6 +1256,50 @@ mod tests {
         }
     }
 
+    /// PRD #2662 M9g: what a cluster deck finds of its units after a restart:
+    /// those whose agent is still here, one that was closing as running, and
+    /// one with an unanswered follow-up, or whose report was not kept, as
+    /// owing a report again.
+    #[test]
+    fn a_cluster_deck_finds_its_units_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut units = DispatchedUnits::with_epoch("a");
+        assert!(
+            units
+                .keep_in(dir.path(), &|_, _| true, &|_| true)
+                .is_empty()
+        );
+        let mut ids = Vec::new();
+        for (name, agent) in [
+            ("done", "1"),
+            ("asked", "2"),
+            ("closing", "3"),
+            ("gone", "4"),
+            ("cut off", "6"),
+        ] {
+            ids.push(units.register(single(name, "boss", name, agent)));
+        }
+        let ended = units.register(single("ended", "boss", "ended", "5"));
+        units.end(&ended, EndReason::ClosedByVerb, 2);
+        for at in [0, 1, 4] {
+            units.mark_completed_unit(&ids[at], 2);
+        }
+        assert!(units.admit_follow_up(&ids[1], "m-1"));
+        units.begin_closing(&ids[2]);
+
+        let mut next = DispatchedUnits::with_epoch("b");
+        let owing = next.keep_in(dir.path(), &|_, agent| agent != "4", &|id| id != ids[4]);
+        let names = |units: &[DispatchedUnit]| {
+            let names = units.iter().map(|unit| unit.name.clone());
+            names.collect::<Vec<_>>()
+        };
+        assert_eq!(names(&owing), ["asked", "closing", "cut off"]);
+        let here: Vec<_> = next.live().cloned().collect();
+        assert_eq!(names(&here), ["done", "asked", "closing", "cut off"]);
+        assert!(here.iter().all(|unit| unit.state == UnitState::Running));
+        assert_eq!(here[0].id, ids[0]);
+    }
+
     fn agent(id: &str) -> Caller {
         Caller::Agent {
             pane_id: format!("{id}-pane"),
@@ -1134,6 +1325,87 @@ mod tests {
             .resolve_name_all("never-dispatched", &Caller::Person)
             .expect_err("unknown");
         assert_eq!(refused.reason, RefusalReason::UnknownUnit);
+    }
+
+    /// Scenario: a name whose dispatch is still starting is refused as still
+    /// starting, to a person and to its own dispatcher but not to a sibling,
+    /// and reads as unknown again once that dispatch is over.
+    #[test]
+    fn a_starting_unit_is_refused_as_starting_to_those_who_may_name_it() {
+        let mut units = DispatchedUnits::with_epoch("aaaaaa");
+        let agent = |agent_id: &str| Caller::Agent {
+            pane_id: format!("pane-{agent_id}"),
+            agent_id: agent_id.to_string(),
+            orchestration_id: None,
+        };
+        let dispatcher = Dispatcher {
+            pane_id: "pane-mine".to_string(),
+            agent_id: "mine".to_string(),
+        };
+        let token = units.begin_start("issue 1531", &dispatcher);
+        let message = |units: &DispatchedUnits, caller: &Caller| {
+            let refused = units
+                .resolve_name_all("issue-1531", caller)
+                .expect_err("nothing is recorded");
+            assert_eq!(refused.reason, RefusalReason::UnknownUnit);
+            refused.message
+        };
+        for caller in [Caller::Person, agent("mine")] {
+            assert!(units.is_starting("issue-1531", &caller));
+            assert!(message(&units, &caller).contains("still starting"));
+        }
+        assert!(!units.is_starting("issue-1531", &agent("sibling")));
+        assert!(!message(&units, &agent("sibling")).contains("still starting"));
+        assert!(!units.is_starting("another", &Caller::Person));
+        units.end_start(token);
+        assert!(!units.is_starting("issue-1531", &Caller::Person));
+        assert!(!message(&units, &Caller::Person).contains("still starting"));
+    }
+
+    /// Scenario: while a dispatch of a name is starting, that name is refused
+    /// as still starting to those who may name the start, although a live unit
+    /// or an ended one already carries it; a sibling's own unit of that name
+    /// still resolves for the sibling. Once the start is over, the name
+    /// resolves as before.
+    #[test]
+    fn a_starting_unit_is_not_answered_by_another_of_the_same_name() {
+        let mut units = DispatchedUnits::with_epoch("aaaaaa");
+        let dispatcher = Dispatcher {
+            pane_id: "b-pane".to_string(),
+            agent_id: "b".to_string(),
+        };
+        let starting = |units: &DispatchedUnits, caller: &Caller| {
+            let refused = units
+                .resolve_name_all("fix", caller)
+                .expect_err("the name is still starting");
+            assert_eq!(refused.reason, RefusalReason::UnknownUnit);
+            assert!(refused.message.contains("still starting"), "{refused:?}");
+        };
+
+        let theirs = units.register(single("fix", "a", "p1", "1"));
+        let token = units.begin_start("fix", &dispatcher);
+        starting(&units, &Caller::Person);
+        starting(&units, &agent("b"));
+        assert_eq!(
+            units.resolve_name_all("fix", &agent("a")).unwrap().id,
+            theirs
+        );
+        units.end_start(token);
+        assert_eq!(
+            units.resolve_name_all("fix", &Caller::Person).unwrap().id,
+            theirs
+        );
+        units.end(&theirs, EndReason::Stopped, 5);
+
+        let mine = units.register(single("fix", "b", "p2", "2"));
+        let token = units.begin_start("fix", &dispatcher);
+        starting(&units, &agent("b"));
+        units.end_start(token);
+        units.end(&mine, EndReason::Stopped, 6);
+
+        units.begin_start("fix", &dispatcher);
+        starting(&units, &Caller::Person);
+        starting(&units, &agent("b"));
     }
 
     #[test]

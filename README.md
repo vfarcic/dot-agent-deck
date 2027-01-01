@@ -54,6 +54,7 @@ A row (desktop app) or a card (terminal UI) appears for the agent with its live 
 - **Your agent client, as it is.** Claude Code, Codex, OpenCode, Pi and Antigravity CLI run with your own configs, skills and choice of LLM; any other command runs in a pane without status tracking. [Session management](https://deck.devopstoolkit.ai/docs/session-management.md)
 - **Schedules.** Run a prompt on a cron schedule; the daemon fires it even with both clients closed. [Schedules](https://deck.devopstoolkit.ai/docs/scheduled-tasks.md)
 - **Remote environments.** Run the daemon and the agents on another machine over ssh, and disconnect without stopping them. [Remote environments](https://deck.devopstoolkit.ai/docs/remote-environments.md)
+- **Kubernetes.** Run a deck in a Kubernetes cluster with Agent Substrate, where each agent works in a sandbox of its own. [Run a deck in a cluster](https://deck.devopstoolkit.ai/docs/remote-kubernetes.md)
 - **Telemetry.** Send a metadata-only record of every agent run — which agent, which role, how long, how it ended, tokens and cost where the agent reports them — to the OpenTelemetry backend of your choice. Off until you configure it. [Telemetry](https://deck.devopstoolkit.ai/docs/telemetry.md)
 
 ## Documentation

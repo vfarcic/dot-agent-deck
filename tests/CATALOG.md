@@ -7,7 +7,9 @@
      heading is the section the parser keys on — keep it. An ID heads
      exactly one entry, though several tests may share it: linkage-check
      rule 20 fails on a heading used twice, which is what two branches
-     that each took the next free number merge to (issue #2513). -->
+     that each took the next free number merge to (issue #2513). The
+     desktop's tests may instead be listed as `- **<id>**` items, and
+     linkage-check rule 22 checks them against their entries. -->
 
 # Test-Case Catalog
 
@@ -24,13 +26,15 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 #### control-plane/refuse
 
 ##### control-plane/refuse/001 — Client-only requests from an agent pane share one refusal and change nothing.
+- **Direct-host extension:** `control_plane_refuse_001_actor_paths_and_schedule_authoring_are_refused` runs the real CLI in a Substrate-placed pane, refuses `dispatch --dir`, `dispatch --list-targets --dir` and schedule authoring with an actor-specific explanation, and preserves daemon-local config and agent count.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** synthetic Python pane with genuine process ancestry; no real agent.
-- **Asserts:** every client-only AttachRequest in the design's Refused set, including permission watches and answers, returns the exact shared error on both endpoints, directly and after a follow-on Hello. The table validates every request shape before sending it. StopAgent preserves the target, AttachStream does not type, Snapshot discloses no screen, StartAgent starts nothing and RunNow fires nothing. Representative client reads still succeed; client RunNow fires the same fixture afterward. The removed `answer-question` and `subscribe-turn-replies` requests are refused even from the person's client socket, as a `malformed request` naming an unknown variant (PRD #2875).
+- **Asserts:** every client-only AttachRequest in the design's Refused set, including permission watches and answers, returns the exact shared error on both endpoints, directly and after a follow-on Hello. The table validates every request shape before sending it. StopAgent preserves the target, AttachStream does not type, Snapshot discloses no screen, StartAgent starts nothing, RunNow fires nothing and SetSubstrateSetting writes nothing, though it carries a router address the handler would store (PRD #2662's three Substrate verbs, the read included, are in the table). Representative client reads, GetSubstrateSettings among them, still succeed; client RunNow fires the same fixture afterward. The removed `answer-question` and `subscribe-turn-replies` requests are refused even from the person's client socket, as a `malformed request` naming an unknown variant (PRD #2875).
 - **Does not assert:** the consent UI/store (part B), real models, detached ancestry residuals, or every client handler's domain-specific success requirements.
 - **Platform coverage:** mac+linux.
 
 ##### control-plane/refuse/002 — An agent cannot stop its deck before the person answers.
+- **Direct-host extension:** `control_plane_refuse_002_actor_stop_asks_the_person_without_signalling` runs the real `daemon stop --force` inside the host; the nonzero CLI carries the pending-consent refusal, the question names the remote pane, and daemon and agent remain running.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** synthetic Python pane; no real agent.
 - **Asserts:** StopDaemon with force and binary KIND_SHUTDOWN from an agent's real process tree return the exact pending refusal and expose one stop-deck question in client Hello; a fresh client Hello succeeds and the original pane remains running.
@@ -93,6 +97,13 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Does not assert:** an unverified placement's line, or the field order beyond what the parser reads.
 - **Platform coverage:** mac+linux.
 
+##### control-plane/origin/005 — An actor cannot claim a sibling pane's caller identity.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python panes on direct agent hosts; no real agent or cluster.
+- **Asserts:** an addressed message claiming another pane, its token or both receives an explicit refusal, directly and after follow-on Hello, and changes no recipient mail; the real actor delegate CLI with those claims exits nonzero even on an unanswered hook connection; that sibling's own CLI can send.
+- **Does not assert:** retired-link generations (the remote PTY unit tests cover retirement), real actors, or hostile processes outside the fixture.
+- **Platform coverage:** mac+linux.
+
 #### control-plane/lifecycle
 
 ##### control-plane/lifecycle/001 — Collisions refuse without replacing live listener sockets.
@@ -128,14 +139,14 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 ##### control-plane/kind/001 — Forced agent spawn paths stay restricted with shell commands.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** sh commands wrapping the synthetic Python probe, without agent hooks; dispatch explicitly declares its synthetic Claude type.
-- **Asserts:** dispatch, RestartRole, SpawnRole, dispatcher authoring and a schedule fire create panes which refuse a client-only read from their real ancestry and receive the agent endpoint. RestartRole replaces the generation before the probe runs.
-- **Does not assert:** a bare interactive sh dispatch (the existing dispatch policy refuses it), the TUI's full orchestration launch, real agents or persisted kind migration.
+- **Asserts:** dispatch, RestartRole, SpawnRole, dispatcher authoring and a schedule fire create panes which refuse a client-only read from their real ancestry and receive the agent endpoint. RestartRole replaces the generation before the probe runs. PRD #2662: a person's plain `sh` started on a cluster deck (on the lane-1 direct agent hosts, `DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT=1`) is listed as placed in Substrate, writes no launch record and receives a working actor-local attach endpoint, distinct from either daemon endpoint, that refuses a client-only read. The same command started on a machine deck is recorded `person-shell` and sees the client endpoint. That the Substrate pane's kind is `Agent` is also pinned in the fast tier (`agent_link::remote_pty::tests::a_pane_on_an_agent_host_is_spawned_as_an_agent_pane`).
+- **Does not assert:** a bare interactive sh dispatch (the existing dispatch policy refuses it), the TUI's full orchestration launch, real agents, persisted kind migration, or a real Substrate actor (`substrate/kind/001`).
 - **Platform coverage:** mac+linux.
 
 ##### control-plane/kind/002 — A shell's displayed agent badge does not change its caller authority.
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
 - **Agent:** a synthetic person shell reporting a Claude hook, and an orchestration shell; no real agent.
-- **Asserts:** a PersonShell probe keeps the client endpoint and serves client-only reads before and after a hook visibly updates its agent badge. An otherwise equivalent orchestration shell is restricted as Agent.
+- **Asserts:** a PersonShell probe keeps the client endpoint and serves client-only reads before and after a hook visibly updates its agent badge, and is served `get-substrate-settings` (PRD #2662: a person's own shell runs `substrate show`). An otherwise equivalent orchestration shell is restricted as Agent.
 - **Does not assert:** respawn, Start over, restore or kindless persisted-record migration.
 - **Platform coverage:** mac+linux.
 
@@ -210,7 +221,7 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 ##### control-plane/consent-render/001 — The stop-deck question visibly focuses Keep or Let agents.
 - **Layer:** L1 (`tests/render_agent_permission_prompt.rs`), in-process render buffer and insta snapshots.
 - **Agent:** none.
-- **Asserts:** at 100 columns the warning, pane, folder, choices and key hints are drawn; Keep is highlighted by default and Let agents when focused, with black bold text on yellow.
+- **Asserts:** at 100 columns the warning, pane, folder, choices and key hints are drawn; Keep is highlighted by default and Let agents when focused, in the theme's yellow, reversed and bold.
 - **Does not assert:** input handling or stored permission (consent-tui and consent cover those).
 - **Platform coverage:** all.
 
@@ -1240,6 +1251,8 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Asserts:** selecting the second row and pressing `s` only asks; `c` sends exactly one RestoreInterrupted with mode `continue`, `o` with `only`, and `w` sends StartOverInterrupted for the Start-over attempt. Every action targets the shown second item, uses `dry_run=false`, and repeats while pending send nothing extra. `Esc`, `q` and `n` go back and permit reopening without acting; unoffered choices send nothing; without `restore-agents`, neither action reaches the daemon and an on-screen explanation names the daemon's lack of restore support.
 - **Does not assert:** live daemon replies, reconnect/stale-answer behavior or the desktop (009/010).
 - **Platform coverage:** mac+linux.
+
+- **journal/restore/009** — the desktop restore question, vitest `journal/restore/009 …` in `desktop/src/components/InterruptedWork.test.tsx`, `desktop/src/lib/interruptedWork.test.ts` and `desktop/src/lib/bridge.test.ts`, and Playwright in `desktop/e2e/interrupted-work.spec.ts`: the question names the stopped agent in the TUI's words and offers its available choices from the list and its details; a confirm sends one restore or start over to the named daemon, and every back key sends none; a question taller than the window is confirmed only once all of it was shown; unsupported and malformed replies are read safely.
 
 ##### journal/restore/011 — Restore and continue confirms the conversation before sending the first message.
 
@@ -3571,6 +3584,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** how `statusCheckRollup` becomes the CI result (`session/pr/001` and the `pull_request` unit tests).
 - **Platform coverage:** mac+linux+windows.
 
+##### dashboard/pane/018 — An agent that has not reported reads its type and Idle, and a shell reads No agent (PRD #2662).
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_ended_role.rs`, `ended-role-after-work` fixture).
+- **Agent:** none (a stand-in named `claude` that sends no hook event).
+- **Asserts:** the card of a role whose command is `claude` reads `ClaudeCode` and Idle and the stats bar counts it, although no hook event ever arrives.
+- **Why it exists:** the desktop app showed such an agent as running and the TUI as `No agent`, so the two clients named one agent's state differently.
+- **Does not assert:** the desktop app's words (`desktop/src-tauri/src/dto.rs`, `desktop/src/components/AgentOverview.test.tsx`).
+- **Platform coverage:** mac+linux.
+
 #### dashboard/prompt
 
 ##### dashboard/prompt/001 — A turn the agent's harness submits itself does not replace the card's prompt (issue #1993).
@@ -4097,6 +4118,13 @@ The status-line messages the glossary (#1045, PR #1342) reworded, pinned so a la
 - **Agent:** none.
 - **Asserts:** one rendered help row names the `o` key and opening a pull request.
 - **Does not assert:** browser invocation, covered by `session/pr/004`.
+- **Platform coverage:** mac+linux+windows.
+
+##### dashboard/help/004 — Dashboard help shows every shortcut on a 40-row terminal.
+- **Layer:** L1 widget (`tests/render_help_overlay.rs`).
+- **Agent:** none.
+- **Asserts:** every row of the overlay drawn on a 60-row terminal is also drawn at 120×40, Remove deck included.
+- **Does not assert:** a terminal shorter than 40 rows or narrower than 120 columns, where the overlay is cut.
 - **Platform coverage:** mac+linux+windows.
 
 #### dashboard/host-metrics
@@ -5827,6 +5855,14 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Asserts:** Create a dispatcher while the TUI subscriber drops its session events. The daemon still binds the seed to the correct pane and its in-pane CLI fetch acknowledges and visibly renders the seed.
 - **Test:** `pane_input_044_a_seed_whose_session_start_the_deck_missed_is_still_delivered` in `tests/e2e_seed_late_announcement.rs`; shared binary-only fixture `tests/support/inbox_route.rs` records PTY input and runs the real `inbox fetch` CLI in the recipient pane.
 - **Does not assert:** real-model compliance or native agent component integration (S6–S9); desktop client seeds.
+- **Platform coverage:** mac+linux.
+
+##### prompt/pane-input/045 — A paste over the limit is dropped whole, with a notice, and its tail is never typed into the pane (PRD #2662).
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_pane_input.rs`).
+- **Agent:** none (a restored `cat` pane).
+- **Asserts:** after a bracketed paste of `MAX_PASTE_BYTES + 1` bytes with no end marker, the bar reads `Paste dropped: it is longer than 8 MiB`; a line sent before the end marker reaches neither the pane nor its echo; a line typed after the marker does.
+- **Why it exists:** crossterm buffered an unterminated bracketed paste without a limit, so anything that writes to the deck's terminal could grow the deck's memory without end.
+- **Does not assert:** how much memory the parser keeps, an end marker split across reads, or the longest paste that still arrives whole (the vendored crate's own tests, `vendor/crossterm/VENDORED.md`).
 - **Platform coverage:** mac+linux.
 
 #### prompt/quit
@@ -7750,6 +7786,21 @@ note).
 - **Does not assert:** the highlight and click rects of a chip on a wrapped row (covered by `ui::tests::new_pane_form_wrapped_mode_chips_keep_highlight_and_click_targets`); the live binary at 80 columns (covered by `prompt/new-pane/009`); behaviour on a terminal too short for the form (covered by `render/layout/005`).
 - **Platform coverage:** mac+linux+windows.
 
+##### render/layout/008 — In a cluster deck's orchestration tab, each role's sidebar card, and the focused role's pane border, carry the role's own Substrate mark (PRD #2662 M3).
+- **Layer:** L1 (in-process `TestBackend` via `render_orchestration_frame_with_placements_to_buffer`, the orchestration frame seam with a placement per role, recorded as a daemon notice records it; no PTY, no subprocess). Structural assertions first, an `insta` snapshot of the connected frame after them.
+- **Agent:** none (two synthetic role panes, both in Substrate, `worker` focused, at 180x30).
+- **Asserts:** for each state of the worker's link, the worker's pane border title reads exactly `worker · ` and its mark (`Substrate · starting`, `Substrate`, `Substrate · reconnecting`, `Substrate · link lost`), the worker's sidebar card shows the same mark after its name, and the orchestrator's card, whose link is up, shows a plain `Substrate`.
+- **Does not assert:** the live TUI through a clear restart (covered by the PTY-attached `substrate/pane/001`); the desktop's marks (`substrate/pane/001`'s desktop half); a card too narrow for its name and mark on one line (`render/layout/009`).
+- **Platform coverage:** mac+linux+windows.
+
+##### render/layout/009 — A Substrate role's card too narrow for its name and its mark on one line keeps both whole, the mark on a row of its own (PRD #2662 M3).
+- **Layer:** L1 (in-process `TestBackend` via `render_orchestration_frame_with_placements_to_buffer`; no PTY, no subprocess). Structural assertions first, an `insta` snapshot after them.
+- **Agent:** none (two synthetic role panes at 150x30: `reviewer` in Substrate, reconnecting, as card 1, selected (`▸ `) and focused; `orchestrator` in Substrate, connected).
+- **Asserts:** the reviewer's card title keeps `▸ 1 ClaudeCode · reviewer` and its status whole, its `Substrate · reconnecting` mark is drawn whole with no ellipsis inside the card, and the orchestrator's card carries a plain `Substrate`.
+- **Companion unit tests:** `ui::tests::a_substrate_card_with_no_row_to_spare_cuts_the_name_before_the_mark` (a Minimal card whose one row a reason holds keeps the mark in its title, its state word whole, and cuts the role name; the Normal card gives the mark a row), and the ended card's `ui::tests::an_ended_substrate_role_card_says_its_link_was_lost`, `…_that_ended_otherwise_reads_substrate` and `a_cramped_ended_substrate_card_cuts_the_name_before_the_mark`.
+- **Does not assert:** the live TUI (covered by `substrate/pane/001` and `substrate/pane/002`).
+- **Platform coverage:** mac+linux+windows.
+
 #### render/seam-bound
 
 ##### render/seam-bound/001 — An exported `*_to_buffer` render seam with two caller-controlled axes bounds its dimensions instead of allocating them; the four one-row seams deliberately do not (issue #748).
@@ -8319,6 +8370,15 @@ without depending on the config struct API.
 - **Test:** `on_demand_024_a_restart_leaves_idle_instances_and_brings_back_the_rest`.
 - **Does not assert:** the spawns (orchestration/on-demand/011).
 
+##### orchestration/on-demand/025 — An instance on a cluster deck runs in Substrate, and closing it ends it.
+
+- **Layer:** L2 synthetic, lane 1, PTY-attached (`tests/e2e_on_demand_workers.rs`), on the direct agent-host stand-in.
+- **Agent:** shell orchestrator and a shell reviewer in the direct host; no agent credential and no cluster.
+- **Asserts:** on a cluster deck, `delegate --to reviewer` starts reviewer-1 with a Substrate placement, its task in its inbox, beside an orchestrator with a placement of its own; `instance close reviewer-1` closes it and ends its process.
+- **Test:** `on_demand_025_an_instance_on_a_cluster_deck_runs_there_and_its_close_ends_it`.
+- **Does not assert:** a start Substrate refuses (unit `an_instance_substrate_cannot_place_is_refused_and_not_started_here`), the instance's files, which a start by directory, as this test-only one is, does not send, or a real cluster.
+- **Platform coverage:** linux.
+
 ### Orchestration delegation
 
 #### orchestration/start
@@ -8333,6 +8393,7 @@ without depending on the config struct API.
 #### orchestration/delegate
 
 ##### orchestration/delegate/001 — An attested orchestrator delegates a multiline task to a synthetic worker. One bound inbox message and a task file without an ack-first header must result; the worker fetches the framed task after the token-led doorbell, without receiving task bytes on stdin.
+- **Direct-host extension:** `delegate_001_an_orchestrator_reaches_its_worker_on_either_deck` (`tests/e2e_control_plane.rs`, L2 lane 1) runs the real delegate CLI first on a machine deck, then on a cluster deck; success must correspond to one worker task attributed to that orchestrator.
 - **Layer:** L2 synthetic, lane 1 (real binary, isolated daemon, scripted agent; no credential).
 - **Agent:** none.
 - **Asserts:** An attested orchestrator delegates a multiline task to a synthetic worker. One bound inbox message and a task file without an ack-first header must result; the worker fetches the framed task after the token-led doorbell, without receiving task bytes on stdin.
@@ -8585,6 +8646,13 @@ without depending on the config struct API.
 - **Does not assert:** an orchestrator agent choosing `--addendum` from its instructions (the instructions' text is unit-tested in `src/orchestrator_context.rs`); Codex, OpenCode, Pi or Antigravity workers, which take an addendum through the same inbox path as a task; what the report says beyond its task id.
 - **Platform coverage:** mac+linux (unix-only PTY/UDS), on a developer machine with Claude Code credentials; runs nowhere in CI (CLAUDE.md rule 5). Run with `cargo test-e2e-live delegate_055`.
 
+##### orchestration/delegate/056 — A role whose `clear = true` restart failed is not listed as delivered.
+- **Layer:** L1/fast unit (`src/state.rs`, `undelivered_into_error`).
+- **Agent:** none (a delegate reply built in the test).
+- **Asserts:** with two roles delivered and one task abandoned by a failed restart, the reply keeps only the delivered role in `message_ids`, `delivered` and `delivered_panes`, drops the failed role from `superseded`, and its `error` names the failure and the task that did go.
+- **Does not assert:** the restart failure itself or how the CLI prints the reply (`orchestration/delegate/052`'s area).
+- **Platform coverage:** mac+linux.
+
 #### orchestration/work-done
 
 ##### orchestration/work-done/001 — A `work-done` from a worker with NO outstanding delegation is reported to the orchestrator as unsolicited, and does not overwrite the last commissioned report (issue #448).
@@ -8834,6 +8902,7 @@ without depending on the config struct API.
 - **Platform coverage:** mac+linux+windows.
 
 ##### orchestration/work-done/033 — The real `work-done --task-id` reports the task its instructions name.
+- **Direct-host extension:** `work_done_033_substrate_worker_reports_its_delegated_task` (`tests/e2e_control_plane.rs`, L2 lane 1) compares a machine deck's worker and a cluster deck's: the real CLI confirms the delegated id, one correlated report reaches the orchestrator and a follow-up delegation succeeds.
 - **Layer:** L2 synthetic, lane 1 (real binary, isolated daemon, scripted agent; no credential).
 - **Agent:** none.
 - **Asserts:** the worker's fetched task names its id after `--task-id`; the real CLI with that id prints `Reported task <id> to the orchestrator.`; the orchestrator's inbox lists one report whose provenance is that task; a plain follow-up delegate to the worker is accepted.
@@ -9175,6 +9244,14 @@ without depending on the config struct API.
 - **Why it exists:** a role that died at spawn left a `No agent` card (`pane-__dead` when it was rebuilt as a dead slot) that selecting deleted as stale, with no word of which role died or why. Red before the fix: the card read `No agent · reviewer` for the whole wait while the daemon already listed the exit, because the role's pane keeps its attach open and nothing told the TUI the agent was gone; the daemon's `role_ended` broadcast is what closes it.
 - **Does not assert:** the dead-slot shape a reconnect or a daemon-started (dispatched) orchestration produces, which the L1 tests `the_card_grid_draws_a_reported_dead_slot_as_its_exited_role` and `enter_on_an_exited_role_keeps_its_card_and_says_why` in `src/ui.rs` cover; the desktop's row for the same role (`desktop/src/components/AgentOverview.test.tsx`); a real agent.
 - **Platform coverage:** mac+linux (unix-only PTY/UDS, `sh` stand-in role).
+
+##### orchestration/ended-role/002 — The stats bar stops counting a role that exited (PRD #2662).
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_ended_role.rs`, `ended-role-after-work` fixture).
+- **Agent:** none (`cat` and shell stand-ins; the worker reports hook events and then exits).
+- **Asserts:** the bar counts the worker while it works; once its card reads Exited, the bar counts it neither as active nor under any status, as the desktop app's counts do.
+- **Why it exists:** the bar read `3 active │ 3 error` above cards that all said Exited.
+- **Does not assert:** the desktop app's counts (`desktop/src/components/AgentOverview.test.tsx`), or a kept or failed Substrate start, which still counts as an error.
+- **Platform coverage:** mac+linux.
 
 #### orchestration/remit
 
@@ -9993,6 +10070,13 @@ without depending on the config struct API.
 - **Asserts:** at 220 and 120 terminal columns with the default sidebar width, a long start-role name, Working status and a queued inbox badge, the live orchestrator card carries the full ORCHESTRATOR word and the worker card does not.
 - **Does not assert:** desktop rendering or pane-border titles.
 
+##### orchestration/roles/003 — A role that a failed team start could not close again keeps a card on the dashboard.
+- **Layer:** L1 (`src/ui.rs`'s own tests: the real form submit and `Action::SpawnPane`, and the real `restore_held_orchestration`, with the dashboard drawn into a `TestBackend`), against a `PaneController` whose third role does not start and whose first does not close.
+- **Agent:** none.
+- **Asserts:** for a start from a directory and for a restored team, on a deck that names its process and on one that does not: the failure names the role, its card is drawn and bound to its agent, the role that was closed has no card, Enter opens that role's pane on the process it was started on, and Close closes it and removes the card.
+- **Does not assert:** a real daemon that does not answer a close.
+- **Platform coverage:** mac+linux+windows.
+
 #### orchestration/address
 
 ##### orchestration/address/001 — Send outside text by folder to the owning orchestrator alone.
@@ -10027,6 +10111,7 @@ without depending on the config struct API.
 - **Does not assert:** agent model parity, reply delivery or concurrent real-agent routing isolation.
 
 ##### orchestration/address/006 — `--name` and `--pane` reach one of two standalone agents in a folder; the reply names its sender.
+- **Direct-host extension:** the control-plane test also runs inbox send inside a Substrate-placed pane, addresses the recipient by pane, and checks its inbox identifies the actual sending agent pane.
 - **Agent endpoint extension:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), synthetic Python panes. The real inbox send CLI, launched as the pane's descendant on each attach endpoint, resolves a standalone recipient by its folder and delivers the message.
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_inbox_send_by_name.rs`, `orchestration_address_006_name_and_pane_reach_one_of_two_standalone_agents`).
 - **Agent:** none; identity-recording Python probes that emit a synthetic Claude SessionStart hook and wait in cat.
@@ -11156,10 +11241,10 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** real SSH or independently compiled releases.
 - **Platform coverage:** linux+mac.
 
-##### remote/upgrade/008 — Interactive Haiku keeps working after Keep, then a named restart stops it.
+##### remote/upgrade/008 — Interactive Haiku keeps working after Keep, then returns with its conversation after Restart now.
 - **Layer:** L2 (PTY-attached TUI and upgrade CLI; lane 2, real interactive Claude Haiku).
 - **Agent:** Claude Code (Haiku, interactive; imported credentials, onboarding and cwd trust seeded).
-- **Asserts:** unique file contents absent from the prompt render in the agent's live pane before upgrade; the restart question names that agent and pane; Keep preserves its identity and PID and it reads a new sentinel afterward; Restart now stops the sole disclosed agent, replaces the daemon build at the same endpoint, and connect renders the new empty dashboard.
+- **Asserts:** unique file contents absent from the prompt render in the agent's live pane before upgrade; the restart question names that agent and pane; Keep preserves its identity and PID and it reads a new sentinel afterward; Restart now stops the old process and replaces the daemon build at the same endpoint; exactly one Claude Code agent returns in a new pane and process with the same label and cwd, settles to Idle or WaitingForInput, and connect renders its label and the conversation-return notice.
 - **Does not assert:** real SSH authentication, release-download compatibility, desktop behavior, or survival of a role map (covered synthetically by /006).
 - **Platform coverage:** mac+linux (Unix); credentials required locally, never run in CI.
 
@@ -11175,6 +11260,13 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Agent:** none.
 - **Asserts:** with `--json`, stdout is one report naming every deck in deck-list order; an install failure is `failed` at the installing stage and its daemon keeps running; an unreachable deck is `failed` as not checked; the older idle deck after both is still upgraded and restarted; the exit status is non-zero.
 - **Does not assert:** real SSH, TTY rendering or release compatibility.
+- **Platform coverage:** linux+mac.
+
+##### remote/upgrade/011 — Upgrade all with --json lists a deck in a cluster as skipped.
+- **Layer:** L1 (fast tier, real CLI with piped stdout, a cluster-decks file and no ssh remote, stand-in `kubectl` and `helm` that record being run).
+- **Agent:** none.
+- **Asserts:** stdout is one JSON report with the cluster deck as `skipped`, reason `in-a-cluster`, its line saying to upgrade it by name; the exit status is 1, since a deck was left out; neither `kubectl` nor `helm` is run.
+- **Does not assert:** a Helm upgrade of a cluster deck (`substrate/kind/051`), or ssh remotes in the same report.
 - **Platform coverage:** linux+mac.
 
 #### remote/connect
@@ -11234,6 +11326,20 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Asserts:** after each death every one of those modes is switched off, before the reconnecting line; the second session finds echo and line input on; `connect` exits 137, and the second `connect` 0.
 - **Does not assert:** a Windows console (`cmd.exe` or Windows Terminal), or a real ssh.
 - **Platform coverage:** mac+linux (needs Python 3).
+
+##### remote/connect/010 — `connect` with no name opens the only deck, though it is in a cluster.
+- **Layer:** CLI (`tests/deck_registry_cli.rs`), the built binary with no `remotes.toml` rows and a stub `kubectl` that refuses.
+- **Agent:** none.
+- **Asserts:** with one cluster deck registered and no ssh deck, `connect` says it is connecting to that deck and asks `kubectl` about its context.
+- **Does not assert:** a reachable cluster or the attach itself.
+- **Platform coverage:** mac+linux.
+
+##### remote/connect/009 — `connect` with no name offers the cluster decks too.
+- **Layer:** CLI (`tests/deck_registry_cli.rs`), as `remote/connect/010`.
+- **Agent:** none.
+- **Asserts:** with an ssh deck and a cluster deck, `connect` lists both, the cluster deck with its context and namespace, and answering with the cluster deck's number reaches its cluster; a hand-edited context holding a fabricated token inside a longer value is shown as hidden and one holding a bidi override is shown escaped, while the deck chosen still gives kubectl its context as written, and the error that follows shows the context as the picker does; with a fabricated token in a name, a host and a context, none of these prints it: `connect`'s picker, `connect` to a missing name and to the cluster deck, `remote` `remove`, `upgrade`, `test` and `doctor` for a missing name, and `remote add` for a name already taken.
+- **Does not assert:** a reachable cluster or the attach itself; what a `remote` command prints once it has found its deck (unit tests in `src/remote.rs`, `src/remote_test.rs`, `src/remote_doctor.rs` and `src/remote_tunnel.rs`); what the interactive ssh session of `connect` prints itself, which reaches the terminal unfiltered; the messages a retried ssh connect prints (unit tests in `src/connect.rs`); `remote list` and the desktop's deck list, which print the same fields through the same function (`deck_list::shown_field`).
+- **Platform coverage:** mac+linux.
 
 ### Upgrading this machine's copies (issue #1635)
 
@@ -14285,7 +14391,7 @@ Since PRD #1666 S5 the deck types nothing into the orchestrator: its idle, waiti
 ##### newagent/options/001 — `NewAgentOptions` reports daemon-host configuration, registry order, feature state and capabilities.
 - **Layer:** L2 lane 1 (two headless `daemon serve` processes driven over their attach sockets, one with `DOT_AGENT_DECK_EXPERIMENTAL=1` and one without; no PTY or TUI surface).
 - **Agent:** none. The reply projects the compiled registry as data but starts no agent and spends no credential.
-- **Asserts:** both daemons read a distinctive `DashboardConfig.default_command` from a test-owned file selected through `DOT_AGENT_DECK_CONFIG`; `agents` is non-empty and exactly projects `agent_registry::ALL` in registry order as `{ id, display_name, default_command }`, `display_name` being the registry's prose name (`Claude Code`, not the card label `ClaudeCode`, issue #2663), including `claude` with command `claude`; the reply carries no `experimental` field under either launch (issue #222); `authoring_kinds` is exactly `schedule`, `dispatcher`, `add-deck` (issue #2663); `installed_agents`, when present, is a list of distinct `agents` ids in registry order; the live `Hello` capability set includes `list-directories`, `list-directories-options` (issue #1240) and `new-agent-options`.
+- **Asserts:** both daemons read a distinctive `DashboardConfig.default_command` from a test-owned file selected through `DOT_AGENT_DECK_CONFIG`; `agents` is non-empty and exactly projects `agent_registry::ALL` in registry order as `{ id, display_name, default_command }`, `display_name` being the registry's prose name (`Claude Code`, not the card label `ClaudeCode`, issue #2663), including `claude` with command `claude`; the reply carries no `experimental` field under either launch (issue #222); `authoring_kinds` is exactly `schedule`, `dispatcher`, `add-deck` (issue #2663), `add-cluster-deck` (PRD #2662); `installed_agents`, when present, is a list of distinct `agents` ids in registry order; the live `Hello` capability set includes `list-directories`, `list-directories-options` (issue #1240) and `new-agent-options`.
 - **Does not assert:** which agents `installed_agents` lists, which depends on the daemon host's PATH; authoring seed delivery (`newagent/authoring/001`–`002`); desktop fallback behaviour against a daemon missing either capability; any agent binary's availability on PATH; the desktop form's rendering and selection rules.
 - **Platform coverage:** mac+linux (`#![cfg(all(feature = "e2e", unix))]` — `DaemonProc` binds Unix-domain sockets).
 
@@ -14310,7 +14416,7 @@ Since PRD #1666 S5 the deck types nothing into the orchestrator: its idle, waiti
 ##### newagent/authoring/001 — Every authoring kind posts the TUI's seed text once and is capability-advertised.
 - **Layer:** L2 lane 1 (one headless `daemon serve` driven over its attach and hook sockets; raw JSON pins `authoring_kind`'s desktop-facing wire independently of the typed client helper).
 - **Agent:** synthetic `claude` stand-ins that emit genuine `SessionStart` hooks and then hand their pane to the shared profiled agent (`tests/common/lib.rs`, `PROFILED_AGENT`, in raw mode under the e2e stand-in profile), which logs every line submitted after readiness; no credential.
-- **Asserts:** `StartAgent` with each of `schedule`, `dispatcher`, and `add-deck` posts exactly one message to that pane's inbox whose text contains the seed byte-for-byte equal to `AuthoringKind::compose_seed` for the selected working directory (PRD #1666); nothing is written before the readiness announcement, and the only lines read after it are the token-led doorbell line naming that message, never the seed's content; no second message follows. The compiled authoring registry and `NewAgentOptions.authoring_kinds` list these three values in order, and `Hello.capabilities` contains `authoring-kind`.
+- **Asserts:** `StartAgent` with each of `schedule`, `dispatcher`, `add-deck` and `add-cluster-deck` posts exactly one message to that pane's inbox whose text contains the seed byte-for-byte equal to `AuthoringKind::compose_seed` for the selected working directory (PRD #1666); nothing is written before the readiness announcement, and the only lines read after it are the token-led doorbell line naming that message, never the seed's content; no second message follows. The compiled authoring registry and `NewAgentOptions.authoring_kinds` list these four values in order, and `Hello.capabilities` contains `authoring-kind`.
 - **Does not assert:** desktop chip rendering or experimental filtering; real-agent interpretation of the seed (`newagent/live/001` owns that later lane-2 surface).
 - **Platform coverage:** mac+linux (`#![cfg(all(feature = "e2e", unix))]` — the daemon, hook and PTY harness uses Unix-domain sockets and Unix PTYs).
 
@@ -15278,15 +15384,17 @@ The receipt spool (`src/inbox_receipt.rs`, PRD #1666 design v3.2 §3, §5): the 
 #### Agent CLI
 
 ##### inbox/cli/001 — In-pane fetch frames the task, acknowledges it and updates list.
-- **Layer:** L2 lane 1 (`tests/e2e_inbox_protocol.rs`), real CLI launched inside a daemon-owned scripted pane.
+- **Layer:** L2 lane 1 (`tests/e2e_inbox_protocol.rs`, `tests/e2e_control_plane.rs`), real CLI launched inside a daemon-owned scripted pane, including a direct-host worker.
 - **Agent:** none (shell stand-in that waits for a fixture sentinel before fetching).
 - **Asserts:** list shows Queued before fetch; fetch prints the session framing and complete message block, its opener naming the attempt it was handed (`delivery 1.1`, PRD #1666 part 3, H4); wire list and CLI list show Acknowledged afterward.
+- **Substrate variant:** printing the complete block settles with host-attested receipt evidence, without a degraded spool warning; one delivery only. The direct host shares this machine, so it does not prove cluster filesystem isolation.
 - **Platform coverage:** mac+linux.
 
 ##### inbox/cli/002 — Claude Once waiter wakes with exit two and stderr.
-- **Layer:** L2 lane 1 (`tests/e2e_inbox_protocol.rs`), real wait CLI, hook JSON stdin and a real daemon.
+- **Layer:** L2 lane 1 (`tests/e2e_inbox_protocol.rs`, `tests/e2e_control_plane.rs`), real wait CLI, hook JSON stdin and a real daemon, including a direct-host worker.
 - **Agent:** none (`cat` stand-in; no Claude executable or credential).
 - **Asserts:** waiter arms, receives a rendered task whose opener names `delivery 1.1`, exits two with the block on stderr and empty stdout, and leaves the message Fetched pending a commit.
+- **Substrate variant:** an orchestrator delegates to an already armed actor waiter without terminal typing; a submitted whole notification commits that delivery once.
 - **Platform coverage:** mac+linux.
 
 ##### inbox/cli/003 — Waiter outside a deck or without a daemon is quiet.
@@ -15333,9 +15441,10 @@ The receipt spool (`src/inbox_receipt.rs`, PRD #1666 design v3.2 §3, §5): the 
 The typed-delivery entries `orchestration/delegate/040–041` and `orchestration/work-done/010` are retired; their attached draft and arrival-order outcomes now live in `inbox/doorbell/009–012`. `scheduler/dispatch/023` is rewritten in the binary harness. Terminal-report filtering is retained as a control there.
 
 ##### inbox/doorbell/001 — Only an Idle, unarmed pane with Queued work gets the token-led submitted line.
-- **Layer:** L2 lane 1 (`tests/e2e_inbox_doorbell.rs`), real binary and daemon-owned PTY, byte capture and vt100 replay.
+- **Layer:** L2 lane 1 (`tests/e2e_inbox_doorbell.rs`, `tests/e2e_control_plane.rs`), real binary and daemon-owned PTY, byte capture and vt100 replay, including a direct-host worker.
 - **Agent:** none (the e2e stand-in profile's Python editor (selected by `DOT_AGENT_DECK_TEST_COMPOSER_PROFILE=standin` with `DOT_AGENT_DECK_TEST_COMPOSER_BINARY` naming the executable the pane runs); no agent executable or credential).
 - **Asserts:** An empty inbox receives nothing; one queued task receives exactly one token-led line (`(xxxxxx) dot-agent-deck: message <id> waiting, run: <deck> inbox fetch`, six lowercase letters in the token) plus one CR, with no body, paste markers, LF or extra submits, and stays Queued. The line's command word, run by `/bin/sh` with a stand-in `dot-agent-deck` first on `PATH`, runs the deck the daemon runs and never the stand-in (issue #1730).
+- **Substrate variant:** unknown status suppresses typing and preserves queued mail; fresh host evidence of a clean raw prompt releases one fixed doorbell without the task body, with the established local editor as a control. Draft protection is extended under `inbox/doorbell/010`; a stale host answer, a cooked terminal and a link cut before the host confirms the ring are `substrate/doorbell/001–003`. Does not exercise independent host/daemon monotonic clock offsets.
 - **Does not assert:** a real agent editor or real-model response; native agent adapters and producer migration have separate coverage.
 - **Platform coverage:** mac+linux.
 
@@ -15397,6 +15506,8 @@ The typed-delivery entries `orchestration/delegate/040–041` and `orchestration
 - **Platform coverage:** Linux.
 
 ##### inbox/doorbell/010 — A genuine draft stays protected; an empty editor releases the doorbell.
+
+- **Substrate draft variant:** `tests/e2e_control_plane.rs` runs the established synthetic editor on a cluster deck, types through a real attach connection, and verifies that queued mail adds no bytes to the draft, with the local editor as a control. The Substrate positive doorbell outcome is covered separately by `inbox/doorbell/001`.
 
 Every lane-2 case but the overview one (spaces-only, moved-back, blank-Enter, reviewer-sequence, kept-draft, history-Enter, and the Right and Backspace empty-box cases) runs since Q35-28's activation gates (PRD #1666 part 3) in a pane the deck installs its editor helper into: plain `claude …` (the `Direct(Claude)` class), its hook capability read from that process's environment, the person's ledger the daemon's own `STREAM_IN` trace and the deck's writes its `composer_probe` op lines. They hold because a check read the box non-empty, and are folded into `inbox/probe/042` with their ids kept. The ledger is now the daemon's own trace of what reached the pane's writer, not an independent witness: the util-linux `script` ledger the cases used before needs a shell-wrapped pane, which is never installed. Each installed pane's start also asserts that the deck latched the installed release (the `pane release … release=<release>` line) from that pane's own header. They run only where the build installs `Direct(Claude)` and the installed release's editor probe is verified (`support/claude_installed.rs`'s `checkable`), and report `SKIP:` otherwise.
 
@@ -16421,7 +16532,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 
 - **Layer:** L2 real agent, lane 2 (`tests/e2e_claude_editor_measure.rs`, Linux), with `tests/support/claude_editor_measure.py` in a pane of the TUI harness: the harness's own HOME and work directory, the installed `claude` the harness's `PATH` resolves (`tests/support/installed_agent.rs`; skipped with `SKIP:` when none), each launch on the recorder's own PTY, and the user's editor a logging stand-in. Locally only.
 - **Agent:** the installed real Claude Code (Haiku), recorded on 2.1.317 and 2.1.318 (`tests/fixtures/claude-inbox/release-2.1.31{7,8}/editor-probe-*.json`); nothing is submitted and a private UserPromptSubmit hook blocks any submission, so no model turn starts.
-- **Asserts:** `probe_088_live_claude_editor_export_selection_and_paste_toggles`: with `VISUAL` set, five Ctrl+G presses on a draft each run the `VISUAL` editor split on spaces, hand it the draft in a file under `<TMPDIR>/claude-<uid>/` as its last argument, and reimport the file the editor rewrote; the bracketed-paste mode writes before the editor starts and after it exits are the same in all five and are exactly one `?2004l` before and one `?2004h` after (`PASTE-TOGGLES`, the `VISUAL` path; the other cells' writes are printed); with `VISUAL` empty, `EDITOR` is run; with neither, a `vi` stand-in first on the search path is run, and a `code` stand-in is preferred to it. `probe_088_live_claude_keymap_loaded_at_start`: five launches with a `keybindings.json` in the HOME that unbinds Ctrl+G and binds Ctrl+E to the external editor, acted on at the first composer frame: Ctrl+G opens no editor and Ctrl+E opens it, 5/5. `probe_088_live_claude_keymap_unchanged_ten_minutes`: the same file unchanged for ten minutes, sampled once a minute: Ctrl+G stays inert 10/10 with the file's stat unchanged, and Ctrl+E still opens the editor. `probe_088_live_claude_keymap_created_and_removed`: creating the file in a running session moves the binding and removing it moves it back, each within forty samples; the time is printed. `probe_088_live_claude_project_keymap`: the same file in the project's `.claude/` instead; the outcome is printed, not asserted.
+- **Asserts:** `probe_088_live_claude_editor_export_selection_and_paste_toggles`: with `VISUAL` set, five Ctrl+G presses on a draft each run the `VISUAL` editor split on spaces, hand it the draft in a file under `<TMPDIR>/claude-<uid>/` or `<TMPDIR>/claude-host-<uid>/` as its last argument, and reimport the file the editor rewrote; the bracketed-paste mode writes before the editor starts and after it exits are the same in all five and are exactly one `?2004l` before and one `?2004h` after (`PASTE-TOGGLES`, the `VISUAL` path; the other cells' writes are printed); with `VISUAL` empty, `EDITOR` is run; with neither, a `vi` stand-in first on the search path is run, and a `code` stand-in is preferred to it. `probe_088_live_claude_keymap_loaded_at_start`: five launches with a `keybindings.json` in the HOME that unbinds Ctrl+G and binds Ctrl+E to the external editor, acted on at the first composer frame: Ctrl+G opens no editor and Ctrl+E opens it, 5/5. `probe_088_live_claude_keymap_unchanged_ten_minutes`: the same file unchanged for ten minutes, sampled once a minute: Ctrl+G stays inert 10/10 with the file's stat unchanged, and Ctrl+E still opens the editor. `probe_088_live_claude_keymap_created_and_removed`: creating the file in a running session moves the binding and removing it moves it back, each within forty samples; the time is printed. `probe_088_live_claude_project_keymap`: the same file in the project's `.claude/` instead; the outcome is printed, not asserted.
 - **Does not assert:** an editor's status other than 0 and 37 (the 37 row is recorded, not asserted), a real terminal editor, other key-binding sources (managed settings, `CLAUDE_CONFIG_DIR`), the stat-to-dispatch race (U-KB), or a release other than the installed one. The recorder's raw PTY bytes and every row stay in the printed capture root under `/var/tmp`.
 - **Platform coverage:** Linux.
 
@@ -17335,7 +17446,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 ##### inbox/boundary/058 — A once batch superseded before its release is not handed.
 - **Layer:** Fast (`src/inbox_engine_tests.rs`), `serve_waiter` over in-memory duplexes, a real spool, the caps write held by the test.
 - **Agent:** none.
-- **Asserts:** while a once-waiter's caps file is being written, a newer waiter supersedes it and fences its attempt, and a prompt hook's fetch naming the task gets an empty batch; once the write finishes the batch is not sent, the attempt is `NotHanded` with its receiver gone (R2-R01), and the newer waiter is handed the task at once as attempt 1.2 without the possible-repeat line.
+- **Asserts:** while a once-waiter's caps file is being written, a newer waiter supersedes it and fences its attempt, and a prompt hook's fetch naming the task gets an empty batch; once the write finishes the batch is not sent, the older waiter is told it was superseded (a line that can follow the write, since the older waiter's own task may be the one writing), the attempt is `NotHanded` with its receiver gone (R2-R01), and the newer waiter is handed the task at once as attempt 1.2 without the possible-repeat line.
 - **Does not assert:** a real waiter process (inbox/claude/006).
 - **Platform coverage:** all.
 
@@ -18739,10 +18850,10 @@ The desktop's question age and its notification. These tests live in the webview
 - **Does not assert:** how the successor card came to sit beside the old one without retiring it.
 - **Platform coverage:** mac+linux.
 
-##### question/hold/019 — An OpenCode subagent's permission prompt is held, attributed to the subagent, and answered.
+##### question/hold/019 — An OpenCode subagent's permission prompt is held, attributed to the subagent, and released when it is answered in OpenCode.
 - **Layer:** L1/fast unit (`src/daemon.rs`, the real hook loop; the frames are built by the OpenCode parser from the plugin's child-session payloads).
 - **Agent:** none (`/bin/sh` stand-in; a raw socket producer acknowledging as the OpenCode plugin's child does; captured OpenCode 1.18.34 `permission.asked` re-pointed at a child session).
-- **Asserts:** a child session's `permission.asked` carrying `subagent_id` is held as the pane's pending question with that `subagent_id`, the card is on Needs Input with the wait held by that subagent, `AnswerQuestion` answers it and the producer's acknowledgement makes it succeed; the child's `permission.replied` carrying `request_id` is a subagent permission reply that names the question, and it takes the card off Needs Input with nothing pending.
+- **Asserts:** a child session's `permission.asked` carrying `subagent_id` is held as the pane's pending question with that `subagent_id`, the card is on Needs Input with the wait held by that subagent, and the deck writes nothing on the held connection; the child's `permission.replied` carrying `request_id` is a subagent permission reply that names the question, and it takes the card off Needs Input with nothing pending.
 - **Does not assert:** that the plugin routes the child's ask through `await-answer` (`question/detect/007` and `opencode_plugin_attributes_a_childs_permission_prompt_to_its_subagent`), or the reply posted to OpenCode.
 - **Platform coverage:** mac+linux.
 
@@ -18888,6 +18999,7 @@ The desktop's question age and its notification. These tests live in the webview
 - **Does not assert:** a terminal showing the notification, or the TUI's main loop writing it (`question/live/007`).
 - **Platform coverage:** mac+linux.
 
+- **Direct-host extension:** the control-plane test also publishes inside a Substrate-placed pane; the report summary and resolved numeric catalog value must appear on that sender's own card.
 ### Docs cross-reference skips
 
 Per Decision 27, documented user-facing behaviors that are deliberately not catalogued at M1:
@@ -20238,6 +20350,28 @@ These entries are Vitest + Testing Library tests in the webview (`cd desktop && 
 - **Asserts:** Needs you only leaves fewer rows, the waiting agent among them; the count drawn on the ⋯ equals the rows left; the chip lies inside the window, and pressing it brings every row back.
 - **Does not assert:** a Tauri webview.
 
+##### desktop/dashboard-view/007 — Agents that did not start or ended in the cluster need you.
+- **Test:** vitest `desktop/dashboard-view/007: …` in `desktop/src/components/DashboardMoreMenus.test.tsx`.
+- **Layer:** desktop overview (jsdom).
+- **Asserts:** the ⋯ counts an agent that did not start, one that ended with its sandbox kept, and a team role that did not start; Needs you only shows those with their reasons, and leaves out an ordinary error and a role that ended on a deck on a machine.
+- **Does not assert:** the drawing.
+
+##### desktop/dashboard-view/008 — Next needing you goes to a role that did not start.
+- **Test:** vitest `desktop/dashboard-view/008: …` in `desktop/src/AgentPaneOverlay.test.tsx`.
+- **Layer:** desktop pane (jsdom).
+- **Asserts:** `n` in an agent's pane closes it and puts the focus on the Dashboard row of the team role that did not start.
+- **Does not assert:** the drawing.
+
+##### desktop/start-again/001 — What did not start is started again in the desktop app.
+- **Test:** vitest `desktop/start-again/001: …` in `desktop/src/StartAgain.test.tsx`; Playwright `Start again` in `desktop/e2e/new-agent.spec.ts`.
+- **Asserts:** Start again, or `t`, on the Dashboard's row and in the pane opens New agent filled in with what the start was given; the review opens on the same team with its branches named as they were and says what is closed; Start names what it replaces; it is offered only where the deck offers it, and a refusal is shown.
+- **Does not assert:** a real deck (`start/022`).
+
+##### desktop/start-again/002 — An agent that ran out of memory is started again larger in the desktop app.
+- **Test:** vitest `desktop/start-again/002: …` in `desktop/src/StartAgain.test.tsx`; Playwright `an agent that ran out of memory` in `desktop/e2e/new-agent.spec.ts`.
+- **Asserts:** its row says what is lost and counts as needing the user; Start again larger, on the row and in the pane, opens New agent with what it was stopped at above the form and twice that typed in; the review says what is closed, and Start sends the size as the person changed it.
+- **Does not assert:** a real deck (`substrate/memory/011`).
+
 ##### desktop/more-menu/001 — The ⋯ menu opens, moves and closes from the keyboard, with menu roles, and is placed inside the window.
 - **Test:** vitest `desktop/more-menu/001: …` in `desktop/src/components/MoreMenu.test.tsx`.
 - **Layer:** the shared `MoreMenu` component (jsdom), and its placement arithmetic.
@@ -20310,7 +20444,7 @@ These entries are Vitest + Testing Library tests in the webview (`cd desktop && 
 ##### desktop/add-deck/002 — A failed start under StrictMode remains recoverable.
 - **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`).
 - **Agent:** none; synthetic runtime.
-- **Asserts:** the rejected start produces a visible error, enabled Cancel and retry, and a successful retry closes the dialog; a refused start of the configured launcher or of the single installed agent, made without asking, shows the refusal over the agent picker with Other…, and the agent chosen there starts; opened again, the same start is tried first, and when it is refused again the picker has the agent that last started pre-selected.
+- **Asserts:** the rejected start produces a visible error, enabled Cancel and retry, and a successful retry closes the dialog; a refused start of the configured launcher or of the single installed agent, chosen for the user and started with Start the agent, shows the refusal over the agent picker with Other…, and the agent chosen there starts; opened again, the dialog starts nothing by itself and has the same first choice chosen again: the configured launcher, or the agent that last started.
 - **Does not assert:** a native webview or a live daemon.
 - **Platform coverage:** jsdom on Node.
 
@@ -20359,7 +20493,7 @@ These entries are Vitest + Testing Library tests in the webview (`cd desktop && 
 ##### desktop/add-deck/010 — Add a deck opens the started agent's pane once it has stayed up.
 - **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`).
 - **Agent:** none; a stubbed runtime whose start answers with an agent id, and a fleet the test lists the agent in, with short settle and appearance bounds.
-- **Asserts:** after an accepted start of the default command, made without asking, the dialog stays open showing the command it started; once the fleet lists the agent, the dialog does not hand over at once, and then calls the shell's opener exactly once with the local deck and the started agent's id, never closing without it (reported 2026-12-07).
+- **Asserts:** after Start the agent starts the default command and the daemon accepts, the dialog stays open showing the command it started; once the fleet lists the agent, the dialog does not hand over at once, and then calls the shell's opener exactly once with the local deck and the started agent's id, never closing without it (reported 2026-12-07).
 - **Does not assert:** that the shell then opens the pane with the keyboard in its terminal (`desktop/add-deck/012` drives that in the real window), or the length of `ADD_DECK_SETTLE_MS`.
 - **Platform coverage:** jsdom on Node.
 
@@ -20464,7 +20598,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Test:** `desktop/driver/add-deck.test.ts`, `add_deck_012_1` to `add_deck_012_5`.
 - **Layer:** native Tauri/WebKitGTK driver against a real `daemon serve` per case. Which agents count as installed is built per case: the inherited PATH minus every directory holding an agent binary, plus stand-in executables, and `~/.claude` in the sandbox HOME for Claude Code.
 - **Agent:** none; stand-ins named `devbox`, `deck-agent`, `claude` and `codex` that run `bash`. `add_deck_012_1`'s `devbox` sleeps a second and then fails without a devbox.json, standing in for the reporter's `devbox run agent` on a Mac, whose zsh login shell and devbox are slower to fail than this box's stub (a stub that fails within milliseconds is refused by the daemon itself, which the dialog already showed).
-- **Asserts:** in the reporter's configuration (`default_command = "devbox run agent"`, Claude Code and Codex installed), pressing the Dashboard's Add a deck starts the launcher, which the daemon accepts and which then dies in HOME; the dialog goes back to the picker saying the agent stopped and naming the command, with Codex offered, no pane open and nothing left running (reported 2026-12-07: the dialog had closed at once and no row or pane remained). With a working `default_command`, and with exactly one installed agent, the dialog starts it without asking and the started agent's pane opens with the keyboard in its terminal, the stand-in's output reaches that terminal, a command typed with nothing clicked first runs in it, the daemon runs exactly that one agent in HOME, and the Dashboard lists `add a deck` after the pane is closed; with two installed agents the picker starts nothing and pre-selects nothing, then with a remembered Codex pre-selects it and still starts nothing, and Start opens Codex's pane as above; with none installed the dialog stays open saying so, offers Other…, and starts nothing.
+- **Asserts:** in the reporter's configuration (`default_command = "devbox run agent"`, Claude Code and Codex installed), pressing the Dashboard's Add a deck and then Start the agent with the launcher chosen starts it, which the daemon accepts and which then dies in HOME; the dialog goes back to the picker saying the agent stopped and naming the command, with Codex offered, no pane open and nothing left running (reported 2026-12-07: the dialog had closed at once and no row or pane remained). With a working `default_command`, and with exactly one installed agent, the dialog has it chosen, Start the agent starts it, and the started agent's pane opens with the keyboard in its terminal, the stand-in's output reaches that terminal, a command typed with nothing clicked first runs in it, the daemon runs exactly that one agent in HOME, and the Dashboard lists `add a deck` after the pane is closed; with two installed agents the picker starts nothing and pre-selects nothing, then with a remembered Codex pre-selects it and still starts nothing, and Start opens Codex's pane as above; with none installed the dialog stays open saying so, offers Other…, and starts nothing.
 - **Does not assert:** a real agent or a real devbox, macOS, a start the daemon refuses (`desktop/add-deck/002`), or the agent's own output in the dialog, which it does not show.
 - **Platform coverage:** Linux WebKitGTK only.
 
@@ -21337,6 +21471,23 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 - **Also asserts:** app-generated Brief sentences use generic agent wording, including typed delivery, refusal notes and structured-button titles; the ordinary HTML page's press-state wording is covered by desktop/fleet-view/049. A refusal of Cancel that arrives once a later press waits in its place is not shown on that press.
 - **Related daemon/CLI checks:** `fleet_view_request_001_stale_agent_identity_reaches_nobody`, `fleet_view_control_002_a_press_in_a_replaced_dispatchers_view_is_refused` and `fleet_view_send_007_fleet_get_prints_the_held_page_and_revision` in `tests/e2e_fleet_view.rs` pin generic wording on real refusals and CLI output, while preserving the wire fields.
 
+Fleet's first tests (PRD #2557), in the same tiers:
+
+- **desktop/fleet-view/001** (`desktop/src/components/fleet-view.test.tsx`): Fleet is offered only when both the experimental flag and the deck's fleet-view capability permit it; Table and Cards always are.
+- **desktop/fleet-view/002** (`desktop/src/components/fleet-view.test.tsx`): listing the views and staying in Table or Cards asks no agent for a view.
+- **desktop/fleet-view/003** (`desktop/src/components/fleet-view.test.tsx`): opening Fleet draws the saved view and its time at once and sends each dispatcher one request that is not forced; Refresh forces only its own dispatcher.
+- **desktop/fleet-view/004** (`desktop/src/components/fleet-view.test.tsx`): a dispatcher that has not answered is named with both times, its old view stays and its controls still work.
+- **desktop/fleet-view/005** (`desktop/src/components/fleet-view.test.tsx`): agents with no dispatcher keep their Table rows, in the Table view's columns, below every dispatcher's view, whether a view is there, loading, stale or missing.
+- **desktop/fleet-view/006** (`desktop/src/components/fleet-view.test.tsx`): a dispatcher's composition is drawn: its board, pictures, decisions and working section.
+- **desktop/fleet-view/007** (`desktop/src/components/fleet-view.test.tsx`): an unknown component is left out, and text that looks like HTML stays text.
+- **desktop/fleet-view/008** (`desktop/src/components/fleet-view.test.tsx`): a reference's badge shows the deck's own check (conflicts, needs a person), not the dispatcher's claim.
+- **desktop/fleet-view/009** (`desktop/src/components/fleet-view.test.tsx`): picks change a button's label before the press, and exactly that text, revision and component id are sent; the receipt then shows it queued and delivered.
+- **desktop/fleet-view/010** (`desktop/src/components/fleet-view.test.tsx`): Fleet is remembered as the chosen view, and is still not offered with the flag off.
+- **desktop/fleet-view/013** (`desktop/src/lib/fleet-view-bridge.test.ts`): listing the fixture's saved view returns it exactly and logs no request.
+- **desktop/fleet-view/014** (`desktop/e2e/fleet-view.spec.ts`): in Chromium and WebKit, Fleet is absent without the flag, and Table and Cards ask no agent.
+- **desktop/fleet-view/015** (`desktop/e2e/fleet-view.spec.ts`): in Chromium and WebKit, opening Fleet shows the saved view with one request, Refresh adds a forced one, a not-answering dispatcher keeps its view, and the rows with no dispatcher line up with the Table view's.
+- **desktop/fleet-view/016** (`desktop/e2e/fleet-view.spec.ts`): in Chromium and WebKit, a prompt button sends its label exactly once, and its receipt goes from waiting, with Cancel, to delivered.
+
 ##### desktop/fleet-view/017 — Checked issue and pull request titles open their pages in the user's browser.
 - **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`).
 - **Agent:** none; synthetic listing and a recorded `openGithubPage`.
@@ -21941,3 +22092,3918 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 - **Asserts:** Haiku runs a script in the foreground that writes a unique start marker and sleeps 20 s; once the marker appears, an Escape written through the attach input path interrupts it and Claude shows `Interrupted`; a reply request typed into the pane starts the next turn, after which the script's own operation (selected by the script's name in its program, word or commands) exports while the run is open, marked `deck.operation.end=interrupted`, ending within 5 s of the Escape; no operation is marked `run_end`; the script's finish marker is absent.
 - **Does not assert:** which hooks Claude Code fired (measured by hand on 2.1.322: none for the interrupted call), the card's status after the interrupt (it stays Working until the next turn, since Claude Code fires no `Stop` for an interrupted turn), or a deck message delivered after the interrupt (the deck holds it while the card is Working).
 - **Platform coverage:** linux (lane 2 runs on a developer's machine).
+
+## Test Case Catalog — Agent Substrate (PRD #2662)
+
+Connecting a deck to an Agent Substrate cluster: the daemon-owned settings in `substrate.toml`, the `substrate` command group and the connection check. The KinD-backed case needs the developer cluster from `scripts/substrate-kind.sh` (`docs/develop/substrate-kind.md`) and prints `SKIP:` without it.
+
+#### substrate/tui
+
+##### substrate/tui/001 — The Substrate connection form saves valid edits and shows what the check found.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_substrate_tui.rs`).
+- **Agent:** none.
+- **Asserts:** on a deck in a cluster that does not answer, comma opens Substrate connection from the dashboard; every settings row, its source and the daemon's file path appear, the installation's rows `installed` with their values (`agent_image` among them) and `image` unset, and `size.memory` the installation's 4Gi as set, saved at the first start; Enter on one the installation fixed opens Change install settings, which names **Ask an agent**, and Escape returns to the whole form (PRD #2662 M9d); Enter saves an image pinned by digest, Escape cancels an edit, a tag-only image shows the not-pinned refusal and pinning guidance while preserving the saved image and file, invalid memory shows the daemon's refusal and leaves the saved size unchanged; `t` shows the control API and the router failing with a remedy, the skipped atespace check, the router identity passing and router-scope information; Escape returns to the dashboard, whose help names the comma shortcut; the daemon's file holds the accepted image and the first start's memory, and none of the refused values.
+- **Does not assert:** a real cluster, a real agent, a deck outside a cluster (`substrate/tui/002`), mouse input, terminal resizing or successful networking.
+- **Platform coverage:** mac+linux.
+
+##### substrate/tui/002 — The form renders setting sources, connection-check pieces and a deck outside a cluster.
+- **Layer:** L1 TestBackend and insta snapshots (`tests/render_substrate_connection.rs`).
+- **Agent:** none.
+- **Asserts:** mixed set-at-install/set/default/unset rows with no required marker, a row for each credential the deck was installed with, the installation's long `agent_image` and a long digest-pinned image shortened with an ellipsis and labelled set, the daemon file path, pass/fail/skipped/info pieces with messages and a remedy, both final verdict sentences, an inline refusal preserving the shown value, and, for a deck outside a cluster, the sentence that agents run in Substrate only on a deck in one, in place of settings rows.
+- **Does not assert:** daemon requests, key routing or actual networking.
+- **Platform coverage:** mac+linux.
+
+#### substrate/cli
+
+##### substrate/cli/001 — CLI settings round-trip through the daemon of a deck whose cluster does not answer.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_substrate_check.rs`).
+- **Agent:** none.
+- **Asserts:** on the daemon of a deck whose cluster does not answer, set and show return the same daemon view with the digest-pinned image labelled set, its isolated settings file stores that image, invalid memory exits 1 and leaves the file unchanged, and test exits 1 with `image` missing once it is cleared, the control API and the router failing with the address and a remedy each, the atespace skipped, the router identity passing and router-scope information, in JSON and for people.
+- **Does not assert:** networking against Substrate (`substrate/check/003`), or either client's form.
+- **Platform coverage:** mac+linux (Unix daemon fixture).
+
+##### substrate/cli/002 — CLI commands against a deck outside a cluster say so and exit 2.
+- **Layer:** L2 synthetic Unix attach peer plus real CLI, lane 1 (`tests/e2e_capability_negotiation.rs`).
+- **Agent:** none.
+- **Asserts:** show, set and test against a peer that does not advertise `cluster-deck` each exit 2 saying agents run in Substrate only on a deck installed in the cluster; only hello requests reach the peer.
+- **Does not assert:** a historical daemon binary, TUI routing or Substrate networking.
+- **Platform coverage:** mac+linux.
+
+##### substrate/cli/003 — The first start saves the installation's size as the deck's own.
+- **Layer:** L2 real cluster-deck daemon plus real CLI, lane 1 (`tests/e2e_substrate_check.rs`).
+- **Agent:** none.
+- **Asserts:** a deck installed with 2 CPU and 4Gi starting on an empty settings file shows `size.cpu` 2 and `size.memory` 4Gi as set, and its settings file holds them; clearing the CPU exits 1 asking for a new value, and the file is unchanged.
+- **Does not assert:** a restart after the chart changed (`substrate/settings/005`), or the clients' rendering of the refusal.
+- **Platform coverage:** mac+linux.
+
+#### substrate/settings
+
+##### substrate/settings/001 — Settings round-trip through the file, keeping what the deck does not own.
+- **Layer:** L1/fast unit (`tests/substrate_settings.rs`).
+- **Agent:** none.
+- **Asserts:** setting every key on a file that holds a comment and an unknown key keeps both and parses back to exactly what was set, `[size]` keys included; clearing a key (empty or blank value) removes it, and clearing the last `[size]` key drops the table.
+- **Does not assert:** the lock or the atomic write around the edit (`config::write_config_atomically`'s own tests), or the daemon verbs that call it (`substrate/check/003`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/settings/002 — An empty file shows the installation, its agent image and its default size; nothing is required.
+- **Layer:** L1/fast unit (`tests/substrate_settings.rs`).
+- **Agent:** none.
+- **Asserts:** an empty file shows the control API, the router, the atespace and the agent image as the installation fixed them, the credentials the deck was installed with, and the installation's default size (3 CPU, 6Gi) as a default, and `image` unset with no refusal; an empty file resolves to the installation's agent image and size; a set CPU resolves to millicores and a set image replaces the installation's, in the installation's atespace.
+- **Does not assert:** the daemon reading its installation (`substrate/check/003` runs against a real daemon).
+- **Platform coverage:** mac+linux.
+
+##### substrate/settings/003 — Invalid settings are refused with a reason and change nothing.
+- **Layer:** L1/fast unit (`tests/substrate_settings.rs`).
+- **Agent:** none.
+- **Asserts:** an image with a space, an image given by tag alone (the reason says how to find its digest), a digest that is not `sha256:` and 64 lowercase hex digits, a zero, negative, too large (the reason says the deck counts CPU in millicores), more-than-three-decimals or unparseable CPU, a memory that is a fraction of a byte, has more than three decimals or is too large, a size with an unknown unit, an unknown key and a key the installation fixed are each refused naming why, leaving the settings unchanged; an image pinned by digest is accepted with or without a tag; the accepted CPU and size forms parse to Substrate's units; a hand-edited bad value is reported as a problem and treated as unset; an edit of a file that is not TOML is refused rather than replacing it; through the file, a refused value is the value's reason and a file that cannot be edited is named to be fixed by hand.
+- **Does not assert:** how a client renders the refusal.
+- **Platform coverage:** mac+linux.
+
+##### substrate/settings/004 — A value with a hidden character is neither saved, used nor shown.
+- **Layer:** fast integration (`tests/substrate_hidden_values.rs`).
+- **Agent:** none.
+- **Asserts:** an address holding a line break or a direction character is refused and not stored; one already in the settings file resolves to nothing and is named by its setting and the reason, never by its value; `substrate show` prints the file's path and every problem escaped.
+- **Does not assert:** how the TUI or the desktop app draws the sentences.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/settings/005 — The installation's size is saved at the first start and kept.
+- **Layer:** fast integration (`tests/substrate_settings.rs`).
+- **Agent:** none.
+- **Asserts:** seeding an empty settings file from an installation of 2 CPU and 8Gi saves both; seeding again after the installation moved to 4 CPU and 16Gi keeps them, so an agent resolves to 2 CPU and 8Gi and the view shows them as set; a size a person set is kept the same way; clearing either size is refused asking for a new value, and clearing another setting is not.
+- **Does not assert:** the daemon's start calling it (`substrate/cli/003`), or a failed save (`substrate/settings/006`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/settings/006 — The size is seeded whole or not at all.
+- **Layer:** fast unit (`src/substrate/settings.rs`).
+- **Agent:** none.
+- **Asserts:** seeding 2 CPU and 8Gi into an empty settings file while the first write fails, and again while the second write fails, saves neither number or both, never one; a failed seed leaves the file without either, and the check a new agent start makes refuses the start saying the size is not saved and that nothing was started; seeding again after the installation moved to 4 CPU and 16Gi leaves both numbers from one installation.
+- **Does not assert:** an agent start on a real cluster deck reaching the refusal (`substrate::launch::build` calls the same check before it reads the settings), a failure inside the real writer (`substrate/settings/008`), or an amount more than the deck can count (`substrate/settings/007`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/settings/007 — An amount more than the deck can count, overflow on the way included, is refused as too large.
+- **Layer:** L1/fast unit (`tests/substrate_settings.rs`).
+- **Agent:** none.
+- **Asserts:** CPU and memory amounts whose whole part is 30 nines, 40 nines or 1 followed by 29 zeros, with and without three decimals, in every memory unit, in cores and in millicores, are each more than the deck can count, some overflowing its arithmetic on the way, and each is refused with the deck's "too large" reason, with no overflow panic and none accepted.
+- **Does not assert:** a release build's behaviour separately: the arithmetic is checked, so it does not depend on the build's overflow setting.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/settings/008 — A seed that cannot replace the file whole writes nothing.
+- **Layer:** fast unit (`src/substrate/settings.rs`).
+- **Agent:** none.
+- **Asserts:** with the settings file holding another setting and a second hard link, seeding the installation's size is refused as not saved whole, the file keeps its bytes, and a new agent start's check refuses the start, still leaving the file unchanged.
+- **Does not assert:** the writer's other refusals (a folder that takes no new file, a rename the file system will not do), which refuse through the same `InPlace::Refused` checks in `config::write_config_whole`.
+- **Platform coverage:** mac+linux.
+
+##### substrate/settings/009 — A deck that cannot save its size stays up and starts no new agent.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_substrate_repository.rs`): the real daemon binary as a cluster deck whose sandboxes the e2e direct host stands in for.
+- **Agent:** none (the start is refused before any agent runs).
+- **Asserts:** with the settings file holding another setting and a second hard link, the daemon starts and stays up; `substrate show --json` names that file and a problem saying the default size is not saved and why (not saved whole); a new agent's repository start is refused saying the size is not saved and nothing was started, no agent is listed, and the file keeps its bytes.
+- **Does not assert:** a deck in a real cluster, whose start reaches the same check in `substrate::launch::build` before its deck-kind branch, or the problem clearing after a person's save (`substrate/settings/010`).
+- **Platform coverage:** linux, mac.
+
+##### substrate/settings/010 — A save that stores both sizes clears the unsaved-size problem.
+- **Layer:** fast unit (`src/substrate/settings.rs`).
+- **Agent:** none.
+- **Asserts:** after a seed refused on a hard-linked settings file, the deck names the size as not saved; a save of the CPU alone, through the edit a person's save makes, keeps that problem, and a save of the memory that leaves both sizes stored clears it.
+- **Does not assert:** a client showing the cleared view (the daemon's settings view reads the same note, `substrate/settings/009`).
+- **Platform coverage:** mac+linux.
+
+#### substrate/check
+
+##### substrate/check/001 — Each failure of the connection check names its piece and a remedy.
+- **Layer:** L1/fast unit (`tests/substrate_check.rs`).
+- **Agent:** none.
+- **Asserts:** empty settings pass the `settings` piece, and a value not valid fails it naming the setting with the `substrate set` remedy; an unreadable router identity, a refused or unreachable control API, a missing atespace and a viewer-only atespace each fail their own piece with a message and a remedy naming what to do; an editor atespace and an accepted router identity pass, and a router status other than the accepted one fails naming the status; the control API's pass names who it authenticated as; the `router_scope` piece is always information, says the identity reaches every actor in the cluster, and carries no remedy; gRPC codes classify as the matching failure, TLS included.
+- **Does not assert:** a real cluster's answers (`substrate/check/003`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/check/002 — The report orders and totals its pieces, and the router's answers are classified.
+- **Layer:** L1/fast unit (`tests/substrate_check.rs`).
+- **Agent:** none.
+- **Asserts:** pieces given out of order come back in the order the check reaches them, with the M5a `credentials` piece after `atespace` and `snapshots` last; a skipped or failed piece makes the report not ok while an information piece does not; the JSON names each piece by its stable id and state; a router `200` to the probe's CONNECT (what Substrate v1.0.1's router answers for a missing actor, measured against KinD) is an accepted identity, a `403` a refused one, and a `400`, `404`, `405`, `500`, `502` or `503` or a non-HTTP answer does not confirm the identity; a TLS `CertificateRequired` alert is a refused identity and an unknown issuer an untrusted router; a connection closed during the handshake is a TLS failure pointing at the address, one closed after it a refused identity; a CA bundle with no certificate is refused.
+- **Does not assert:** the router's real answer (`substrate/check/003`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/check/003 — `substrate test` passes every piece against the KinD Substrate cluster.
+- **Layer:** L2 CLI against a real daemon, lane 1 (`tests/e2e_substrate_check.rs`); needs the cluster from `scripts/substrate-kind.sh up`, named by `DAD_SUBSTRATE_KIND_KUBECONFIG`, and prints `SKIP:` and returns without it (so CI, which has no cluster, passes it without running it).
+- **Agent:** none.
+- **Asserts:** against the daemon of a deck installed in the cluster (`daemon serve --cluster`, with the files `scripts/substrate-kind.sh cluster-dir` writes), `substrate show` gives the control API, the router and the atespace as installed and a set of one is refused; with an image set, `substrate test --json` exits 0 with every piece `pass` (and `router_scope`, `snapshots` and, with no credential Secret named, `credentials` `info`), the control API authenticating as the mounted `ate-client` token, the atespace editor check passing and the router accepting the router identity (Substrate v1.0.1's router answers the test actor's `CONNECT` with `200`); the settings file holds no key material; a set from an unknown key is refused with exit 1; the same router probe without a client certificate reads as a refused identity, so the router's pass depends on the identity.
+- **Does not assert:** a cluster other than KinD, a real pod's mounts and their rotation, starting any actor (`substrate/kind/001`), or either client's form (`substrate/tui/001`, `substrate/tui/002` and `SubstratePanel.test.tsx` cover those).
+- **Platform coverage:** linux (a developer's machine with the KinD cluster).
+
+##### substrate/check/004 — An agent cannot change the connection or approve a repository start.
+- **Layer:** L2 synthetic attach server, lane 1 (`tests/e2e_substrate_check.rs`): `serve_attach` for a cluster deck with the request-origin lookups replaced, no daemon process and no cluster.
+- **Agent:** none.
+- **Asserts:** an unverified caller has connection settings and checks refused with `CLIENT_ONLY_REFUSED_FROM_AGENT`; a repository start is refused even when it carries a self-asserted approval, with no agent created and no control API call; approving a repository while preparing it and revoking its trust are refused too. Saved settings stay unchanged; the same connection check from a person runs and dials the API.
+- **Does not assert:** a real agent pane's process ancestry (`request_origin`'s own tests), or the concurrency bound on checks.
+- **Platform coverage:** mac+linux.
+
+##### substrate/check/005 — The check reports the docs screenshots show are the daemon's own words.
+- **Layer:** L1/fast unit (`tests/substrate_check.rs`).
+- **Agent:** none.
+- **Asserts:** each report in `tests/fixtures/substrate-check-reports.json` (every piece passing, the same with the router answering `502`, and with the deck's account allowed to request certificates) equals the report the daemon's verdict functions build for the same inputs, state, sentence and remedy alike, so the TUI capture (whose daemon answers the fixture) and the desktop fixture show no wording the daemon never writes.
+- **Does not assert:** that the desktop fixture's copy matches the file (`desktop/src/lib/substrate.test.ts` does), or a real cluster's answers (`substrate/check/003`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/check/006 — The check's Credentials line, its snapshot note, and a piece a later daemon adds.
+- **Layer:** L1/fast unit (`tests/substrate_check.rs`).
+- **Agent:** none.
+- **Asserts:** for a deck installed with no credentials the Credentials line is a note saying so; with an Anthropic key and a git token listed it names each row, its Secret's place and the agents it serves; a namespace policy granting the atespace their namespace passes, one granting it nothing fails naming the namespace and the ConfigMap with the restart, and an unread policy or a check that never reached the cluster is a note saying the deck cannot tell; the namespace policy's YAML is read for the atespace's `allowedNamespaces`, and an unparsable one is refused; the snapshot note is information pointing at `dot-agent-deck docs substrate-credentials`; a report holding a piece id this build does not know decodes, the piece read as `unknown` and ordered after the known ones, with the rest intact.
+- **Does not assert:** a real cluster's namespace policy (`substrate/check/003` runs with no credential listed), or a client's rendering (each client shows the piece's label and the daemon's sentence, as for every piece).
+- **Platform coverage:** mac+linux.
+
+##### substrate/check/007 — The certificate-requests piece warns for each place a deck's account may request certificates.
+- **Layer:** L1/fast unit (`src/substrate/check.rs`), against a stub Kubernetes API answering SelfSubjectAccessReviews.
+- **Agent:** none.
+- **Asserts:** the check asks whether the deck's account may create CertificateSigningRequests and PodCertificateRequests cluster-wide, PodCertificateRequests in the deck's own namespace, in `ate-system` and in the namespaces of the credentials' Secrets; no grant passes and names the places asked about; each grant, and several together, is a `warn` naming every place and asking the cluster's administrator to remove it, and a `warn` leaves the report `ok` so agents still start; a question the API refused, or one that could not be asked because the deck's namespace is unknown, is a `warn` saying it could not be checked and why.
+- **Does not assert:** a real cluster's RBAC (`substrate/check/003`), or either client's rendering beyond the desktop keeping the `warn` state (`desktop/src/lib/clusterDecks.test.ts`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/check/008 — A certificate-request review that could not be evaluated is not a no.
+- **Layer:** L1/fast unit (`src/substrate/check.rs`), against a stub Kubernetes API answering SelfSubjectAccessReviews.
+- **Agent:** none.
+- **Asserts:** a review answered `allowed: false` with an `evaluationError` makes the piece a `warn` saying it could not be checked, quoting the error with its terminal escape shown as text, never the ok line; an evaluation error beside `allowed: true` still counts as a grant and names its place.
+- **Does not assert:** a real authorizer's failure.
+- **Platform coverage:** mac+linux.
+
+##### substrate/check/009 — The certificate warning found at start reaches the settings.
+- **Layer:** L1/fast unit (`src/daemon_protocol.rs`), against a deck in a cluster served on an attach socket.
+- **Agent:** none.
+- **Asserts:** after the deck's startup check (`check_certificate_requests_at_start`) runs with its Kubernetes token missing, a client's `get-substrate-settings` reply lists, among its problems, that the certificate requests could not be checked and why, with nobody running the connection check.
+- **Does not assert:** `daemon serve` spawning the check (one line in `main.rs`), or either client's rendering of the settings' problems, which every problem shares.
+- **Platform coverage:** mac+linux.
+
+##### substrate/check/010 — An older survey does not replace a newer one's finding.
+- **Layer:** L1/fast unit (`src/substrate/check.rs`), against stub Kubernetes APIs answering SelfSubjectAccessReviews.
+- **Agent:** none.
+- **Asserts:** a startup survey begun before a permission change and finished after a later check found the grant leaves that check's warning listed; a survey begun after both replaces it.
+- **Does not assert:** the order two real surveys' HTTP answers arrive in, which the test sets by hand.
+- **Platform coverage:** mac+linux.
+
+##### substrate/check/011 — A stalled mounted-file read is bounded and holds no shutdown.
+- **Layer:** L1/fast unit (`src/substrate/cluster_deck.rs`).
+- **Agent:** none.
+- **Asserts:** a read of the deck's mounted files that never returns is given up on at its limit, and the runtime that waited for it then shuts down within five seconds instead of waiting for the read.
+- **Does not assert:** a real stalled mount; the read is a closure that blocks.
+- **Platform coverage:** mac+linux.
+
+##### substrate/check/012 — Repeated checks on a stalled mount hold one read.
+- **Layer:** L1/fast unit (`src/substrate/cluster_deck.rs`).
+- **Agent:** none.
+- **Asserts:** while a mounted-file read stalls past its limit, later reads through the same slot are refused at once as still reading and start no read of their own, so one thread is held however often it is asked; once the stalled read returns, the next read runs.
+- **Does not assert:** a real stalled mount; the stall is a closure that blocks until released.
+- **Platform coverage:** mac+linux.
+
+#### substrate/install
+
+##### substrate/install/001 — The install file names the agent image and a default size.
+- **Layer:** L1/fast unit (`src/substrate/cluster_deck.rs`).
+- **Agent:** none.
+- **Asserts:** an install file without `agent_image` or without `default_size` is refused naming the key; an agent image given by tag alone, a CPU of `zero`, a memory of `lots` and a size missing its memory are each refused naming the key, without repeating the image; a complete file loads, with the agent image the installation's fourth entry and its default size as written.
+- **Does not assert:** the chart that writes the file (`substrate/install/007`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/002 — The liveness probe passes on a fresh heartbeat only.
+- **Layer:** L1/fast unit (`src/substrate/heartbeat.rs`).
+- **Agent:** none.
+- **Asserts:** with no heartbeat the check fails saying it was not written yet; a fresh beat passes, also near the end of the window; a beat older than 60 seconds fails naming its age and the limit; a beat from a clock set back passes.
+- **Does not assert:** the kubelet running the probe in a real pod (the manual KinD install in M9b's report), or the daemon's task (the unit test beside it).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/003 — `cluster-deck prepare` creates what the chart needs; keys go only to kubectl's input.
+- **Layer:** fast integration with a stand-in `kubectl` (`tests/cluster_deck_prepare.rs`).
+- **Agent:** none.
+- **Asserts:** against an empty pretend cluster, `prepare` creates the namespace, labels it `ate.dev/api-access=true`, creates both link Secrets through kubectl's standard input and writes a values file with the deck's name, a new eight-character id, the default size and the storage class; it prints a `helm install` command and the `owner-commands` command, each naming the context; every kubectl call names the context, and no private key appears in any kubectl argument, any file outside the pretend cluster, or the output.
+- **Does not assert:** a real cluster (the manual KinD install in M9b's report) or the keys' TLS handshake (the link's own tests).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/004 — `prepare` run again keeps the deck id and its keys.
+- **Layer:** fast integration with a stand-in `kubectl` (`tests/cluster_deck_prepare.rs`).
+- **Agent:** none.
+- **Asserts:** a second `prepare` of the same deck says it kept the id and the Secrets, only reads, sends no key and writes the same values file.
+- **Does not assert:** two `prepare` runs at once.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/005 — `prepare` refuses with a reason and never repeats a key.
+- **Layer:** fast integration with a stand-in `kubectl` (`tests/cluster_deck_prepare.rs`).
+- **Agent:** none.
+- **Asserts:** with no kubectl the command says kubectl was not found; with only one link Secret it refuses, naming the missing one and the delete command with the context, and writes no values file; a Secrets create whose error repeats its input is reported in the deck's own words, without that text, and with what was already done; a CPU that is not a size and a credential given as the context are refused before any kubectl call, the credential not repeated.
+- **Does not assert:** kubectl's own errors from a real cluster.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/006 — `owner-commands` name the context and the deck's id.
+- **Layer:** fast integration with a stand-in `kubectl` (`tests/cluster_deck_prepare.rs`).
+- **Agent:** none.
+- **Asserts:** for a prepared deck, the printed commands create its atespace, bind its account as editor, add its SPIFFE ID to the router's allow-list, grant its atespace exactly the namespaces of the credentials the deck was installed with and let it read that grant; every `kubectl` and `kubectl ate` line names the kubeconfig and the context, and the lookup ran with both; before the install they say to install first, with no credentials they ask for no grant, and for a name with no deck it says to run `prepare` first.
+- **Does not assert:** the commands run against a real Substrate (the manual KinD install in M9b's report).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/007 — The chart renders exactly the design's objects.
+- **Layer:** fast integration running the pinned `helm` (`tests/chart_render.rs`); prints `SKIP:` without a helm, except where `DAD_REQUIRE_HELM` is set, as in CI's `test` job.
+- **Agent:** none.
+- **Asserts:** with the values file `prepare` writes and two pinned images, the chart renders exactly a ServiceAccount whose token is not mounted, the install ConfigMap and a one-replica StatefulSet whose RWO 1Gi volume is deleted with it, all labelled with the deck's id and name, and no Role, ClusterRole, binding, Secret, Service or namespace; the pod carries the install checksum and the mesh opt-outs, runs non-root with one container, no host namespaces, a read-only root filesystem, no privilege escalation and every capability dropped, runs `daemon serve --cluster --link-listen 127.0.0.1:7432` with no command override, probes `daemon alive`, exposes no port, and mounts its cluster files read-only, the link's server Secret read-only and its state volume; the projected files are exactly the ones the daemon reads; the rendered install file loads as the daemon loads it; nothing holds key material.
+- **Does not assert:** a real install (the manual KinD install in M9b's report) or the published chart.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/008 — The chart's schema requires a size and pinned images.
+- **Layer:** fast integration running the pinned `helm` (`tests/chart_render.rs`), skipping as `substrate/install/007` does.
+- **Agent:** none.
+- **Asserts:** a changed default size changes the pod's install checksum; a CPU written as a YAML number renders as the same text, a large one without an exponent; no default size, no agent image, an agent image by tag alone, a zero CPU, a deck id that is not one, an unknown key and an empty values file are each refused naming where.
+- **Does not assert:** helm versions other than the pinned one.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/009 — A refused key request is told in the deck's own words.
+- **Layer:** fast integration with a stand-in `kubectl` (`tests/cluster_deck_prepare.rs`).
+- **Agent:** none.
+- **Asserts:** a Secrets create refused as forbidden, already existing, not found, unauthorized, unreachable or for no known reason exits 1 naming that cause in fixed words with kubectl's exit status; adding excerpts of the private key sent, of every length and in three forms, to kubectl's error changes nothing in what is printed, no eight characters of a key line appear, and no values file is written.
+- **Does not assert:** a real cluster's error texts beyond the ones the stand-in prints.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/010 — A credential in any typed field is refused before kubectl.
+- **Layer:** fast integration with a stand-in `kubectl` (`tests/cluster_deck_prepare.rs`).
+- **Agent:** none.
+- **Asserts:** a made-up token that is a valid Kubernetes name, typed as the context, namespace, name, storage class, kubeconfig path, values-file path, chart, CPU, memory, each part of a `--credential`, or `owner-commands`' namespace, exits 1 saying it looks like a credential, is repeated nowhere, runs no kubectl and writes no values file.
+- **Does not assert:** tokens of kinds the deck's detector does not know.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/011 — The router step matches the deck's ID exactly.
+- **Layer:** fast integration running the printed command through bash against a stand-in router (`tests/cluster_deck_prepare.rs`).
+- **Agent:** none.
+- **Asserts:** the step skips the change when the allow-list holds the deck's SPIFFE ID alone or in a comma-separated list, and adds it when the list holds only a longer ID beginning with it, names it in another argument, or is empty.
+- **Does not assert:** a real router, or two runs at once (documented as unsupported).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/012 — Names that read as other YAML types stay strings.
+- **Layer:** fast integration running the built `prepare` against a stand-in `kubectl`, then the pinned `helm` (`tests/chart_render.rs`), skipping as `substrate/install/007` does.
+- **Agent:** none.
+- **Asserts:** decks named `team-deck`, `true`, `123` and `null`, the last with storage class `123`, prepare and render, and the name label and the storage class render as the strings typed.
+- **Does not assert:** helm versions other than the pinned one.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/013 — The deck, `prepare` and the chart check the same size forms, and the deck refuses what it cannot count.
+- **Layer:** fast integration: the deck's validator, the built `prepare` and the pinned `helm` (`tests/chart_render.rs`), the helm part skipping as `substrate/install/007` does.
+- **Agent:** none.
+- **Asserts:** the chart's schema carries the deck's own CPU and memory patterns and takes a whole number of cores up to 2^53 - 1; for every CPU and memory amount of one table (zero, more than three decimals, a fraction of a byte, an exponent, a sign, an unknown unit, leading zeros, amounts on either side of the largest the deck can count in each form, and the forms each takes) the three accept or refuse alike, `prepare` refusing before kubectl, except an amount too large for the deck to count, which the deck and `prepare` refuse saying so and the chart, checking the form only, renders.
+- **Does not assert:** the CPU written as a YAML number, which only the chart reads (`substrate/install/008`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/014 — The values-file write follows no planted link.
+- **Layer:** fast unit (`src/cluster_deck_cli/prepare.rs`).
+- **Agent:** none.
+- **Asserts:** with symlinks to a file of the user's planted at the temporary names a values-file write could use in its folder, writing the values file leaves that file unchanged and writes a file of its own holding the deck's values.
+- **Does not assert:** a link at the values file's own path (`substrate/install/015`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/015 — A link at the values file's path is refused, not followed.
+- **Layer:** fast unit (`src/cluster_deck_cli/prepare.rs`).
+- **Agent:** none.
+- **Asserts:** with a symlink to a file of the user's at the values file's path, the write is refused naming the link, the user's file keeps its bytes and the link still points at it; with a regular file there, the write replaces it with the deck's values.
+- **Does not assert:** a link planted between the check and the rename, which the rename replaces rather than follows, or a FIFO swapped in before the write probe (`substrate/install/016`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/016 — A FIFO swapped in at the values file's path is refused without waiting.
+- **Layer:** fast unit (`src/cluster_deck_cli/prepare.rs`), through a test seam between the write's check of the path and its write probe.
+- **Agent:** none.
+- **Asserts:** with the regular values file replaced by a FIFO that has no reader after the check, the write returns within ten seconds refusing a file that is not regular, and the FIFO is left in place.
+- **Does not assert:** a FIFO with a reader, which the probe opens and then refuses by the opened file's type.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/017 — `cluster-deck check` passes a cluster that can take a deck, and only reads.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** six lines in order, none failed, with the Substrate version, the StorageClass and the size suggestion from the WorkerPools; exit 0; each `kubectl` call names the context and is a read.
+- **Does not assert:** a real cluster (`substrate/kind/046`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/018 — Each problem `check` can find is said on its own line.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** for a missing `kubectl`, an unreachable cluster, a certificate, a sign-in, Substrate missing, unsupported or of unknown version, an unreadable trust bundle beside a readable version, a missing permission, StorageClass problems, two default StorageClasses (the newest is named), a taken name and unreadable workers: the line's state and words, the exit code, and the other lines still printed.
+- **Does not assert:** `kubectl`'s own wording in other versions.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/019 — An unknown Substrate version is accepted only when asked, and an unsupported one is not.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** `--allow-unknown-substrate-version` turns `check`'s warning into a note and lets `prepare` go on; a readable unsupported major, its trust bundle readable or not, and a missing Substrate are refused with it; each refusal comes before a write and leaves no values file.
+- **Does not assert:** a Substrate release of another major.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/020 — `cluster-deck verify` passes a Helm install and a GitOps apply.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** every line passes for the chart's objects as Helm and as a GitOps tool leave them; exit 0; `kubectl` is only asked to read, and no Secret's data is asked for.
+- **Does not assert:** that the fixture is what the chart renders (`substrate/install/026`), or a real cluster (`substrate/kind/053`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/021 — `verify` fails on each planted deviation and names it.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** a container, user, capability, namespace sharing, token, account, volume, mount, Service, Ingress, owned or missing link Secret each fails its own line with exit 1, whether the StatefulSet or only the pod has it; so do a file mode, token or certificate lifetime, trust-bundle selector, file path, scratch volume, `subPath` and writable mount other than the chart's, and a wrong StatefulSet whose current pod still runs.
+- **Does not assert:** traffic that reaches the pod by other means, such as a manual EndpointSlice.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/022 — `verify` says why a deck's pod does not run.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** a missing pod, an image that cannot be pulled, no node with room, a deck that stopped, whose last words are shown escaped and framed as outside text with their end kept, and no such deck.
+- **Does not assert:** each other reason Kubernetes has.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/023 — No credential reaches the output of `check`, `verify` or `--discover`.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** a made-up token of each shape the deck knows, typed into each field, is refused before `kubectl` runs; left in a stopped deck's last words beside ordinary punctuation, or in a refused read of Services or Secrets, it is in neither the output nor a file written.
+- **Does not assert:** a credential of a shape the deck does not know.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/024 — `remote list --discover` finds decks whoever installed them.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** each deck with its namespace, id and state, its name here or the command that adds it; a label with a terminal escape is escaped, framed as outside text and gets no command; a registered deck is matched by its kubeconfig file as well as its context; namespace by namespace when the whole cluster may not be listed, naming what was not searched; exit 1 when nothing may be listed.
+- **Does not assert:** a real cluster (`substrate/kind/046`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/025 — An older build's `remotes.toml` is listed and left as it was.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** its remote is listed beside the cluster deck, and listing, searching and removing the cluster deck leave the file byte for byte the same.
+- **Does not assert:** an older build reading this build's files.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/026 — The rendered chart passes `verify`.
+- **Layer:** fast integration running the pinned `helm` (`tests/chart_render.rs`), skipping as `substrate/install/007` does.
+- **Agent:** none.
+- **Asserts:** the StatefulSet `helm template` renders, and the pod made from it, pass every line of `cluster-deck verify`.
+- **Does not assert:** what the API server or an admission webhook adds (`substrate/kind/053`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/027 — `verify` says what is wrong with each listed credential.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** for each row of the installed list, a line with what it serves, whether its Secret holds the keys it needs and whether the deck may use that namespace's Secrets; a missing Secret, key or list fails, a missing grant warns with the owner's command, and what may not be read is a note; `kubectl` is asked for key names, and nothing it said about a Secret is repeated.
+- **Does not assert:** that a provider accepts the credential, or a real cluster (`substrate/kind/053`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/028 — `check` looks at the credentials `prepare` would list.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** `--credential` adds a line per row: an existing Secret passes and one not created yet warns with how to create it; a malformed row is refused before `kubectl` runs, word for word as `prepare` refuses it.
+- **Does not assert:** whether the deck may use the Secrets, which nothing can say before the deck exists.
+- **Platform coverage:** mac+linux.
+
+##### substrate/install/029 — `verify` honours the Substrate owner's Secret selector.
+- **Layer:** fast integration (`tests/cluster_deck_check.rs`), the built CLI against a stand-in `kubectl` that answers from files (`tests/support/cluster_reads.rs`).
+- **Agent:** none.
+- **Asserts:** a grant whose `secretSelector.matchLabels` does not match the Secret's labels warns, exit 3, with how to fix it; matching labels and a grant with no selector pass; a selector with `matchExpressions` is noted as not checked. Only reads run.
+- **Does not assert:** a real credential provider refusing the Secret.
+- **Platform coverage:** mac+linux.
+
+#### substrate/deck
+
+##### substrate/deck/001 — A cluster deck missing one of its files refuses to start and names the file.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_cluster_deck.rs`).
+- **Agent:** none.
+- **Asserts:** `daemon serve --cluster` with a directory holding only the install file exits without success, prints the path of the first missing file and that the deck was not started, and leaves no attach socket, so it never serves as a machine deck instead.
+- **Does not assert:** each file in turn (`cluster_deck`'s unit tests do), or the fixed path of a shipped build (`tests/cluster_deck.rs`).
+- **Platform coverage:** linux, mac.
+
+##### substrate/deck/002 — A volume from a newer release is refused before anything is written.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_cluster_deck.rs`).
+- **Agent:** none.
+- **Asserts:** `daemon serve --cluster` on a volume whose saved-state format is 4294967295 and that holds no settings file exits without success saying the state was written by a newer DOT Deck, and every file and folder on the volume is as it was: no settings file, no settings lock, no state lock.
+- **Does not assert:** an unreadable actor map (`substrate/restart/002`).
+- **Platform coverage:** linux, mac.
+
+##### substrate/deck/003 — A volume another deck holds is refused before anything is written.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_cluster_deck.rs`).
+- **Agent:** none.
+- **Asserts:** with the volume's state lock held by the test, `daemon serve --cluster` on a volume that holds no settings file exits without success saying it was not started, and every file and folder on the volume is as it was: no settings file and no settings lock.
+- **Does not assert:** a second deck process holding the lock, which the test stands in for.
+- **Platform coverage:** linux, mac.
+
+#### substrate/stream
+
+##### substrate/stream/001 — The agent link delivers each frame exactly once, in order, across cuts.
+- **Layer:** L1/fast unit (`src/agent_link/session.rs`).
+- **Agent:** none.
+- **Asserts:** with the daemon's and the host's link ends joined by a WebSocket over an in-memory duplex, 3,000 output lines, 15 hook events and 3,000 keystrokes, half pushed before the first connection and half while one is live, arrive at the other end exactly once and in order although the connection is cut abruptly mid-stream twice and each reconnect replays from the peer's applied number; both outbound logs are empty once acknowledged.
+- **Does not assert:** the agent host or the daemon's remote PTY (`substrate/host/*`), the log's overflow bound (`agent_link::log`'s unit tests), or a real network.
+- **Platform coverage:** mac+linux.
+
+#### substrate/host
+
+##### substrate/host/001 — An empty host starts on its first daemon attach and resumes the same agent after reconnecting.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_substrate_agent.rs`).
+- **Agent:** shell stand-in on a real agent-host binary, driven by the daemon-side remote PTY.
+- **Asserts:** `/readyz` answers before an attach with no agent running; START supplies the command and environment; after a held link cut the host accepts its second attach with the same generation, the command has run once, and queued input reaches the continuing process once.
+- **Does not assert:** Substrate cluster provisioning or either client's form.
+- **Platform coverage:** mac+linux.
+
+##### substrate/host/002 — A direct-host pane accepts client input, streams output and proven hook status, and stops its agent.
+- **Layer:** L2 synthetic daemon and attached client, lane 1 (`tests/e2e_substrate_agent.rs`).
+- **Agent:** Pi-compatible shell stand-in.
+- **Asserts:** a real daemon starts the host, an attached client receives the agent's output and typed input, the agent's own hook reaches a status subscriber as proven Thinking, and StopAgent ends the stream and host-side agent process.
+- **Does not assert:** either client's form or a real agent.
+- **Platform coverage:** mac+linux.
+
+##### substrate/host/003 — Output, hooks and keystrokes survive a held link cut once and in order.
+- **Layer:** L2 synthetic daemon and attached client, lane 1 (`tests/e2e_substrate_agent.rs`).
+- **Agent:** Pi-compatible shell stand-in producing output and hooks without its daemon.
+- **Asserts:** three sentinel lines and hook statuses queue while disconnected; two input lines typed through the attached client wait for restoration; the same generation resumes, the client sees each sentinel and echoed input once in order, and proven Thinking, WaitingForInput and Idle arrive once in order.
+- **Does not assert:** log overflow or a host process restart.
+- **Platform coverage:** mac+linux.
+
+##### substrate/host/004 — The seeding child seeds an agent's home and refuses a FIFO planted in it.
+- **Layer:** L1/fast, the real binary as a subprocess (`tests/agent_host_seed.rs`).
+- **Agent:** none.
+- **Asserts:** `dot-agent-deck agent-host-seed` reads its seed request from stdin and writes the deck's hooks into `~/.claude/settings.json` and Claude Code's onboarding, the working directory's trust and the key's approval into `~/.claude.json`; with a FIFO at `~/.claude.json` it exits non-zero within seconds, naming the file as not a regular file.
+- **Does not assert:** `setpriv` dropping to the agent's uid (it needs root; `run_seed_child`'s unit test covers the child's timeout and reaping), or a real actor (`substrate/kind/001`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/host/005 — An agent image of another link version is refused before it is sent the start.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none (a fake host that greets with the link version after this build's and counts the starts it receives).
+- **Asserts:** an agent's start against that host fails naming a rebuild of the agent image, and the host receives zero starts.
+- **Does not assert:** a real older or newer image.
+- **Platform coverage:** mac+linux.
+
+##### substrate/host/007 — The hook and attach sockets share one connection budget.
+- **Layer:** L1/fast unit, a real host's two Unix sockets in-process (`src/agent_host/mod.rs`).
+- **Agent:** none (`conns::CONNECTIONS` idle hook connections from the test).
+- **Asserts:** with every slot held by open hook connections, a first attach connection takes the slot the attach listener already held and is closed (no daemon); a second waits in the backlog past 300 ms; once one hook connection closes, the second is taken and closed.
+- **Does not assert:** which of two waiting connections takes a freed slot beyond the semaphore's order, or the backlog length the kernel allows.
+- **Platform coverage:** mac+linux.
+
+##### substrate/host/008 — A peer outside the running generation is refused.
+- **Layer:** L1/fast unit, a real host's hook socket and a real generation in-process (`src/agent_host/agent.rs`).
+- **Agent:** none (`python3` inside the generation as the member; the test process as the outsider).
+- **Asserts:** a line sent by a process of the running generation is relayed as a hook event; a line sent by a process outside it (standing in for one a retired generation left behind) is not relayed, and its connection is closed.
+- **Does not assert:** a real retired generation's orphan (the outsider's ancestry is what matters, and the test process has the same shape), the attach socket (it shares the accept loop), or anything without `python3` (it prints `SKIP:`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/host/009 — With no running leader to check against, a peer is refused; a served hook carries its generation.
+- **Layer:** L1/fast unit, a real host's hook socket and real generations in-process (`src/agent_host/agent.rs`).
+- **Agent:** none (a start whose program does not exist, then `python3` inside the next generation as the member; the test process as the unchecked peer).
+- **Asserts:** after a start that failed, the slot reads started with no running generation; a line the test process sends is not relayed and its connection is closed; a line from a process of the next generation, which starts, is relayed as an `EVENT {hook}` tagged with generation 2.
+- **Does not assert:** the window while a start is spawning (it is the same `running = None` read, too short to hit deterministically), a carried connection's `CONN_OPEN` generation (the same snapshot stamps it), or anything without `python3` for the second half (it prints `SKIP:`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/host/010 — The daemon drops a hook tagged with a generation that is not its newest running one, and binds the rest to their own generation.
+- **Layer:** L1/fast unit (`src/agent_link/remote_pty/tests.rs`), the daemon's own hook handler (`Core::hook_from_host`, what the link's consumer calls for each `EVENT {hook}`) on a real session, relaying to a hook socket the test listens on.
+- **Agent:** none (status lines naming no agent or capability).
+- **Asserts:** with generations 1 and 2 both running, a hook tagged 1 is answered at once and nothing reaches the socket, while one tagged 2, or untagged (made before any generation started), reaches it with generation 2's agent id and capability filled in; once 1 exits, a hook tagged 1 or 3 is dropped and one tagged 2 still goes; once 2 exits, an untagged hook and one tagged 2 are dropped.
+- **Does not assert:** the relay's reply to the host (`substrate/relay/*`), the host's tagging (`substrate/host/009`), or a hook arriving between a check and a later read of the identity (the two are one lookup, so there is no such window to pause in).
+- **Platform coverage:** mac+linux.
+
+##### substrate/host/011 — A replaced generation's connection is refused, never given its successor's identity.
+- **Layer:** L1/fast unit (`src/agent_link/remote_pty/tests.rs`), the daemon's `Core::open_conn` on a real session whose host never answers.
+- **Agent:** none (an attach service that records what each connection is bound to).
+- **Asserts:** a `CONN_OPEN` for generation 1 while it is the newest is bound to generation 1's capability; after generation 2 starts, with generation 1's exit not yet arrived, a `CONN_OPEN` for generation 1 reaches no attach service, and one for generation 2 is bound to generation 2's capability.
+- **Does not assert:** a hook connection's line filter (`substrate/commands/*`), or a generation ending between the check and the connection's insert (the open checks again after the insert; no test pauses there).
+- **Platform coverage:** mac+linux.
+
+##### substrate/host/012 — Connections opened while the daemon acknowledges nothing stay under the host's connection bound.
+- **Layer:** L1/fast unit (`src/agent_host/conns.rs`), the host's `conns::serve` with an attached daemon that acknowledges nothing.
+- **Agent:** none (the test process is the peer; each connection ends at once).
+- **Asserts:** with the log filled to within two connections' lifetimes of `HOST_CONN_BYTES`, eight connections in a row leave the connections' bytes, opens and peer evidence included, at or under the bound after each; at least one is not carried, each carried hook has its peer evidence, and once the daemon acknowledges everything the next connection is carried.
+- **Does not assert:** a real reconnecting link (the test marks the daemon attached), the attach socket (it goes through the same `serve`), or what concurrent opens may add before their ends.
+- **Platform coverage:** mac+linux.
+
+##### substrate/host/013 — A connection waiting for room in the host's log lets go when its agent closes it or the daemon detaches.
+- **Layer:** L1/fast unit (`src/agent_host/conns.rs`), the host's `conns::serve` on a paused clock, with the log at `HOST_CONN_BYTES` and an attached daemon that acknowledges nothing.
+- **Agent:** none (the test process is the peer).
+- **Asserts:** a connection whose agent only half-closes waits the whole `OPEN_WAIT` and is not carried; one whose agent closes it while it waits, and one waiting when the link is dropped (`Host::drop_link`), are handed back not carried with no time passed, so the connection slot its caller holds is freed before `OPEN_WAIT` (review N-R3-1).
+- **Does not assert:** the slot itself (`accept_loop` holds it around `serve`), the hook fallback the caller then runs, or a link replaced by a new attach (which leaves a waiting connection waiting).
+- **Platform coverage:** mac+linux.
+
+##### substrate/host/014 — A hook process is still there when the host checks who sent its hook.
+- **Layer:** L1/fast unit (`src/agent_host/hooks.rs`), the real hook client (`hook::send_to_socket_at`) in a child process, and the host's own peer checks (`descends_from`, `mail::peer_evidence`) on the connection it opened.
+- **Agent:** none (the test binary re-run as the hook process, with the `DOT_AGENT_DECK_IN_AGENT_HOST=1` its agent host sets; the test is its parent and reaps it).
+- **Asserts:** after the hook process has written its line and half-closed, it does not exit within a second while the host has not closed the connection; the host's check, run after that second, admits it as a descendant of the running generation's leader (the test) and reads its ancestry; it exits successfully once the host closes.
+- **Does not assert:** the accept loop's own scheduling (it runs the same two checks on a spawned task), the daemon's side of a carried connection, the long-lived wrapper's sends, which outlive any check, or a hook on the daemon's own machine, which does not wait.
+- **Platform coverage:** mac+linux.
+
+##### substrate/host/015 — A connection that waited for room is not opened for a retired generation or a detached daemon.
+- **Layer:** L1/fast unit (`src/agent_host/conns.rs`), the host's `conns::serve` on a paused clock, with the log at `HOST_CONN_BYTES` and an attached daemon.
+- **Agent:** none (the test process is the peer and stands in for the generation's leader).
+- **Asserts:** control: room appearing with nothing else changed opens the connection; a newer generation starting (`AgentSlot::starting_for_test`) while it waits, or the link dropping just as room appears, hands it back not carried with no `ConnOpen` in the log (review Q44).
+- **Does not assert:** the hook fallback the caller then runs, or a generation that exits (rather than is replaced) while it waits, which takes the same check.
+- **Platform coverage:** mac+linux.
+
+##### substrate/host/016 — A connection whose agent stops reading lets go when the deck closes it or its queue overflows.
+- **Layer:** L1/fast unit (`src/agent_host/conns.rs`), the host's `conns::serve` and `Conns::deliver` on a real clock, with a socket pair whose agent side is never read.
+- **Agent:** none (the test process is the peer).
+- **Asserts:** with more queued than the socket holds, the deck's `ConnClose` ends `serve` within seconds (after `CLOSE_DRAIN`), and a queue overflow (`deliver` returning the connection) ends it too, both well before `CONN_LIFETIME` (review Q10).
+- **Does not assert:** the slot itself (`accept_loop` holds it around `serve`), or the daemon relay's matching cancel, which has no test of its own.
+- **Platform coverage:** mac+linux.
+
+##### substrate/host/017 — A hook waits no longer than its bound for the other end to close.
+- **Layer:** L1/fast unit (`src/hook.rs`), `wait_until_closed_within` with a 1 s bound on a real Unix socket whose peer sends one byte at 800 ms and then neither sends more nor closes.
+- **Agent:** none (the test process is the peer).
+- **Asserts:** the wait returns within the bound plus 400 ms, rather than a whole further bound after the late byte, because each read's timeout is what is left of the bound (review R4-2).
+- **Does not assert:** the 5 s `SIGNAL_ACK_TIMEOUT` itself, the unbounded connect and write before the wait, or `send_lines_and_drain`, which reads through the same `read_until_closed_within`.
+- **Platform coverage:** mac+linux.
+
+##### substrate/host/018 — A rotated router certificate or CA is used by the next dial.
+- **Layer:** fast unit (`src/substrate/actors.rs`), the deck's mounted files in a temporary directory and a TLS listener on loopback that asks for a client certificate.
+- **Agent:** none; certificates made for the test.
+- **Asserts:** a dial with a CA that did not sign the router fails as an unknown issuer, and one with an expired router certificate is refused; each works on the first dial after the mounted file is replaced. A certificate replaced after a dial that worked is the one the next dial presents.
+- **Does not assert:** the kubelet replacing the files of a real pod.
+- **Platform coverage:** mac+linux.
+
+##### substrate/host/019 — A redraw signal does not cancel a clone, and a stop does.
+- **Layer:** fast unit (`src/agent_host/agent.rs`), the host's agent slot with a clone under way.
+- **Agent:** none.
+- **Asserts:** SIGWINCH leaves the clone alone; SIGTERM stops it and is the signal its exit names, though another follows; until then the greeting's state is running, with no process made yet.
+- **Does not assert:** the git child being killed (`substrate/restart/056`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/host/020 — A process a hook left behind is still served as its agent's, and an earlier agent's is not.
+- **Layer:** fast unit (`src/agent_host/agent.rs`), the host's hook socket with two generations of a real shell, Linux only.
+- **Agent:** none; a python process that leaves its parent and its session.
+- **Asserts:** after its parent exited, the running generation's process is served and its hook carries that generation; the one the generation before left behind is refused.
+- **Does not assert:** a real agent's hook (`substrate/kind/062`, `063`), or reading another user's processes in an actor.
+- **Platform coverage:** linux.
+
+#### substrate/commands
+
+##### substrate/commands/001 — Unanswered actor commands fail within a bounded wait.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python team on direct hosts; no real agent or cluster.
+- **Asserts:** with the host's link cut and held down, delegate exits nonzero within 30 seconds, makes no delivery claim and leaves no task in the worker's inbox at that point; work-done for a real task, inbox send and card publish also finish nonzero without successful delivery claims when the link is cut or the isolated daemon is paused.
+- **Happy-path control:** a standalone direct-host actor's real inbox send still reaches an orchestrator while the daemon answers.
+- **Does not assert:** the final fate of a request after the link returns, or lost-reply deduplication.
+- **Platform coverage:** mac+linux.
+
+##### substrate/commands/002 — A dispatch without a repository on a cluster deck says why it starts nothing.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python caller on a direct host; no real agent or cluster.
+- **Asserts:** an agent of a cluster deck that runs `dispatch` starts nothing, and a message in its inbox says to name a repository.
+- **Does not assert:** a dispatch that names one (`substrate/dispatch/001`), or one on a machine deck (`src/dispatch.rs`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/commands/003 — A hook line over the deck's limit is refused when its newline arrives with the excess.
+- **Layer:** L1/fast unit (`src/agent_link/remote_pty/conns.rs`).
+- **Agent:** none.
+- **Asserts:** a hook line that reaches the deck's hook limit only in the chunk that also carries its newline is refused and nothing of it is forwarded; a line of exactly the limit is read.
+- **Does not assert:** the host's own refusal of a whole connection over the limit (`substrate/host`'s area).
+- **Platform coverage:** mac+linux.
+
+##### substrate/commands/004 — An actor's `schedule list` is refused, and its `run-now` and `reload` are bounded.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** none (the stand-in agent on a direct host).
+- **Asserts:** `schedule list` from an agent in Substrate exits nonzero saying the deck runs in a cluster and has no scheduled tasks, instead of printing the actor's own empty list; with its link cut, and again with the deck's daemon paused, `schedule run-now` and `schedule reload` each exit nonzero within thirty seconds and claim neither a run nor a reload.
+- **Does not assert:** a daemon's answer to an agent's `run-now` (client-only, `control-plane/refuse/001`), or the exact wording of the unconfirmed message.
+- **Platform coverage:** mac+linux.
+
+##### substrate/commands/005 — An actor sends its Brief and gets the press.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** none (the stand-in agent on a direct host).
+- **Asserts:** on a cluster deck, a person's request for an agent's Brief arrives in the agent's messages, `brief send` and `brief get` run in its sandbox succeed for its own page, the person reads that page, and the press of its button arrives in the agent's messages.
+- **Does not assert:** a press typed into a real agent's input box, or a page naming another pane (the line filter's own test in `src/agent_link/remote_pty/conns.rs`).
+- **Platform coverage:** mac+linux.
+
+#### substrate/placement
+
+##### substrate/placement/002 — A team on a cluster deck reports tasks and clears in the same actor.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python team on direct hosts; no model, credential or cluster.
+- **Asserts:** two delegates to a clear=true worker each start a new generation, deliver one correlated work-done report, and preserve the host identity and a durable-volume sentinel.
+- **Does not assert:** real Substrate routing, interactive agent work, remote mail attestation or either client's placement UI.
+- **Platform coverage:** mac+linux.
+
+##### substrate/placement/003 — Every agent of a cluster deck runs in Substrate, and one it cannot place there is refused, never run on the deck's machine.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), and fast units for the starts no synthetic client makes.
+- **Agent:** synthetic Python roles, on direct hosts; no model, credential or cluster.
+- **Asserts:** a person's start of each role of a team and of a plain agent runs on an agent host with nothing about it in the start or the project config. Once no more hosts can be made, a person's start of a plain agent and of a role and the orchestrator's `pane spawn` each fail with the reason, and no agent is added to the deck. The units pin the same for a mode other than the dispatcher (`src/agent_pty.rs`), for a schedule's run (`src/spawn.rs`), an on-demand instance (`state::on_demand::tests::an_instance_substrate_cannot_place_is_refused_and_not_started_here`), a restart whose host is gone (`substrate/placement/013`) and a restore (`agent_restore`'s `a_cluster_deck_restores_no_agent`).
+- **Does not assert:** real Substrate routing (`substrate/kind/001`), or either client's rendering of the refusal.
+- **Platform coverage:** mac+linux.
+
+##### substrate/placement/004 — A deck on a machine runs its agents there.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python roles; no model, credential or cluster.
+- **Asserts:** a person's start of each role of a team and of a plain agent runs on the deck's machine.
+- **Does not assert:** the other Substrate requests of such a deck.
+- **Platform coverage:** mac+linux.
+
+##### substrate/placement/013 — Restarting a role a cluster deck cannot place runs nothing on the deck's machine.
+- **Layer:** fast unit (`src/agent_pty.rs`).
+- **Agent:** none.
+- **Asserts:** on a cluster deck with no agent image, `respawn_or_recreate_agent_for_pane` for a pane whose agent has ended is refused naming the missing setting, and the deck holds no agent.
+- **Does not assert:** a restart of a running agent, which starts on the host its predecessor ran on (`substrate/placement/002`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/placement/014 — A deck on a machine refuses every Substrate request, whoever sends it.
+- **Layer:** fast unit (`src/daemon_protocol.rs`), raw request frames on the attach socket.
+- **Agent:** one registered agent, which is not in Substrate.
+- **Asserts:** reading the settings, setting one, the connection check, and allowing a site for the deck and for an agent are each answered with the same refusal, that this works only on a deck in a cluster, and no settings directory is created.
+- **Does not assert:** what each client shows on such a deck (`substrate/tui/001`).
+- **Platform coverage:** mac+linux.
+
+#### substrate/mail
+
+##### substrate/mail/001 — Link cuts around an actor's real mail handover preserve receipt evidence.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python worker on a direct agent host; real inbox wait/fetch children, with a fixture proxy pausing actual receipt traffic.
+- **Asserts:** losing a grant before it reaches the waiter prints no task and leaves it Fetched rather than Acknowledged, for both a local worker and a Substrate one with its link cut at that boundary. After reconnect, Idle and the receipt hold (15 s here, a minute in production), a fresh waiter gets one complete copy; submitting that block acknowledges it, and a later fetch prints no second copy. The two issued attempts are counted separately from the one body actually handed over. Losing the socket control after fetch output still permits recovery of the host's durable commit without a second delivery.
+- **Does not assert:** real Substrate routing, KinD filesystem isolation, a cut in the middle of a terminal write, or the timed delivery-uncertain card transition.
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/002 — Long tasks and actor task-file reports arrive as readable content.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python orchestrator and worker on direct agent hosts; no credentials or cluster.
+- **Asserts:** a long delegated task contains its final sentinel inline or in an actor-home copy and never directs the actor to the daemon project path; a long work-done task file authored in the actor home yields one correlated report whose message holds its complete content and names no file.
+- **Does not assert:** a real remote filesystem namespace, checkout transfer, or a real model reading the content.
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/003 — A task too long for a Substrate agent's waiter names a whole copy in the agent's own home.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python worker on a direct agent host, with a real `inbox wait` child for Claude Code; no credentials or cluster.
+- **Asserts:** a delegated task of about 22,000 characters, past the 9,000-character waiter hand-over, arrives as a block that does not carry its end and does not name the deck's project path, and names a file under the agent host's home that already holds the whole task when the block is printed.
+- **Does not assert:** a message longer than the link holds at once (the block then says how much did not fit), the copies' removal past the newest 64, a real Substrate actor's filesystem, or a real model opening the file.
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/004 — A receiver in an agent host is not refused for sharing the daemon's pid number.
+- **Layer:** L1/fast unit (`src/daemon.rs`, `remote_admission_tests`).
+- **Agent:** none (a host-reported process chain).
+- **Asserts:** a mail receiver an agent host reports, whose pid in the actor's namespace equals the daemon's own, below the agent's root process, is admitted as the agent's receiver; a local connection from the daemon's own pid naming a receiver, with no host's word, is still refused as unidentified.
+- **Does not assert:** a real actor pid namespace, or the relay that delivers the host's word (`substrate/mail/005`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/005 — A mail verb goes to the deck only on a hook connection a mail verb opened.
+- **Layer:** L1/fast unit (`src/agent_link/remote_pty/conns.rs`).
+- **Agent:** none.
+- **Asserts:** on a mail-capable relayed hook connection, a mail verb as the first line is forwarded, and so is a second one after it (as a one-shot fetch sends them); on a connection whose first line was a status line, a mail verb is refused and ends the connection, so it never reaches the daemon without the host's word on who opened the connection.
+- **Does not assert:** the daemon's reading of that word (`substrate/mail/004`), or a real agent's CLI.
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/006 — A long message's copy too big for the link is not sent, even on an empty link.
+- **Layer:** L1/fast unit (`src/agent_link/mail.rs`).
+- **Agent:** none.
+- **Asserts:** on an empty daemon link, a copy heavier than the daemon's link log is not sent and names no file; a copy of control characters, whose JSON is six times its text, is sent exactly when its frame fits the largest frame; every frame pushed fits that frame; a small copy still goes.
+- **Does not assert:** the shortened hand-over's wording (`substrate/mail/003`'s area), or a host decoding the frame.
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/007 — The host sends every record its agent publishes and remembers a bounded number.
+- **Layer:** L1/fast unit (`src/agent_host/mail.rs`).
+- **Agent:** none (the test publishes as the agent's receiver would).
+- **Asserts:** a record whose caps the host never saw (as a one-shot `inbox fetch`'s) is still sent as `MAIL {record}`; the host's memory of sent records holds at most `MAX_SENT`, forgetting the oldest first, and an attempt's removal forgets its records.
+- **Does not assert:** the daemon's check of what it issued (`substrate/mail/011`), or a resend after a forgotten record (the scanner's own cycle).
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/008 — A scan that met an error answers no sync.
+- **Layer:** L1/fast unit (`src/agent_host/mail.rs`).
+- **Agent:** none.
+- **Asserts:** with the only record file unreadable (mode 000), a `MAIL {sync}` gets no `synced` after a flush; once the file is readable again the next flush sends the record and then answers the sync.
+- **Does not assert:** enumeration or rewind failures (the scanner's own tests inject those), or what a root test run sees (it prints `SKIP:`, since root reads a mode-000 file).
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/009 — A generation's records go before its spool is removed.
+- **Layer:** L1/fast unit (`src/agent_host/mail.rs`).
+- **Agent:** none.
+- **Asserts:** a record published in generation 1 and not yet flushed is sent as `MAIL {record}` for generation 1 when generation 2 opens.
+- **Does not assert:** the periodic 250 ms flush (it is not reached in the test).
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/010 — A link planted where the host writes a copy does not redirect it.
+- **Layer:** L1/fast unit (`src/agent_host/mail.rs`).
+- **Agent:** none.
+- **Asserts:** with a symlink at the copy's old predictable partial name pointing outside the copies directory, the outside file is unchanged after a `MAIL {copy}`, and the copy has the whole text.
+- **Does not assert:** a FIFO at a partial name (the random name and `O_EXCL` cover it as they cover the link, and a blocked thread would hang the test rather than fail it).
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/011 — The daemon keeps only records for attempts it issued, on their caps.
+- **Layer:** L1/fast unit (`src/agent_link/mail.rs`).
+- **Agent:** none (an `EvidenceStore` built in the test stands in for the inbox's).
+- **Asserts:** a relayed record before the generation's evidence check is attached makes no file; after it, of three records the daemon's spool gets a file only for the issued attempt on its commit cap, none for an attempt never issued or a cap never given.
+- **Does not assert:** that the inbox attaches the check when it makes a generation (`substrate/mail/001`'s cut tests depend on it end to end), or the store's admission after the file is written (`inbox/receipt/*`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/012 — Records waiting for the daemon stay under the host's bound, and a sync waits for the rest.
+- **Layer:** L1/fast unit (`src/agent_host/mail.rs`).
+- **Agent:** none (the test publishes forged records as the agent's receiver would).
+- **Asserts:** a record weighs `MAIL_WEIGHT`; for a cap of five records' weight and for one a third of a record larger, with 23 records in the spool and nothing acknowledged, ten flushes leave the log's records at or under the cap, exactly five sent and the spool not scanned again, and a pending `MAIL {sync}` is not answered; acknowledging lets later flushes send the rest until every record has been sent, and the sync is answered. A mailroom started as production starts it keeps records under `HOST_MAIL_BYTES`, and that bound and `HOST_CONN_BYTES` together stay under `HOST_LOG_BYTES`.
+- **Does not assert:** the production 1 MiB cap filled (the flushes use small caps), or a link cut end to end (the test simply never acknowledges).
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/013 — A link planted in place of the copies directory is not followed.
+- **Layer:** L1/fast unit (`src/agent_host/mail.rs`).
+- **Agent:** none.
+- **Asserts:** with the agent's `~/.dot-agent-deck` replaced by a symlink to another directory, a `MAIL {copy}` writes nothing in that directory.
+- **Does not assert:** an agent changing its own copy after it is written, which the deck does not prevent (the copy is the agent's file).
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/014 — A long message's copy is named only once the host says it is there.
+- **Layer:** L1/fast unit (`src/agent_link/mail.rs`), a generation's `MailLink` registered for the inbox's `copy_for`, with no host (the test answers for it with `MailLink::copied`).
+- **Agent:** none.
+- **Asserts:** the first `copy_for` sends one `MAIL {copy}` and answers `Pending` until at most `COPY_WAIT` after sending it, and asking again while it is on its way sends nothing more; past that wait it names no file (`Unnamed`); after the host says the copy failed, the next one sends it again and names no file without waiting again; after the host says it is written, `copy_for` names `<copies>/inbox-message-<id>.md` (`Written`) and sends nothing more; a pane on no agent host is `Unnamed` (review Q9).
+- **Does not assert:** the hand-over's rendered text (`issue_to`, `render_marked`), or a copy forgotten past `MAX_COPIES`.
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/015 — The agent host says whether it kept a long message's copy.
+- **Layer:** L1/fast unit (`src/agent_host/mail.rs`), the host's `Mailroom` with a copies directory and a spool for generation 1.
+- **Agent:** none.
+- **Asserts:** after a copy it can write and one whose id is not the deck's, the host's log holds `MAIL {copied}` for each, in order, `ok` for the first and not for the second, and the first file holds the whole message (review Q9).
+- **Does not assert:** a copy for a generation the host does not run (answered `false` by the same path), or the daemon reading the answer.
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/016 — A receipt record published just before the agent exits goes to the deck ahead of the exit.
+- **Layer:** L1/fast unit (`src/agent_host/agent.rs`), a `Host` with a generation's spool open, the test publishing as the agent's receiver (`inbox_oneshot::open_pinned`), then the waiter thread's `report_exit` on a blocking thread.
+- **Agent:** none.
+- **Asserts:** with no periodic flush and no hook connection after the record, the host's log holds the `MAIL {record}` before the generation's `EVENT {exited}` (review Q7).
+- **Does not assert:** the daemon reading the two in that order (its consumer applies sequenced frames in order), a drain that runs past `EXIT_DRAIN`, or a record published after the agent exited.
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/019 — An exit drain that left receipt records unsent says so.
+- **Layer:** L1/fast unit (`src/agent_host/mail.rs`), the host's `Mailroom` with its bound on records waiting for the daemon set to two records (`start_capped`), the test publishing as the agent's receiver and acknowledging for the daemon (`ack_for_test`).
+- **Agent:** none.
+- **Asserts:** `flush_blocking` answers `true` with nothing published, `false` with five records and room for two, and `true` again once acknowledgements let every record go, all five having been sent (review R4-7).
+- **Does not assert:** `report_exit`'s warning itself, a drain stopped by `PASSES_PER_FLUSH` or a scan error (the same `false`), or one that runs past its limit.
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/017 — A hand-over holding a generation's last mail-link handle does not lock up.
+- **Layer:** L1/fast unit (`src/agent_link/mail.rs`), a generation's `MailLink` registered for the inbox's `copy_for`, the test's own handle dropped from inside the copy's text closure, on a thread the test waits on with a 10 s timeout.
+- **Agent:** none.
+- **Asserts:** `copy_for` returns (`Pending`) when the handle it upgraded from the registry is the last one, so dropping it runs `MailLink::drop` after the registry lock is released; afterwards the link is forgotten (`on_agent_host` is false, and the lookup finds no link) (audit A4-2). A regression fails by timeout instead of hanging the suite.
+- **Does not assert:** the same interleaving through `on_agent_host` or `mirror_for` directly (all three go through one lookup, `link_for`), or a generation exit racing on another thread.
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/018 — A host's failure report for a copy the deck never sent is ignored.
+- **Layer:** L1/fast unit (`src/agent_link/mail.rs`), a generation's `MailLink` with a copies directory, the test answering for the host with `MailLink::copied`.
+- **Agent:** none.
+- **Asserts:** after one copy sent and reported failed, failures for a 64 KiB id and for `2 × MAX_COPIES` ids never sent leave only the sent copy's id in the remembered failures, and a hand-over of it still names no file without waiting (audit A4-1).
+- **Does not assert:** the frame decoding that delivers `MAIL {copied}` (`agent_link::remote_pty::conns`), or a failure for a copy forgotten past `MAX_COPIES`.
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/020 — A long `delegate --addendum` to a Substrate worker's waiter names a whole copy in the agent's own home.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** synthetic Python worker on a direct agent host, with a real `inbox wait` child for Claude Code; no credentials or cluster.
+- **Asserts:** after the waiter takes a short task and is armed again, the orchestrator's real `delegate --addendum` with about 24,000 characters exits 0 and posts a message of its own; the waiter's block for it does not carry the addendum's end and does not name the deck's project path, and names a file under the agent host's home that already holds the whole addendum, with its "This adds to task <id>" opener, when the block is printed (issue #1784's addendum over PRD #2662's copy hold).
+- **Does not assert:** a pushed (non-waiter) hand-over, a fetch, a `clear = true` worker, or a real model reading the file.
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/021 — A prompt of an agent nested in the pane's own takes none of its messages, in Substrate as on a machine.
+- **Layer:** fast unit (`src/agent_host/mail.rs`, on real processes of a stand-in `node` and `claude`, Linux only; `src/daemon.rs`).
+- **Agent:** none.
+- **Asserts:** a `claude` below npm's Claude Code on node is told from the outer one's own prompt by the deck's check of its own machine and by the agent host's, also with the script after sixteen options or at a path longer than 256 characters; the deck refuses a prompt the host calls nested, and one of a host too old to say.
+- **Does not assert:** a real Claude Code.
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/022 — The mail stream of OpenCode's plugin and Pi's extension reaches the deck from a sandbox.
+- **Layer:** fast unit (`src/agent_link/remote_pty/conns.rs`).
+- **Agent:** none.
+- **Asserts:** an `inbox_wait` stream goes to the deck as a mail verb and as the agent's own waiter, the receiver's controls go after it, and another message on that connection is refused.
+- **Does not assert:** which component the deck serves a stream to, which is the same for a local agent.
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/023 — An agent's word that its receiver is about to start reaches the deck from a sandbox.
+- **Layer:** fast unit (`src/agent_link/remote_pty/conns.rs`).
+- **Agent:** none.
+- **Asserts:** an `inbox_announce` goes to the deck as a mail verb, after the host's word on who sent it.
+- **Does not assert:** what the deck does with it, which is the same for a local agent.
+- **Platform coverage:** mac+linux.
+
+##### substrate/mail/024 — OpenCode's private server and its client are one receiver in a sandbox too.
+- **Layer:** fast unit (`src/agent_host/mail.rs`, on real processes of a stand-in `opencode`, Linux only; `src/daemon.rs`).
+- **Agent:** none.
+- **Asserts:** the host says that an `opencode serve --stdio` on sockets is a private server and one on pipes is not; the deck admits such a server as the client above it, and any other process as itself.
+- **Does not assert:** a real OpenCode (`substrate/kind/064`).
+- **Platform coverage:** mac+linux.
+
+#### substrate/doorbell
+
+##### substrate/doorbell/001 — A stale host answer about the terminal's mode keeps the doorbell shut until a fresh one comes.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** none (the e2e stand-in profile's Python editor on a direct agent host; the host's `e2e-mode-delay-ms` file holds each answer to the deck's mode question).
+- **Asserts:** with every answer held past the 1.25 s bound, measured from when the daemon asked, an Idle editor with queued mail receives no bytes and the task stays Queued; once the host answers promptly, exactly one doorbell line for the task arrives.
+- **Does not assert:** a real Substrate actor's clock or router latency, or the card's clause.
+- **Platform coverage:** linux (the host reads `/proc` and its PTY master).
+
+##### substrate/doorbell/002 — A cooked, echoing terminal keeps the doorbell shut, local and in Substrate.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** none (the e2e stand-in editor, on the deck's machine and on a direct agent host; the test sets `ICANON` and `ECHO` on its terminal).
+- **Asserts:** with the editor's terminal cooked and echoing, an Idle editor with queued mail receives no doorbell and no task body, and the task stays Queued, for the local editor (read from the deck's PTY master) and the Substrate one (read by the agent host from its PTY master).
+- **Does not assert:** a real agent switching modes, or the doorbell resuming once the terminal is raw again.
+- **Platform coverage:** linux.
+
+##### substrate/doorbell/003 — A link cut before the agent host confirms the doorbell's keystrokes neither retypes nor delivers.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`).
+- **Agent:** none (the e2e stand-in editor on a direct agent host; the host's `e2e-hold-input-done` file lets it write keystrokes while holding back its report that it did, and its `e2e-drop-link` file cuts the link).
+- **Asserts:** once the doorbell line has shown in the editor for 600 ms (past the 150 ms after which an attempt that trusted the write alone presses Enter), the link is cut before the host reports the write; after the attempt's deadline, the link and the report are released, and the editor has received the line once and no Enter, the deck types no second doorbell, and the task stays Queued. The editor showing the line is what would let an attempt that trusted the write alone go on to press Enter.
+- **Does not assert:** a cut in the middle of a line (the host writes a line in one piece), the card's uncertain-input wording, or a later ring once a person clears the line.
+- **Platform coverage:** linux.
+
+##### substrate/doorbell/004 — Keystrokes a generation dropped do not count as written.
+- **Layer:** L1/fast unit (`src/agent_link/session.rs`), two `LinkEnd`s pumped over a real WebSocket pair.
+- **Agent:** none.
+- **Asserts:** after the host end discards 50 bytes (`LinkEnd::discard_input`, what a generation that ended with keystrokes queued does), the daemon end's done count covers them and `peer_input_through` reads them as `Discarded`, which the remote doorbell maps to `Cut`; 30 more bytes then reported written (`add_input_done`) read as `Written` against a fresh mark (review Q8).
+- **Does not assert:** the doorbell transaction itself (`agent_pty_doorbell::job_confirmed`, `substrate/doorbell/005`), the host's writer thread counting a real PTY write, or a discard of other keystrokes after a ring that was written, which also reads as `Discarded`.
+- **Platform coverage:** mac+linux.
+
+##### substrate/doorbell/005 — A discard the host reported before the writer's answer was read is not typing.
+- **Layer:** L1/fast unit (`src/agent_pty_doorbell.rs`), the doorbell's `job_answered` and `job_confirmed` against a stand-in `RemoteTerminal` holding the host's sent, done and discarded counts on one connection.
+- **Agent:** none.
+- **Asserts:** a ring whose 5 bytes the host discarded and reported done before `job_answered` runs ends `JobEnded { accepted: 5, ok: false }`, because the discard baseline is the mark read before the job was queued; a following 3-byte ring the host reports written ends `ok: true` (review R4-1).
+- **Does not assert:** the real `LinkEnd::peer_input_through` (`substrate/doorbell/004`; the stand-in reads the counts the same way), the ring's queueing in `ring_step`, or a connection change between queueing and the answer.
+- **Platform coverage:** mac+linux.
+
+##### substrate/doorbell/006 — The doorbell of a Codex in Substrate is held by the key bindings in its own sandbox, not by the deck machine's.
+- **Layer:** L1/fast unit: the key-binding check a ring runs first (`ring_keys_refuse`, `src/agent_pty.rs`) on a recorded Codex 0.164.0 pane and on the same generation with a stand-in `RemoteTerminal`; and an in-process agent host over a Unix socket (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none; recorded Codex output, and a script named `codex`.
+- **Asserts:** a binding `b` in the deck machine's `config.toml` refuses the machine deck's generation and not the one on an agent host, which is judged by the host's answer (one meant for the daemon before this one is not taken): no binding lets it ring, one holds it for the generation (`key_binding`), and no answer holds it as an unreadable file does (`keymap_unreadable`). The host answers from the sandbox's own `CODEX_HOME`, read again for each question.
+- **Does not assert:** a ring into a real Codex in Substrate.
+- **Platform coverage:** mac+linux.
+
+#### substrate/pane
+
+##### substrate/pane/001 — The TUI starts an agent on a cluster deck, shows the running pane and its placement/status, and closes its agent.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_substrate_agent.rs`).
+- **Agent:** shell stand-in emitting the real agent-event CLI hook.
+- **Asserts:** on a deck whose agents run in Substrate, Ctrl+n opens the new-agent form, and Enter after typing a repository, a branch and the command opens the review, whose Start starts the agent in a clone of it through the direct provisioner: it prints a file only that branch has; typed text echoes, the pane shows Substrate and Thinking, and Ctrl+W then Close ends its agent.
+- **Team variant:** `pane_001_every_role_is_marked_on_its_card_and_pane_after_clear` in `tests/e2e_control_plane.rs` attaches the PTY/vt100 TUI to a team on a cluster deck and checks Substrate on each role's own card and focused pane. After clear, the replacement's own ready sentinel is visible in the pane and both checks still hold.
+- **Desktop parity:** `AgentTilePlacement.test.tsx` covers the tile's placement and link-state words; `substrate/pane/001: an orchestration in Substrate keeps each role's mark after clear` in `AgentOverviewStop.test.tsx` covers a team's table and a replaced worker, using supplied desktop agent snapshots.
+- **Does not assert:** the desktop form, the desktop's daemon-to-snapshot placement mapping or clear command, real Substrate provisioning or a real agent.
+- **Platform coverage:** mac+linux.
+
+##### substrate/pane/002 — A Substrate role whose link the deck loses for good ends with its card marked `Substrate · link lost`, in both clients (PRD #2662 M3).
+- **Layer:** L2 PTY-attached, lane 1 (`pane_002_a_role_whose_substrate_link_is_lost_ends_marked_link_lost` in `tests/e2e_control_plane.rs`).
+- **Agent:** the control-plane stand-in; each role on a direct agent host. Once the worker's link is up and its agent has printed more lines than an ended card lists, the test restarts the worker's host as a sandbox restart would: it stops that host by its pid with `SIGTERM`, ending its agent, and starts the same program again on the same address, with a new boot.
+- **Asserts:** the attached TUI first shows the worker's card as `Substrate`, its link up; once its host restarted, the worker's card is its `Exited` card titled `worker  Substrate · link lost`, saying the agent host restarted; and the daemon's `ListAgents` reply lists the worker among `ended_roles` with `placement.link = failed`, the record the desktop renders.
+- **Desktop parity:** the desktop's DTO maps that record to the badge (`dto::tests::an_ended_substrate_role_carries_its_badge_to_the_webview`), and vitest renders it on the dashboard's Exited row (`keeps an ended Substrate role's badge on its row, link lost when the deck lost its link` in `AgentOverview.test.tsx`).
+- **Daemon unit tests:** `agent_pty::spawn_tests::ended_roles_keep_the_substrate_mark_and_say_link_lost_only_for_a_lost_link` (link lost vs ended otherwise, read when the pane ended) and `ended_role::tests::an_ended_role_keeps_its_substrate_mark_and_says_link_lost_only_for_a_lost_link`, `…::an_ended_roles_placement_is_additive_on_the_wire`.
+- **Does not assert:** a host never reached before the first attach, which since PRD #2662 M9a reads `Substrate · start failed` (`substrate/start/*`); the `Substrate · starting` card (`substrate/pane/001`); real Substrate; the desktop app driven live.
+- **Platform coverage:** linux (the restart reads the host's command line from `/proc`).
+
+##### substrate/pane/003 — A command longer than one terminal read, sent with the rest of the New agent form and Enter in one burst, starts the agent whole (PRD #2662).
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_substrate_agent.rs`).
+- **Agent:** shell stand-in that writes the argument it got to a file.
+- **Asserts:** on a deck whose agents run in Substrate, with the New agent form open, one write of the repository, the branch, a name, a command carrying 2,300 countable characters and Enter opens the review with no further byte sent, and the argument the agent it starts got equals the typed one. Without the vendored crossterm going back for what a read left (`vendor/crossterm/VENDORED.md`) the form stayed open with the command cut short for the test's whole 60 seconds, and one more byte did not start the agent either.
+- **Does not assert:** input that keeps coming, or a resize during it (the vendored crate's own tests, `vendor/crossterm/VENDORED.md`); a bracketed paste (the form takes its first line, `ui_repository_form` unit tests); the desktop's form, whose input comes from the webview rather than a terminal read; a remote deck reached through `connect` (`substrate/kind/031`, `substrate/kind/033`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/pane/004 — An agent in a sandbox tells the deck that it waits for the user, as one on the deck's machine does.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), on the direct host stand-in for the cluster deck.
+- **Agent:** none; synthetic Python panes.
+- **Asserts:** `dot-agent-deck waiting '<question>'`, run in a pane on a machine deck through both of its endpoints and in a pane on a cluster deck, exits 0 and prints `Told the deck.`, which it prints only for the daemon's own answer that it took the report.
+- **Does not assert:** what the wait changes afterwards (`dispatch/waiting/*`, `src/agent_waiting.rs`), or real Substrate.
+- **Platform coverage:** mac+linux.
+
+#### substrate/sleep
+
+The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, `substrate/sleep/015`, `substrate/sleep/023`, `substrate/live/003` and the `substrate-team-asleep` screenshot) are compiled on Linux only: the host reads the table from `/proc`, which macOS does not have, so a stand-in host there never reads idle and its agent stays awake. The agent host in a real actor runs on Linux.
+
+##### substrate/sleep/001 — An idle, unseen, quiet agent in Substrate may sleep, and each clause alone keeps it awake.
+- **Layer:** L1/fast unit (`src/substrate/sleep.rs`), the pure predicate `may_sleep`.
+- **Agent:** none.
+- **Asserts:** an `Idle` or `WaitingForInput` agent quiet past `sleep_after` with no viewer, mail, typed delivery, outstanding keystrokes or open command may sleep; sleep off, too little quiet time, a shown pane, queued mail, an open typed delivery, outstanding keystrokes and an open connection each keep it awake with their own reason, and so does every other status (`Thinking`, `Working`, `Compacting`, `Waiting`, `Blocked`, `Error`, `Unknown`, none).
+- **Does not assert:** the process check (`substrate/sleep/002`), or how the daemon collects the inputs (`substrate/sleep/008`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/002 — The process check baselines the agent's own session and blocks on anything else alive under the host.
+- **Layer:** L1/fast unit (`src/substrate/sleep.rs`), `baseline`, `blocking` and `check` over hand-built `ProcsReply` tables.
+- **Agent:** none.
+- **Asserts:** the baseline holds the host's descendants in the agent leader's POSIX session, minus the host, so a setsid'd command already running at the first idle is not baselined; that command, a later process in the agent's session, an orphan reparented to the host and a baselined pid reused with another start time each block; a zombie and an unrelated process on the machine do not; no answer, no baseline, a missing `host_pid` or `agent_pgid`, and a missing group leader keep the agent awake.
+- **Does not assert:** the host's `/proc` reading (`agent_host::procs`'s own tests) or the round trip over the link (`procs_is_answered_with_the_hosts_pid_and_the_agents_group`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/003 — The link sleeps and wakes in order, and never dials a sleeping agent.
+- **Layer:** L1/fast unit (`src/agent_link/remote_pty/tests.rs`), a link session against an in-process agent host with a fake `Sleeper` and a dial-counting transport.
+- **Agent:** none (`cat` on the host).
+- **Asserts:** an asked sleep suspends the host and reads `Substrate · asleep`, and no dial happens while it sleeps; a delivery wake resumes then reconnects; typing wakes it and the keystrokes arrive after the wake; a wake during the suspend resumes only once the suspend returned; a failed suspend leaves it awake with no resume; a failed resume reads `Substrate · wake failed` with its reason and writes the reason into the pane; a delivery inside the backoff does not retry, a person retries at once, and a delivery past the backoff wakes it. A long reason of Substrate's for a failed wake is cut in the agent's record with its untrusted frame closed, and the pane shows it without the frame.
+- **Does not assert:** who asks for the sleep (the daemon's monitor, `substrate/sleep/008`), the real sleepers (`substrate/kind/003`, the stand-in in `substrate/sleep/008`), or a client's view of the badge (`substrate/sleep/009`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/004 — A stop while asleep ends the agent without waking it; a restart while asleep wakes it.
+- **Layer:** L1/fast unit (`src/agent_link/remote_pty/tests.rs`), as `substrate/sleep/003`.
+- **Agent:** none (`cat` on the host).
+- **Asserts:** a signal to a sleeping agent with no restart holding the session ends its generation at once (inside the kill-confirmation limit), the session's cleanup runs, and the sleeper is never asked to resume; with a restart's hold, the signal wakes the host and the next generation runs on it.
+- **Does not assert:** that the cleanup deletes a suspended actor in a real cluster (`substrate/kind/003`), or a daemon stop with many sleeping agents.
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/005 — The sleep states read back, and an unknown state reads as a plain badge.
+- **Layer:** L1/fast unit (`src/agent_pty.rs`, `sleep_view_tests`), serde round trips of `PlacementView`.
+- **Agent:** none.
+- **Asserts:** `asleep`, `waking` and `wake-failed` travel as those strings and read back as themselves; a state this build does not know reads as a plain `Substrate` badge; the badge says `asleep`, `waking` or `wake failed`; `wake_error` travels only when set; an ended role's mark collapses every sleep state to a plain `Substrate` and drops the wake error.
+- **Does not assert:** a real older client attached to this daemon (the cross-version job).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/006 — Viewers say whether they show the pane, and an older daemon is told nothing.
+- **Layer:** fast unit (`src/daemon_client.rs` tests), a real in-process daemon and a fake older one.
+- **Agent:** none (`/bin/sh`).
+- **Asserts:** the daemon advertises `viewer-shown`; an attach that says its pane is hidden does not count as viewing; `set-viewer-shown` shows and hides it, and an unknown viewer is refused; a viewer that says nothing (an older client) and an attach with no viewer each count as viewing until they close; a daemon that does not advertise the capability is sent no `set-viewer-shown` and no `shown` field.
+- **Does not assert:** that showing a pane wakes a sleeping agent (`substrate/sleep/008`), or what the TUI and desktop send (`substrate/sleep/009`, `substrate/sleep/012`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/007 — The `sleep_after` setting parses, defaults to five minutes and round-trips.
+- **Layer:** fast unit (`src/substrate/settings.rs`, `sleep_tests`).
+- **Agent:** none.
+- **Asserts:** `off`, seconds, minutes and hours parse; anything under a minute or not a duration is refused with a reason; the key is listed and described; an empty file shows `5m` from the default; the edit `substrate set` makes writes it, reads it back and shows it as set; `off` turns sleep off; a hand-edited value that does not parse falls back to the default and is reported.
+- **Does not assert:** the monitor reading the setting (the e2e tests use the millisecond override, since the setting cannot go below a minute).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/008 — An idle, unviewed agent sleeps; mail or showing its pane wakes it.
+- **Layer:** L2 headless daemon, lane 1 (`tests/e2e_substrate_sleep.rs`), the direct host with the stand-in suspend (`DOT_AGENT_DECK_E2E_SUBSTRATE_SLEEP=1`) and a 1.5 s delay.
+- **Agent:** none (a shell stand-in that reports itself idle).
+- **Asserts:** a hidden viewer that attaches after the agent's first line reads it from the replay; with only that viewer, the agent sleeps once quiet past the delay (`e2e-sleep-state` reads `suspended`), the deck lists its link as `asleep`, and the host sees no new attach while it sleeps; mail posted to the pane wakes it, the daemon attaches again and the agent reads the mail; left alone it sleeps again; showing the pane wakes it, the link reads `connected`, and it stays awake while shown.
+- **Does not assert:** a hook from an in-process timer queued across the freeze (the host's log replays it as any offline hook, `substrate/host/003`), the real Substrate suspend (`substrate/kind/003`), or a client's badge (`substrate/sleep/009`).
+- **Platform coverage:** linux (lane 1); not run on macOS.
+
+##### substrate/sleep/009 — The attached TUI shows sleep, wake and failure, preserving typed input.
+- **Layer:** L2 PTY/vt100, lane 1 (`tests/e2e_substrate_sleep.rs`), with the direct host and SIGSTOP/SIGCONT stand-in.
+- **Agent:** shell worker and orchestrator of a team on direct hosts.
+- **Asserts:** an undrawn idle worker's card says Substrate · asleep and its host is suspended; showing its pane wakes it and keeps it awake; input sent through a hidden viewer wakes it and appears in its rendered pane; a failed wake shows its badge and reason in the pane; typing through the TUI retries successfully; a receipt file and FIFO barrier confirm each input line arrives once.
+- **Does not assert:** real Substrate suspension, a guaranteed render of the brief waking transition, or real-agent behavior.
+- **Platform coverage:** linux, through a real attached TUI and the direct host; not run on macOS (no `/proc`).
+
+##### substrate/sleep/010 — A command in its own session keeps the agent awake.
+- **Layer:** L2 headless daemon, lane 1 (`tests/e2e_substrate_sleep.rs`), as `substrate/sleep/008`.
+- **Agent:** none (a shell stand-in).
+- **Asserts:** an idle agent that started `sleep 300` in a session of its own (as Claude Code runs a Bash-tool command) stays awake well past the delay; once that command is killed it sleeps.
+- **Does not assert:** a helper in the agent's own session started after its first idle (that keeps it awake by design, and is covered by the unit `substrate/sleep/002`).
+- **Platform coverage:** linux (lane 1); not run on macOS.
+
+##### substrate/sleep/030 — An orphaned command in its own session keeps the agent awake.
+- **Layer:** L2 headless daemon, lane 1 (`tests/e2e_substrate_sleep.rs`), as `substrate/sleep/008`.
+- **Agent:** none (a shell stand-in).
+- **Asserts:** an idle agent whose subshell started `sleep 300` in a session of its own and exited, leaving the command with no parent in the agent, stays awake well past the delay; once that command is killed it sleeps. The orphan is re-parented to the agent host, as it is in an actor, where the host is the sandbox's first process, so the host's process table counts it.
+- **Does not assert:** what the actor's own init does (`substrate/kind/003` runs a real actor).
+- **Platform coverage:** linux (lane 1); not run on macOS.
+
+##### substrate/sleep/031 — OpenCode's own processes do not keep it awake, and what they run does.
+- **Layer:** fast unit (`src/substrate/sleep.rs`).
+- **Agent:** none; a process table shaped as OpenCode 2.x's.
+- **Asserts:** neither OpenCode's private server and its helpers nor the `opencode-pty` it leaves running counts as work, while a command under `opencode-pty`, an `opencode-pty` that is not OpenCode's child, and an `opencode` a helper started later do.
+- **Does not assert:** the table of the real program in gVisor (`substrate/kind`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/032 — A mail stream's answer to a keepalive does not put off sleep.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), an in-process agent host.
+- **Agent:** a shell that opens the connection.
+- **Asserts:** an admitted waiter saying it holds no message leaves the agent's quiet time running, and one saying it handed a message over starts it again.
+- **Does not assert:** the 30-second pace of the deck's keepalives.
+- **Platform coverage:** linux.
+
+##### substrate/sleep/013 — The TUI shows the daemon the panes it draws and hides the rest.
+- **Layer:** fast unit (`src/embedded_pane.rs`, `focus_claims`), the TUI's pane controller against a real in-process daemon.
+- **Agent:** none (`/bin/cat`).
+- **Asserts:** every hydrate attach says its pane is hidden, so no agent counts as viewed until a frame draws it; each frame's drawn set shows exactly those panes and hides the others; after an agent is replaced under a drawn pane, the re-attach is hidden and the next frame shows it again.
+- **Does not assert:** which panes a real layout draws (the PTY-attached `substrate/sleep/009`), or the desktop (`substrate/sleep/012`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/011 — A failed wake says why, and typing tries again.
+- **Layer:** L2 headless daemon with a hidden attached viewer, lane 1 (`tests/e2e_substrate_sleep.rs`), as `substrate/sleep/008`, with the stand-in's `e2e-resume-fail` file.
+- **Agent:** none (shell stand-in on the direct host).
+- **Asserts:** with the cluster refusing to resume, mail's wake leaves the agent asleep and the deck lists it as `Substrate · wake failed` with the reason as `wake_error`; the pane says "the agent could not be woken: <why>. Type in the pane to try again."; once the cluster can take it back, typing a line wakes it at once, the badge clears with its reason, and the line reaches the agent.
+- **Does not assert:** the TUI's card and pane for it (the PTY-attached `substrate/sleep/009`), the mail-retry backoff (`substrate/sleep/003`), or a real cluster's refusal (`substrate/kind/003`).
+- **Platform coverage:** linux (lane 1); not run on macOS.
+
+##### substrate/sleep/033 — Mail for an agent the deck can't reach now says why it waits.
+- **Layer:** L2 headless daemon with an attached viewer, lane 1 (`tests/e2e_substrate_sleep.rs`), as `substrate/sleep/008`, with the host's `e2e-drop-link` and the stand-in's `e2e-resume-fail` files and a 300 ms stall window; fast units (`src/doorbell.rs` `a_sandbox_out_of_reach_is_the_reason_shown`; `src/inbox_hub.rs` for the overdue notice).
+- **Agent:** none (shell stand-in on the direct host).
+- **Asserts:** while the link is down the one line under the table of `daemon status` and `--json` say `not_woken/sandbox_reconnecting` in the shared words, in place of what the terminal last read as; taking the message clears it; a wake the cluster refuses says `not_woken/sandbox_wake_failed`; `daemon-events.log` names both causes and holds no message text.
+- **Does not assert:** the card and the tile (each renders every cause of the shared fixture: `inbox/status/047`, `desktop/src/lib/inboxWords.test.ts`), or the starting and waking causes end to end (the unit tests them).
+- **Platform coverage:** linux (lane 1); not run on macOS.
+
+##### substrate/sleep/012 — The desktop shows the daemon which terminals are on screen, and shows the sleep badges.
+- **Layer:** fast unit (`src/daemon_client.rs`: a shown update to a deck that cannot be reached fails, so the desktop sends it again), desktop unit (`desktop/src-tauri/src/terminal.rs`: a hide the deck never answers does not hold back the next show) and vitest (`desktop/src/lib/bridge.test.ts` "tells the daemon which attached terminals are on screen" and "tells the daemon a terminal that went warm while attaching is hidden"); the asleep badge in the Playwright docs scene `substrate-team-asleep` (`desktop/screenshots/desktop.shot.ts`).
+- **Agent:** none.
+- **Asserts:** a terminal moved off screen is reported hidden and one brought back is reported shown, each once, and one moved off screen while its attach was in flight is reported hidden once the attach completes (review R5-6); a shown update to a deck the client cannot reach is a failure, not "an older daemon", so it is sent again (Qodo finding 11); a hide the deck never answers gives up within its deadline, and the show after it reaches the deck numbered after the hide (Qodo 4883751554).
+- **Does not assert:** the daemon's reading of the signal (`substrate/sleep/006`, `substrate/sleep/008`), or the TUI (`substrate/sleep/013`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/014 — `daemon status` shows where an agent runs and whether it sleeps.
+- **Layer:** fast unit (`src/daemon_status.rs`).
+- **Agent:** none (records built in the test).
+- **Asserts:** the PLACE column reads `-` for a local agent, `Substrate`, `Substrate · asleep`, and `Substrate · wake failed: <why>`; `--json` carries the badge as `placement` and the reason as `wake_error`, and omits both for a local agent; with no agent in Substrate the table has neither PLACE nor BLOCKED.
+- **Does not assert:** that the daemon's records carry the placement (`substrate/sleep/005`, `substrate/sleep/008`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/015 — The deck's own inbox waiter neither holds the link busy nor counts as the agent's work.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), a launch with a fake sleeper against an agent host served in-process, as `substrate/sleep/003`.
+- **Agent:** none (`/bin/sh` relaying two hook connections from inside the generation).
+- **Asserts:** a hook connection whose first request is `inbox_receipt_wait` (Claude Code's native waiter), held open by the daemon's socket, keeps the link busy and names nothing until the daemon's socket answers with a registration (review A5-2); once admitted it leaves the link idle, and the link names its opener's host pid (as the host attested it) as the deck's waiter; a second connection carrying an ordinary command and held open makes the link busy, its opener is never named, and its end frees the link; when the daemon's side of the waiter ends, nothing is named any more.
+- **Does not assert:** the process check that uses the names (`substrate/sleep/016`), the wake of a sleeping agent for its waiter's batch (`substrate/sleep/017`), or a real Claude Code (`substrate/live/003`).
+- **Platform coverage:** linux; not run on macOS (no `/proc`).
+
+##### substrate/sleep/016 — The process check does not count the deck's own waiter, but still counts a command.
+- **Layer:** fast unit (`src/substrate/sleep.rs`), `check_except` over hand-built `ProcsReply` tables, as `substrate/sleep/002`.
+- **Agent:** none.
+- **Asserts:** a waiter and its `sh -c` wrapper in the agent's session, started after the baseline, keep the agent awake when unnamed and not when named (the host attesting that the waiter runs the deck's binary); a command beside them in its own session still keeps it awake, and a second child of the named wrapper keeps it awake along with the wrapper (review A5-2); naming the waiter does not stand in for a missing answer.
+- **Does not assert:** where the names come from (`substrate/sleep/015`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/017 — A batch on its way to a waiter wakes its agent.
+- **Layer:** fast unit (`src/inbox_hub.rs`), a once-waiter on an in-memory connection with the hub's delivery waker installed.
+- **Agent:** none.
+- **Asserts:** arming a once-waiter tells the waker nothing; a message posted for its agent goes to the waiter as a batch and the waker is told that pane and agent once.
+- **Does not assert:** the daemon's waker waking the link (`substrate/sleep/003` covers `RemoteLaunch::wake`; `substrate/live/003` the whole path with a real Claude Code).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/018 — A wake, a resume or a restart counts as activity.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), a launch with a fake sleeper against an agent host served in-process, as `substrate/sleep/003`.
+- **Agent:** none (`/bin/sh` running `cat`).
+- **Asserts:** a `Person` or `Delivery` wake of an awake agent restarts its quiet time (review R5-1); a woken host's quiet time starts at the wake; a generation started on a session that sleeps (a restart whose old generation already ended) resumes the host and runs on it (review R5-7).
+- **Does not assert:** the monitor's use of the quiet time (`substrate/sleep/021`, `substrate/sleep/022`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/019 — A process table the deck does not read keeps the agent awake, and a deep one is walked once.
+- **Layer:** fast unit (`src/substrate/sleep.rs`), hand-built `ProcsReply` tables.
+- **Agent:** none.
+- **Asserts:** a table longer than `MAX_PROCS`, one listing a pid twice, one with a name longer than `MAX_COMM_BYTES`, or one whose `deck_pids` is longer than `MAX_PROCS` (review R7-1) gives no baseline and keeps the agent awake as unknown; a 3,000-deep chain under the agent is checked within 500 ms and its bottom process still blocks; a cycle of parents that never reaches the host is not under it (review A5-1).
+- **Does not assert:** the host's own table size.
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/020 — A waiter vouches only for what the process table bears out.
+- **Layer:** fast unit (`src/substrate/sleep.rs`), `DeckWaiter` and `check_except` over hand-built tables.
+- **Agent:** none.
+- **Asserts:** a waiter chain ending under the agent exempts its processes; a chain naming no agent, not ending under it, broken, or longer than `MAX_WAITER_CHAIN` is never built; a waiter tied to another root, contradicted by the table's parents, or longer than the bound exempts nothing (review A5-2). The start-time, binary and wrapper clauses are `substrate/sleep/025`–`027`.
+- **Does not assert:** admission of the waiter (`substrate/sleep/015`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/021 — A sleep decided before activity is refused.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), a launch with a fake sleeper, as `substrate/sleep/003`.
+- **Agent:** none (`/bin/sh` running `cat`).
+- **Asserts:** `try_sleep_since` with an activity mark taken before a shown pane, mail, a hidden pane or keystrokes is refused and nothing is suspended; a mark with nothing since is taken and the agent sleeps (review R5-2, A5-3).
+- **Does not assert:** the monitor's re-check of its inputs (`substrate/sleep/022`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/022 — The monitor reads its decision again after the round trip, and logs a bounded reason.
+- **Layer:** fast unit (`src/substrate/sleep_monitor.rs`), `recheck` and `describe`.
+- **Agent:** none.
+- **Asserts:** a decision is refused when, by the time the process table arrives, the pane is shown, mail is queued, keystrokes are outstanding, a command is open, the status is busy, the quiet time restarted, or `sleep_after` changed (review R5-2, A5-3); a reason naming 500 processes with control characters and 10,000-character names is one line, with no control characters, at most `MAX_REASON_BYTES`, naming eight and counting the rest (review A5-4); a reason cut short ends in an ellipsis that is inside `MAX_REASON_BYTES` too (review R6-2).
+- **Does not assert:** a tick against a live registry (`substrate/sleep/008`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/023 — The end of the deck's own waiter is not activity.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), the rig of `substrate/sleep/015`.
+- **Agent:** none (`/bin/sh` relaying a hook connection from inside the generation).
+- **Asserts:** after an admitted waiter's connection ends, as `CONN_LIFETIME` ends it, the agent's quiet time has kept counting rather than restarting (review R5-4).
+- **Does not assert:** the five-minute lifetime itself.
+- **Platform coverage:** linux; not run on macOS (no `/proc`).
+
+##### substrate/sleep/024 — A frame already admitted when the sleep is taken keeps the agent awake.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), a session whose transport never dials, with a fake sleeper, driving `Core::sleep_and_wake` directly.
+- **Agent:** none.
+- **Asserts:** with a sleep asked at the current activity mark, a hook event, a line of output or a command's `CONN_OPEN` that the pump admitted but the consumer has not yet taken keeps the link awake, and nothing is suspended (review R6-1).
+- **Does not assert:** a wake that only counts activity between the decision and the suspend (the accepted last-instant window), or the pump's own admission.
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/025 — A waiter is bound to when its processes started.
+- **Layer:** fast unit (`src/substrate/sleep.rs`), `DeckWaiter::from_chain` and `check_except` over hand-built tables.
+- **Agent:** none.
+- **Asserts:** a waiter whose processes the table shows with the starts the host attested is not counted; a chain whose opener or wrapper has no start (the host could not read it) names no waiter, while the agent's own start is not needed; a later process holding the opener's or the wrapper's pid keeps the agent awake with the rest of that waiter (review A5-2).
+- **Does not assert:** where the starts come from (`substrate/sleep/028`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/026 — The opener counts as a waiter only while it runs the deck.
+- **Layer:** fast unit (`src/substrate/sleep.rs`), `check_except` over hand-built tables with `ProcsReply.deck_pids`.
+- **Agent:** none.
+- **Asserts:** an admitted waiter whose opener the host attests runs the deck's binary is not counted; the same process no longer attested (it `exec`ed something else), an attestation naming only its wrapper, or a host that cannot say (`deck_pids` absent) keeps the agent awake, wrapper included (review A5-2).
+- **Does not assert:** the host's reading of `/proc/<pid>/exe` (`substrate/sleep/028`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/027 — A wrapper counts only while it runs nothing but the waiter.
+- **Layer:** fast unit (`src/substrate/sleep.rs`), `check_except` over hand-built tables, a waiter under two wrappers.
+- **Agent:** none.
+- **Asserts:** a wrapper whose live descendants are all exempt is not counted; one that also runs a server, or whose waiter has a child, keeps the agent awake, as does every wrapper above it, while a wrapper below a busy one still does not; a zombie child is not alive; a second admitted waiter under the same wrapper keeps it exempt, an unadmitted one does not (review A5-2).
+- **Does not assert:** admission (`substrate/sleep/015`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sleep/028 — The host names the descendants running the deck's binary now.
+- **Layer:** fast unit (`src/agent_host/procs.rs`), `deck_pids` and `start_ticks_of` against this test's own children, with `/bin/sh` standing in for the deck's binary.
+- **Agent:** none (`sh` and `sleep` children).
+- **Asserts:** a child running the compared binary is named and one running another is not, nor is the host itself; after that child `exec`s `sleep` in place it is no longer named; the start the host reads for a process is the one its table lists; with no binary to compare with, the host says it cannot tell (review A5-2).
+- **Does not assert:** the read as the agent's uid when the host runs as root (that path runs in the actor: `substrate/kind/003` exercises the host there, `substrate/live/003` a real waiter on the direct host).
+- **Platform coverage:** linux (no `/proc` on macOS: the host there names nothing, and no waiter is exempt).
+
+#### substrate/kind
+
+##### substrate/kind/001 — A shell agent runs in a real actor reached through Substrate's router, and stopping it deletes the actor.
+- **Layer:** L2 synthetic daemon and attached client, lane 1 (`tests/e2e_substrate_kind.rs`); prints `SKIP:` without the KinD cluster (`DAD_SUBSTRATE_KIND_KUBECONFIG`) or its agent image, as in CI.
+- **Agent:** shell, in an actor from the deck's agent image on the KinD cluster `scripts/substrate-kind.sh up` creates.
+- **Asserts:** on a deck installed in the cluster a start creates the template and actor, the agent's first line and a typed line come back through the router, a status hook the agent sends with the image's `dot-agent-deck hook` passes the hook client's peer check against the host's socket inside the gVisor sandbox and is relayed into the daemon, the record names the actor with a connected link and the actor is Running; StopAgent deletes the actor.
+- **Does not assert:** a real agent or the Anthropic key's route (`substrate/live/001`), either client's form (`substrate/pane/001`), reconnecting across a cut (`substrate/host/003`), or a cluster other than KinD.
+- **Platform coverage:** linux (Docker Engine; the script refuses Docker Desktop).
+
+##### substrate/kind/002 — A team on KinD exchanges mail, and a worker retains its actor and Substrate badge after clear.
+- **Layer:** L2 PTY/vt100, lane 1 (`tests/e2e_substrate_kind.rs`); self-skips without the developer KinD cluster and image.
+- **Agent:** shell stand-ins, an orchestrator and a worker, each in an actor.
+- **Asserts:** each role's own card and focused pane say Substrate, delegated text reaches the worker's terminal through inbox fetch and a correlated work-done report reaches the orchestrator's terminal, including a fetch after substantial terminal history. A clear restart renders the new generation, keeps the actor identity and badge, and stopping deletes the worker's actor. Fixture teardown closes the remaining orchestrator and deletes its actor too.
+- **Does not assert:** real-agent execution or credentials in the cluster.
+- **Platform coverage:** Linux with the developer KinD cluster.
+
+##### substrate/kind/003 — A real actor stays suspended until mail, reconnects without duplicate delivery, and can be stopped asleep.
+- **Layer:** L2 headless daemon with a hidden attached viewer, lane 1 (`tests/e2e_substrate_kind.rs`); self-skips without the developer KinD cluster and image.
+- **Agent:** shell in an actor from the deck's image.
+- **Asserts:** the idle unseen worker becomes SUSPENDED in the Control API and reads asleep in the deck, stays suspended for at least twenty seconds, resumes and reconnects on mail, displays the mail once even after a second fetch and round-trips typed input once; stopping it asleep deletes the actor promptly without an observed Running transition after StopAgent returns.
+- **Does not assert:** transitions between Control API samples, real-agent execution, or credentials in the cluster.
+- **Platform coverage:** Linux with the developer KinD cluster.
+
+##### substrate/kind/004 — In a real actor, every credential reaches the stub upstream as the Secret's dummy value, and a blocked host can be allowed.
+- **Layer:** L2 headless daemon with an attached client, lane 1 (`tests/e2e_substrate_kind.rs`); prints `SKIP:` without the developer KinD cluster, its e2e agent image (`scripts/substrate-kind.sh image --e2e`), the dummy Secret (`scripts/substrate-kind.sh secret --dummy`) or the stub (`scripts/substrate-kind.sh stub`), and fails instead under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`.
+- **Agent:** shell started as OpenCode (so it is granted every credential), in an actor from the deck's image, running curl, git and a real `claude -p`; no real credential, only the dummy Secret.
+- **Asserts:** the agent starts in a clone of its repository, which the actor made from the stub's git server with the injected git credential; the actor's environment holds no dummy value and holds the Anthropic, OpenAI and gh placeholders; the deck is installed with the Anthropic, OpenAI and `git:github.com` rows; the stub sees `x-api-key`, `Bearer`, `token` and git's `Basic` each as the Secret's dummy value and no placeholder, `claude -p` included; with the registries off, a lookup of pypi.org fails and the record lists pypi.org as blocked; an allow for the agent clears it, and the agent then reaches pypi.org through the rewritten policy; stopping deletes the actor (a failed run stops the agent so its actor is deleted too).
+- **Does not assert:** a real provider accepting an injected key, Codex or OpenCode CLIs in an actor (the image carries Claude Code only), a Bedrock API key, a deck-wide allow in a real cluster (`substrate/net/004` drives it on the direct host), or a clone over HTTPS from a real git host.
+- **Platform coverage:** Linux with the developer KinD cluster.
+
+##### substrate/kind/005 — In a real actor, Claude Code on a subscription sends the dummy token as Bearer, and OpenCode keeps the API key.
+- **Layer:** L2 headless daemon with an attached client, lane 1 (`tests/e2e_substrate_kind.rs`); prints `SKIP:` without the developer KinD cluster, its image, the dummy Secret (`scripts/substrate-kind.sh secret --dummy`, which holds a dummy `claude-token`) or the stub (`scripts/substrate-kind.sh stub`), and fails instead under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`.
+- **Agent:** a shell started as Claude Code, running curl and a real `claude -p` with a fresh HOME, a shell started as OpenCode, and interactive Claude Code on Haiku retaining its seeded HOME and deck hooks, each in an actor from the deck's image; no real credential, only the dummy Secret.
+- **Asserts:** with both a `claude-subscription` and an `anthropic` row listed, the Claude Code actor's environment holds a `sk-ant-oat-dad-placeholder-` `CLAUDE_CODE_OAUTH_TOKEN`, no `ANTHROPIC_API_KEY` and no dummy value; the stub sees its curl and `claude -p`'s `/v1/messages` with `authorization: Bearer DUMMY-CLAUDE-TOKEN-INJECTED`, `claude -p`'s with an `anthropic-beta` holding `oauth-2025-04-20` and no `x-api-key`; the OpenCode actor holds the Anthropic placeholder and no OAuth token, and its request reaches the stub with `x-api-key: DUMMY-ANTHROPIC-INJECTED`; no placeholder reaches the stub during those probes. Interactive Claude receives an inbox task, its pane shows the stub's authentication error, its authenticated prompt hook reaches the deck, and its `/v1/messages` also carries the dummy Bearer token and OAuth beta without `x-api-key`; each actor is deleted when its agent stops.
+- **Does not assert:** Anthropic accepting a subscription token sent this way (no real token is put in a cluster), a successful interactive model turn, the inbox delivery route, real OpenCode's request construction, token expiry or revocation, or Claude Code versions other than the image's.
+- **Platform coverage:** Linux with the developer KinD cluster.
+
+##### substrate/kind/030 — Daemon replacement preserves working and sleeping actors.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips without the cluster, image, dummy Secret and stub.
+- **Agent:** interactive shell stand-ins; dummy credentials only.
+- **Asserts:** SIGTERM and SIGKILL replacement of the actual daemon keeps the same working and sleeping agents; the working agent's independent file counts typed lines at most once; a concurrent command ends; the deck reports the working agent taken back and the sleeping actor stays suspended.
+- **Does not assert:** the in-flight CreateActor/crash race, which needs a controllable provisioner boundary, or held RPC replay suppression.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/031 — A first install from an empty namespace opens in the TUI and starts an agent.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`); installs the chart from this checkout with the e2e deck image (`scripts/substrate-kind.sh image --e2e`) into a fresh namespace and undoes the install, the router allow-list entry and the credential grant afterwards (`tests/support/cluster_install.rs`, whose cleanup failing fails the test); self-skips without the cluster, images, dummy Secret and stub.
+- **Agent:** shell stand-in in the deck's agent image; dummy git credential only.
+- **Asserts:** `cluster-deck prepare`, the `helm` command it prints and every command `cluster-deck owner-commands` prints (step 4's `kubectl edit` through a scripted editor) succeed in order; `remote add --kubernetes` records the deck's id; `connect` in a PTY shows the dashboard, the review of what the New agent form asked for, and an agent cloned from the stub repository that answers typed input; the deck lists that one agent.
+- **Does not assert:** the desktop app's backend (`substrate/kind/032`) or its UI, a published chart, or the release's images.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/033 — A dropped port-forward and a deleted deck pod each leave the agent working, and the pod's restart keeps the restart contract.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`); installs the chart from this checkout with the e2e deck image (`scripts/substrate-kind.sh image --e2e`) into a fresh namespace and undoes the install, the router allow-list entry and the credential grant afterwards (`tests/support/cluster_install.rs`, whose cleanup failing fails the test); self-skips without the cluster, images, dummy Secret and stub.
+- **Agent:** a counting shell stand-in after `substrate/restart/003`'s; dummy git credential only.
+- **Asserts:** killing the TUI's `kubectl port-forward` shows that the port-forward ended and is being started again, and a new one starts; with a typed line applied, a deck command (`inbox fetch`) started and another line sent, deleting the pod brings up a new pod that lists the same agent id, reports it taken back and shows `DOT Deck restarted:` in the TUI; `kubectl ate` lists the same single actor (name, uid and creation time); the agent's own counts show one launch, the first and last typed lines applied once each, the line sent during the deletion at most once, and the command run once and ended in success, known-not-sent or uncertain delivery.
+- **Does not assert:** that the command was still in flight when the pod went (it may have finished first), a held host acknowledgement, a node loss, a forced deletion racing the old pod, or the desktop UI's banner.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/034 — The install's cleanup script removes exactly what the install recorded adding, fails closed on anything else, finishes an earlier run's rollouts, and keeps other writers' changes to the shared objects.
+- **Layer:** L2 synthetic, lane 1, no cluster (`tests/e2e_substrate_kind_install.rs`): the exact script `tests/support/cluster_install.rs` writes, with the install's records of what it added beside it, run by bash against stand-ins for kubectl, kubectl-ate and helm (`tests/support/cluster_install_fake.py`), by hand and as the test runs it (`run_cleanup`, whose YAML check of the policy change, `check_policy_plan`, comes before the change); and the reads the test makes after the script (`verify_cleanup` through `kubectl_in`).
+- **Agent:** none.
+- **Asserts:** the install's policy editor, run on a ConfigMap as `kubectl edit` shows it (the policy a block scalar), records bytes that are in the decoded policy exactly once and whose removal gives back the policy it started from; with every read failing, the script exits non-zero naming the Helm list, the atespace, the router's Deployment and the provider's policy it could not read, and leaves the atespace, the router entry and the policy entry; with another writer adding a policy entry after each of its first two reads, it removes only its own entry and keeps theirs and the rest; with every read raced, it exits non-zero after five attempts; the recorded router argument present twice goes both times, keeping another ID and one that only begins with the deck's; the deck's ID inside a comma-separated value, the recorded policy entry reformatted, a flow-style policy beside another entry's `[010]`, an anchored `policies` key with the atespace spelled with a `\u` escape, and the recorded entry extended with another namespace after the install (its bytes then only the start of the entry) each make it exit non-zero with that object unchanged, while the product's grants reader still finds the deck's grant in each of those policies, and the extended entry fails the same way run as the test runs it; with a second entry for the deck's atespace added by hand, a run by hand takes out only the recorded entry, leaving that grant, while the test's run refuses the change before it is made, leaving the policy unchanged and the script kept; a read after the script that never answers fails within its 3-second budget, having passed `--request-timeout=60s`, and keeps the script; a run whose provider restart and router rollout wait each fail after its changes exits non-zero with the provider still running the old policy, and a second run in the same directory, finding its records done, restarts the provider and waits for the router; with nothing in the way, run as the test runs it, it removes the release, actors, templates, atespace, router entry, policy entry, roles and namespace, keeping the other router arguments and policy entries, deletes its records, its plan and itself, and the YAML check passes on its change and fails on a change to another entry; a second run succeeds with nothing to do.
+- **Does not assert:** the real cluster's answers (`substrate/kind/031` and the other install tests run the script, and the YAML check, against it), or the cross-process lock's waiting.
+- **Platform coverage:** linux; self-skips where `timeout` or `python3` is missing.
+
+##### substrate/kind/035 — The KinD tests' grant lock is taken only in a directory private to this user, never through a symbolic link or on a FIFO, and held on the descriptor that was checked.
+- **Layer:** L2 synthetic, lane 1, no cluster (`tests/e2e_substrate_kind_install.rs`): `GrantLock::try_take` from `tests/support/cluster_install.rs`, and the cleanup script it writes, run by bash against the stand-ins `substrate/kind/034` uses.
+- **Agent:** none.
+- **Asserts:** a missing lock directory is created with mode 0700 by both, and both take the lock; a directory others can write to (0770), a directory that is a symbolic link, a lock file that is a symbolic link and a FIFO with no reader at the lock's path are each refused by both within 20 seconds, the script then exiting non-zero saying the lock was not taken and leaving the router's and the policy's entries for the deck in place; with the lock file replaced by a FIFO right after the script's check opened it, the script still finishes within 20 seconds and cleans up, never opening the path again.
+- **Does not assert:** a directory owned by another user (it needs a second account), or two runs contending for the lock.
+- **Platform coverage:** linux; self-skips where `timeout` or `python3` is missing.
+
+##### substrate/kind/036 — A repository clone receives the chosen size and closing deletes its actor.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips without the cluster, image, dummy Secret and stub.
+- **Agent:** shell stand-in; dummy git credential only.
+- **Asserts:** the terminal reads the stub repository's committed sentinel; Substrate's actor template records one CPU and 2Gi, overriding the deck's 500m/1Gi default; StopAgent deletes the actor.
+- **Does not assert:** provider authentication or a private repository on an actual git host.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/037 — A full cluster refuses another agent visibly, and the agent stays listed as failed until it is started again.
+- **Layer:** L2 synthetic daemon and attached terminal, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); requires the cluster, image, dummy Secret and stub, and fails its preflight instead of skipping under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`.
+- **Agent:** shell stand-ins, dummy git credentials only.
+- **Asserts:** two test-owned 2Gi actors fill the two-worker fixture; a third start, approved while there was room to read its repository, displays in its terminal the complete no-room reason within 30 seconds, plain and without the `UNTRUSTED-SUBSTRATE-TEXT` frame; the deck lists it as a start that failed within 30 seconds, its reason exactly the deck's words with Substrate's framed as `[UNTRUSTED-SUBSTRATE-TEXT: … :END-UNTRUSTED-SUBSTRATE-TEXT]`; its attach stream ends within 20 seconds; and, once a filler was closed, what it was given is read and prepared again, it is closed, and the prepared start runs with its 1 CPU and 2Gi. The shared fixture guard closes every filler and deletes its actors. Each filler starts right after the sandbox that read its repository was deleted, on the worker that one leaves.
+- **Does not assert:** a different WorkerPool size, a real model, or a full client UI's handling of the failed pane.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/059 — An agent that ran out of memory finishes with twice as much.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips without the cluster, image, dummy Secret and stub.
+- **Agent:** shell stand-ins, dummy git credentials only.
+- **Asserts:** a command that holds more than its 1Gi is listed as out of memory with what is lost and the offer to start it again, by a deck that was killed and started again too; as offered, with 2Gi, the same command finishes; the 4Gi suggested for one of 2Gi are more than a worker has, and that start fails with the no-room reason.
+- **Does not assert:** either client (`substrate/memory/011`, `desktop/start-again/002`).
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/060 — The use the deck shows is what the agent holds.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips as `substrate/kind/059`.
+- **Agent:** shell stand-in, dummy git credentials only.
+- **Asserts:** the limit is the size of the agent's template, to the byte; 600 MiB held raise the use by that, to within a tenth; the processors' share is named.
+- **Does not assert:** the processors' share against the node's count.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/067 — Each role runs in its own image.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips as `substrate/kind/038`, and without the second image `scripts/substrate-kind.sh image --e2e` builds.
+- **Agent:** shell stand-ins, dummy git credentials only.
+- **Asserts:** a role without an image runs in the deck's and one with an image in its own, by what is in it and by the template Substrate has; an image the registry does not have ends the start with Substrate's reason in the pane.
+- **Does not assert:** a private registry, or the reason's words, which are the registry's.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/068 — An agent starts once its image is there.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips as `substrate/kind/067`. It builds an image with the host's docker and pushes it to the local registry.
+- **Agent:** shell stand-in, dummy git credential only.
+- **Asserts:** an image the registry does not have ends the start with Substrate's reason in the pane, and Substrate gives up on the template's warm-up; once the image is pushed, a start with the same image runs in it, from that same template.
+- **Does not assert:** how long a start without a warm-up takes, or a registry that is slow or down.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/038 — A team from a branch keeps its commit, its trust and its tasks.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips without the cluster, image, dummy Secret and stub. It makes a branch of its own in the stub's pod and deletes it afterwards.
+- **Agent:** shell stand-ins; dummy git credential only.
+- **Asserts:** both roles of an approved team show the approved commit though the branch moved on; a changed prompt is a notice, while an added role and a narrowed settings file each wait for a person; after a SIGKILL of the daemon the coder's report reaches the lead once; after another, a task the coder had not confirmed is reported to the lead.
+- **Does not assert:** a deck installed in the cluster, or a client's screens.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/040 — What needs a person is still marked after the deck's pod is deleted.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`); installs and undoes the chart as `substrate/kind/033` does; self-skips without the cluster, images, dummy Secret and stub.
+- **Agent:** a shell stand-in; dummy git credential only.
+- **Asserts:** with an agent that waits for a person, a dispatched start no person approved and a start that asked for more memory than the cluster has, the pod that replaces a deleted one lists all three as before, the failed start with the same reason, and the TUI shows `Did not start:`, `Needs Input` and `1 approval waiting`; once the failed one is closed, the pod after it does not list it.
+- **Does not assert:** a pod deleted between two writes (`substrate/start/018`, `substrate/start/019`, `substrate/start/025`), or the desktop UI.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/042 — A sidecar capturing the deck pod's loopback sees only TLS ciphertext.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`); installs the chart from this checkout with the e2e deck image (`scripts/substrate-kind.sh image --e2e`) into a fresh namespace and undoes the install, the router allow-list entry and the credential grant afterwards (`tests/support/cluster_install.rs`, whose cleanup failing fails the test); self-skips without the cluster, images, dummy Secret and stub.
+- **Agent:** shell stand-in; dummy git credential only.
+- **Asserts:** a root tcpdump sidecar on `lo` captures, between two fence connections whose SYNs are in the file, the link carrying the typed line and its answer in both directions; each link stream the capture holds from its SYN, reassembled by sequence number, is well-formed TLS records throughout with application data; and no reassembled loopback stream, nor the raw file, holds the typed line, `ANSWER:`, protocol frame text, PEM text, or either private key (its whole PKCS#8 DER or its 32-byte scalar).
+- **Does not assert:** traffic on other interfaces, packets tcpdump dropped, what an attacker with exec rights in the deck container can read, or that the records' contents are confidential beyond their not holding these bytes.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/045 — In an installed deck, each provider and git host receives its own credential, and an allowed site none.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_kind_install.rs`); installs a deck as `substrate/kind/031` does, with the values `cluster-deck prepare` wrote for six credentials, and skips or fails without the cluster's fixtures as it does.
+- **Agent:** shell stand-ins started as OpenCode and as Claude Code, running curl; dummy Secrets only, each a different value.
+- **Asserts:** with `anthropic`, `claude-subscription`, `openai`, `git:github.com`, `git:gitlab.example.com` and `custom:models.example.com` (its own header and prefix) rows, the registries off and `docs.example.com` allowed, each stand-in sends the stub a request under every one of those hosts with headers of its own: each host receives that row's dummy value in that row's header, after its prefix, and the agent's own value in the others; no agent's environment holds a dummy value, and the custom row's variable holds a placeholder; OpenCode reaches both model providers with the API keys, Claude Code only Anthropic's with the subscription token; `docs.example.com` receives only what the agent sent. `prepare` and its `helm` command, run again with a list that names another Anthropic Secret and drops four rows, replace the deck's pod; a site is then allowed for the OpenCode agent, which never stopped, and every host receives from it what it did before, while an OpenCode agent started after the upgrade gets the new list's two rows alone (`substrate/creds/022`).
+- **Does not assert:** a real provider or git host, TLS to the upstream, Codex, or a pane restart after the upgrade (`substrate/creds/022`).
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/043 — The capture reader finds plaintext split across segments and a key's private scalar.
+- **Layer:** L2 synthetic, lane 1, no cluster (`tests/e2e_substrate_kind_install.rs`, `tests/support/loopback_capture.rs`).
+- **Agent:** none.
+- **Asserts:** in a pcap built in memory, a word split across out-of-order and retransmitted segments is absent from the raw bytes and present in the reassembled stream, which starts at the SYN with no gap; a stream of TLS records parses and plaintext JSON does not; the private scalar read from a fresh rcgen P-256 PKCS#8 key is 32 bytes, is not the key's last 32 bytes, and is found in a stream that carries it split across two segments.
+- **Does not assert:** a capture from a real interface (`substrate/kind/042`), IPv6 or cooked link types.
+- **Platform coverage:** linux, mac.
+
+##### substrate/kind/046 — Two decks in one namespace are told apart.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`), installed and undone as `substrate/kind/050`; self-skips as it does.
+- **Agent:** none.
+- **Asserts:** `remote list --discover` lists both with their ids; `cluster-deck check` fails each taken name with its id and passes a third; `cluster-deck verify` passes each by its own id; `remote test` reaches each once registered.
+- **Does not assert:** agents on the second deck, which gets no owner step.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/050 — Certificate-request grants in ate-system and in the deck's namespace each warn by name, and agents still start.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`); installs the chart from this checkout with the e2e deck image (`scripts/substrate-kind.sh image --e2e`) into a fresh namespace and undoes the install, the router allow-list entry and the credential grant afterwards (`tests/support/cluster_install.rs`, whose cleanup failing fails the test); self-skips without the cluster, images, dummy Secret and stub.
+- **Agent:** shell stand-in; dummy git credential only.
+- **Asserts:** the connection check passes the `certificate_requests` line on a fresh install; after Roles granting `create` on PodCertificateRequests in `ate-system` and in the deck's namespace, the line warns naming both places (polled until both names appear), the settings' problems list the warning, and a new agent starts and answers a typed line.
+- **Does not assert:** a ClusterRole grant, a CertificateSigningRequests grant, or a grant removed again.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/052 — The setup agent's brief stores a key with a command that never shows it.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`), in a namespace of its own that it deletes; self-skips without the cluster.
+- **Agent:** a scripted stand-in that runs the brief's own command; no agent and no credential.
+- **Asserts:** the command the `add-cluster-deck` brief gives for storing a key, filled in and run with a made-up key in a variable, creates the Secret holding it, then fails because it exists; neither run's output holds the key, its Base64 or a piece of that.
+- **Does not assert:** what an agent may run instead of the brief's command.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/053 — A plain render passes `verify` as a Helm install does.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`), installed and undone as `substrate/kind/050`; self-skips as it does.
+- **Agent:** none.
+- **Asserts:** a Helm install and a `helm template` render applied with `kubectl` in the same namespace each pass every line of `cluster-deck verify`; a Service that selects the second's pod then fails that deck only.
+- **Does not assert:** a real GitOps controller.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/047 — On KinD, an agent dispatches another, which reports after the deck restarted.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_kind.rs`); self-skips without the developer KinD cluster, its e2e image and the stub git server, which has to take pushes (`scripts/substrate-kind.sh stub`).
+- **Agent:** shell stand-ins, one of them started as a dispatcher, each in an actor.
+- **Asserts:** the dispatched agent's actor has the CPU and memory the dispatch named; it pushes to the branch the answer named, through Substrate's gateway; its report reaches the dispatcher once after the daemon was killed; closing it by name says its branch and deletes its actor.
+- **Does not assert:** real agents, a team, or the approval (`substrate/dispatch/002`).
+- **Platform coverage:** Linux with the developer KinD cluster.
+
+##### substrate/kind/048 — A removed deck leaves an empty atespace, from every point a removal can stop.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`), four decks in namespaces of their own that it deletes; self-skips without the cluster.
+- **Agent:** stand-ins (shell scripts) cloning the stub git server's repository with the dummy git Secret; no agent and no credential.
+- **Asserts:** `remote remove --uninstall --yes` deletes a working and a sleeping agent, uninstalls the deck and forgets it, and the owner's `kubectl ate delete atespace` succeeds; a deck sent `RemoveDeck` directly, its client gone and its pod deleted, comes back refusing starts as being removed and is finished by Remove; a deck from a plain render is left installed with the repository message and exit status 4; one whose workload was deleted first, with an agent running, is forgotten and reported as not checked, its sandbox left for the owner.
+- **Does not assert:** a deletion Substrate refuses (`src/substrate/removal.rs`'s `a_refused_deletion_is_left_and_remove_again_finishes` covers it against a stand-in atespace), or the TUI's confirmation (`cluster/setup/082`).
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/061 — The deck cleans up what nothing uses, and nothing else.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`), a deck in a namespace and an atespace of its own that it deletes, whose looks come every 45 seconds instead of every hour; self-skips without the cluster.
+- **Agent:** stand-ins (shell scripts) cloning the stub git server's repository with the dummy git Secret; no agent and no credential.
+- **Asserts:** a sandbox with the deck's prefix that the deck did not start is named in its Substrate settings while it is still there, and gone after a later look, with its sentence; one with another prefix stays, named with the `kubectl ate delete actor` command, and while it is there no template goes; once it is deleted, the template of a size no worker has goes with its warm-up sandbox; the default size's template, a sleeping agent and that agent's template are still there, no sandbox is left but that agent's and, where Substrate still lists them, those two templates' warm-up ones, and the agent wakes and answers.
+- **Does not assert:** a deletion that failed being tried again, an incomplete list, or a missing actor map (`src/substrate/tidy.rs`'s own tests, against a stand-in atespace), or the hour itself.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/062 — Claude Code from the image takes two tasks in a real actor, and sleeps after each.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips without the cluster, and fails when the cluster is there without its e2e agent image, dummy Secret or stub.
+- **Agent:** the image's own Claude Code, interactive, with a dummy key from the `anthropic` row and the stub's canned model reply; no model is called.
+- **Asserts:** a task posted as it starts reaches the model with no key typed, its status goes from thinking to idle, its pane shows the reply and its actor is suspended; a second task wakes it and goes the same way with a reply of its own; the model sees one turn that gives each task; each model request that carries a task has `x-api-key: DUMMY-ANTHROPIC-INJECTED`, no request holds a placeholder, and stopping the agent deletes its actor. It prints the hosts that were blocked, and which of them its card leaves out.
+- **Does not assert:** a real model or key, a tool call, or versions other than the image's.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/063 — Codex from the image takes two tasks in a real actor, and sleeps after each.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips without the cluster, and fails when the cluster is there without its e2e agent image, dummy Secret or stub.
+- **Agent:** the image's own Codex, interactive, with a dummy key from the `openai` row and the stub's canned model reply; no model is called.
+- **Asserts:** a task posted as it starts reaches the model with no key typed, its status goes from thinking to idle, its pane shows the reply and its actor is suspended; a second task wakes it and goes the same way with a reply of its own; the model sees one turn that gives each task; each model request that carries a task has `authorization: Bearer DUMMY-OPENAI-INJECTED`, no request holds a placeholder, and stopping the agent deletes its actor. It then prints, as `REPORT:`, what `codex sandbox` did inside gVisor, and asserts nothing about it. It prints the hosts that were blocked, and which of them its card leaves out.
+- **Does not assert:** a real model or key, a tool call, or versions other than the image's.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/064 — OpenCode from the image takes two tasks in a real actor, and sleeps after each.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips without the cluster, and fails when the cluster is there without its e2e agent image, dummy Secret or stub.
+- **Agent:** the image's own OpenCode, interactive, with a dummy key from the `anthropic` row and the stub's canned model reply; no model is called.
+- **Asserts:** a task posted as it starts reaches the model with no key typed, its status goes from thinking to idle, its pane shows the reply and its actor is suspended; a second task wakes it and goes the same way with a reply of its own; the model sees one turn that gives each task; each model request that carries a task has `x-api-key: DUMMY-ANTHROPIC-INJECTED`, no request holds a placeholder, and stopping the agent deletes its actor. It prints the hosts that were blocked, and which of them its card leaves out.
+- **Does not assert:** a real model or key, a tool call, or versions other than the image's.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/065 — Pi from the image takes two tasks in a real actor, and sleeps after each.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips without the cluster, and fails when the cluster is there without its e2e agent image, dummy Secret or stub.
+- **Agent:** the image's own Pi, interactive, with a dummy key from the `anthropic` row and the stub's canned model reply; no model is called.
+- **Asserts:** a task posted as it starts reaches the model with no key typed, its status goes from thinking to idle, its pane shows the reply and its actor is suspended; a second task wakes it and goes the same way with a reply of its own; the model sees one turn that gives each task; each model request that carries a task has `x-api-key: DUMMY-ANTHROPIC-INJECTED`, no request holds a placeholder, and stopping the agent deletes its actor. It prints the hosts that were blocked, and which of them its card leaves out.
+- **Does not assert:** a real model or key, a tool call, or versions other than the image's.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/066 — Antigravity from the image takes two tasks in a real actor, and sleeps after each.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind.rs`); self-skips without the cluster, and fails when the cluster is there without its e2e agent image, dummy Secret or stub.
+- **Agent:** the image's own Antigravity, interactive, with a dummy key from a `custom` row for `generativelanguage.googleapis.com` and the stub's canned model reply; no model is called.
+- **Asserts:** a task posted as it starts reaches the model with no key typed, its status goes from thinking to idle, its pane shows the reply and its actor is suspended; a second task wakes it and goes the same way with a reply of its own; the model sees one turn that gives each task; each model request that carries a task has `x-goog-api-key: DUMMY-GEMINI-INJECTED`, no request holds a placeholder, and stopping the agent deletes its actor. It prints the hosts that were blocked, and which of them its card leaves out.
+- **Does not assert:** a real model or key, a tool call, or versions other than the image's.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/051 — An upgrade keeps a working agent; an older deck refuses a newer format.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`); self-skips without the cluster.
+- **Agent:** a stand-in that answers each typed line; no agent and no credential.
+- **Asserts:** with the workload labelled as an older version, `remote upgrade <name> --yes --chart <checkout chart>` replaces the pod through Helm and the agent comes back answering; a state format above the deck's own, written to its volume, stops the restarted deck with the newer-format reason and changes no file on the volume.
+- **Does not assert:** a real older release's image, or a published chart.
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/055 — Changed credentials replace the pod and reach new agents.
+- **Layer:** L2, lane 1, developer KinD (`tests/e2e_substrate_kind_install.rs`); self-skips without the cluster.
+- **Agent:** stand-ins; dummy Secrets only.
+- **Asserts:** `cluster-deck credentials … --yes --chart <checkout chart>` with a second credential added replaces the pod, the deck lists the new credential, the running agent comes back still reaching only the first host, and an agent started afterwards reaches both hosts with the dummy credential.
+- **Does not assert:** that each host receives its own value (`substrate/kind/045`).
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/057 — In the TUI of a deck on KinD, a team starts from its review, each role in a sandbox of its own.
+- **Layer:** L2 PTY, lane 1 (`tests/e2e_substrate_kind.rs`); self-skips without the developer KinD cluster, its e2e image and the stub git server.
+- **Agent:** shell stand-ins, a lead and a coder, each in an actor.
+- **Asserts:** the deck reads the branch in a sandbox and the review says that no person approved it, with nothing started; after Start each role has an actor of its own and its pane shows the reviewed commit.
+- **Does not assert:** real agents, or what a changed repository asks (`substrate/trust/017`).
+- **Platform coverage:** Linux with the developer KinD cluster.
+
+##### substrate/kind/058 — A team on KinD hands two tasks over through its branches, its worker in one sandbox.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_kind.rs`); self-skips without the developer KinD cluster, its e2e image and the stub git server, which has to take pushes (`scripts/substrate-kind.sh stub`).
+- **Agent:** shell stand-ins, a lead and a coder that starts fresh for every task, each in an actor.
+- **Asserts:** a team from a non-default branch starts at the approved commit after the branch moved on; both roles push and fetch through Substrate's gateway with the commands their messages give; the coder keeps its actor and its clone for the second task, with the file the first one left; the close question's command deletes the run's branches.
+- **Does not assert:** real agents, or a claim the repository refuses (`substrate/branches/002`, `substrate/branches/008`).
+- **Platform coverage:** Linux with the developer KinD cluster.
+
+#### substrate/secret
+
+##### substrate/secret/001 — The KinD script's `secret` creates a labelled namespace, Secret and grant, and `secret-delete` removes them.
+- **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`): `scripts/substrate-kind.sh` against fake `docker`, `kind` and `kubectl` that keep the cluster's state in files; no cluster, no key.
+- **Agent:** none.
+- **Asserts:** `secret` with a dummy key creates the namespace and Secret labelled `created-by=dot-agent-deck-substrate-kind`, grants the atespace in the credential provider's policy and records the Secret in the env file; `secret-delete` removes all three; the key never appears on a command line; the live-test fixture cleans up after normal exit and panic.
+- **Does not assert:** a real cluster or credential provider (`substrate/live/001`).
+- **Platform coverage:** linux.
+
+##### substrate/secret/002 — `secret-delete` keeps an unrelated Secret, the namespace holding it, and a policy someone else changed.
+- **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`), against the fake cluster.
+- **Agent:** none.
+- **Asserts:** after `secret`, an unrelated Secret in the namespace and another atespace's grant in the policy survive `secret-delete`, which deletes only its own Secret (by UID) and says what it kept; the live-test fixture refuses pre-existing namespaces, Secrets and grants without changing them, including when script setup would fail.
+- **Does not assert:** a real cluster.
+- **Platform coverage:** linux.
+
+##### substrate/secret/003 — A `secret` that fails part way undoes what it changed.
+- **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`), against the fake cluster.
+- **Agent:** none.
+- **Asserts:** a failure applying the Secret, and one while the credential provider restarts, each exit non-zero and leave no Secret, no namespace, the policy as found and no env line; the same failures through the live-test fixture preserve those outcomes.
+- **Does not assert:** a real cluster.
+- **Platform coverage:** linux.
+
+##### substrate/secret/004 — `secret` refuses a namespace it did not create, and `secret-delete` leaves it alone.
+- **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`), against the fake cluster.
+- **Agent:** none.
+- **Asserts:** with an unlabelled namespace holding a Secret of the same name, `secret` refuses before changing anything, and `secret-delete` leaves both and the policy untouched.
+- **Does not assert:** a real cluster.
+- **Platform coverage:** linux.
+
+##### substrate/secret/005 — `secret-delete` keeps its labelled namespace when someone else's Secret has taken its Secret's name.
+- **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`), against the fake cluster.
+- **Agent:** none.
+- **Asserts:** after `secret`, a Secret without the script's label replaces the script's Secret under the same name; `secret-delete` leaves that Secret alone and keeps the namespace the script created, rather than deleting the namespace and the Secret with it.
+- **Does not assert:** a real cluster.
+- **Platform coverage:** linux.
+
+##### substrate/secret/006 — `secret-delete` keeps its labelled namespace while it holds an object of any kind the cluster lists, or when the kinds cannot be discovered.
+- **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`), against the fake cluster.
+- **Agent:** none.
+- **Asserts:** a NetworkPolicy and a custom resource in the namespace, found through the cluster's discovery rather than a fixed list of kinds, each keep the namespace and survive `secret-delete`; when discovery fails, the namespace is kept and the script says it could not check; the script's own Secret is deleted in each case.
+- **Does not assert:** a real cluster's discovery (`substrate/live/001` deletes the namespace on a real KinD cluster).
+- **Platform coverage:** linux.
+
+##### substrate/secret/007 — `secret-delete` changes nothing while it cannot read which Secrets still use the grant.
+- **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`), against the fake cluster.
+- **Agent:** none.
+- **Asserts:** when the cluster cannot list the namespace's Secrets (the dummy one is there beside the real one), `secret-delete` exits non-zero saying so, and the Secret, the grant and the namespace are as they were; run again with the cluster readable, it deletes its own Secret and keeps the grant the other one uses.
+- **Does not assert:** a real cluster.
+- **Platform coverage:** linux.
+
+##### substrate/secret/008 — `secret-delete` keeps a grant the script did not install, and its own while any Secret may use it.
+- **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`), against the fake cluster.
+- **Agent:** none.
+- **Asserts:** a grant written by hand in the script's own words survives `secret-delete` and `secret-delete --dummy`, both after `secret` refused a namespace it did not create and after `secret` found that grant already there and made only its Secret; a grant the script installed stays while a Secret someone else made is in the namespace, naming it, and goes with the last one.
+- **Does not assert:** a real cluster, or a policy changed between the script's read and its write.
+- **Platform coverage:** linux.
+
+#### substrate/stub
+
+##### substrate/stub/001 — The KinD script's `stub` without an agent image says which command to run first.
+- **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`), against the fake cluster.
+- **Agent:** none.
+- **Asserts:** with no image line in the env file, `stub` exits non-zero, says to run `image` first and creates nothing.
+- **Does not assert:** a real cluster.
+- **Platform coverage:** linux.
+
+##### substrate/stub/002 — `stub` refuses an object it did not create, and `stub-delete` deletes only the script's own.
+- **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`), against the fake cluster.
+- **Agent:** none.
+- **Asserts:** `stub` run twice, with a Service for each host it stands in for, then `stub-delete`, leaves no object, no namespace and no env line; someone else's Service in the namespace survives `stub-delete` and keeps the namespace, which the script says; someone else's ConfigMap under the stub's name makes `stub` refuse before anything is applied and survives `stub-delete`.
+- **Does not assert:** a real cluster (`substrate/kind/004` uses the deployed stub).
+- **Platform coverage:** linux.
+
+##### substrate/stub/003 — A model request to the stub gets a reply that ends the turn.
+- **Layer:** script integration, lane 1 (`tests/e2e_substrate_kind_secret.rs`): `scripts/substrate-stub-model.js` in node on this machine.
+- **Agent:** none.
+- **Asserts:** a streaming request in the shape of Anthropic's Messages, OpenAI's Responses and Gemini's `streamGenerateContent` is answered with `KIND-TURN-DONE`, or `KIND-SECOND-DONE` once it holds the second task, and that provider's end of turn; the turns that give each task are counted in each shape, the model's own words left out; Gemini's model list names models; any other path is a 404.
+- **Does not assert:** that the agent programs accept those replies (`substrate/kind/062`–`066`).
+- **Platform coverage:** linux.
+
+#### substrate/creds
+
+##### substrate/creds/001 — Each agent in Substrate is started with placeholders for exactly the credentials it reads.
+- **Layer:** fast unit (`src/substrate/credentials.rs`, `src/agent_host/home.rs`).
+- **Agent:** none (the agent types as data).
+- **Asserts:** Codex's home gets a `~/.codex/auth.json` (mode 0600) that signs it in with its placeholder, replaced on a restart with a new one, while a login made in the sandbox stays and a value that is not the deck's placeholder is never written; with `anthropic` and `openai` rows listed, Claude Code gets a placeholder `ANTHROPIC_API_KEY` only, Codex a placeholder `CODEX_API_KEY` only, OpenCode and Pi both `ANTHROPIC_API_KEY` and `OPENAI_API_KEY`, and Antigravity and a shell no model key; with a `git:github.com` row every agent, a shell included, gets a placeholder `GH_TOKEN` and one `GIT_CONFIG_*` extra-header entry per git row, numbered after the entries its environment already holds, with the count replaced in place; a git row for another host gives no `GH_TOKEN`; nothing is added for a credential that is not listed; each placeholder is fresh and carries its kind's prefix; each grant's host, header, prefix and Secret key are the design's (`x-api-key` on `api.anthropic.com`, `Bearer` on `api.openai.com`, `Basic` from the `basic` of the row's Secret on its host, `token` from the `git:github.com` Secret's `token` on `api.github.com`). A placement's environment joins a respawned pane's own `GIT_CONFIG_*` entries after them, with the count replaced in place.
+- **Does not assert:** Codex itself reading that file (measured by hand with codex-cli 0.177.1, not with a real key), the gateway replacing a header (`substrate/kind/004`), the subscription token (`substrate/creds/008`), or the daemon's placement adding them to a real start (`substrate/kind/004`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/creds/002 — Stripping an environment removes every placeholder by its prefix and keeps a person's own values.
+- **Layer:** fast unit (`src/substrate/credentials.rs`).
+- **Agent:** none.
+- **Asserts:** an environment filled with every kind of placeholder, then stripped, is the environment it started as; a person's real `ANTHROPIC_API_KEY`, `GH_TOKEN` and their own `GIT_CONFIG_*` entries stay, with their count restored.
+- **Does not assert:** the respawn path that calls the strip, or the trust-bundle variables it also removes.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/creds/003 — Each row of the credentials list is checked, and the list keeps its order.
+- **Layer:** fast unit (`src/substrate/credential_list.rs`, `src/agent_pty.rs`).
+- **Agent:** none.
+- **Asserts:** what a sandbox is started with holds the deck's placeholders and none of the person's own credentials from the environment the deck prepared (model keys, git and cloud tokens, a password in a URL, a git header or rewrite carrying a login, with or without a placeholder beside it), nor its other variables and git settings (`substrate/creds/005`). Given to `prepare --credential` or written in the install file, a row for `anthropic`, `claude-subscription`, `openai` and `git:<host>` is kept in the order listed, and the namespaces are each listed once; refused, naming the row, are an unknown purpose, a git host that is empty, a single label, an address, a wildcard, a URL, has a port or is another row's (`api.github.com`, `api.anthropic.com`, `api.openai.com`), a reference with too few or too many parts or with names Kubernetes cannot store, and a purpose listed twice; `prepare` takes the purpose in either case and the install file only in lowercase.
+- **Does not assert:** the chart (`substrate/creds/018`), or how the list is shown (`substrate/creds/021`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/creds/004 — A role restarted as another agent gets that agent's credentials and loses the old one's.
+- **Layer:** fast unit (`src/agent_pty.rs`, `src/substrate/actors.rs`).
+- **Agent:** none; a launch over a transport that never connects, whose policy is written to memory.
+- **Asserts:** a role running as Claude Code whose command becomes `codex` is restarted with Codex's access in the policy write and only `CODEX_API_KEY` as a placeholder in its environment; a role changed from Codex to OpenCode and back, with only the OpenAI Secret named, holds the placeholder under the variable each reads and not under the other's, though its access is the same; a restart refused after that write puts Claude Code's access back; the actor's policy built for the change names the OpenAI Secret and not the Anthropic one, and a later write that names no change keeps that.
+- **Does not assert:** a real actor or a real provider (`substrate/kind/004` covers the injection itself).
+- **Platform coverage:** mac+linux.
+
+##### substrate/creds/005 — An agent in Substrate is started with the deck's own variables, and nothing else.
+- **Layer:** fast unit (`src/substrate/actor_env.rs`) and L2 process integration, lane 1 (`tests/e2e_control_plane.rs`), direct host.
+- **Agent:** none in the unit half; a synthetic Python role on a direct host in the e2e half.
+- **Asserts:** of an environment holding an Azure connection string, an unknown variable, an editor, telemetry settings, a certificate path, `DOT_AGENT_DECK_*` variables that name this machine, the person's git entries and their `GH_TOKEN`, only the deck's control variables, its launch settings, the gateway's bundle, the placeholders and the git header for them are sent. The e2e half starts the same role on a machine deck and on a cluster deck and reads what the agent was started with in each: a region, the connection string and the daemon's own paths only on the machine deck.
+- **Does not assert:** a real actor (`substrate/kind/004` checks that a variable of the deck's machine stays out of one), or a variable set in the agent image itself.
+- **Platform coverage:** mac+linux (the e2e half), mac+linux+windows (the allow-list).
+
+##### substrate/creds/007 — The program that drops the agent host's rights is given none of the agent's variables, and is never one the agent wrote.
+- **Layer:** fast unit (`src/agent_host/agent.rs`), in a real PTY.
+- **Agent:** none; a script in the agent's place, and a stand-in `setpriv` that records its options and its environment.
+- **Asserts:** a start carrying a variable, one holding a space and an `=`, and a loader's: the stand-in `setpriv` is asked for the agent's uid, the gid of the same number and that user's groups, and gets none of the variables, nor the deck's own or `HOME`, and the agent gets them all and a `SHELL`; programs named `setpriv` and `env` in the agent's work directory are not run.
+- **Does not assert:** a real drop of rights (it needs root; `substrate/kind/001` and `substrate/kind/004` start an agent through the real `setpriv`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/creds/008 — Claude Code signs in with exactly one credential: the API key or a subscription token.
+- **Layer:** fast unit (`src/substrate/credentials.rs`, `src/substrate/egress.rs`, `src/substrate/actor_env.rs`).
+- **Agent:** none (the agent types as data).
+- **Asserts:** with both an `anthropic` and a `claude-subscription` row, Claude Code is granted the token and not the key, gets a `sk-ant-oat-dad-placeholder-` `CLAUDE_CODE_OAUTH_TOKEN` and no `ANTHROPIC_API_KEY`, while OpenCode and Pi keep the key and no other agent is given the token; with the key alone both get the key; with the subscription alone OpenCode gets no Anthropic credential; the token goes in `authorization` with `Bearer ` on `api.anthropic.com`, and that agent's policy rule carries that header only, its KinD stub twin the same; the placeholder is not an issued token's shape, is stripped by its prefix, and a person's own token stays and is never sent to a sandbox.
+- **Does not assert:** a real actor (`substrate/kind/005`), the check's line (`substrate/creds/020`), or Anthropic accepting the token.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/creds/009 — A deck installed with a token in place of a reference does not start, and the token is not repeated.
+- **Layer:** fast unit (`src/substrate/cluster_deck.rs`).
+- **Agent:** none.
+- **Asserts:** an install file whose `openai` row holds a fabricated token as its Secret's key refuses the deck with a reason that names the file and the row and holds no part of the token; with a key's name there, the deck loads with that list.
+- **Does not assert:** the daemon process exiting with that reason, or the chart that writes the file (`substrate/creds/018`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/creds/010 — The credentials list is not set from a client.
+- **Layer:** fast unit (`src/daemon_protocol.rs`).
+- **Agent:** none.
+- **Asserts:** the daemon's settings edit refuses `credentials`, `credentials.<for>` and each of the six settings that named a credential before any release, with a value and with an empty one, saying credentials are set at install, and writes no settings file.
+- **Does not assert:** either client's form, which offers no edit for the rows (`desktop/src/components/SubstratePanel.test.tsx` and `src/ui_substrate.rs`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/creds/011 — A setting's invalid value is never repeated, whatever the setting.
+- **Layer:** fast unit (`src/substrate/settings.rs`, reaching `src/substrate/check.rs` and `src/substrate/placement.rs`).
+- **Agent:** none.
+- **Asserts:** a key this build does not know is withheld; for every setting, a fabricated token written into `substrate.toml` plain, with a line break, with a direction character, between spaces, inside other words or as the last part of a path is left unset, absent from the view, the problems, the check's Settings piece and a start's refusal, shown as `WITHHELD_VALUE`, and reported by one problem naming the key and not the value; typing it into any setting is refused without repeating it; an address or a URL in `network.allow`, a word where a size, the network switch or the sleep delay goes, an image by tag are withheld too, and neither their problems, any outward path nor their refusals repeat them; a withheld key set again is no longer withheld (MD1 fix rounds 2 and 3, audits A2-1, A3-1; review R2-L1).
+- **Does not assert:** the clients' rendering, which receives the daemon's text (`substrate/creds/015` and the client tests cover what they show while editing).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/creds/012 — A settings file the deck cannot read is reported by its line and setting, never by its text.
+- **Layer:** fast unit (`src/substrate/settings.rs`).
+- **Agent:** none.
+- **Asserts:** a fabricated token written as a string where the `size` or `network` table goes, as a list or table where a string goes, unquoted, alone on a line, as a key's name or in an unterminated string makes `parse`, `load_from` and `edit_at_checked` refuse the file with a reason holding the line number and, when the line's setting or table is one the deck knows, its name, never the token; `load_from` and `edit_at_checked` name the file (MD1 fix round 2, audit A2-2).
+- **Does not assert:** the clients' rendering of the reason, which they receive as text.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/creds/013 — A token anywhere in a credential is refused and not repeated.
+- **Layer:** fast unit (`src/substrate/credential_list.rs`).
+- **Agent:** none.
+- **Asserts:** a fabricated token of every kind in `CREDENTIAL_TOKENS`, given as what a row is for, as a git host or a label of one, as the whole reference, as its namespace, Secret or key, or beside a space or a direction character, is refused by `prepare --credential`'s parser and by the install file's, naming the row and holding no part of the token; an install file whose list, row, key or value is a token, or of the wrong type, is refused the same way.
+- **Does not assert:** a token of a kind `CREDENTIAL_TOKENS` does not list, which the deck takes for a name.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/creds/014 — Legitimate names that look a little like tokens are accepted and shown as stored.
+- **Layer:** fast unit (`src/substrate/settings.rs`).
+- **Agent:** none.
+- **Asserts:** an image under `ghcr.io/sk-platform-engineering` and network hosts beginning `sk-` are each accepted by `validate_value`, the setter and the file, kept, free of problems and shown in the view as stored (MD1 fix round 3, reviews R3-1, R3-2).
+- **Does not assert:** that such a name exists, or Secret references that look like tokens (`substrate/creds/003`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/creds/015 — A value the token check misses is still never repeated when its setting refuses it.
+- **Layer:** fast unit (`src/substrate/settings.rs`, reaching `src/substrate/check.rs`).
+- **Agent:** none.
+- **Asserts:** the auditor's probes (a 19-character `ghp_` word, a token split by a space or a `+`, a whole token run on from another word, a long base64-shaped string without a prefix) are not taken for tokens; for every setting that refuses one, written into the file or typed into the setter, no outward path and no refusal repeats it; `image`, the sizes and `network.defaults` are among the settings that refuse them (MD1 fix rounds 3 and 4, audit A3-1, review R4-1).
+- **Does not assert:** that a provider would accept any of the probes as a credential.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/creds/016 — The one token check finds known tokens beside any punctuation, from their minimum lengths.
+- **Layer:** fast unit (`src/substrate/settings.rs`).
+- **Agent:** none.
+- **Asserts:** for each entry of `CREDENTIAL_TOKENS`, a token of exactly the minimum length the constant sets (no longer than a real one) is found alone, in a path, and beside a suffix, a space, a key's `.v2`, an image's `@sha256:` or a host's `.example.com`; one character shorter is not, nor is one run on from a word before it; such an image, host or size is refused by the setter and withheld from the file, the view, the problems, the connection check and a start's refusal, and such a Secret key is refused; a long bare `sk-` name, `sk-production-cluster-01`, a long mixed-case string, images pinned by digest, host names and Secret keys with dots are accepted (M9c re-audit R1).
+- **Does not assert:** the exact lengths real providers issue today, which the constant's comment records.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/creds/017 — `cluster-deck prepare` writes the credentials it is given.
+- **Layer:** fast integration with a stand-in `kubectl` (`tests/cluster_deck_prepare.rs`).
+- **Agent:** none.
+- **Asserts:** a `--credential` of each kind lands in the values file in the order given, the git host in lowercase; with none the file holds no list; a value with no `=`, an unknown purpose, a git host that is an address, a reference with too few or too many parts, a purpose given twice, a custom row without `env` and one that sets another row's header each exit 1 naming `--credential` and what to give, run no kubectl and write no file.
+- **Does not assert:** tokens (`substrate/install/010`), or the chart taking the file (`substrate/creds/018`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/creds/018 — The chart, `prepare` and the deck accept the same credentials and repeat no token.
+- **Layer:** fast integration: the built `prepare`, the pinned `helm` and the deck's own parser (`tests/chart_render.rs`), the helm part skipping as `substrate/install/007` does.
+- **Agent:** none.
+- **Asserts:** none, one and many rows are accepted by all three, the rendered install file holds exactly the rows given, in order, a custom row's header and prefix with it, and a new row changes the pod template's checksum; each wrong row, two rows for one header of a host or one variable, a variable the deck sets or one starting with `LD_`, a header HTTP needs, a 17th credential for one host, and a fabricated token of every kind the deck knows in each place of a row, is refused by all three, and no reason holds the token.
+- **Does not assert:** an installed deck (`substrate/kind/045`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/creds/019 — Each credential is sent to its own host only, and an allowed site is sent none.
+- **Layer:** fast unit (`src/substrate/egress.rs`).
+- **Agent:** none (the agent types as data).
+- **Asserts:** with every kind of row listed, two git hosts among them, and sites allowed for the deck and for one agent (an ordinary host, a wildcard, and hosts beside the credentials' own), every agent kind's policy puts on each credential's host that row's header and Secret and no other, and no header on any allowed site, wildcard or registry.
+- **Does not assert:** Substrate applying the policy (`substrate/kind/045`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/creds/020 — The check's Credentials line says how Claude Code signs in.
+- **Layer:** L1/fast unit (`tests/substrate_check.rs`).
+- **Agent:** none.
+- **Asserts:** with an `anthropic` and a `claude-subscription` row, the line says the subscription serves Claude Code and the key OpenCode, that whether a provider accepts them is not checked, and fails on a namespace of either that is not granted; with the subscription alone it passes naming only that row.
+- **Does not assert:** a real cluster's namespace policy, or a provider's answer.
+- **Platform coverage:** mac+linux.
+
+##### substrate/creds/021 — The list is shown row by row, with what each row reaches.
+- **Layer:** fast unit (`src/substrate/credential_list.rs`).
+- **Agent:** none.
+- **Asserts:** a deck with no credentials shows one entry, `credentials` = `none`; one with a row of each kind shows one entry per row, `credentials.<for>`, with its Secret's name, the agents it serves and the only hosts it is sent to, the key serving OpenCode and Pi, not Claude Code, when a subscription is listed too.
+- **Does not assert:** either client's rendering (`substrate/tui/002`, `desktop/src/components/SubstratePanel.test.tsx`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/creds/022 — A running agent keeps its credentials through a deck upgrade that changes the list.
+- **Layer:** fast unit (`src/agent_pty.rs`, `src/substrate/cluster_state.rs`), on a cluster deck's registry and the real actor map, with a policy writer that keeps what it is given in memory.
+- **Agent:** none; `claude` is named and reaches no host.
+- **Asserts:** an agent started with an Anthropic key and a git token is taken back by a daemon whose list names a subscription and an OpenAI key and no git token: it is granted exactly what it was started with, an allow for it writes the same credentials, and the map still holds them; a restart of its pane writes the new list's, and the daemon after that takes it back with those. A grant in the map that names another host than its credential's, or no Secret, is dropped when the map is read.
+- **Does not assert:** a real actor or a real Helm upgrade (`substrate/kind/045`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/creds/023 — A custom row is checked, and reads back the same.
+- **Layer:** fast unit (`src/substrate/credential_list.rs`).
+- **Agent:** none.
+- **Asserts:** `custom:<host>` rows take `authorization` and `Bearer ` when no header or prefix is given, and an empty prefix; what a client holds of a row, and the install file's fields, make the same row again; refused, saying why, are a wrong host, variable, header or prefix, a variable the deck sets, a header HTTP needs, a missing `env`, a field given twice or unknown, two rows (a built-in one among them, in either order) with one header for one host or one variable, and a fabricated token in any place, which no reason repeats.
+- **Does not assert:** the chart (`substrate/creds/018`), or what the gateway does with the row (`substrate/kind/045`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/creds/024 — A custom credential is a placeholder for the agent and the header its row names for the gateway.
+- **Layer:** fast unit (`src/substrate/credentials.rs`).
+- **Agent:** none.
+- **Asserts:** for Claude Code, OpenCode, Pi and a shell, each custom row's variable holds a placeholder and is the only thing about it sent to the sandbox; the egress policy lets the agent reach each row's host and carries its header, prefix and Secret; a restart removes the placeholders and keeps a person's own value.
+- **Does not assert:** a real gateway (`substrate/kind/045`).
+- **Platform coverage:** mac+linux+windows.
+
+#### substrate/codex
+
+##### substrate/codex/001 — A fresh sandbox home needs no answer from a person for Codex.
+- **Layer:** fast unit (`src/agent_host/home.rs`).
+- **Agent:** none (Codex's answer about its hooks is a stand-in).
+- **Asserts:** with no key, `~/.codex/config.toml` trusts the folder Codex starts in and turns off the update check, plugins, apps, analytics and the background server; `hooks.json` holds the deck's hooks for the sandbox's deck; Codex is asked to trust them for that home and folder; no `auth.json` is written; and a second start rewrites neither file, a setting changed in between included.
+- **Does not assert:** that Codex reads those settings that way (measured by hand with Codex 0.180.0, no network).
+- **Platform coverage:** mac+linux.
+
+##### substrate/codex/002 — A Codex setup that fails refuses the start and says why.
+- **Layer:** fast unit (`src/agent_host/home.rs`).
+- **Agent:** none.
+- **Asserts:** Codex listing none of the deck's hooks, having the prompt hook turned off, not answering, or missing from the image each fail the setup with their own reason, while a stand-in only typed as Codex starts without its program; a symlink, a file over the size limit and text that is not TOML at `config.toml`, and the first two at `hooks.json`, are refused naming the file, with nothing written through the link.
+- **Does not assert:** where the reason is shown (`substrate/codex/004`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/codex/003 — A fresh Codex in a sandbox takes its first and second task.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_inbox_codex_doorbell.rs`), real daemon and agent host on the direct transport.
+- **Agent:** the scripted Codex screen, started unwrapped as the sandbox's `codex`; it writes Codex's `idle` as it starts, answers `hooks/list`, and runs the deck's prompt hook only when its home's `config.toml` trusts one.
+- **Asserts:** with no hook before the first prompt and nobody answering anything, the deck rings for each of two queued tasks and Codex's prompt hook hands each over.
+- **Does not assert:** a real Codex, a model turn, or a cluster.
+- **Platform coverage:** linux.
+
+##### substrate/codex/004 — A Codex without the deck's hooks is a start that failed.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_inbox_codex_doorbell.rs`), real daemon and agent host on the direct transport.
+- **Agent:** a `codex` stand-in that lists no hooks.
+- **Asserts:** the deck lists the agent with its start failed and the reason that Codex did not list the deck's hooks, and the agent's command never ran.
+- **Does not assert:** how the clients draw it (`substrate/start/007`).
+- **Platform coverage:** linux.
+
+##### substrate/codex/005 — A Codex started by its path is the one asked about the hooks.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_inbox_codex_doorbell.rs`), real daemon and agent host on the direct transport.
+- **Agent:** the scripted Codex screen of `substrate/codex/003`, outside the PATH, whose `codex` is another that does not answer; the command also sets a variable.
+- **Asserts:** the agent starts and Codex's prompt hook hands a queued task over.
+- **Does not assert:** each way a command can name its program (`src/agent_host/home.rs`).
+- **Platform coverage:** linux.
+
+#### substrate/antigravity
+
+##### substrate/antigravity/001 — A fresh sandbox home needs no answer from a person for Antigravity.
+- **Layer:** fast unit (`src/agent_host/home.rs`).
+- **Agent:** none.
+- **Asserts:** its welcome is done, the folder it starts in is trusted, it is set to sign in with the Gemini key when it starts with one and not when it starts without, settings that are there stay, and the deck's hooks name the sandbox's deck; a symlink and an over-large file in place of each file are refused naming it.
+- **Does not assert:** that Antigravity reads those settings that way (`tests/support/antigravity_live.rs` seeds the same for the real one).
+- **Platform coverage:** mac+linux.
+
+##### substrate/antigravity/002 — A fresh Antigravity in a sandbox takes its tasks and sleeps after each.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_sandboxed_agents.rs`), real daemon and agent host on the direct transport, with the stand-in suspend.
+- **Agent:** the scripted `agy`, which does not come up when its welcome is not done or its folder not trusted, and runs the deck named by the sandbox's hooks.
+- **Asserts:** it is started with its update check off and its status reports on; the deck rings for a first task and the hook hands it over; the agent sleeps once that turn is done; and a second task wakes it, is handed over and is followed by sleep too.
+- **Does not assert:** a real Antigravity, a model turn, or a cluster.
+- **Platform coverage:** linux.
+
+#### substrate/opencode
+
+##### substrate/opencode/001 — A fresh sandbox home has the deck's OpenCode plugins.
+- **Layer:** fast unit (`src/agent_host/home.rs`).
+- **Agent:** none.
+- **Asserts:** both plugins are in `~/.config/opencode`, name the sandbox's deck, and stay as they are on a second start; a symlink or an over-large file in their place, or in place of OpenCode's own settings files, is refused with nothing written through the link.
+- **Does not assert:** that OpenCode loads them (`substrate/opencode/002`, with a stand-in).
+- **Platform coverage:** mac+linux.
+
+##### substrate/opencode/002 — A fresh OpenCode in a sandbox takes its tasks and sleeps after each.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_sandboxed_agents.rs`), real daemon and agent host on the direct transport, with the stand-in suspend.
+- **Agent:** a scripted OpenCode 2.x host that loads the plugins from the sandbox's home.
+- **Asserts:** it is started with `--standalone` and with the update check and model download off; the plugin hands over a first task; the agent sleeps once that turn is done; and a second task wakes it, is handed over and is followed by sleep too.
+- **Does not assert:** a real OpenCode, a model turn, or a cluster.
+- **Platform coverage:** linux.
+
+##### substrate/opencode/003 — An OpenCode 1.x in a sandbox is started as it was asked for.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_sandboxed_agents.rs`), real daemon and agent host on the direct transport.
+- **Agent:** an `opencode` stand-in that says it is 1.x.
+- **Asserts:** it is started without `--standalone`, which 1.x does not have.
+- **Does not assert:** that the deck's 2.x plugins work in 1.x.
+- **Platform coverage:** linux.
+
+##### substrate/opencode/004 — OpenCode with a variable set in front of it gets its own server too.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_sandboxed_agents.rs`), real daemon and agent host on the direct transport.
+- **Agent:** an `opencode` stand-in that says it is 2.x.
+- **Asserts:** `NAME='a value' OTHER=1 opencode` is started with `--standalone` and with the variable.
+- **Does not assert:** a command that reaches OpenCode through `env`, `sh -c` or another wrapper.
+- **Platform coverage:** linux.
+
+#### substrate/pi
+
+##### substrate/pi/001 — A fresh sandbox home has the deck's Pi extension and trusts the project.
+- **Layer:** fast unit (`src/agent_host/home.rs`).
+- **Agent:** none.
+- **Asserts:** the extension's files are in `~/.pi/agent/extensions/dot-agent-deck`; `trust.json` trusts the folder Pi starts in and no other, keeps what else it says and keeps an answer for that folder or one above it; with `defaultProjectTrust` set to `never` in the home's `settings.json` no folder is recorded; a trust file that is not JSON, a symlink and an over-large file are refused naming the file.
+- **Does not assert:** that Pi asks nothing (`substrate/pi/002`, with a stand-in).
+- **Platform coverage:** mac+linux.
+
+##### substrate/pi/002 — A fresh Pi in a sandbox takes its tasks and sleeps after each.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_sandboxed_agents.rs`), real daemon and agent host on the direct transport, with the stand-in suspend.
+- **Agent:** a scripted Pi that loads the extension from the sandbox's home, and does not come up when `trust.json` does not trust the folder it starts in.
+- **Asserts:** it is told to fetch nothing as it starts; the extension hands over a first task; the agent sleeps once that turn is done; and a second task wakes it, is handed over and is followed by sleep too.
+- **Does not assert:** a real Pi, a model turn, or a cluster.
+- **Platform coverage:** linux.
+
+#### substrate/net
+
+##### substrate/net/001 — An agent's egress policy is the union of its credentials' hosts and the deck's list, one rule per host.
+- **Layer:** fast unit (`src/substrate/egress.rs`).
+- **Agent:** none.
+- **Asserts:** the allow list holds the credentials' hosts, the curated registries, `network.allow` and a host allowed for the agent alone, sorted without duplicates; the policy has one `https` rule per host, the Anthropic key's `x-api-key` on `api.anthropic.com` (a wildcard over it carries none), `gh`'s `token` on `api.github.com`, git's `Basic` on each git row's host, and two credentials on one rule each keep their header; `network.defaults = off` leaves only the credentials' hosts; a deck with nothing allowed still gets a policy; host patterns are checked as Substrate checks them (a scheme, port, path, address, inner wildcard or trailing dot is refused); wildcard matching covers exactly one label; a list over 256 rules is refused naming its count, the KinD credential test's stub rules included; `substrate show` prints the deck's resolved list.
+- **Does not assert:** Substrate applying the policy (`substrate/kind/004`), or the daemon writing it after an allow (`substrate/net/004`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/net/002 — The host's DNS stub forwards answers unchanged and counts a refusal only for a name outside the allow list.
+- **Layer:** fast unit (`src/agent_host/dns.rs`, `src/agent_host/link_tests.rs`).
+- **Agent:** none.
+- **Asserts:** against a stand-in upstream on loopback, over UDP and over TCP (two length-framed queries on one connection), an answer reaches the asker byte for byte, a refusal still reaches it, an `NXDOMAIN` for a name outside the allow list is counted with its count and last time, one inside it is not; a name tried in the resolver's search domains is not counted there, and one asked for by its whole name in such a domain is; allowing a host clears its names and stops counting them; the list the daemon sends after a change replaces the host's, so a name it no longer covers is counted again, and a list older than the host's is dropped, whether a start or a later frame brought either (a list queued while the link was down and delivered after a restart's start, over a real link, leaves the restart's list in place); a response's question name and code are read, a query or a short message is not; pointing a resolver file at the stub keeps its other lines, records the upstream it named, does nothing when it already names the stub, and finds the upstream again after a rewrite or in a host process that starts with the file already pointed; a file with no nameserver is left alone and reported; a burst of 600 UDP queries to a silent upstream opens at most 128 sockets, and of 100 open TCP connections at most 32 reach the upstream, with new ones served once those end.
+- **Does not assert:** the stub on port 53 as root in a real actor, or Substrate's own `NXDOMAIN` (`substrate/kind/004`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/net/003 — A placement names its blocked hosts, and an allow reaches only a deck that takes one.
+- **Layer:** fast unit (`src/agent_link/frame.rs`, `src/control_plane.rs`) and L2 process integration, lane 1 (`tests/e2e_capability_negotiation.rs`, a scripted daemon).
+- **Agent:** none.
+- **Asserts:** `PlacementView.blocked` is omitted when there are none, read as none when absent, and gives the card line `Blocked: pypi.org`; the production client withholds `allow-substrate-host` for either scope from a daemon that does not advertise `substrate-network`, its peer receiving only handshakes; an agent caller's `allow-substrate-host` is refused for either scope.
+- **Does not assert:** a released host or client (the cross-version job covers the TUI and daemon pairing).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/net/004 — The TUI shows a blocked host on the card and in `daemon status`, and `b` then `d` allows it on the deck.
+- **Layer:** L2 PTY (`tests/e2e_substrate_net.rs`), direct host, Linux; and fast unit (`src/ui_blocked.rs`).
+- **Agent:** shell stand-in.
+- **Asserts:** the open list follows its pane to a restarted agent, so an allow goes to the agent the pane runs now (unit); an allow still waiting when the pane's agent changes is answered into nothing: the new agent's list shows neither its answer nor its pending line, and does not wait on it (unit); the chosen host stays chosen when the list is re-sorted, and when it leaves the list, or the pane's agent changes, none is chosen and an allow asks for one (unit); the list closed and opened again for the same agent shows no answer to an allow pressed before (unit); with 40 blocked hosts the chosen one and a refused allow's whole reason are on the screen at 80×24 and 60×12, and `↑ more` and `↓ more` say where the list goes on (unit); with the host reporting pypi.org refused (the e2e file `e2e-net-blocked`), the card shows `Blocked: pypi.org` and the badge `Substrate · blocked`, and `daemon status` names it under `BLOCKED`; `b` opens the list with the host's count and both allows; `d` reports the deck-wide allow, empties the list, clears the card, tells the host (its allow list holds the host) and `substrate show` lists it in `network.allow` and the resolved list; the same host refused again is not shown, and `substrate allow <host> --pane` clears a second host without touching the deck's network; in a window 6 rows high or less, too short to show the chosen site, the list says to make the window taller, its allow buttons are dimmed and `a` and `d` allow nothing and say the same, while one row more shows the chosen site and an allow goes ahead (unit).
+- **Does not assert:** the DNS stub in a real actor or Substrate applying the rewritten policy (`substrate/kind/004`), or the desktop's list (`substrate/net/005`).
+- **Platform coverage:** linux.
+
+##### substrate/net/005 — The desktop shows a blocked host on the dashboard row, the card and the tile, and allows it for the agent or the deck.
+- **Layer:** fast unit (`src/agent_link/remote_pty/net.rs`, the table both clients read; `src/ui_blocked.rs`, the TUI's list), desktop unit (`desktop/src-tauri/src/agent_view.rs`) and vitest (`desktop/src/components/BlockedHosts.test.tsx`).
+- **Agent:** none.
+- **Asserts:** a placement notice makes the next fetch run, and the fetched record gives the tile `blockedHosts` and the line `Blocked: pypi.org (+1 more)`, a name that is not a host name being dropped; the dashboard row's line opens the list with each host's count and both allows; Allow on this deck and Allow for this agent each send their scope for the picked host and report it; the line opens nothing on a deck that cannot allow; both clients' lists show a refused allow's reason whole, and a deck's sentence that already names the host stands alone; a re-sorted list keeps the picked host, and when it leaves the list both buttons wait for a new pick; an allow answered after the list was closed and opened again for the same agent does not show in it; a table of 5000 names keeps the 256 most recent. The TUI's list shows Substrate's reason in a network note and in a refused allow without the frame it carries for agents.
+- **Does not assert:** the Tauri command against a live daemon (`substrate/net/004` drives the same request from the TUI and the CLI).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/net/007 — A refused allow changes nothing: the host stays blocked and the grants stay as they were.
+- **Layer:** fast unit (`src/agent_link/remote_pty/net.rs`, `src/substrate/actors.rs`, `src/daemon_protocol.rs`).
+- **Agent:** none.
+- **Asserts:** an allow whose policy writer refuses (a list past the 256-rule limit, a control API that said no) answers the writer's reason and leaves the host on the card, out of the agent's own hosts and out of the list its host is told, for an agent-scoped and a deck-scoped allow alike; the deck's preflight asks the writer and hears the same refusal; an accepted allow then records only what was written. The Substrate transport refuses a change past the rule limit naming its count before the control API is reached, and keeps the deck's network it had both then and when the control API refuses the connection. Through the daemon's allow handler, an allow for one agent asked while a deck allow is between its check and its write waits for it, so the deck allow's host fits as checked and the agent's allow that no longer fits is refused, changing nothing. A queued deck change that cannot fit takes no room from an allow, and a deck change being saved refuses only a change that takes its room.
+- **Does not assert:** the cluster refusing a deck allow's write after the setting was saved (the setting stays saved and the reply names the agents not updated; only the writer's refusal is unit-tested), or a client's rendering of the refusal (each client shows the daemon's sentence, `substrate/net/004` and `substrate/net/005`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/net/008 — A restart on the same actor writes the network and credentials of the agent it starts, and is put back when it is refused.
+- **Layer:** fast unit (`src/agent_link/remote_pty/net.rs`, `src/agent_pty.rs`).
+- **Agent:** none.
+- **Asserts:** a restart rewrites the policy with the deck's newest settings, what the new agent signs in with and the agent's own hosts, and a refused write leaves the old policy in force; a restart refused after the write (the daemon's admission frozen, the agent's working directory removed) leaves the same agent running with the old network in its policy and its allow list. A put-back is made from the agent's inputs as they are then: a deck allow written during the restart stays, a deck change the agent had missed and the restart wrote stays, and a deck change that does not fit beside the old sign-in does not hold it up; a restart whose caller stops waiting is put back; at the rule limit, a deck change the agent missed refuses neither a restart nor its put-back, and random sequences of allows, deck changes (hosts added and taken out), restarts, refused writes and lost answers keep every written policy within the limit, the started agent's sign-in, the agent's hosts and the deck's newest settings; a settings edit queued before a restart under the agent's own sign-in never refuses that restart; after a put-back the host still reports the sites only the refused restart allowed; and a put-back the cluster refuses keeps the card's `Network not updated` note, is tried again by itself, and is made by the next allow's write too, with the running agent's credentials, so nothing of the refused restart stays and the note is gone. The reason Substrate gives for refusing a restart's network reaches the orchestrator's `pane restart` output, and the error a `delegate` answers with, inside one `[UNTRUSTED-SUBSTRATE-TEXT: …]` frame that a reason imitating the frame, a deck message or its sender line cannot close or forge.
+- **Does not assert:** Substrate applying the rewritten policy to a real actor (`substrate/kind/004` covers an allow's rewrite).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/net/010 — Deck allows reach running agents in the order they were saved, and an agent started meanwhile gets the new list.
+- **Layer:** fast unit (`src/daemon_protocol.rs`).
+- **Agent:** none; a launch over a transport that never connects, whose policy is written to memory.
+- **Asserts:** with one deck allow held after saving the deck's network and a second deck allow asked for meanwhile, both answer ok and the agent's policy, its allow list and the saved settings all hold both hosts; an agent whose placement read the settings before a deck allow saved them, and that is published after the allow answered, gets the allowed host in its policy and its allow list without another allow; a deck change queued for an agent it does not fit is refused alone, and an allow queued with it is written.
+- **Does not assert:** a real actor's policy (`substrate/kind/004` covers an allow's rewrite), or the host being told the added hosts (`substrate/net/005` covers the host's list after an allow).
+- **Platform coverage:** mac+linux.
+
+##### substrate/net/011 — A running TUI shows and clears `Network not updated` as an agent's network falls behind the deck's.
+- **Layer:** L2 (`tests/e2e_substrate_net.rs`).
+- **Agent:** none; a shell script on the direct host stand-in, with its stand-in egress policy (`DOT_AGENT_DECK_E2E_DIRECT_NETWORK`).
+- **Asserts:** with the stand-in cluster refusing the agent's update, `d` in the list says the site was added to the deck's network and the agent was not updated, without calling it refused; the card of the TUI that was already running then reads `Blocked: docs.rs · network not updated`, and `b` shows why; once the cluster answers, the next deck allow updates the agent and the card says neither.
+- **Does not assert:** a real actor's policy (`substrate/kind/004`), or the desktop's row (`substrate/net/005`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/net/012 — A network write whose answer was lost is read back and written again, never assumed refused.
+- **Layer:** fast unit (`src/substrate/control.rs`, `src/agent_link/remote_pty/net.rs`).
+- **Agent:** none; a stand-in control API holding one policy, and a policy writer that keeps what it was written in memory.
+- **Asserts:** after `Unavailable`, `DeadlineExceeded` or `Cancelled`, a write the API had applied is read back and taken as written, one it had not is written again over the version read, rules that already matched at the version last written over are written again, so an earlier write still on its way is refused when it arrives, one refused outright is not repeated, and one that cannot be settled is reported as unconfirmed; one refused on the second try is reported as unconfirmed at once; an agent's allow left unconfirmed is answered as not made, shows `Network not updated` with the reason, and is taken back by a later write; an unconfirmed put-back of a refused restart is written again, not the restart's sign-in, and an unconfirmed restart leaves the sign-in of the agent it started.
+- **Does not assert:** Substrate's own control API losing an answer.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/net/013 — A settings change or a hand edit of the deck's network supersedes an older allow.
+- **Layer:** fast unit (`src/daemon_protocol.rs`).
+- **Agent:** none; a launch over a transport that never connects, whose policy is written to memory.
+- **Asserts:** a host a deck allow saved and a running agent refused, then taken out through the settings, is never granted to that agent when another starts; a host in force on the deck and taken out is withdrawn from the running agent; a host taken out by editing the file by hand is not granted either, and the next start brings the running agent the file as it stands. A settings edit that adds a host is checked as a deck allow is, and saves nothing when a running agent has no room for it.
+- **Does not assert:** a real actor's policy (`substrate/kind/004`), or either client's settings form.
+- **Platform coverage:** mac+linux.
+
+##### substrate/net/014 — A policy made after a site was taken out of the deck's network does not name it.
+- **Layer:** fast unit (`src/substrate/egress.rs`, `src/agent_link/remote_pty/net.rs`).
+- **Agent:** none; a policy writer that keeps every policy it was written in memory.
+- **Asserts:** an older deck list is narrowed to what a newer one still allows, a host a newer wildcard covers included; a put-back of a refused restart, a deck list that does not fit beside the agent's own hosts, and the write after a lost answer each write the newest list or the older one narrowed, so a host taken out does not come back; the card still says which change is missing, and a change left out is reported whatever the messages written with it and in whatever order.
+- **Does not assert:** Substrate applying the policies (`substrate/kind/004`), or a write already under way when the site is taken out, which is finished as it was made and followed by one without the site.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/net/015 — No running agent's network changes while a setting that decides access is not valid.
+- **Layer:** fast unit (`src/agent_pty.rs`, `src/daemon_protocol.rs`).
+- **Agent:** none; a policy writer that keeps every policy it was written in memory.
+- **Asserts:** with `network.defaults` or `network.allow` saved as a value that is not valid, a restart is refused naming the setting, writes no policy and numbers no network; an allow for the deck, an allow for one agent and a change to `network.allow` are each refused naming the setting, and the settings file does not change; with both not valid, correcting one is saved but publishes nothing while the other is still not valid, and correcting the last one publishes the deck's network.
+- **Does not assert:** Substrate applying a policy (`substrate/kind/004`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/net/016 — A site an agent looks up by itself is listed but leaves its card alone.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_substrate_net.rs`), real daemon, agent host and TUI on the direct transport; the row and its badge in `desktop/src/components/BlockedHosts.test.tsx`.
+- **Agent:** a shell stand-in started as OpenCode; the blocked names come from the e2e file in place of the actor's DNS watch.
+- **Asserts:** with `models.opencode.ai` refused, the card and its badge do not say blocked and `daemon status` names no site, while `b` lists it; once `pypi.org` is refused too, the card and the badge say so and name that site alone. In the desktop app the row shows no Blocked line and its placement badge opens the list.
+- **Does not assert:** which hosts a real agent looks up (`substrate/kind/062`–`066` print them), or Substrate refusing them.
+- **Platform coverage:** linux; the desktop half wherever vitest runs.
+
+#### substrate/work
+
+##### substrate/work/001 — An agent starts from a repository's chosen branch and subdirectory.
+- **Layer:** fast unit (`src/substrate/repository.rs`, `src/agent_host/repo.rs`, `src/agent_link/remote_pty/tests.rs`), fast integration over a Unix socket (`tests/substrate_work.rs`), and L2 on the direct host stand-in (`tests/e2e_substrate_repository.rs`).
+- **Agent:** none; shell scripts and local git repositories, with no credential.
+- **Asserts:** the L2 test starts from a repository URL, selects a non-default branch and subdirectory, and reads a sentinel committed only there through the attached terminal. The agent's writes stay in its clone. A second agent, started through the client with a command of two lines, runs both. The unit tests check that the repository is turned into an HTTPS address without credentials, or refused without repeating it; a branch or a subdirectory that is an address with a password is refused; of what git says, a token is hidden, and the whole line when it holds an address that says who signs in; the host clones the branch asked for, follows no redirect, and leaves nothing when a clone fails. Over the socket: a clone that fails ends the start with git's reason, stopping an agent ends a clone that hangs, what is typed during the clone reaches the agent, and an agent is not put to sleep while it clones.
+- **Does not assert:** an actor cloning through Substrate's gateway (`substrate/kind/004`), or a private repository on a real git host.
+- **Platform coverage:** mac+linux; `src/substrate/repository.rs` also on windows; the L2 test on linux.
+
+##### substrate/work/003 — Closing an agent in Substrate says that its sandbox is deleted, and offers no worktree to keep.
+- **Layer:** L1 TUI render (`tests/render_close_confirmation.rs`, `src/ui.rs`), Vitest (`desktop/src/components/AgentOverviewStop.test.tsx`), and L2 PTY on the direct host stand-in (`tests/e2e_substrate_work.rs`).
+- **Agent:** none; a shell script.
+- **Asserts:** the TUI's close question, for a pane and for a tab, the desktop app's for a role and for an orchestration each say that the sandbox, or the sandboxes, and everything in them will be deleted, with no choice to keep a worktree; the desktop app offers no worktree to keep; the same questions about an agent on the deck's machine say nothing of a sandbox and keep the worktree choice; what a team leaves on the git host is in the question that closes the team, and not in one role's, the orchestrator's included, whose **Close orchestration** in the desktop app opens the team's; confirming in the TUI ends the agent.
+- **Does not assert:** the actor being deleted (`substrate/kind/001`).
+- **Platform coverage:** mac+linux+windows for the fast tests; linux for the L2 test.
+
+##### substrate/work/004 — Both New agent forms ask for a repository, show size sources and offer a review first.
+- **Layer:** Vitest (`desktop/src/components/NewAgentDialog.test.tsx`) and L2 PTY on the direct host stand-in (`tests/e2e_substrate_work.rs`); the TUI form's own tests are `substrate/start/003`.
+- **Agent:** none.
+- **Asserts:** a cluster deck's form asks for Repository, Branch, Subdirectory, CPU and Memory, shows the size's source, and says that Review shows what would run before anything starts. The desktop memory override shows `set here`; machine decks retain the directory form.
+- **Does not assert:** the review (`substrate/trust/011`, `substrate/trust/013`) or a successful clone (`substrate/work/001`).
+- **Platform coverage:** mac+linux+windows for the fast tests; linux for the L2 test.
+
+#### substrate/branches
+
+##### substrate/branches/001 — Every agent of a run has a branch of its own, and a pattern the deck cannot use names the rule.
+- **Layer:** fast unit (`src/substrate/team_branches.rs`).
+- **Agent:** none.
+- **Asserts:** the base branch and each worker's, from the deck's patterns and from a person's; other names for another run; characters git and a shell take; the names of on-demand workers and of one that joins; each refusal, one that looks like a token without repeating it; `validate` says so only for a file that names its branches.
+- **Does not assert:** git (`substrate/branches/002`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/branches/002 — A run's branches are created all together or not at all.
+- **Layer:** fast unit with git in disposable repositories (`src/agent_host/repo.rs`).
+- **Agent:** none.
+- **Asserts:** each branch starts with a commit that names the run and the branch, on the approved one, and a host that takes over moves none, starts without a worker's branch that was merged and deleted, and refuses one that somebody made again; a push whose answer is lost is said to be unconfirmed; a name that is taken, one that stands where a folder is needed and a repository that takes no push each leave no branch and no clone, with git's words escaped, cut and a token withheld; of two claims at once one gets every branch.
+- **Does not assert:** where the refusal shows (`substrate/branches/008`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/branches/003 — A prepared run gives each of its agents its branches.
+- **Layer:** fast unit (`src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** which host creates what, for a declared, a joined and an on-demand worker; the patterns of one start; the names in the lead's first message and in a task; two workers never get one branch, and one that comes back gets its own; a role added to the project file later belongs to the next start, not to the running team, whose own roles still start; the close question lists the run's branches, a joined worker's among them, whichever of the team is closed last; an unusable pattern approves nothing.
+- **Does not assert:** a push (`substrate/branches/002`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/branches/004 — Only a team started from a repository is told git steps.
+- **Layer:** fast unit (`src/state.rs`).
+- **Agent:** none.
+- **Asserts:** the task and the report of a team on a machine or over SSH, byte for byte; for a team from a repository, what to fetch, to stash and never delete what an earlier task left in the way, to commit and push before `work-done`, and how to merge and delete.
+- **Does not assert:** that the commands work (`substrate/branches/007`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/branches/005 — Advanced, in the review, names the branches of one start in both clients.
+- **Layer:** fast unit with a rendered form (`src/ui_repository_form.rs`) and Vitest (`desktop/src/components/RepositoryStartFields.test.tsx`).
+- **Agent:** none.
+- **Asserts:** the review shows the base branch and each worker's; Enter goes from the base branch's field to the workers' and uses them there; a refused pattern stays in its field with the rule; a used one changes the names shown; leaving Advanced changes nothing.
+- **Does not assert:** the branches in a repository (`substrate/branches/002`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/branches/006 — Closing a team says which branches it may leave and how to delete them, in both clients.
+- **Layer:** L1 TUI render (`tests/render_close_confirmation.rs`), fast unit (`src/ui.rs`, and `src/agent_host/repo.rs` with git in disposable repositories) and Vitest (`desktop/src/components/ConfirmDialog.test.tsx`).
+- **Agent:** none.
+- **Asserts:** the note, every branch and the command; in the TUI, a command cut in height or width says so, and `c` copies it whole and closes nothing; the command deletes what is left when some of the branches, or all, are gone already. The question that closes one role names none, as the others go on using them (`src/ui.rs`, `src/substrate/repository_runs.rs`, `desktop/src/components/AgentOverviewStop.test.tsx`).
+- **Does not assert:** the command from an agent's own clone (`substrate/branches/007`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/branches/007 — A team hands its work over with the commands its messages give.
+- **Layer:** L2 on the direct host stand-in, lane 1 (`tests/e2e_substrate_repository_team.rs`).
+- **Agent:** shells in real PTYs, a lead and a coder that starts fresh for every task.
+- **Asserts:** each command, taken from the message and typed into the pane, works: switch, push, fetch, merge and delete; a second task arrives in the same clone, with the file the first left uncommitted; the close question's command deletes what the run made.
+- **Does not assert:** sandboxes and the gateway (`substrate/kind/058`), or that a real agent follows its messages.
+- **Platform coverage:** linux.
+
+##### substrate/branches/008 — A refused claim is the orchestrator's failed start.
+- **Layer:** L2 on the direct host stand-in, lane 1 (`tests/e2e_substrate_repository_team.rs`).
+- **Agent:** none starts.
+- **Asserts:** the orchestrator's placement says what to do and what git said, no branch of the run is there, and its close still names the run's branches.
+- **Does not assert:** each way a claim is refused (`substrate/branches/002`).
+- **Platform coverage:** linux.
+
+#### substrate/trust
+
+##### substrate/trust/001 — One repository has one canonical URL.
+- **Layer:** fast unit (`src/substrate/repository.rs`).
+- **Agent:** none.
+- **Asserts:** the HTTPS and SSH spellings of a repository give one URL, with the host in lower case, the port read as a number and 443 left out; on github.com, gitlab.com and bitbucket.org the path is in lower case without `.git`, and on any other host it is kept byte for byte; the canonical URL of a canonical URL is itself.
+- **Does not assert:** a clone from a real git host.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/trust/002 — An agent host reads a repository without checking it out.
+- **Layer:** fast unit (`src/agent_host/repo_read.rs`), against local git repositories.
+- **Agent:** none.
+- **Asserts:** a branch, or the default one, is resolved to its commit, and that commit is read again after the branch moved; the project file and the wanted files come out of git's objects with no file of the repository written; files are found in any folder, in plugin folders, by path and through links inside the repository, a link followed before a `..` after it; a folder a command names is one entry that changes with what is in it, and the whole repository has an id that changes with any file; a link to nothing in the repository is listed as itself; a project file that is no plain file, a missing branch, too long a chain of links and, among the files that count, a link that leads out of the repository, a path or a link's target that is not UTF-8 are refused with a reason; a start folder that is a link, or is reached through one, is refused by name; git speaks HTTPS alone.
+- **Does not assert:** a real git host or Substrate's gateway.
+- **Platform coverage:** mac+linux.
+
+##### substrate/trust/003 — What decides an agent's permissions is named for each supported agent.
+- **Layer:** fast unit (`src/substrate/repository_trust.rs`).
+- **Agent:** none; file names from each CLI's own documentation, linked from `docs/develop/repository-trust.md`.
+- **Asserts:** for each supported agent, which files of a repository count, in its top folder and in a package, and which do not, those that only instruct the agent and another agent's among them; a command with no known agent counts every agent's; the files of a declared agent and of the command's own both count; a command that starts an agent, one script by its path, a launcher's one script, or an agent through devbox is followed, every command of this repository's own project file among them, and a file or folder a word of it names counts; for any other command any change in the repository asks again, with the reason; a launcher's own files count in the start folder and above it, also when added later, and an agent started directly counts none of them.
+- **Does not assert:** that a CLI reads the files its documentation names.
+- **Platform coverage:** mac+linux.
+
+##### substrate/trust/004 — A trusted repository asks again on any change to what decides permissions, and on nothing else.
+- **Layer:** fast unit (`src/substrate/repository_trust.rs`).
+- **Agent:** none.
+- **Asserts:** each change asks once and says what changed, a narrowing, a new credential, another Secret or variable for one and a role added or removed among them; what a role is told, `on_demand` and the workers' timeout start with a notice instead, once; noting that notice grants nothing; revoking covers everything started from the repository and no other repository, and ends every review made before it; an approval for one start folder does not cover another; a trust file that cannot be read refuses; the digest covers the repository, the commit, the team, its permissions and what its roles are told.
+- **Does not assert:** who may approve (`substrate/trust/006`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/trust/005 — The sandbox a repository is read in is always deleted.
+- **Layer:** fast unit (`src/substrate/bootstrap.rs`), with a host in memory.
+- **Agent:** none.
+- **Asserts:** the host is asked for the commit first and then for the files at that commit; the sandbox is in the actor map as never started while it exists, and is deleted and forgotten after a success, git's error, a project file that is not valid, a host too old to be asked, one of another link version, which is not asked again, and a reading that takes too long; each of those ends before a client stops waiting, a reading whose turn never comes included; one that Substrate would not delete stays in the map and is deleted by the next daemon; what a failed reading says repeats no value from the repository.
+- **Does not assert:** a real actor (`substrate/kind/038`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/trust/006 — A team waits until a person starts it once.
+- **Layer:** fast unit (`src/substrate/repository_runs.rs`), with a host in memory.
+- **Agent:** none.
+- **Asserts:** an agent's start of a new repository is refused; once a person approves it, the same start needs no approval afterwards; an approval of something other than what was shown is refused, and a start from a review made before a revoke is answered with the team to review again. An agent's request that approves or revokes is `substrate/check/004`'s.
+- **Does not assert:** a client's screens.
+- **Platform coverage:** mac+linux.
+
+##### substrate/trust/007 — A prepared team starts what was approved, at its commit.
+- **Layer:** fast unit (`src/substrate/repository_runs.rs`), with a host in memory, and `src/substrate/repository_review.rs`.
+- **Agent:** none.
+- **Asserts:** each role is let through with the command, agent and commit of the run it names, and nothing else is; a run whose approval was replaced by another version's starts nothing new, while a team of it that runs gets further roles at its own commit, and none once the trust is taken back; a single agent is one role; two teams of one name, a name no team has, an unsafe name and a role whose command or description is too long are refused; nothing of the client's environment but the pane's id is left; what a repository says, its branch and the names in it included, is cleaned where it is shown and not where it is run; a machine deck's folder is never a run; a lead that lost its conversation is told its role and task again, and no other agent is.
+- **Does not assert:** a role running (`substrate/trust/008`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/trust/008 — A team from a branch starts at the commit a person approved.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in and a git shim, over the attach socket.
+- **Agent:** none; shells standing in for Pi.
+- **Asserts:** a new team that nobody approves is answered with its review and starts no agent; approved, both roles show the approved commit though the branch moved on, and the lead is given its task; a changed prompt is a notice, an added role asks again, and after a revocation neither the prepared team nor an approval from a review before it starts anything.
+- **Does not assert:** a real actor (`substrate/kind/038`) or a client's screens.
+- **Platform coverage:** linux.
+
+##### substrate/trust/009 — A team whose repository's trust was taken back runs on and starts nothing more.
+- **Layer:** L0 unit (`src/state.rs`), on a launch whose host is never reached.
+- **Agent:** none (`cat` stand-ins).
+- **Asserts:** a restart of a worker is refused while the deck's credentials are not the approved ones, and the worker runs on; once the trust is taken back, a task for a `clear = true` worker and a restart of its pane are refused, with the reason and what a person has to do; the worker runs on and its older task stays queued; an approval of another version of the team is in nobody's way.
+- **Does not assert:** the check after a restart of the deck, which reads the same field from the actor map.
+- **Platform coverage:** mac+linux.
+
+##### substrate/trust/010 — The sandbox that reads a repository reaches its host alone.
+- **Layer:** fast unit (`src/substrate/actors.rs`), on the plan an actor is made from.
+- **Agent:** none.
+- **Asserts:** the policy names the repository's host and no other, and holds that host's git credential and no other; a host with no credential gets none.
+- **Does not assert:** that Substrate's gateway enforces the policy.
+- **Platform coverage:** mac+linux.
+
+##### substrate/trust/011 — The TUI's review shows what would run, and Start approves that and no more.
+- **Layer:** L1 TUI render and key handling (`src/ui_repository_form.rs`, with `insta` snapshots).
+- **Agent:** none.
+- **Asserts:** the review lists the commit and each role with its agent, command and credentials, and says whether the start is new, trusted or changed and what changed; Start starts the team, or the one agent with its size, that the deck prepared; Revoke trust says what it did and leaves the start new; no key approves before the review was read to its end and was up a moment, while a trusted start needs no reading; a held key and a key right after another team is shown approve nothing; another team of the repository is a key away; a refused approval keeps the review, and a start that is not trusted any more is reviewed again; a command is drawn whole, wide characters and repeated spaces included, and a very long text is cut into rows in one pass; a reading of fourteen minutes is waited for; on a short terminal the buttons stay in view.
+- **Does not assert:** what the deck compares (`substrate/trust/004`), or the desktop's review (`substrate/trust/013`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/trust/012 — In the TUI, a start an agent asked for opens in the same review, with Approve and Deny.
+- **Layer:** L1 TUI render and key handling (`src/ui_repository_form.rs`, with an `insta` snapshot).
+- **Agent:** none.
+- **Asserts:** Approve approves what is shown, starts nothing in the client and leaves the status line empty, and Deny answers the deck's request; one that was answered or replaced closes its review with a notice, also while it is being opened; a deck that does not answer leaves the review open with the reason, and it can be answered once the deck does; one the deck cannot show keeps waiting and says why.
+- **Does not assert:** that the agent is told (`substrate/trust/015`, `substrate/trust/018`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/trust/015 — A deck in a cluster lists an agent's unapproved start once, keeps it over a restart, and tells the agent the answer.
+- **Layer:** fast unit (`src/trust_requests.rs`, `src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** the refusal says that approval was requested and that the agent is told; a repeated try adds nothing; a person's start of the same team closes the request and tells each agent that waited; an approval shows and approves the commit that was asked for, and one that names another digest or comes after the answer is refused; hidden characters in what waits are written out; a start for another version replaces the one that waited, whose agents are told; the same start asked for again with another size or from another branch is still one request, and shows the last; a command, a task or a name that holds a credential is refused at the preparation, whoever gives it, in words that do not repeat it, and so are an agent's request for a repository whose own command holds one and a branch pattern that holds one though no role uses it, and nothing is kept; what a preparation says of an earlier prepared start is not kept; the list stays within what one answer holds; a kept request comes back under its number after a restart, and one about a machine's project does not.
+- **Does not assert:** delivery into an inbox (`substrate/trust/018`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/trust/016 — In the TUI, a person starts a repository's team from its review and sees its panes.
+- **Layer:** L2 PTY, lane 1 (`tests/e2e_substrate_repository_review.rs`), on direct agent hosts, with a git shim in place of the transport.
+- **Agent:** none; each role is a script that prints and waits.
+- **Asserts:** the review shows both roles' commands and that no person approved them, and nothing runs before Start; after it the team's tab shows what both roles print, and the deck lists both.
+- **Does not assert:** a sandbox (`substrate/kind/057`), or a real agent.
+- **Platform coverage:** linux.
+
+##### substrate/trust/017 — In the TUI, the review shows what changed since the approval, and revokes it.
+- **Layer:** L2 PTY, lane 1 (`tests/e2e_substrate_repository_review.rs`).
+- **Agent:** none.
+- **Asserts:** a changed prompt is listed as a change that does not ask, with Revoke trust, which leaves the team new; a changed command is listed as a change since the approval; nothing starts.
+- **Does not assert:** the deck's other comparisons (`substrate/trust/004`).
+- **Platform coverage:** linux.
+
+##### substrate/trust/018 — A start an agent asked for waits on the dashboard until a person answers it, and the agent is told.
+- **Layer:** L2 PTY, lane 1 (`tests/e2e_substrate_repository_review.rs`).
+- **Agent:** none; a script asks the deck over its sandbox's own link.
+- **Asserts:** the dashboard counts one approval waiting and opens nothing; `p` opens its review; Approve starts nothing, clears the count and puts a notice in the agent's inbox.
+- **Does not assert:** a denial's notice (`substrate/trust/012`).
+- **Platform coverage:** linux.
+
+##### substrate/trust/019 — Who signs in is hidden however often an address is escaped.
+- **Layer:** fast unit (`src/substrate/repository_review.rs`).
+- **Agent:** none.
+- **Asserts:** a name that is an address with a user and a password, percent-escaped two and three times or more often than the deck decodes, is hidden whole in what a person reads, also with a quote in the password; one that is only escaped is shown.
+- **Does not assert:** a password that holds a space.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/trust/020 — A change an agent was told stays news for a person.
+- **Layer:** fast unit (`src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** an agent's start of a trusted team is told a changed size; a person's next review still lists it, and the review after the person's own start does not.
+- **Does not assert:** the drawing of the review.
+- **Platform coverage:** mac+linux.
+
+##### substrate/trust/021 — A changed image asks again.
+- **Layer:** fast unit (`src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** a role that gets an image, or another one, in the project file makes a trusted team ask a person again, and an agent's start of it is refused; the review names the image and who gave it; an approval kept before there were images still counts for a team without one; an image that is none refuses the start.
+- **Does not assert:** the drawing of the review (`substrate/sizes/011`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/trust/022 — The review shows an approved image that this start does not run.
+- **Layer:** fast unit (`src/substrate/repository_runs.rs`), L1 TUI render (`src/ui_repository_form.rs`) and Vitest (`desktop/src/components/RepositoryStartFields.test.tsx`).
+- **Agent:** none.
+- **Asserts:** when a start runs another image than the project file names for a role, the review shows both in full and says that the project file's is approved too, and that is what the approval grants; otherwise it shows one.
+- **Does not assert:** which image a sandbox runs (`substrate/kind/067`).
+- **Platform coverage:** mac+linux.
+
+#### substrate/sizes
+
+##### substrate/sizes/001 — Each number of a size says who named it.
+- **Layer:** fast unit (`src/substrate/sizes.rs`).
+- **Agent:** none.
+- **Asserts:** the CPU and the memory each come from whoever is closest to the start, and the words both clients show name them.
+- **Does not assert:** who gave what in a real start (`substrate/sizes/003`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/sizes/002 — A size that is not one is refused before anything starts.
+- **Layer:** fast unit (`src/substrate/sizes.rs`).
+- **Agent:** none.
+- **Asserts:** spaces and an empty number are taken; zero, a negative number, words, a thousand digits, a one after a thousand zeros and what looks like a token are refused naming the number and not the value.
+- **Does not assert:** a maximum: there is none.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/sizes/003 — A sandbox gets the size of whoever is closest to its start.
+- **Layer:** fast unit (`src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** a person's number goes over an orchestrator's, that over the agent's that started the team, that over the project file's, and that over the deck's default; a changed size in the project file is said at the start and asks nobody; the launch of a sandbox is made with that size, the deck's filling what it leaves open.
+- **Does not assert:** the limits an actor gets (`substrate/kind/036`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sizes/004 — In the TUI, a size typed for a team is each agent's.
+- **Layer:** L1 TUI render and key handling (`src/ui_repository_form.rs`).
+- **Agent:** none.
+- **Asserts:** the form says so, refuses a word before the deck reads anything, and the review shows the number for each role over the project file's.
+- **Does not assert:** the desktop's form (`substrate/sizes/006`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/sizes/005 — A delegate sizes the worker it starts, and no other.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_repository_team.rs`).
+- **Agent:** none; shells on direct agent hosts that run the deck's real CLI, with a git shim in place of the transport.
+- **Asserts:** the command says what the new worker's sandbox has; a size for a worker that runs is refused with what to do, also beside one that would start, and nothing is started or sent.
+- **Does not assert:** a team with fixed workers.
+- **Platform coverage:** Linux.
+
+##### substrate/sizes/007 — A card says the size of its agent's sandbox.
+- **Layer:** L1 TUI render (`tests/render_layout.rs`).
+- **Agent:** none.
+- **Asserts:** the card names both numbers and who gave them, and an image that is not the deck's, and leaves the rows out where there is no room.
+- **Does not assert:** the desktop's pane header.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/sizes/008 — An image says who named it.
+- **Layer:** fast unit (`src/substrate/sizes.rs`).
+- **Agent:** none.
+- **Asserts:** whoever is closest to the start names the image, apart from the numbers; a card and an answer say it in short, and only when it is not the deck's; the settings file's `[size]` table cannot name one.
+- **Does not assert:** who gave what in a real start (`substrate/dispatch/009`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/sizes/009 — An image without a digest is refused.
+- **Layer:** fast unit (`src/substrate/sizes.rs`).
+- **Agent:** none.
+- **Asserts:** a tag alone, a space, a cut digest, too long a name and one with a password are refused naming the image, and the password is not repeated.
+- **Does not assert:** that the image exists: the deck does not check that.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/sizes/010 — A delegate names only an image a person approved.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_repository_team.rs`).
+- **Agent:** none; shells on direct agent hosts that run the deck's real CLI, with a git shim in place of the transport.
+- **Asserts:** an image nobody chose is refused with those the orchestrator may name, and nothing starts; the approved one starts the worker, whose record has it.
+- **Does not assert:** a team whose project file changed since (`substrate/dispatch/009`).
+- **Platform coverage:** Linux.
+
+##### substrate/sizes/011 — In the TUI, an image is typed like a size.
+- **Layer:** L1 TUI render and key handling (`src/ui_repository_form.rs`).
+- **Agent:** none.
+- **Asserts:** the form says the deck's image in short, the setting before what the deck was installed with; a tag alone is refused before the deck reads anything; the review shows the typed image in full and that it was given for this start.
+- **Does not assert:** the desktop's form (`substrate/sizes/013`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/sizes/014 — The closest to the start names the image.
+- **Layer:** fast unit (`src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** with a different image from each, a person's goes over an orchestrator's, that over the agent's that started the team, that over the project file's, and that over the deck's, each with who named it; an orchestrator's is for the one worker it asks for.
+- **Does not assert:** the two numbers (`substrate/sizes/003`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/sizes/015 — An image has a name that a registry can have.
+- **Layer:** fast unit (`src/substrate/sizes.rs`).
+- **Agent:** none.
+- **Asserts:** a hidden character, also one at either end, and what no image reference may contain are refused for a start, in a project file and for the deck's setting, without repeating the value; ordinary names, a port, a tag and an address in brackets are taken.
+- **Does not assert:** that the image exists.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/sizes/012 — A role names its image in the project file.
+- **Layer:** fast unit (`src/project_config.rs`).
+- **Agent:** none.
+- **Asserts:** a role's `image` is read beside its `size`, a team that extends another gives a role another image and keeps its size, and validation names a role whose image is none.
+- **Does not assert:** an approval of it (`substrate/trust/021`).
+- **Platform coverage:** mac+linux+windows.
+
+#### substrate/dispatch
+
+##### substrate/dispatch/001 — An agent dispatches one agent from a repository, which pushes and reports.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_dispatch.rs`).
+- **Agent:** none; shells on direct agent hosts that run the deck's real CLI, with a git shim in place of the transport.
+- **Asserts:** the answer names the repository, the size and a branch of the unit's own; the unit is told that branch and to keep its report short; its report reaches the dispatcher; closing it names the branch and how to delete it.
+- **Does not assert:** a real agent or a cluster (`substrate/kind/047`).
+- **Platform coverage:** Linux.
+
+##### substrate/dispatch/002 — A dispatched team waits for a person, and then starts.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_dispatch.rs`).
+- **Agent:** none; shells on direct agent hosts that run the deck's real CLI, with a git shim in place of the transport.
+- **Asserts:** what a repository offers arrives in the dispatcher's inbox; a dispatch no person approved starts nothing and says so; once approved the same dispatch starts the team, whose orchestrator gets the task and its base branch.
+- **Does not assert:** the review itself (`substrate/trust/018`).
+- **Platform coverage:** Linux.
+
+##### substrate/dispatch/003 — What a cluster deck cannot start from is refused.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_dispatch.rs`).
+- **Agent:** none; shells on direct agent hosts that run the deck's real CLI, with a git shim in place of the transport.
+- **Asserts:** a folder, no repository, a size of zero, and a name that looks like a token, holds a message's marks or is longer than 80 characters are each refused with what to do, and nothing starts; the refused names are in no message, log or file of the deck.
+- **Does not assert:** a repository on a machine deck (a unit test in `src/dispatch.rs`).
+- **Platform coverage:** Linux.
+
+##### substrate/dispatch/004 — A dispatched unit still reports after the deck restarts.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_dispatch.rs`).
+- **Agent:** none; shells on direct agent hosts that run the deck's real CLI, with a git shim in place of the transport.
+- **Asserts:** a unit that runs on reports to its dispatcher, an unread report survives another restart, and a close still names the unit's branch.
+- **Does not assert:** a restarted machine deck (`journal/restore/*`).
+- **Platform coverage:** Linux.
+
+##### substrate/dispatch/005 — In the TUI, a person starts a dispatcher from a repository.
+- **Layer:** L2 PTY, lane 1 (`tests/e2e_substrate_repository_review.rs`), and fast unit (`src/authoring_seeds.rs`).
+- **Agent:** none; a script that prints and waits, on a direct agent host.
+- **Asserts:** the third choice under Start leads through the review to a pane the deck lists as a dispatcher; its first message names `--repo`, sizes and the repository, and no worktree; a branch's hidden characters are written out in it; a schedule cannot start this way.
+- **Does not assert:** a real agent acting on that message.
+- **Platform coverage:** Linux; the unit test mac+linux+windows.
+
+##### substrate/dispatch/007 — A cluster deck offers what works in a sandbox.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_dispatch.rs`).
+- **Agent:** none; a shell on a direct agent host.
+- **Asserts:** the deck lists the dispatcher as the one mode it starts; its request for a project file is about the agent's own clone, says to push it once the user agrees, and how a team is then started.
+- **Does not assert:** the request on a machine deck (`dashboard/config-gen/*`).
+- **Platform coverage:** Linux.
+
+##### substrate/dispatch/008 — A dispatcher hears that a unit did not start, and starts it again itself.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_dispatch.rs`), with a stand-in for a cluster that has no room, and L0 unit (`src/agent_pty_team_work_tests.rs`).
+- **Agent:** none; shells on direct agent hosts that run the deck's real CLI, with a git shim in place of the transport.
+- **Asserts:** when a worker of a team whose orchestrator did not start runs, the dispatcher is told to tell the user before closing, not to close and dispatch again; one message for a single agent and one for a team, with Substrate's words marked as from outside the deck and what the dispatcher may do itself; the message outlives a restart of the deck under its own id; a refusal that comes before the unit has its task is answered with the same reason; with room again the same commands start both, and nobody approves anything.
+- **Does not assert:** Substrate's own refusal (`src/substrate/actors.rs`'s unit test; `substrate/kind/037`), or a real agent acting on the message.
+- **Platform coverage:** Linux.
+
+#### substrate/start
+
+##### substrate/start/001 — Cluster decks refuse shells and directory starts.
+- **Layer:** fast unit (`src/substrate/repository.rs`) and L2, lane 1 (`tests/e2e_substrate_repository.rs`).
+- **Agent:** none; requests which must be refused.
+- **Asserts:** each refusal explains why, and leaves no agent listed. The unit test adds a directory beside a repository, neither, and no command at all.
+- **Does not assert:** an agent caller's authority, covered by `substrate/check/004`.
+- **Platform coverage:** mac+linux+windows for the unit test; Linux for the L2 test.
+
+##### substrate/start/003 — The TUI's New agent form on a cluster deck asks for one agent, a team or a dispatcher, and has the deck read what was typed.
+- **Layer:** L1 TUI render and key handling (`src/ui_repository_form.rs`, with `insta` snapshots).
+- **Agent:** none.
+- **Asserts:** the form says what an empty branch and subdirectory mean and where each size comes from; choosing a team asks for its task instead of a command; typing, Tab and a paste fill it, and Enter on the last field has the deck read the repository, branch and subdirectory; nothing is read without a repository, or without a command for one agent, and the form says which is missing; while the deck reads, the form shows for how long, and Esc goes back with everything typed; a refusal shows the deck's reason and keeps what was typed.
+- **Does not assert:** the desktop's form (`substrate/work/004`), the review (`substrate/trust/011`) or the started agent (`substrate/pane/001`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/start/004 — A cluster deck withholds the verbs that work on its own folders.
+- **Layer:** fast unit (`src/daemon_protocol.rs`), with raw frames to a cluster deck's attach socket.
+- **Agent:** none.
+- **Asserts:** every `CAP_*` constant is either advertised or withheld by a cluster deck, never both; a machine deck advertises what it always did; listing folders, projects, preparing a team or workflow from a path, starting a prepared agent, and reading, approving or editing a project's trust and role commands are each refused before any handler with one reason, and nothing is written under the folder named.
+- **Does not assert:** the clients' views of a withheld capability, which read the advertised set (`daemon_bridge`'s New agent and project reasons), or `stop-daemon` and `restart-daemon`, which stay advertised until M9b.
+- **Platform coverage:** mac+linux+windows for the capability walk; mac+linux for the raw frames.
+
+##### substrate/start/005 — A start the cluster refuses reads start failed, with its reason.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), with a transport whose host cannot be made.
+- **Agent:** none.
+- **Asserts:** the pane's last line gives Substrate's reason and the agent ends; the link reads start failed, not failed; the placement keeps the reason, its badge reads `Substrate · start failed` and its card line is `Did not start:` with the reason.
+- **Does not assert:** the clients' rendering (`substrate/start/007` and the desktop's `AgentTilePlacement.test.tsx`), or a real cluster's refusal.
+- **Platform coverage:** mac+linux.
+
+##### substrate/start/006 — A checkout the host cannot make ends the pane as a start that failed.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), registry level over an in-process agent host.
+- **Agent:** none.
+- **Asserts:** the pane says the agent did not start on its host; the agent is listed to the clients with its start failed and a `Did not start:` line, and not among live agents; an attach stream opened before and one opened after both end; closing it removes it from the list.
+- **Does not assert:** git's own reason, since the checkout is refused before git runs (`substrate/start/008` covers a clone git refuses).
+- **Platform coverage:** mac+linux.
+
+##### substrate/start/010 — A failed start's reason outlives a client of another size.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), registry level over a transport whose host is refused.
+- **Agent:** none.
+- **Asserts:** after a start failed, clients attaching at two sizes other than the agent's each get their size applied and are sent the pane's line with the reason.
+- **Does not assert:** what each client draws (`substrate/start/007`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/start/011 — A start that fails while a client resizes still says why.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), registry level; the failure is forced between the resize's start and its taking the output lock.
+- **Agent:** none.
+- **Asserts:** the client whose attach resizes the pane is sent the line with the reason, and so is one of another size that attaches later.
+- **Does not assert:** what each client draws.
+- **Platform coverage:** mac+linux.
+
+##### substrate/start/012 — A restart that runs is no longer a failed start.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), registry level over an in-process agent host.
+- **Agent:** none (`cat`).
+- **Asserts:** a missing command, and a second one after it, each read as a failed start with their own reason; a restart with a command that exists is listed as a live agent, connected, with no reason and no `Did not start:` line; a client of another size is sent none of what it drew at the old one.
+- **Does not assert:** either client's card.
+- **Platform coverage:** mac+linux.
+
+##### substrate/start/013 — An agent that ran and ended with an error did start.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), registry level over an in-process agent host; the host's report of the error is made by the test.
+- **Agent:** none (`cat`).
+- **Asserts:** the pane's line says the agent ended and its host could not tell how, not that it did not start; its placement is not a failed start; after a resize a client is sent that line and nothing the agent drew.
+- **Does not assert:** a real failure to wait for the agent.
+- **Platform coverage:** mac+linux.
+
+##### substrate/start/014 — A pane registered as its link ends is told why.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`); the overlap is forced at four points of the start.
+- **Agent:** none.
+- **Asserts:** a pane registered after the link told the others why it failed, and before its end closed what was left, gets the reason once, ends, and reads that its start failed.
+- **Does not assert:** a client's view (`substrate/start/007`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/start/015 — A host's reason is cleaned once, for the record and the pane.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), registry level against a scripted host.
+- **Agent:** none.
+- **Asserts:** for a start the host could not make and for a session it refused, a reason with control sequences, marks that reorder text, a line break, a made-up token and 250,000 characters becomes one printable line of the reason's length limit with the token hidden; the pane's last line holds the record's reason word for word, and so does what a client of another size is sent.
+- **Does not assert:** every shape of token; the ring's cap, which a unit test beside `AgentBus` holds.
+- **Platform coverage:** mac+linux.
+
+##### substrate/start/007 — A start the cluster has no room for ends as failed in the TUI.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_failed_start.rs`), on the direct host stand-in with its start refused.
+- **Agent:** none.
+- **Asserts:** after a start from the TUI's New agent form, the pane gives the reason; the pane's border and the card read `Substrate · start failed`, the card with `Did not start:`, never `link lost`, and the pane reads disconnected; `ListAgents` lists the agent with the reason; an attach stream to it ends with `STREAM_END` after showing the reason; closing it removes it and the agent never ran.
+- **Does not assert:** the desktop app (its vitests: `AgentTilePlacement.test.tsx`, `terminalInput.test.ts`, `bridge.test.ts`), or a real cluster.
+- **Platform coverage:** linux.
+
+##### substrate/start/008 — A clone that fails ends as a failed start in the TUI.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_failed_start.rs`), on the direct host stand-in with a subdirectory the repository does not have.
+- **Agent:** none.
+- **Asserts:** the pane says the agent did not start on its host, then the same failed state as `substrate/start/007`, with the missing folder named.
+- **Does not assert:** a private repository's credential refusal.
+- **Platform coverage:** linux.
+
+##### substrate/start/016 — A branch the repository does not have is said in the TUI's form.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_failed_start.rs`), on the direct host stand-in.
+- **Agent:** none.
+- **Asserts:** the New agent form stays open with git's reason and what was typed, and the deck lists no agent.
+- **Does not assert:** the desktop's dialog (`NewAgentDialog.test.tsx` holds a refused start's text).
+- **Platform coverage:** linux.
+
+##### substrate/start/017 — A failed start stays listed until it is closed.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none: a Substrate stand-in that refuses the sandbox.
+- **Asserts:** two daemons after the one that saw the failure each list the agent under its id with the same `Did not start:` line, ask Substrate for nothing again and name no problem in the settings; once it is closed, the next daemon lists nothing.
+- **Does not assert:** the drawing in either client (`start/021` holds the TUI's).
+- **Platform coverage:** Unix.
+
+##### substrate/start/018 — A failed start survives a stop between any two writes.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none.
+- **Asserts:** the deck's saved state as it is before the reason is saved, before the sandbox is being deleted, before the deletion is confirmed and after it, and for a clone that failed: the next daemon deletes a sandbox that may be left, once, lists the agent with its reason, and the daemon after it deletes nothing; a deletion that fails is named in the settings and tried again.
+- **Does not assert:** Substrate's Control API (`substrate/kind/040` reaches a real one).
+- **Platform coverage:** Unix.
+
+##### substrate/start/019 — A recorded close of a failed start is finished after a restart.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none.
+- **Asserts:** the deck stops between the record of the close and the sandbox's deletion; the next daemon deletes the sandbox and lists nothing.
+- **Does not assert:** a close from a client.
+- **Platform coverage:** Unix.
+
+##### substrate/start/020 — A team role's failed start is listed after a restart.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none.
+- **Asserts:** the next daemon lists the role as ended, in the same pane, role and team, with the same `Did not start:` line.
+- **Does not assert:** how either client draws an ended role.
+- **Platform coverage:** Unix.
+
+##### substrate/start/021 — A failed start is still shown after the deck is replaced.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_adoption_clients.rs`), on the direct host stand-in.
+- **Agent:** none: the start is refused.
+- **Asserts:** the TUI's card reads `Substrate · start failed` and `Did not start:` with the reason before and after the daemon is replaced; after a close and another replacement the deck lists no agent.
+- **Does not assert:** the desktop.
+- **Platform coverage:** linux.
+
+##### substrate/start/022 — A team that did not start is started again.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, the repository behind a git shim.
+- **Agent:** none: shells.
+- **Asserts:** after a restart of the deck the failed orchestrator is still offered, with what its start was given, and a running worker is refused; neither a start that is only reviewed nor one that is prepared closes anything; the failed team is then closed with the ordinary close and the prepared one starts at the repository's newest commit.
+- **Does not assert:** either client (`start/026`, `desktop/start-again/001`), or the order in which the client library closes the team (`what_did_not_start_is_closed_only_once_the_new_start_is_prepared` in `src/daemon_client.rs`).
+- **Platform coverage:** linux.
+
+##### substrate/start/023 — The orchestrator is told of a worker that did not start.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, the repository behind a git shim.
+- **Agent:** none: shells.
+- **Asserts:** one message to the orchestrator names the worker and why it did not start, the reason framed as text from outside the deck; after a restart of the deck the same message waits, once, and none comes after the orchestrator confirmed it; the worker is not offered to be started again.
+- **Does not assert:** that an agent acts on the message.
+- **Platform coverage:** linux.
+
+##### substrate/start/024 — Only a person's start is made again.
+- **Layer:** L0 unit (`src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** a person's failed team and failed agent are offered; a team an agent started and a worker are not.
+- **Does not assert:** which agents count as failed (`start/031`), or the closing of what failed (`start/022`).
+- **Platform coverage:** Unix.
+
+##### substrate/start/025 — A deck that stops while a team is replaced still offers it.
+- **Layer:** L0 unit (`src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** with the deck's state as it is after the new start was prepared and after each of the old team's agents was closed, the old team is offered until its orchestrator is gone, its run kept however old it is, and the new start can be made.
+- **Does not assert:** a killed daemon (`start/022` replaces one).
+- **Platform coverage:** Unix.
+
+##### substrate/start/026 — A person starts a failed team again from its card.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_review.rs`), on the direct host stand-in, the repository behind a git shim.
+- **Agent:** none: shells.
+- **Asserts:** the orchestrator's card says why and `t: Start again`; `t` opens New agent filled in; the review says what is closed; Start runs the team, and the failed one is gone.
+- **Does not assert:** the desktop (`desktop/start-again/001`).
+- **Platform coverage:** linux.
+
+##### substrate/start/027 — A key typed into the pane of an agent that did not start names Start again.
+- **Layer:** L1 (`src/ui_restart_keystroke_tests.rs`); the desktop's half is Vitest (`desktop/src/lib/terminalInput.test.ts`, which compares the two clients' words, and `desktop/src/components/AgentTilePlacement.test.tsx`).
+- **Agent:** none.
+- **Asserts:** where the agent may be started again, the line names Start again and its key as configured; where it may not, or the key is unbound, it says only to close the pane.
+- **Does not assert:** the press itself (`start/026`).
+- **Platform coverage:** Unix.
+
+##### substrate/start/028 — What was prepared goes with its last agent.
+- **Layer:** L0 unit (`src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** closing one of two agents of a prepared start keeps it on disk, and closing the last one deletes it.
+- **Does not assert:** one no agent was started from, which goes after an hour (`start/025`).
+- **Platform coverage:** Unix.
+
+##### substrate/start/029 — An orchestrator is told of a worker that failed before it was there.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, the repository behind a git shim.
+- **Agent:** none: shells.
+- **Asserts:** a worker fails while its team has no orchestrator; the orchestrator is told once when it starts, also when the deck was restarted in between.
+- **Does not assert:** that an agent acts on the message.
+- **Platform coverage:** linux.
+
+##### substrate/start/030 — A TUI that was not there closes the roles that did not start.
+- **Layer:** L2 PTY, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, the repository behind a git shim.
+- **Agent:** none: shells.
+- **Asserts:** a TUI attached afterwards shows a tab for a team with one failed worker, and for a team none of whose roles started, with `Did not start`; closing the tab leaves the deck none of the team's agents.
+- **Does not assert:** the desktop (`desktop/src/components/AgentOverviewStop.test.tsx`).
+- **Platform coverage:** linux.
+
+##### substrate/start/031 — An agent that ran before a pane restart is no failed start.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`), on a scripted agent host.
+- **Agent:** none.
+- **Asserts:** an adopted agent whose host says that its newest run never started, in its greeting or later, is a failed start when its pane was never restarted; otherwise it ended, its host is kept, and nothing is saved as a failed start.
+- **Does not assert:** a pane restarted under the same daemon process, where the session itself knows that the agent ran.
+- **Platform coverage:** Unix.
+
+##### substrate/start/032 — A worker that did not start counts as told only with its message saved.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`).
+- **Agent:** none (`cat` stand-ins).
+- **Asserts:** with a full inbox the orchestrator is told once there is room, once, or by the next deck process when this one stops first; a message that could not be saved is told again after a restart, and one that was saved is not.
+- **Does not assert:** the message's words (`start/022`).
+- **Platform coverage:** Unix.
+
+##### substrate/start/035 — A failed start is told only once the message is written.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`).
+- **Agent:** none (`cat` stand-ins).
+- **Asserts:** while the deck cannot write its file yet, the dispatcher's inbox does not have the message, also when the inbox's owed messages are posted meanwhile; once it can, it does. When the write fails, the dispatcher has the message all the same.
+- **Does not assert:** the notices of a worker or a unit that exited, or the message's words (`start/022`).
+- **Platform coverage:** Unix.
+
+##### substrate/dispatch/009 — An agent names only an image a person chose.
+- **Layer:** fast unit (`src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** an agent's start takes the deck's image and one approved with that repository, and refuses any other, one the changed project file names included, listing what it may name; a person's start takes any; the launch of a sandbox has the image, and a role's goes over the deck's.
+- **Does not assert:** a real image in a cluster (`substrate/kind/067`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/dispatch/010 — An agent dispatches with an approved image alone.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_dispatch.rs`).
+- **Agent:** none; shells on direct agent hosts that run the deck's real CLI, with a git shim in place of the transport.
+- **Asserts:** `--image` with one nobody chose is answered with the image the agent may use, and nothing starts; with that one the unit starts and the answer names it.
+- **Does not assert:** a team.
+- **Platform coverage:** Linux.
+
+##### substrate/dispatch/011 — An agent's image is checked again when it starts.
+- **Layer:** fast unit (`src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** an image that an agent named and that is not approved any more when its agent starts is refused with those it may name now, also from an orchestrator of a team that runs; a person's choice and that team's own images still start.
+- **Does not assert:** the check before the repository is read (`substrate/dispatch/009`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/start/036 — Start again has the image a person gave.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, the repository behind a git shim.
+- **Agent:** none: shells.
+- **Asserts:** a failed team is offered again with the image a person typed for it and no size of its own.
+- **Does not assert:** an agent stopped at its memory limit, or the clients' forms.
+- **Platform coverage:** linux.
+
+##### substrate/start/038 — A person is told what to do when there is no room.
+- **Layer:** L2 process integration, lane 1 (`tests/e2e_substrate_dispatch.rs`), on the direct host stand-in, with a stand-in for a cluster that has no room.
+- **Agent:** none: shells.
+- **Asserts:** the pane of an agent a person started says why it did not start and then what they can do, also after a restart of the deck; a dispatcher's own pane and the message about a dispatched unit do not say it.
+- **Does not assert:** the clients' drawing of the pane, which shows it as any output.
+- **Platform coverage:** linux.
+
+##### substrate/start/033 — An orchestrator hears why a worker had no room, and starts one again itself.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, with a stand-in for a cluster that has no room.
+- **Agent:** none: shells.
+- **Asserts:** an on-demand worker that was given a task and did not start is told of once, with why, marked as from outside the deck, that nothing of the task was done, and that the orchestrator may start a new one itself; the unread message outlives a restart of the deck under its own id, and once confirmed no restart brings a second one; with room again the same delegate starts a worker, which gets the task.
+- **Does not assert:** a team that starts all its roles at once, whose worker is not started again alone.
+- **Platform coverage:** linux.
+
+##### substrate/start/037 — A start waits for a slow image, and says why its sandbox crashed.
+- **Layer:** fast unit (`src/substrate/actors.rs`), on a stand-in for Substrate's control plane with a paused clock.
+- **Agent:** none.
+- **Asserts:** a call that runs out of time is made again for the same actor until it runs; a crash says the reason Substrate gives, at once, after a first call that ran out of time, and when the next call is refused because of it; a wake whose first call meets other work on the actor is made again until it runs, and names that answer at its limit; a start ends at its limit; no room, a refusal and an unreachable control plane are told after one call.
+- **Does not assert:** a real cluster's image fetch.
+- **Platform coverage:** mac+linux.
+
+##### substrate/start/039 — A waiting start does not wait for the removal lock.
+- **Layer:** fast unit (`src/substrate/actors.rs`), on a stand-in for Substrate's control plane with a paused clock.
+- **Agent:** none.
+- **Asserts:** while another session holds the lock, a start that waits for its image ends at its limit, at once when its agent is closed, and as being removed when a removal of the deck began before.
+- **Does not assert:** a volume that does not answer.
+- **Platform coverage:** mac+linux.
+
+##### substrate/start/040 — What Substrate says holds no credential.
+- **Layer:** fast unit (`src/substrate/control.rs`).
+- **Agent:** none.
+- **Asserts:** a token or an address with a password in a crash reason or a refusal is hidden where the text enters the deck, also one that the length limit would cut.
+- **Does not assert:** a credential of a kind the deck does not know.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/start/041 — A kept image that is none is not replaced by the deck's.
+- **Layer:** fast unit (`src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** a start whose kept image is not pinned by digest is refused, naming the image and why.
+- **Does not assert:** an agent that already has its sandbox, which is not made again.
+- **Platform coverage:** mac+linux.
+
+##### substrate/start/009 — An agent whose start failed reads Error, not working, in either client.
+- **Layer:** desktop Rust unit (`desktop/src-tauri/src/dto.rs`, `start_009_a_failed_start_maps_to_error_not_running`); Vitest (`desktop/src/components/AgentOverview.test.tsx`, `substrate/start/009: the Dashboard row of a failed start reads error, not working` and `substrate/start/009: the pane header of a failed start reads error, not working`); L2, lane 1 (`tests/e2e_substrate_failed_start.rs`, `start_009_a_failed_start_reads_error_not_working_in_the_tui`) for the TUI half, on the direct host stand-in with its start refused.
+- **Agent:** none.
+- **Asserts:** a listed record whose placement reads start failed, with a framed Substrate reason and no hook state, maps to the webview with its unframed `Did not start:` line, its `Substrate · start failed` badge and the status `error`, never `running`, `thinking`, `working` or `compacting`; through the live projection (`mapDesktopSnapshot`) from that DTO, the Dashboard row and the pane header each read `error` with the error mark and none of Running, Working, Thinking or Compacting, and the deck's status column for it is `failed`; in the TUI, once the card reads `Substrate · start failed` with `Did not start:` and the pane reads disconnected, the card's title names the agent's type (`Pi · widgets`), reads `● Error` and no `No agent`, the stats bar reads `1 active` and `1 error`, and nothing on the screen reads `Thinking`, `Working`, `Compacting` or `Running`.
+- **Does not assert:** a failed start with a live snapshot, or an ordinary hookless agent still reading `running` (`dto::tests::record_whose_start_failed_reads_error`, `record_without_hook_state_is_still_running`); the card's title naming each agent type (`ui::tests::a_card_whose_start_failed_reads_error`).
+- **Platform coverage:** mac+linux+windows for the desktop units; linux for the TUI half.
+
+
+#### substrate/memory
+
+##### substrate/memory/001 — What Substrate says of an actor is read as how its sandbox ended.
+- **Layer:** L0 unit (`src/substrate/control.rs`).
+- **Agent:** none.
+- **Asserts:** a crash with Substrate's memory message is out of memory, one with other words keeps them, framed, an actor that Substrate does not know was deleted, one that runs or sleeps has not ended, and a question that is refused or not answered is an error, not an end.
+- **Does not assert:** the call itself, or that Substrate sends that message (`substrate/kind/059`).
+- **Platform coverage:** Unix.
+
+##### substrate/memory/002 — An agent whose sandbox ended says how, instead of reconnecting for ever.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none (scripted link).
+- **Asserts:** each of the three ends gives its sentence, with the memory it had, and no word of a kept sandbox; the transport is asked when the link of an agent taken back cannot be made again, and not while a new agent's first attach is tried again.
+- **Does not assert:** a real cluster.
+- **Platform coverage:** Unix.
+
+##### substrate/memory/003 — A wake that meets a sandbox that ended is not tried again.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none (scripted link).
+- **Asserts:** typing to a sleeping agent whose sandbox ended reads as lost, not as wake failed.
+- **Does not assert:** a real cluster.
+- **Platform coverage:** Unix.
+
+##### substrate/memory/004 — Files kept at hand are not counted as memory in use.
+- **Layer:** L0 unit (`src/agent_host/procs.rs`).
+- **Agent:** none.
+- **Asserts:** the use is the memory less what is free and what the system keeps only at hand, the files in the memory's own file system included; the processors' time leaves out waiting; text it does not know is no reading.
+- **Does not assert:** gVisor's own numbers (`substrate/kind/060`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/memory/005 — The processors' share is that between two readings.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/procs.rs`).
+- **Agent:** none.
+- **Asserts:** the first reading after a connection has no share, the next has, one right after it keeps that share, and a cut forgets both.
+- **Does not assert:** how often it is read.
+- **Platform coverage:** Unix.
+
+##### substrate/memory/006 — Twice the memory it had is suggested.
+- **Layer:** L0 unit (`src/substrate/sizes.rs`).
+- **Agent:** none.
+- **Asserts:** it is doubled in its own unit, and what is no size gives no suggestion.
+- **Does not assert:** the form (`substrate/memory/010`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/memory/007 — Of what ran, one agent that a person started is started again.
+- **Layer:** L0 unit (`src/substrate/repository_runs.rs`).
+- **Agent:** none.
+- **Asserts:** it is offered for a person's one agent, not for an agent's and not for a team.
+- **Does not assert:** that it ran out of memory (`substrate/memory/011`, `012`).
+- **Platform coverage:** Unix.
+
+##### substrate/memory/008 — A role whose sandbox ended says how.
+- **Layer:** L0 unit (`src/ended_role.rs`).
+- **Agent:** none.
+- **Asserts:** the reason and the headline both clients show are the sentence, unframed.
+- **Does not assert:** the drawing.
+- **Platform coverage:** Unix.
+
+##### substrate/memory/009 — A card shows what its sandbox uses, and how it ended.
+- **Layer:** L1 (`src/ui.rs`, `TestBackend`); Vitest for the desktop's pane header (`desktop/src/components/AgentTilePlacement.test.tsx`).
+- **Agent:** none.
+- **Asserts:** the size comes before the use, and after it once the use is close to the limit, so a card with one free row shows what matters; where there is room for it, an agent close to the limit also says that a running agent keeps its size and what to do; an agent out of memory reads Error, its badge, its sentence and `t: Start again larger`.
+- **Does not assert:** the reading.
+- **Platform coverage:** Unix.
+
+##### substrate/memory/010 — The form says what the agent was stopped at and what it suggests.
+- **Layer:** L1 (`src/ui_repository_form.rs`, `TestBackend`).
+- **Agent:** none.
+- **Asserts:** the line stands above the filled-in fields, and is absent for a start that failed.
+- **Does not assert:** the start (`substrate/memory/011`).
+- **Platform coverage:** Unix.
+
+##### substrate/memory/011 — A person sees the use, and starts a stopped agent again larger.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_memory.rs`), on direct agent hosts told how they end.
+- **Agent:** none (shell stand-in).
+- **Asserts:** the card shows the use, then that it is close to the limit, then out of memory; `t`, the review and Start run the same command with twice the memory, and the old agent is gone.
+- **Does not assert:** a real memory limit (`substrate/kind/059`).
+- **Platform coverage:** linux.
+
+##### substrate/memory/012 — An orchestrator is told once of a worker that ran out of memory.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_memory.rs`), on direct agent hosts told how they end.
+- **Agent:** none (shell stand-ins).
+- **Asserts:** the role is not offered to be started again; the one message names the worker, what is lost and twice the memory, outlives a killed deck under its id, and is not sent again once confirmed.
+- **Does not assert:** a full inbox (`substrate/start/032`).
+- **Platform coverage:** linux.
+
+##### substrate/memory/020 — Start again larger keeps the image.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_memory.rs`), on direct agent hosts told how they end.
+- **Agent:** none (shell stand-ins).
+- **Asserts:** an agent a person gave an image is offered again with it and twice the memory, and the one started so has both and the same CPU.
+- **Does not assert:** which image a sandbox runs (`substrate/kind/067`).
+- **Platform coverage:** linux.
+
+##### substrate/memory/013 — A dispatcher is told once of a unit that ran out of memory.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_memory.rs`), on direct agent hosts told how they end.
+- **Agent:** none (shell stand-ins).
+- **Asserts:** the same for a dispatched agent, which a person is not offered to start again.
+- **Does not assert:** a dispatched team.
+- **Platform coverage:** linux.
+
+##### substrate/memory/014 — Another end is told in Substrate's words.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_memory.rs`), on direct agent hosts told how they end.
+- **Agent:** none (shell stand-ins).
+- **Asserts:** unknown words are shown framed and a deleted sandbox as deleted, both without a word of memory or of a kept sandbox, before and after the deck was killed; neither is started again, and both close.
+- **Does not assert:** a real cluster.
+- **Platform coverage:** linux.
+
+##### substrate/memory/015 — A reading of the use lasts until the next question or a cut.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/procs.rs`).
+- **Agent:** none.
+- **Asserts:** a question that is not answered in time, or answered without a reading, leaves no use, and so does a cut between an answer's arrival and its reader.
+- **Does not assert:** that clients hear of it (`substrate/memory/016`).
+- **Platform coverage:** Unix.
+
+##### substrate/memory/016 — The use is shown against the size the agent was given.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none (scripted link).
+- **Asserts:** the limit is the size the deck gave; a sandbox that says it uses nothing, or over a tenth more memory than that, shows no line, and one whose processors read as over what it has shows what it has; the link's watcher hears each time the line goes or comes back.
+- **Does not assert:** that the size is the sandbox's real limit (`substrate/kind/060`).
+- **Platform coverage:** Unix.
+
+##### substrate/memory/017 — A sandbox that does not answer does not hold up another's sleep.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`), the sleep monitor over two scripted links.
+- **Agent:** none.
+- **Asserts:** in one look, the agent whose sandbox answers is put to sleep before the deck gives up on the silent one, which stays awake.
+- **Does not assert:** a real suspend.
+- **Platform coverage:** Unix.
+
+##### substrate/memory/018 — An orchestrator hears that a worker with an open task is gone.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_memory.rs`), on direct agent hosts told how they end, a deck for each case.
+- **Agent:** none (shell stand-ins).
+- **Asserts:** a coder that confirmed its task ends with its sandbox, failed or deleted, while the deck runs and while it is down; each time the orchestrator holds one message with the task's id that says the worker exited without `work-done`, and still only one after another restart.
+- **Does not assert:** a worker without an open task, of which the orchestrator is not told, or a real cluster.
+- **Platform coverage:** linux.
+
+##### substrate/memory/019 — A dispatcher hears that a unit is gone.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_memory.rs`), on direct agent hosts told how they end, a deck for each case.
+- **Agent:** none (shell stand-ins).
+- **Asserts:** a dispatched agent that has not reported ends with its sandbox, failed or deleted, while the deck runs and while it is down; each time the dispatcher holds one message that names the unit and says it ended without reporting, and still only one after another restart.
+- **Does not assert:** a dispatched team, or a real cluster.
+- **Platform coverage:** linux.
+
+#### substrate/removal
+
+##### substrate/removal/001 — Another deck's sandboxes, and every template, stay.
+- **Layer:** L0 unit (`src/substrate/removal.rs`), against a stand-in atespace.
+- **Agent:** none.
+- **Asserts:** the removal deletes the sandboxes with the deck's prefix or in its actor map; two with another prefix, the template and its warm-up stay; it is complete, also with an unanswered template create, and names what it kept with why, the command for each and the owner's steps to leave out; once the others are gone, removing again deletes the rest.
+- **Does not assert:** a real cluster (`substrate/kind/048` covers a deck alone in its atespace).
+- **Platform coverage:** all.
+
+##### substrate/removal/002 — A sandbox of the deck's own that stays still holds the removal up.
+- **Layer:** L0 unit (`src/substrate/removal.rs`), against a stand-in atespace.
+- **Agent:** none.
+- **Asserts:** with one of its own sandboxes refused and another deck's beside it, the removal is incomplete, and lists each under its own reason; no template is deleted.
+- **Does not assert:** a real cluster.
+- **Platform coverage:** all.
+
+#### substrate/restart
+
+##### substrate/restart/001 — A newer saved format stops startup before writing.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_repository.rs`).
+- **Agent:** none.
+- **Asserts:** after damaging the daemon's own format file with a future number, startup fails with the upgrade instruction, accepts no client, and leaves the saved file names and bytes intact.
+- **Does not assert:** deployment rollback through Helm or GitOps.
+- **Platform coverage:** Linux.
+
+##### substrate/restart/002 — A truncated actor map stops startup before writing.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_repository.rs`).
+- **Agent:** none.
+- **Asserts:** truncating the daemon's own map causes startup refusal without changing the saved file names or bytes.
+- **Does not assert:** every filesystem permission failure or cleanup of a real actor.
+- **Platform coverage:** Linux.
+
+##### substrate/restart/003 — SIGTERM replacement keeps the agent and applies input at most once.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_restart.rs`).
+- **Agent:** interactive Pi stand-in on the direct provisioner.
+- **Asserts:** replacement of the actual daemon process keeps the same agent; an independent receipt ledger counts typed lines; the deck's listing reports the agent taken back, and the clients' restart lines built from it explain lost output and uncertain input; a concurrent deck command ends and its own terminal report distinguishes success, a fetch known not to have been sent (no message taken and no delivery-uncertainty claim), one the daemon did not answer in time before it was sent (no message taken), and a sent fetch whose delivery is uncertain (may already, check, again). Any other failure text is rejected. A deck message posted before the command is printed at most once, only by a command that succeeded, and is named in the restart notice when it was not printed; the next fetch does not print it, and prints a message posted after the restart exactly once.
+- **Does not assert:** that a terminal redraw proves execution, or a request held at the precise side-effect/acknowledgement boundary.
+- **Platform coverage:** Linux.
+
+##### substrate/restart/004 — SIGKILL replacement keeps the agent and applies input at most once.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_restart.rs`).
+- **Agent:** interactive Pi stand-in on the direct provisioner.
+- **Asserts:** the same contract as `substrate/restart/003` after an ungraceful daemon death.
+- **Does not assert:** loss of the agent host or its node.
+- **Platform coverage:** Linux.
+
+##### substrate/restart/005 — Held input completion after earlier traffic does not swallow new typing.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_restart.rs`).
+- **Agent:** interactive Pi stand-in on the direct provisioner.
+- **Asserts:** nonzero frame and byte traffic followed by a held InputDone acknowledgement and daemon replacement still allows new typing, without duplicated lines.
+- **Does not assert:** bytes physically held before being written to the PTY, or low-level connection-frame replay suppression.
+- **Platform coverage:** Linux.
+
+##### substrate/restart/053 — A fetch a stopped daemon never answered took no message.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_restart.rs`).
+- **Agent:** interactive Pi stand-in on the direct provisioner.
+- **Asserts:** with the daemon stopped (SIGSTOP) before the deck command asks it anything, the command ends saying the daemon did not answer in time and no message was taken; after that daemon is killed and replaced, the message is named in the restart notice, the next fetch does not print it, and a message posted after the restart is printed exactly once; `substrate/restart/003`'s other assertions hold too.
+- **Does not assert:** a daemon that answers after the command gave up.
+- **Platform coverage:** Linux.
+
+##### substrate/restart/054 — A start still cloning goes on after the deck is replaced.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_restart_clone.rs`).
+- **Agent:** interactive Pi stand-in on the direct provisioner, its repository's clone held open by the test's git.
+- **Asserts:** after SIGTERM and after SIGKILL of the daemon, the clone goes on; a client attached at another size sees the checkout's line and then the agent, started once and at that size; a line typed after the restart arrives exactly once, one typed before it at most once; the placement reads connected with no start error.
+- **Does not assert:** a deck pod deleted during a clone on a cluster, or a host built before its greeting said whether the agent ran (`substrate/restart/057`).
+- **Platform coverage:** Linux.
+
+##### substrate/restart/055 — A clone that fails after the deck is replaced says why.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_restart_clone.rs`).
+- **Agent:** none starts; a Pi stand-in is asked for.
+- **Asserts:** the pane ends with the line saying the agent did not start and git's reason, and the listing keeps the agent with its start failed and that same reason.
+- **Does not assert:** either client's card (`substrate/start/008`).
+- **Platform coverage:** Linux.
+
+##### substrate/restart/056 — A close during the clone after a restart still cancels it.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_restart_clone.rs`).
+- **Agent:** none starts; a Pi stand-in is asked for.
+- **Asserts:** closing the agent ends its pane, stops the git at the clone and removes the agent from the listing; the agent was never started.
+- **Does not assert:** an actor's deletion on a cluster.
+- **Platform coverage:** Linux.
+
+##### substrate/restart/057 — An adopted agent is asked to redraw only once it ran.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`) against a scripted host.
+- **Agent:** none.
+- **Asserts:** for an agent started from a repository, a host whose greeting says the agent has not run, or does not say, is sent no signal, its agent may not sleep, and a start it then reports failed is a failed start with the reason; one whose greeting says the agent ran is sent one SIGWINCH, its agent may sleep, and an error in its end is not a failed start.
+- **Does not assert:** a real host of an earlier build.
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/058 — An adopted agent out of reach is kept, and taken back when its host answers.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`) against a served agent host, reached through a socket path that leads nowhere until the test links it.
+- **Agent:** shell stand-in on an agent host.
+- **Asserts:** past the limit a new start gives up at, an adopted agent whose host cannot be reached still reads as reconnecting, its pane has not ended and its sandbox's cleanup has not run; once the host can be reached it is taken back, the link reads connected and a typed line reaches the same agent.
+- **Does not assert:** Substrate's router being down in a real cluster, or that a new start still gives up at its limit (`a_host_never_reached_ends_the_session_after_the_first_attach_limit` in the same file does).
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/061 — An agent an upgrade cannot take back keeps its sandbox.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), a cluster deck's registry over served agent hosts, with a counting cleanup standing in for the actor's deletion.
+- **Agent:** shell stand-in on an agent host.
+- **Asserts:** for each answer that refuses an adoption for good (a newer link, `INCOMPATIBLE`, an image too old, another generation, generation 0 after a restart, `UNAUTHORIZED`), the sandbox is not deleted; the problem line names it, says it was kept and to close the agent, and for a link the agent cannot speak, that going back to the version of DOT Deck that started it can take it back; the agent is listed as lost and cannot be restarted in its pane; the saved entry is unchanged on disk, so the earlier version adopts it again; a close deletes the sandbox.
+- **Does not assert:** a real image upgrade in a cluster; how either client draws it (`substrate/restart/063`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/062 — A sandbox that restarted under its agent is kept.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), with the agent's host replaced by a restarted one through a socket path the test relinks.
+- **Agent:** shell stand-in on an agent host.
+- **Asserts:** a running agent whose host restarts ends with its sandbox kept: the pane says the host restarted, the sandbox is not deleted and the agent stays listed until a close, which deletes it.
+- **Does not assert:** Substrate's own wake or `RevertActor`; the files a restarted sandbox keeps (Substrate's behaviour, read from its source).
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/063 — An agent that ends by itself stays until it is closed.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), a cluster deck's registry over a served agent host.
+- **Agent:** a shell stand-in that exits by itself.
+- **Asserts:** the ended agent stays listed, as ended with its sandbox kept, its sandbox is not deleted, and it is listed the same after the daemon restarts; a close then deletes the sandbox.
+- **Does not assert:** a client's rendering (the `ui.rs` card test, `AgentTilePlacement.test.tsx` and `dto.rs` cover the line both clients draw).
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/064 — A pane restart the map cannot keep leaves the agent running.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** a shell stand-in that echoes what it reads.
+- **Asserts:** with the state directory read-only, a pane restart is refused saying the agent was not restarted, before the running agent is stopped: the same agent stays listed and answers a typed line, and its sandbox is not deleted.
+- **Does not assert:** a state volume that fails in another way than refusing writes.
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/065 — A pane restart that fails halfway keeps the sandbox.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), with a test hook that makes the state directory read-only after the old agent is stopped.
+- **Agent:** a shell stand-in that echoes what it reads.
+- **Asserts:** the new agent cannot start, the sandbox is not deleted, the agent stays listed as ended, and a close deletes the sandbox.
+- **Does not assert:** a client's rendering of the ended agent.
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/066 — An agent the map cannot keep is not started.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), with the state directory made read-only before the deck saves that the agent started.
+- **Agent:** a shell stand-in that writes a sentinel file when it runs.
+- **Asserts:** the agent is listed as a failed start whose reason says the deck could not save it, and the host never runs its command (no sentinel file).
+- **Does not assert:** a full disk in a real cluster.
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/067 — A rollback keeps an agent that ran.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), calling the rollback a start-agent runs when the agent's inbox refuses its first prompt (`spawn::close_started_agents`).
+- **Agent:** a shell stand-in that writes a sentinel file when it runs.
+- **Asserts:** after the agent ran, the rollback leaves it listed and its sandbox not deleted, and a person's close then deletes it; an agent whose host never greeted the deck is deleted by the same rollback at once.
+- **Does not assert:** the start-agent handler's reply text, or a real cluster.
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/068 — A pane that cannot attach leaves an agent in Substrate running.
+- **Layer:** fast unit (`src/embedded_pane.rs`), against a scripted daemon that starts the agent and refuses the pane's attach.
+- **Agent:** none (`cat` named in the start the scripted daemon answers).
+- **Asserts:** on a daemon that advertises a deck in its cluster, the TUI sends no stop and the failure says the agent was left running with its sandbox; a daemon that does not answer where its agents run is sent no stop either, and the failure says that where the agent runs was not confirmed and how to close it, not that it is in Substrate; on a deck on a machine it stops the agent, as before.
+- **Does not assert:** the agent's card on the dashboard afterwards (the daemon's start surfaces it in every client).
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/069 — A rollback never deletes the sandbox of an agent that started.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), calling `spawn::close_started_agents` with the host's first attach held open until the rollback has chosen what to close.
+- **Agent:** a shell stand-in that writes a sentinel file when it runs.
+- **Asserts:** the host greets the deck between the rollback's choice and its close, the agent is then not started, and the sandbox deleted never ran it.
+- **Does not assert:** the other order, where the agent started before the choice and is kept (`substrate/restart/067`), or a real cluster.
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/070 — A rollback whose close is refused leaves the agent as it was.
+- **Layer:** fast unit (`src/agent_link/remote_pty/tests.rs`), calling `spawn::close_started_agents` while the deck's state directory cannot be written.
+- **Agent:** none (`cat` named in a start whose host never greets the deck).
+- **Asserts:** the refused close is reported as its own outcome with its reason, the agent stays listed with its sandbox, its pane stays registered and takes delegations again, and no pane-closed announcement is sent; a person's close then deletes the sandbox.
+- **Does not assert:** the start's reply and the dispatch's error, which say the agent may still be running (unit tests in `src/daemon_protocol.rs` and `src/spawn.rs`), or a real cluster.
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/006 — The actor map is read back as it was written, owner-only.
+- **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
+- **Agent:** none.
+- **Asserts:** entries saved, updated and forgotten by one process are read back as written by the next; the map's mode leaves group and others nothing; the format file holds this build's number.
+- **Does not assert:** that a daemon writes the map at the right moments of a start (`substrate/restart/003` covers that end to end).
+- **Platform coverage:** every platform the unit tier runs on; the mode check is Unix only.
+
+##### substrate/restart/007 — A newer format or a cut actor map is refused before anything is written.
+- **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
+- **Agent:** none.
+- **Asserts:** a format number above this build's is refused with the upgrade instruction, a bare number and text that is not JSON with a reason saying the file holds no format number, and a cut map with a reason naming the actor map; no lock file is made in any of these cases.
+- **Does not assert:** the daemon's exit on either (`substrate/restart/001` and `/002`).
+- **Platform coverage:** every platform the unit tier runs on.
+
+##### substrate/restart/008 — A command the old daemon ran, unanswered and unacknowledged, is not run again, and its caller ends.
+- **Layer:** L0 unit over a real link (`src/agent_host/link_tests.rs`).
+- **Agent:** `cat` behind an attach relay, in an in-process agent host.
+- **Asserts:** the old daemon reads the agent's deck command whole and goes without answering or acknowledging any frame; a daemon process adopting the host is never handed the command, which so took effect once, and the command's caller ends with nothing written back.
+- **Does not assert:** a real deck command's effect on the deck's state (`substrate/restart/003` runs one end to end).
+- **Platform coverage:** Unix.
+
+##### substrate/restart/009 — Keystrokes held before the terminal arrive once after adoption.
+- **Layer:** L0 unit over a real link (`src/agent_host/link_tests.rs`).
+- **Agent:** `cat` in an in-process agent host.
+- **Asserts:** the host admits keystrokes and holds them before writing them to the terminal (`E2E_HOLD_INPUT_WRITE_FILE`); the adopting daemon's greeting counts them admitted and not done; after the hold, the held line and the new daemon's lines each reach the agent once, in order, and the done count goes on from the host's.
+- **Does not assert:** keystrokes the old daemon queued that the host never admitted (they are lost, which the pane's notice says).
+- **Platform coverage:** Unix.
+
+##### substrate/restart/010 — Status reported while the deck was down reaches the next daemon, up to the host's limit, then a gap.
+- **Layer:** L0 unit (`src/agent_host/link_tests.rs`): over a real link, and on the host's log.
+- **Agent:** `cat` behind a hook relay, in an in-process agent host.
+- **Asserts:** hooks reporting status while no daemon is attached return at once and reach the adopting daemon in order; past the host's limit every report is still taken, the newest up to the limit are kept in order, and one gap names the oldest that gave way.
+- **Does not assert:** how a client shows the gap.
+- **Platform coverage:** Unix for the link half; every platform the unit tier runs on for the log half.
+
+##### substrate/restart/011 — A daemon killed while Substrate makes the actor leaves no stray actor.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none: a transport whose actor request never gets its answer.
+- **Asserts:** the start is in the actor map, naming its actor, before Substrate is asked for it; the next daemon process, reading the saved state as it was at that moment, hands that actor to the remover, runs nothing, and lists the agent as a start that failed until a person closes it.
+- **Does not assert:** Substrate's Control API deleting the actor (`substrate/kind/030` reaches a real one); the remover here is the test's.
+- **Platform coverage:** Unix.
+
+##### substrate/restart/012 — Agent ids outlive the daemon process.
+- **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
+- **Agent:** none: the registry's id reservation.
+- **Asserts:** the next daemon process of a cluster deck keeps the id the first process chose for the deck's agent ids, and hands out no agent id an earlier process gave, though no saved agent holds the highest one.
+- **Does not assert:** a client keeping a pane across a restart (`substrate/restart/003` reattaches to the same pane).
+- **Platform coverage:** every platform the unit tier runs on.
+
+##### substrate/restart/013 — A client finds the same agents under the same ids after a restart.
+- **Layer:** L2 e2e, headless daemon (`tests/e2e_substrate_adoption_clients.rs`).
+- **Agent:** `cat` on a direct agent host (`DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT`).
+- **Asserts:** after the test's daemon is replaced with `SIGTERM`, `Hello` names a new process in `instance_id` and the same `agent_ids`, a client's incarnation for the deck is the same, the agent is listed under its id, and the next agent gets another id.
+- **Does not assert:** a client's rendering across the restart (`substrate/restart/027`).
+- **Platform coverage:** Linux.
+
+##### substrate/restart/014 — The saved state is kept private.
+- **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
+- **Agent:** none.
+- **Asserts:** a state directory that is a symlink is refused with nothing written where it points; a directory others may enter is made owner-only; a map readable by others becomes owner-only on the next write; a symlink planted at the old fixed temporary name, or at the lock's name, is never written through.
+- **Does not assert:** another user's view on a shared volume.
+- **Platform coverage:** Unix.
+
+##### substrate/restart/015 — The format is checked again once the lock is held.
+- **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
+- **Agent:** none.
+- **Asserts:** a format file a newer build wrote while this process waited for the lock stops the open before anything is written.
+- **Does not assert:** the daemon's exit message (`substrate/restart/001`).
+- **Platform coverage:** every platform the unit tier runs on.
+
+##### substrate/restart/016 — The actor map keeps no value the sandbox does not get.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** `cat` in an in-process agent host.
+- **Asserts:** the saved environment holds the deck's own variables and nothing else of the pane's environment: no session key, password or unrelated variable reaches the file.
+- **Does not assert:** what the agent's own environment holds on the host.
+- **Platform coverage:** Unix.
+
+##### substrate/restart/017 — A host running another generation is not adopted.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** a shell stand-in in an in-process agent host, restarted once in its pane.
+- **Asserts:** adopting with a saved generation behind the host and one ahead of it each ends the pane saying the agent cannot be taken back, cleans the launch up and delivers nothing typed; adopting with the generation the host runs works, typing reaches the agent, and a pane restart afterwards starts it again.
+- **Does not assert:** hooks after the control adoption.
+- **Platform coverage:** Unix.
+
+##### substrate/restart/018 — A host older than adoption is not adopted.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** `cat` in an in-process agent host behind the before-adoption seam.
+- **Asserts:** a host that sends no input counts is refused at adoption with the reason to rebuild the image, and nothing typed reaches the agent.
+- **Does not assert:** a real older agent image.
+- **Platform coverage:** Unix.
+
+##### substrate/restart/019 — A pane restart the map cannot keep fails.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** a shell stand-in in an in-process agent host.
+- **Asserts:** with the state directory read-only, restarting the pane fails saying the actor map could not be written, the saved entry is unchanged while the directory still refuses writes, no entry names the restart once it takes them again, and nothing new starts on the host.
+- **Does not assert:** a first start the map cannot keep (`substrate/restart/029` for the id half).
+- **Platform coverage:** Unix.
+
+##### substrate/restart/020 — A sandbox that could not be deleted is kept and deleted again.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** `cat` in an in-process agent host, whose cleanup fails.
+- **Asserts:** a closed agent whose deletion failed stays in the map with the reason and shows as a problem; the next start deletes it again rather than adopting it, keeps it with the newer reason while that fails, and forgets it once it works.
+- **Does not assert:** a client rendering the problem line.
+- **Platform coverage:** Unix.
+
+##### substrate/restart/021 — A frame the old connection holds does not take effect after adoption.
+- **Layer:** L0 unit (`src/agent_host/link_tests.rs`).
+- **Agent:** `cat` in an in-process agent host.
+- **Asserts:** with the host holding keystrokes before the terminal and the old daemon still connected, a frame the old connection's reader holds never takes effect after a new daemon's adopting greeting, so the new daemon's line reaches the agent rather than being taken for one already applied.
+- **Does not assert:** the race deterministically: the test passed before the fence too, since nothing in it holds the old connection's read at the moment of the attach.
+- **Platform coverage:** Unix.
+
+##### substrate/restart/022 — A pane restart after adoption starts in the clone.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** a shell stand-in in an in-process agent host, over a link that does not pass the deck's folder, as an actor's does.
+- **Asserts:** an agent started on a repository's branch in a subdirectory, adopted by a second registry from the actor map, restarts in its pane in that subdirectory of the clone, not in the host's work directory.
+- **Does not assert:** a real actor (`substrate/kind/*`).
+- **Platform coverage:** Unix.
+
+##### substrate/restart/023 — Sites allowed for one agent stay allowed after a restart.
+- **Layer:** L0 unit (`src/agent_pty.rs`).
+- **Agent:** none: a policy recorder for the actor's egress policy.
+- **Asserts:** a site allowed for the agent alone is kept in the actor map, and after adoption by a second registry the next policy written for the still-running actor holds it with the newly allowed one.
+- **Does not assert:** Substrate applying the policy.
+- **Platform coverage:** Unix.
+
+##### substrate/restart/024 — The last status is shown after the deck is replaced.
+- **Layer:** L2 PTY-attached (`tests/e2e_substrate_adoption_clients.rs`).
+- **Agent:** a shell stand-in on a direct agent host, started from a repository in the TUI.
+- **Asserts:** an agent that reported Needs Input and nothing since is listed by the new daemon as needing input, and its card reads Needs Input, after its daemon is replaced.
+- **Does not assert:** the desktop app's card (it renders the same daemon record).
+- **Platform coverage:** Linux.
+
+##### substrate/restart/025 — The card names messages the agent had not confirmed.
+- **Layer:** L2 PTY-attached (`tests/e2e_substrate_adoption_clients.rs`).
+- **Agent:** a shell stand-in on a direct agent host that never fetches its mail.
+- **Asserts:** a deck message posted to the agent is kept in the actor map, and after the daemon is replaced the agent's TUI card says DOT Deck restarted and that the message may not have arrived and is not sent again, naming its id.
+- **Does not assert:** a message taken and not confirmed.
+- **Platform coverage:** Linux.
+
+##### substrate/restart/026 — The restart lines name at most three messages.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none.
+- **Asserts:** the shared formatter both clients use gives the restart line, then, of seven ids one of which is not shaped as a message id, names the first three valid ones and counts the other three; with one id it names that one; with none there is only the restart line, and an agent not taken back has no lines.
+- **Does not assert:** where the line is shown (`substrate/restart/025`).
+- **Platform coverage:** every platform the unit tier runs on.
+
+##### substrate/restart/027 — A TUI pane stays open while the deck is replaced.
+- **Layer:** L2 PTY-attached (`tests/e2e_substrate_adoption_clients.rs`).
+- **Agent:** a shell stand-in on a direct agent host, started from a repository in the TUI.
+- **Asserts:** after the TUI's daemon is replaced with `SIGTERM` and a new process on the same socket, the agent's card shows the restart line, a line typed afterwards is answered by the agent, the pane does not say the agent is gone, and the agent keeps its id.
+- **Does not assert:** the desktop app (its reconnect is covered by `TerminalIncarnation.test.tsx`).
+- **Platform coverage:** Linux.
+
+##### substrate/restart/028 — Ids are bound to the deck whose agent ids outlive its process.
+- **Layer:** L0 unit (`src/daemon_client.rs`).
+- **Agent:** none: `Hello` answers.
+- **Asserts:** a client binds the ids it learns to `agent_ids` when the capability is advertised, so the next process of the deck admits a handle bound to it, while a handle bound to the process (a card list's) is admitted by that process alone; a deck without the capability is bound by its process, whatever else its `Hello` carries.
+- **Does not assert:** a real restart (`substrate/restart/013`).
+- **Platform coverage:** every platform the unit tier runs on.
+
+##### substrate/restart/029 — An agent id the map cannot keep is not used.
+- **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
+- **Agent:** none.
+- **Asserts:** with the state directory read-only, handing out an agent id fails and leaves the saved high-water mark as it was, and changing a saved agent fails and leaves its entry as it was; once the directory takes writes again, the same id is handed out, not one past it.
+- **Does not assert:** the start that asked for it (`substrate/restart/019` for a pane restart).
+- **Platform coverage:** Unix.
+
+##### substrate/restart/030 — A map the deck cannot trust is refused, and odd ids are dropped.
+- **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
+- **Agent:** none.
+- **Asserts:** an actor map that is a symlink, one another user can write, or a folder, and a format file that is a symlink, each stop the state from opening; a saved map's unconfirmed ids are read back with everything not shaped as an inbox message id dropped.
+- **Does not assert:** a map or folder owned by another uid, which needs a second account (the refusal is the same check as the writable one); the pane line that names the ids (`substrate/restart/025`).
+- **Platform coverage:** Unix.
+
+##### substrate/restart/031 — A close whose deletion was not confirmed is deleted, not adopted.
+- **Layer:** L0 unit (`src/substrate/cluster_state.rs`), with `agent_pty::adopt_or_remove`.
+- **Agent:** none.
+- **Asserts:** an agent marked closing is no problem while it is being deleted; a failed deletion whose reason cannot be written is still named by this process; the next opening names it as not confirmed, deletes it rather than adopting it, names the newer reason while that fails, and forgets it once it works.
+- **Does not assert:** the mark's write failing too (then nothing on disk tells the next start, which adopts it), or the deletion against a cluster (`substrate/restart/020`).
+- **Platform coverage:** Unix.
+
+##### substrate/restart/032 — A status is saved only with a plain session id.
+- **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
+- **Agent:** none.
+- **Asserts:** a UUID or prefixed session id is kept with the saved status; one that holds a known token after a separator, a control character, a space, nothing, or more than 128 characters, saves no status.
+- **Does not assert:** a token shape the deck does not know.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/restart/033 — A failed OpenCode run still reads Error after the deck is replaced.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_adoption_clients.rs`), the TUI on the direct host stand-in, with an OpenCode stand-in reporting through `hook --agent opencode` in its sandbox.
+- **Agent:** none (an OpenCode-shaped stand-in).
+- **Asserts:** after an error and the idle that ends the run, the deck's card reads Error; after the daemon is replaced under the open TUI, the new daemon's card still reads Error, not Idle.
+- **Does not assert:** a real OpenCode, or the desktop app.
+- **Platform coverage:** linux.
+
+##### substrate/restart/034 — A subagent's tool after the turn does not make the card busy after a restart.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_adoption_clients.rs`), as `substrate/restart/033`.
+- **Agent:** none (an OpenCode-shaped stand-in).
+- **Asserts:** after the turn ends and a subagent's tool call arrives, the card reads Idle; after the daemon is replaced, it still reads Idle, not Thinking.
+- **Does not assert:** the background-work line, which the map does not keep.
+- **Platform coverage:** linux.
+
+##### substrate/restart/035 — Messages are named after a restart whose host did not answer.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_adoption_clients.rs`), the TUI on the direct host stand-in, its host stopped with `SIGSTOP` across one daemon replacement.
+- **Agent:** none.
+- **Asserts:** with the host not answering, the replaced daemon takes the agent back but its card names nothing and the actor map keeps the unconfirmed message; after a second replacement with the host answering, the agent's card says the deck restarted and names the message, and the map still keeps it, since naming it is no sign anyone read it.
+- **Does not assert:** a real cluster's unreachable router.
+- **Platform coverage:** linux.
+
+##### substrate/restart/036 — An allow the deck could not keep says so.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/net.rs`), with no policy writer and with one that accepts the write.
+- **Agent:** none.
+- **Asserts:** while the saver fails, an allow for the agent alone puts the site in force and answers that it is allowed now and will not be after the deck restarts, with the reason; once saving works, the next allow answers done.
+- **Does not assert:** how each client shows the answer, which is the allow's error path both already show.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/restart/037 — A close the deck cannot record is refused, and the agent kept.
+- **Layer:** L2 PTY/vt100, lane 1 (`tests/e2e_substrate_adoption_clients.rs`), with the direct provisioner standing in for the cluster.
+- **Agent:** shell stand-in on an agent host.
+- **Asserts:** with the deck's state directory read-only, a TUI close of the agent shows that it was not closed because the deck could not record that it is closing; the agent stays listed and its saved entry is not marked closing. With the directory writable again, a second close removes it.
+- **Does not assert:** the desktop's display of the refusal (the daemon's sentence, which the desktop shows as a failed stop), or a state volume that fails in another way than refusing writes.
+- **Platform coverage:** Linux.
+
+##### substrate/restart/038 — A sandbox that restarted is kept while the state is read-only.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`), with a served agent host reached through a socket path that leads nowhere until the state directory is read-only, and a counting cleanup standing in for the actor's deletion.
+- **Agent:** shell stand-in on an agent host.
+- **Asserts:** in that order, the state directory made read-only and then the adopted agent's restarted host refusing it, the session ends on its own; the actor is not deleted, the saved entry stays started and not closing, and the Substrate settings' problem list names the sandbox, that it was kept, that its host restarted, and to close the agent. With the directory writable again, closing the agent deletes the actor once and forgets it.
+- **Does not assert:** the other answers that end a session on its own (`substrate/restart/061`), or the problem line as either client renders it.
+- **Platform coverage:** Linux.
+
+##### substrate/restart/039 — Card status saves keep the order the deck folded them.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`), with a served agent host and the deck's actor map in a temporary directory.
+- **Agent:** shell stand-in on an agent host.
+- **Asserts:** of two card statuses folded Thinking then Idle, saving Idle first and Thinking after leaves Idle in the actor map; after the pane restarts its agent, a status read for the agent before the restart is not saved, whether it is looked up after the restart or its launch was found before it, and one for the new agent is.
+- **Does not assert:** two hook handlers racing in the daemon (the revisions are taken by hand here), or the status an adoption then shows.
+- **Platform coverage:** Linux.
+
+##### substrate/restart/040 — An adoption is reported taken back once registered.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`), with a served agent host.
+- **Agent:** shell stand-in on an agent host.
+- **Asserts:** an adoption whose pane registration is held for 3s reports nothing during the hold; once registered, the launch reports the agent taken back with its unconfirmed message, its placement view carries the same, and the agent's terminal output says nothing of the restart.
+- **Does not assert:** how a client shows it (restart_044, restart_046), or the actor map's copy of the ids (restart_035 covers that through the registry).
+- **Platform coverage:** Linux.
+
+##### substrate/restart/041 — A close during the hold-back still deletes the sandbox.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`), with a host nobody serves and a counting cleanup standing in for the actor's deletion.
+- **Agent:** none: the session gives up before any agent starts.
+- **Asserts:** while the session's step before its cleanup is paused after failing to record the close, a close looking for the held-back deletion waits instead of finding nothing; once the step returns, the close finds it, and the deletion runs exactly once.
+- **Does not assert:** the registry's close around it (restart_038 covers that path), or the actor map's state after it.
+- **Platform coverage:** Linux.
+
+##### substrate/restart/042 — A held-back deletion runs on the close when no thread starts.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`), with a test switch that refuses the cleanup thread.
+- **Agent:** none: the session gives up before any agent starts.
+- **Asserts:** a deletion held back because the close could not be recorded is run by the close itself, exactly once, when no thread can be started for it.
+- **Does not assert:** a real thread-creation failure (the switch stands in for it).
+- **Platform coverage:** Linux.
+
+##### substrate/restart/043 — A sandbox kept when its end cannot be recorded is shown, and deleted by a close.
+- **Layer:** L2 PTY/vt100, lane 1 (`tests/e2e_substrate_adoption_clients.rs`), with the direct provisioner standing in for the cluster.
+- **Agent:** shell stand-in on an agent host.
+- **Asserts:** an adopted agent whose host refuses the adoption for good while the deck's state directory is read-only stays listed with its placement `failed` and the reason (what the desktop's tile reads), its host keeps running, the TUI's card reads `Substrate · link lost` with its `Ended:` line after the deck was replaced (the event stream's snapshot lists the kept agent, issue found in M9b), and the TUI's Substrate connection form shows the problem line (the sandbox was kept, close the agent). With the directory writable again, the TUI's close question warns that the sandbox will be deleted, closing the agent ends its host, and the problem line is gone from the form.
+- **Does not assert:** the desktop's Settings › Substrate rendering of the line (a vitest in `SubstratePanel.test.tsx` covers that), the desktop's tile after the replacement (`a_kept_agent_is_shown_ended_after_the_deck_is_replaced` in `desktop/src-tauri/src/daemon_bridge.rs` covers that from the listing), or a session that gives up after the first-attach limit (restart_038 covers that in a unit test).
+- **Platform coverage:** Linux.
+
+##### substrate/restart/044 — A full-screen agent does not hide the restart notice.
+- **Layer:** L2 PTY-attached (`tests/e2e_substrate_adoption_clients.rs`), the TUI's rendered vt100 screen as the oracle.
+- **Agent:** a full-screen shell stand-in on a direct agent host (the alternate screen, cleared and drawn again on each resize, as Claude Code redraws) that never fetches its mail, started from a repository in the TUI at 160×45.
+- **Asserts:** with the terminal made 200×50 before the daemon is replaced, the agent clears its screen and draws again after the restart, and the TUI's card for it says DOT Deck restarted and names the unconfirmed message; after the terminal is widened to 220×50 and the agent clears and draws once more, the card still does.
+- **Does not assert:** the desktop app (restart_046 checks the listing it renders from, and `AgentTilePlacement.test.tsx` its pane header).
+- **Platform coverage:** Linux.
+
+##### substrate/restart/046 — Every client shows the restart notice outside the agent's screen.
+- **Layer:** L2 PTY-attached (`tests/e2e_substrate_adoption_clients.rs`), with a sized attach client rendered on a vt100 screen of its size and a second TUI on the same daemon.
+- **Agent:** the full-screen stand-in of restart_044, started from a repository in the TUI.
+- **Asserts:** after the daemon is replaced, the deck's listing reports the agent taken back with the unconfirmed message's id; a desktop-sized client attaching resizes the agent, which clears its screen and draws again, and that client's screen shows the agent's draw and neither the restart line nor the id; a second TUI opened on the same deck at 120×40 shows on the agent's card that DOT Deck restarted and the id; the first TUI still does.
+- **Does not assert:** the desktop app's own rendering (`AgentTilePlacement.test.tsx` covers its pane header).
+- **Platform coverage:** Linux.
+
+##### substrate/restart/047 — Adopted message ids are capped and dropped with their run.
+- **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
+- **Agent:** none.
+- **Asserts:** an agent adopted with twenty unconfirmed message ids keeps the sixteen most recent, for the adopted generation only; they are dropped on request, and an agent forgotten after its close keeps none.
+- **Does not assert:** the registry's pane restart (restart_049 runs it, and restart_052 the keeper pass after it) or the merge with this process's messages (restart_050).
+- **Platform coverage:** every platform the unit tier runs on.
+
+##### substrate/restart/048 — A pane restarted before the adoption greeting is not reported taken back.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`), with a served agent host and a transport held closed until the test opens it.
+- **Agent:** shell stand-in on an agent host.
+- **Asserts:** with the pane restarted after the host greeted the adoption, the adopted run is reported taken back and the new run, once printing and connected, is not; with the pane restarted while the adoption still waits for its host, the new run is not reported taken back even after the greeting arrives, in the launch or its placement view.
+- **Does not assert:** what a client shows (restart_044, restart_046).
+- **Platform coverage:** Linux.
+
+##### substrate/restart/049 — A pane restart retires the old run's unconfirmed messages.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`), three registries in turn over one served agent host and one actor map, through `adopt_saved_agents` and `respawn_agent_for_pane`.
+- **Agent:** shell stand-in on an agent host.
+- **Asserts:** after a daemon takes back an agent naming one unconfirmed message and its pane is restarted, the saved entry is the next generation with no unconfirmed messages, on disk too, and the new run is not reported taken back; a count read for the run before the restart writes nothing; the daemon after that takes the new run back naming no message, with no inbox change in between; the agent that started as a dispatcher is none after the pane restart, for the next daemon as well.
+- **Does not assert:** a pane restart whose start fails, which puts the whole saved entry back as it was.
+- **Platform coverage:** Linux.
+
+##### substrate/restart/050 — The newest sixteen messages are kept across restarts.
+- **Layer:** L0 unit (`src/substrate/cluster_state.rs`).
+- **Agent:** none.
+- **Asserts:** an agent taken back with sixteen unconfirmed messages, then sent one more it does not confirm, is saved with the newest sixteen, the new one last and the oldest dropped; a saved state of twenty is read back as its newest sixteen, and one of exactly sixteen whole.
+- **Does not assert:** the listing and its readers (restart_051).
+- **Platform coverage:** every platform the unit tier runs on.
+
+##### substrate/restart/051 — The listing and its readers keep the newest sixteen.
+- **Layer:** L0 unit (`src/agent_link/remote_pty/tests.rs`).
+- **Agent:** none.
+- **Asserts:** the listing's view of twenty ids holds the newest sixteen and of sixteen holds them all; a client reading a listing of twenty keeps the newest sixteen, one of sixteen keeps them all, and a field that is not a list is refused; the clients' line for an unbounded list names three of the newest sixteen and counts thirteen more.
+- **Does not assert:** the desktop bridge's own two-line limit (`bridge.test.ts`).
+- **Platform coverage:** every platform the unit tier runs on.
+
+##### substrate/restart/052 — A keeper pass after a pane restart does not bring back the adopted run's messages.
+- **Layer:** L0 unit (`src/agent_pty.rs`, `deck_network_tests`), against a launch whose policy is written to memory and an actor map in a temporary directory.
+- **Agent:** none (`/bin/cat` stand-in; no host is reached).
+- **Asserts:** a daemon that adopts an agent whose seeded actor-map entry names two unconfirmed message ids holds them for the adopted generation; after a successful restart of the agent's pane on the same session, which registers and queues the next run, it holds none for that generation, the entry's generation has moved on, and a pass of the registry's unconfirmed keeper for the pane, as any inbox change after the restart runs, leaves the entry naming no message, so a later deck restart would not name them.
+- **Does not assert:** what either client shows for the restarted agent; the next daemon's adoption (restart_049, which runs no keeper pass between the restart and that adoption).
+- **Platform coverage:** Linux and macOS (the module is `cfg(unix)`).
+
+##### substrate/restart/071 — A team's open task outlives the deck, and an unconfirmed one is reported to its orchestrator.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`), three registries in turn on one state directory.
+- **Agent:** none (`/bin/cat` stand-ins that keep their ids).
+- **Asserts:** after a restart the worker still owes the task and is sent nothing; for a task it had not confirmed the orchestrator gets one message saying it may not have arrived, and for a confirmed one none; delegating again replaces the task.
+- **Does not assert:** real agents (`substrate/restart/073`, `substrate/kind/038`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/072 — A report is posted again under its own id until its orchestrator has read it.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`), several registries in turn on one state directory.
+- **Agent:** none (`/bin/cat` stand-ins that keep their ids).
+- **Asserts:** a report is saved before `work-done` is answered; after each of two restarts it is in the orchestrator's inbox once, under the same id, and repeating `work-done` says it was already taken; once read, a restart posts nothing; nothing is kept for agents that are gone.
+- **Does not assert:** a report that cannot be saved.
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/074 — A task is on the volume before its worker can have it.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`, `src/state.rs`).
+- **Agent:** none (`cat` stand-ins that keep their ids).
+- **Asserts:** a task saved and never sent is owed after a restart, before an older one of the same worker, and reported to its orchestrator; one that cannot be saved is refused, with the reason, while the worker and its older task stay, and is not in the worker's inbox or in another save.
+- **Does not assert:** a full volume; a folder in the file's place stands in for it.
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/075 — An unreadable task file is kept, and the orchestrators are told.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`).
+- **Agent:** none (`cat` stand-ins that keep their ids).
+- **Asserts:** the file is kept as it was under another name; the orchestrator gets one message that open tasks may be lost, which waits for it over another restart; tasks are saved again from then on.
+- **Does not assert:** which adopted agents are orchestrators (`src/team_restore.rs`).
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/076 — A dispatched agent's first task waits again after a deck restart.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`).
+- **Agent:** none (`cat` stand-ins that keep their ids).
+- **Asserts:** over two restarts the task waits once, under the id it had; once confirmed, no restart brings it back.
+- **Does not assert:** a deck that dies between the agent's start and the save, before the start was answered.
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/077 — A report cut off by a deck restart can be sent again.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`), and `src/dispatched_units.rs` for what counts as finished.
+- **Agent:** none (`cat` stand-ins that keep their ids).
+- **Asserts:** a unit marked as finished whose report was not saved is unfinished after the restart; `work-done` is taken, and the dispatcher gets the report once.
+- **Does not assert:** a real agent running `work-done` again.
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/078 — A finished unit is still answered after a deck restart.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`).
+- **Agent:** none (`cat` stand-ins that keep their ids).
+- **Asserts:** the same `work-done` again is answered as taken and adds no message; a corrected report arrives as an update; after another restart each of the two waits once under its own id.
+- **Does not assert:** a unit whose panes were closed before the restart.
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/079 — A report the deck recovered is saved before its answer.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`).
+- **Agent:** none (`cat` stand-ins that keep their ids).
+- **Asserts:** with the task that takes in a report cut off before and after the report was posted, what is on the volume when the agent is answered brings the report back under its id, and the same `work-done` is answered as taken.
+- **Does not assert:** a real agent running `work-done` again.
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/080 — A finished unit is answered on the agent that took its pane over.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`).
+- **Agent:** none (`cat` stand-ins that keep their ids).
+- **Asserts:** with the unit saved as moved to the new agent and its outcome saved for the old one, the new agent's same `work-done` is answered as taken and a corrected one arrives as an update; a save in the middle of the pane's restart keeps the outcome.
+- **Does not assert:** a pane restart on a real cluster.
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/081 — A closed unit's outcome leaves the deck's file.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`).
+- **Agent:** none (`cat` stand-ins that keep their ids).
+- **Asserts:** closing one of two finished units leaves the other's outcome only; a save after the deck let go of its agents to stop still has it.
+- **Does not assert:** the outcome a running deck keeps in memory.
+- **Platform coverage:** mac+linux.
+
+##### substrate/restart/082 — A blocked agent is still blocked after the deck is replaced.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_adoption_clients.rs`), on the direct host stand-in.
+- **Agent:** a shell script that reports a usage limit through the real OpenCode hook.
+- **Asserts:** the new daemon lists the agent as blocked by a usage limit, with the same reset and detection times and without the provider's own message, and the TUI's card reads Blocked.
+- **Does not assert:** that a real provider's refusal has this shape (`e2e_quota_blocked.rs` holds the shapes).
+- **Platform coverage:** linux.
+
+##### substrate/restart/083 — A block that a full inbox refused is told once there is room.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`).
+- **Agent:** none (`cat` stand-ins that keep their ids).
+- **Asserts:** for a task of this deck process and for one from before a restart, the notice reaches the orchestrator once its inbox has room, once, and after a restart when the deck stopped before that.
+- **Does not assert:** a real provider's refusal.
+- **Platform coverage:** Unix.
+
+##### substrate/restart/084 — An unread message the deck has no room for is kept and posted later.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`).
+- **Agent:** none (`cat` stand-ins that keep their ids).
+- **Asserts:** a report and a message of the deck's own that a full deck cannot take back after a restart stay in its file, over another restart too, and are posted under their ids, once, when there is room; the worker's repeated `work-done` is answered as taken.
+- **Does not assert:** a message whose recipient ended meanwhile.
+- **Platform coverage:** Unix.
+
+##### substrate/restart/085 — An end seen before the work is taken back is told.
+- **Layer:** L0 (`src/agent_pty_team_work_tests.rs`), daemon processes in turn on one state directory.
+- **Agent:** none (`cat` stand-ins, marked as ended).
+- **Asserts:** a worker with an open task, and a dispatched agent that has not reported, that ended before the deck took back what they owed: the orchestrator gets one message naming the task, the dispatcher one naming the unit, and the next restarts keep it the only one.
+- **Does not assert:** how the deck learns of the end (`substrate/memory/018`, `019`).
+- **Platform coverage:** Unix.
+
+##### substrate/restart/086 — A notice a full inbox refused outlives the deck.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`), daemon processes in turn on one state directory.
+- **Agent:** none (`cat` stand-ins that keep their ids).
+- **Asserts:** with the recipient's inbox full, that a worker ended with an open task, that a unit ended without a report, and that another did not start are each saved without another change; after two restarts without room and one with it, each is told once, and not again once read; no recovery row is made for the unit.
+- **Does not assert:** a deck outside a cluster, which makes the row (`dispatch/return/011`).
+- **Platform coverage:** Unix.
+
+##### substrate/restart/087 — A message the deck owed and saved is kept until it is read.
+- **Layer:** L0 unit (`src/agent_pty_team_work_tests.rs`), daemon processes in turn on one state directory.
+- **Agent:** none (`cat` stand-ins that keep their ids).
+- **Asserts:** a message of a kind the deck does not keep by its subject, owed to a full inbox, is posted by the next deck, is still there in the one after it although other work was written in between, and is gone once its reader confirmed it.
+- **Does not assert:** a message of such a kind that was never owed over a save.
+- **Platform coverage:** Unix.
+
+##### substrate/restart/088 — A sleeping agent keeps its image over a restart.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in with its suspend switched on.
+- **Agent:** none; a shell that runs the deck's real CLI.
+- **Asserts:** the deck is killed while a coder with an image of its own sleeps; its record names the image and who gave it, before and after.
+- **Does not assert:** that it still sleeps under the next deck, which the stand-in cannot tell it; which image a sandbox runs (`substrate/kind/067`).
+- **Platform coverage:** Linux.
+
+##### substrate/restart/073 — A team from a repository goes on after its deck is killed.
+- **Layer:** L2, lane 1 (`tests/e2e_substrate_repository_team.rs`), on the direct host stand-in, with the real CLI in each role's sandbox.
+- **Agent:** none; shells standing in for Pi.
+- **Asserts:** after a SIGKILL the running coder reports its confirmed task to the lead once; after another the lead has the same report under the same id and no word of a lost task; and the lead can still delegate to the coder.
+- **Does not assert:** a real actor (`substrate/kind/038`).
+- **Platform coverage:** linux.
+
+#### substrate/live
+
+##### substrate/live/001 — Claude Code on Haiku runs in a Substrate actor from the TUI and writes a sentinel file in it.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_substrate_live.rs`); needs the KinD cluster, its agent image and `ANTHROPIC_API_KEY`.
+- **Agent:** Claude Code (Haiku), interactive, in an actor; the key reaches the model through Substrate's egress gateway from a Kubernetes Secret, and the actor holds only a placeholder.
+- **Asserts:** the TUI's New agent form starts Claude Code; the agent's prompt shows in the pane; a directive prompt takes the card through Thinking to Idle; the sentinel file holds the expected nonce, read from inside the actor through the pane; closing the agent deletes the actor; the Secret is deleted when the test ends.
+- **Does not assert:** the desktop app, delegation or mail between agents, suspend, or an agent other than Claude Code.
+- **Platform coverage:** linux (Docker Engine).
+
+##### substrate/live/002 — A real Haiku worker on the direct host completes its orchestrator's delegate.
+- **Layer:** L2 PTY/vt100, lane 2 (`tests/e2e_substrate_team_live.rs`).
+- **Agent:** interactive Claude Code on claude-haiku-4-5-20251001, with the developer's scratch OAuth credentials in its isolated host HOME; shell orchestrator on a host of its own.
+- **Asserts:** a cluster deck provisions each role through the direct agent host, and each role's own card and pane say Substrate. A delegated directive visibly advances Thinking → Working/Bash → Idle, writes a uniquely named sentinel and delivers a correlated work-done report read back in the orchestrator's pane.
+- **Does not assert:** cluster provisioning, Substrate's credential gateway or an in-cluster real agent.
+- **Platform coverage:** mac+linux with an authenticated Claude Code.
+
+##### substrate/live/003 — A sleeping interactive Haiku worker wakes for a delegate and reports completion.
+- **Layer:** L2 PTY/vt100, lane 2 (`tests/e2e_substrate_team_live.rs`), with the direct host and SIGSTOP/SIGCONT stand-in.
+- **Agent:** interactive Claude Code on claude-haiku-4-5-20251001 using the developer's scratch OAuth login; shell orchestrator on a host of its own.
+- **Asserts:** Claude completes an initial turn through its real hooks; the unviewed worker's card says Substrate · asleep and its host remains suspended for four seconds; a delegate wakes it before a client shows it; a directive writes a unique sentinel, visibly passes through Thinking, Working/Bash and Idle, and produces a correlated work-done report read in the orchestrator's terminal; exactly one report for the task arrives, and the worker's inbox has nothing queued, fetched or claimed afterwards (review R5-10).
+- **Does not assert:** real cluster suspension, Substrate's credential gateway, or an in-cluster real agent.
+- **Platform coverage:** linux with an authenticated Claude Code; not run on macOS (no `/proc`).
+
+##### substrate/live/004 — A real Haiku reads a sentinel from its repository clone and commits its copy.
+- **Layer:** L2 PTY/vt100, lane 2 (`tests/e2e_substrate_work_live.rs`), with the direct host.
+- **Agent:** interactive Claude Code on claude-haiku-4-5-20251001, with the developer's scratch OAuth credentials in its isolated host HOME.
+- **Asserts:** the cluster New agent form accepts a repository and shows the settings/hooks approval; Claude reads a uniquely named sentinel from that clone, copies its contents to a new file, commits it and reports the nonce that the prompt did not supply. The real pane shows Working, then Idle; the source repository's branch and files stay unchanged.
+- **Does not assert:** a cluster, a clone through Substrate's gateway (`substrate/kind/004`), or an agent other than Claude Code.
+- **Platform coverage:** linux with an authenticated Claude Code.
+
+##### substrate/live/010 — A real Haiku, started from the TUI's Add a deck, sets up a deck in the KinD cluster and the deck becomes ready.
+- **Layer:** L2 PTY/vt100, lane 2 (`tests/e2e_cluster_setup_live.rs`), against the developer KinD cluster (`scripts/substrate-kind.sh up`, `image --e2e`, `secret --dummy`), with the install helper's namespace and cleanup (`tests/support/cluster_install.rs`); self-skips without the cluster, its fixtures or a Claude credential, and fails instead under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`.
+- **Agent:** interactive Claude Code on claude-haiku-4-5-20251001 on this computer, started through Add a deck's Other with `Bash` allowed for the deck's CLI, `kubectl` and `helm`; the deck in the cluster gets only the dummy git Secret.
+- **Asserts:** `A`, the cluster chosen, Left to Other and a typed command start the `add-cluster-deck` agent, whose Claude UI renders in the pane; it takes its brief and asks which cluster; answered with everything but the size, it asks for the size and has written nothing (the namespace does not exist yet); after `1 CPU and 2Gi` it prepares, installs with helm and registers the deck with a sentinel name on this computer, in the namespace and context given, with that size as the deck's own; a TUI connected to the deck shows Waiting for the Substrate owner's step until the test runs the owner's commands, then stops showing it, and `substrate test --deck` passes.
+- **Does not assert:** the desktop app's Add a deck (`desktop/cluster-setup/001` with a stand-in), Set it up by hand (`cluster/setup/071`), an agent other than Claude Code, or that the agent asked before each command (it is given the OK up front).
+- **Platform coverage:** linux with an authenticated Claude Code and the KinD cluster. Not run when it was written (PRD #2662 M9d): lane 2 runs on a developer's machine only.
+
+## Test Case Catalog — Decks in clusters (PRD #2662)
+
+### Reaching a deck in a cluster through kubectl
+
+#### cluster/link
+
+##### cluster/link/001 — The deck's link carries the protocol to the deck's socket for the client it pins.
+- **Layer:** L1/fast unit (`src/cluster_link/listener.rs`), with certificates made in the test.
+- **Agent:** none.
+- **Asserts:** a client presenting the pinned certificate and pinning the deck's completes TLS 1.3 to the link listener, and its bytes reach the deck's local socket and come back unchanged.
+- **Does not assert:** a real pod or `kubectl port-forward` (`cluster/link/004` uses a stand-in `kubectl`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/link/002 — A wrong or missing client certificate is refused before the first frame.
+- **Layer:** L1/fast unit (`src/cluster_link/listener.rs`).
+- **Agent:** none.
+- **Asserts:** a client with no certificate, and one with a certificate the deck does not pin, fail the handshake, and the deck's socket receives no connection, so no byte of either frame reaches it. A client refusing a deck certificate issued for another deck is `src/cluster_link/tls.rs`'s unit test.
+- **Does not assert:** certificate rotation, which the chart owns.
+- **Platform coverage:** mac+linux.
+
+##### cluster/link/003 — No link listens off loopback, or before its TLS is ready.
+- **Layer:** L1/fast unit (`src/cluster_link/listener.rs`).
+- **Agent:** none.
+- **Asserts:** a non-loopback address is refused naming it; a link directory missing its key file is refused naming the file, and the port stays free.
+- **Does not assert:** the daemon's command line (`daemon serve --cluster --link-listen`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/link/004 — A client reaches the deck through kubectl with no key outside memory.
+- **Layer:** L1/fast unit (`src/cluster_link/connection.rs`), with a stand-in `kubectl` script that records its arguments.
+- **Agent:** none.
+- **Asserts:** a client on the connection's local socket reaches the deck through the stand-in's Secret and forward, its bytes coming back; `kubectl` is run with the deck's kubeconfig, context and namespace; no file the connection wrote, no `kubectl` argument and no log line holds key material.
+- **Does not assert:** a real cluster.
+- **Platform coverage:** linux, macOS.
+
+##### cluster/link/005 — A missing kubectl and a failing forward are stated.
+- **Layer:** L1/fast unit (`src/cluster_link/connection.rs`).
+- **Agent:** none.
+- **Asserts:** with no `kubectl` the open fails with the sentence saying to install it or set `DOT_AGENT_DECK_KUBECTL`, flagged as a missing `kubectl`; a forward that fails before it is up fails the open with `kubectl`'s own reason; neither leaves a socket behind.
+- **Does not assert:** a client's rendering (`cluster/link/007`, `cluster/link/008`).
+- **Platform coverage:** linux, macOS.
+
+##### cluster/link/006 — A forward that exits is stated and started again.
+- **Layer:** L1/fast unit (`src/cluster_link/connection.rs`).
+- **Agent:** none.
+- **Asserts:** when `kubectl port-forward` exits the connection reports the forward down with `kubectl`'s reason, in the sentence both clients show; the forward is started again, and a client reaches the deck through the same local socket afterwards.
+- **Does not assert:** a client's rendering (`cluster/link/007`, `cluster/link/008`).
+- **Platform coverage:** linux, macOS.
+
+##### cluster/link/008 — The TUI states an ended forward at 80 and 120 columns.
+- **Layer:** L1/TestBackend (`src/ui.rs`).
+- **Agent:** none.
+- **Asserts:** at 80 and at 120 columns, with eight agents in every status, the whole frame shows, on full-width rows below the button bar, the sentence the desktop's banner shows: that the connection through kubectl port-forward ended, kubectl's reason, and that DOT Deck is starting it again; the counts keep their own bar; with the forward up nothing is added.
+- **Does not assert:** `connect` itself, which prints a failed open, a missing `kubectl` included, before the TUI starts (`cluster/link/005`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/link/013 — The link problem fits a tiny frame.
+- **Layer:** L1/TestBackend (`src/ui.rs`).
+- **Agent:** none.
+- **Asserts:** the whole frame with a long link problem draws without panicking at every size from 1×1 to 40×10; the problem takes at most half of the rows; a problem cut short ends its last line in `…` within the width.
+- **Does not assert:** which other rows a very small frame drops, which is the layout's own.
+- **Platform coverage:** mac+linux.
+
+##### cluster/link/010 — A forward that closes its output does not hang the open.
+- **Layer:** L1/fast unit (`src/cluster_link/connection.rs`), with a stand-in `kubectl`.
+- **Agent:** none.
+- **Asserts:** a `kubectl port-forward` that closes its output without saying where it listens and keeps running fails the open within ten seconds, saying it stopped writing, instead of waiting on it.
+- **Does not assert:** the thirty-second bound on a forward that keeps writing without saying where it listens.
+- **Platform coverage:** linux, macOS.
+
+##### cluster/link/011 — A carried connection ends with its forward and its relay.
+- **Layer:** L1/fast unit (`src/cluster_link/connection.rs`), with a stand-in `kubectl` and a real link listener.
+- **Agent:** none.
+- **Asserts:** a client connected through the local socket sees its connection end within five seconds when the forward it went through ends, and when the connection to the deck is dropped.
+- **Does not assert:** a real `kubectl` closing its own sockets.
+- **Platform coverage:** linux, macOS.
+
+##### cluster/link/012 — kubectl's text is shown as text, and a Secret refusal is DOT Deck's own.
+- **Layer:** L1/fast unit (`src/cluster_link/connection.rs`), with stand-in `kubectl`s.
+- **Agent:** none.
+- **Asserts:** a forward failure whose message holds terminal escapes, a hyperlink and a bidi override is shown after `kubectl said:` with none of them left as characters; a Secret read refused as forbidden is stated in DOT Deck's own sentence, repeating nothing `kubectl` wrote.
+- **Does not assert:** each other cause the Secret refusal names (not found, credentials, unreachable cluster, missing context).
+- **Platform coverage:** linux, macOS.
+
+##### cluster/link/014 — A person tests and configures a cluster deck by name.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_cluster_deck.rs`): a spawned `daemon serve --cluster` with its link on loopback, the built CLI, and a stand-in `kubectl` that reads the client's key from a file and names the link's port.
+- **Agent:** none.
+- **Asserts:** `remote test` passes; `substrate set` and `show --deck` change and read the deck's own settings file; `substrate test --deck` reports the deck's unreachable cluster with exit 1; an unknown name exits 2; a stopped deck fails `remote test` naming the `verify` command.
+- **Does not assert:** a real port-forward (`substrate/kind/046`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/link/016 — `substrate allow` reaches the deck `--deck` names and the agents `--pane` or `--all-agents` names.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_cluster_deck.rs`), as `cluster/link/014`.
+- **Agent:** none.
+- **Asserts:** with `--all-agents` and `--deck` before or after the site, the site is added to that deck's `network.allow`; with `--pane` the deck looks for that one agent and `network.allow` stays; a missing or empty deck name, neither or both scopes, and the site given as the deck's name each exit 2 without `kubectl` running; a host that is a token, holds one, or is a URL is refused with exit 1, and neither the deck nor the command repeats it (M9c re-audit R2).
+- **Does not assert:** an allow reaching a running agent's network (`substrate/kind/004`), or the refusal in an agent's pane (`cluster/link/015`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/link/015 — An agent in another deck's pane changes a cluster deck's sizes only, and the deck itself holds to it.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_cluster_deck.rs`), as `cluster/link/014`, with the commands run by a stand-in agent in a pane of a second spawned daemon.
+- **Agent:** shell stand-in.
+- **Asserts:** `substrate set size.cpu --deck` works; `network.allow`, `show`, `test` and `allow` are refused telling the agent to ask the person, and `allow` without a scope exits 2; the same requests sent raw with `from_agent_pane` are refused by the cluster's deck, sizes excepted; with no deck on the computer, the pane's variables are enough, and the refusal comes before `kubectl` runs.
+- **Does not assert:** an agent that hides that it is one, which a deck on another computer cannot see.
+- **Platform coverage:** mac+linux.
+
+#### cluster/registry
+
+##### cluster/registry/001 — Decks in clusters are registered by a unique name.
+- **Layer:** L1/fast unit (`src/cluster_link/registry.rs`).
+- **Agent:** none.
+- **Asserts:** an entry is written to `cluster-decks.toml`, read back and removed; a name an ssh deck in `remotes.toml` already uses, a second entry for one deck id, and an id, namespace or name that is not valid are each refused with the reason, leaving the file as it was.
+- **Does not assert:** `remote add --kubernetes` finding the deck through `kubectl`.
+- **Platform coverage:** mac+linux.
+
+##### cluster/registry/005 — Two writers cannot both take one name.
+- **Layer:** L1/fast unit (`src/cluster_link/registry.rs`).
+- **Agent:** none.
+- **Asserts:** over twenty rounds, an ssh add through the shared deck-list writer and a cluster-deck registration racing for the name `team`, beside 2,500 other cluster decks, end with exactly one success, and only that writer's list holds `team`.
+- **Does not assert:** two processes racing; the lock is a file lock as well as a process lock, and the test races threads.
+- **Platform coverage:** mac+linux.
+
+##### cluster/registry/012 — A malformed cluster-deck file is named in the shared writers' refusals.
+- **Layer:** L1/fast unit (`src/cluster_link/registry.rs`).
+- **Agent:** none.
+- **Asserts:** with the cluster decks file malformed, adding a remote deck through the shared deck-list writer (which `remote add` uses), renaming one through the shared rename helper (which the desktop uses; there is no `remote rename` command) and registering a deck in a cluster are each refused with a message naming the cluster decks file and its path, not the remotes file, and the remotes file is left as it was.
+- **Does not assert:** the CLI's or the desktop's own output; the messages are the errors those helpers return.
+- **Platform coverage:** mac+linux.
+
+##### cluster/registry/013 — A hand-edited cluster-deck file cannot hold one deck twice.
+- **Layer:** L1/fast unit (`src/cluster_link/registry.rs`).
+- **Agent:** none.
+- **Asserts:** with a third row that repeats the second's name, and then one that repeats its deck id, reading the file fails with the file's path, both rows' numbers and what they share; registering another deck is refused with the same message.
+- **Does not assert:** either client's own rendering of the refusal.
+- **Platform coverage:** mac+linux.
+
+##### cluster/registry/002 — A remote deck cannot take a cluster deck's name.
+- **Layer:** L1/fast unit (`src/cluster_link/registry.rs`).
+- **Agent:** none.
+- **Asserts:** with a deck in a cluster named `team`, the shared deck-list writer refuses an ssh row named `team` and a rename to `team`, saying a deck in a cluster has the name, and `remotes.toml` keeps no such row; the one name check reports which list holds a name.
+- **Does not assert:** the desktop's add and rename forms, which call the same writer and check.
+- **Platform coverage:** mac+linux.
+
+##### cluster/registry/003 — A credential in any field is refused and not repeated.
+- **Layer:** L1/fast unit (`src/cluster_link/registry.rs`).
+- **Agent:** none.
+- **Asserts:** a fabricated GitHub, GitLab or Anthropic token as the deck name, id, namespace, context or kubeconfig path is refused naming the field and never the token, including tokens the name and namespace rules would otherwise accept; an overlong name holding one is refused without repeating it; nothing is written.
+- **Does not assert:** token kinds the shared detector does not know.
+- **Platform coverage:** mac+linux.
+
+##### cluster/registry/016 — A broken deck list is reported without its text.
+- **Layer:** fast unit (`src/cluster_link/registry.rs`, `src/deck_list.rs`) and CLI (`tests/deck_registry_cli.rs`, the built binary with a stub `kubectl`).
+- **Agent:** none.
+- **Asserts:** a `cluster-decks.toml` or `remotes.toml` that does not parse, holding a fabricated secret, control characters, a bidi override and a 10,000-character line, is reported by the file's name, the line and column and the kind of mistake (not valid TOML, a key there twice, a value of the wrong type, a required key missing), in the error's text and its debug form, without the secret, a control character or the long line, in under 1,000 bytes; `connect`, `connect <name>`, `remote add --kubernetes`, `remote list` and `remote remove` print the same, in under 2,000 bytes.
+- **Does not assert:** the desktop's rendering of the message (`cluster/registry/011` covers what it is given).
+- **Platform coverage:** mac+linux.
+
+#### cluster/shutdown
+
+##### cluster/shutdown/001 — A deck in a cluster refuses every stop and restart.
+- **Layer:** L1/fast unit (`src/daemon_protocol.rs`), against a daemon serving as a deck in a cluster.
+- **Agent:** none.
+- **Asserts:** the deck withholds the `stop-daemon` and `restart-daemon` capabilities; a stop, a forced stop, a restart and a raw shutdown frame are each refused with the sentence saying the cluster keeps it running and to Detach, and the daemon still answers afterwards.
+- **Does not assert:** the clients' controls (`cluster/shutdown/002`, `cluster/link/007`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/shutdown/002 — The quit dialog on a deck in a cluster offers Detach and no Stop.
+- **Layer:** L1/TestBackend (`src/ui.rs`).
+- **Agent:** none.
+- **Asserts:** on a deck in a cluster Ctrl+C's dialog offers Detach, which leaves the deck running in its cluster, and Cancel, with their buttons above a whole key hint, and no Stop; its keys stop at two choices and Enter on Cancel returns to the dashboard; a deck on this machine still has Stop.
+- **Does not assert:** the desktop, which withholds Stop daemon for the same deck (`desktop/src/lib/clusterDecks.test.ts`).
+- **Platform coverage:** mac+linux.
+
+#### cluster/schedules
+
+##### cluster/schedules/001 — A deck in a cluster refuses the schedule requests.
+- **Layer:** L1/fast unit (`src/daemon_protocol.rs`), against a daemon serving as a deck in a cluster and one on a machine.
+- **Agent:** none.
+- **Asserts:** a schedules reload and a run-now are each answered that the deck runs in a cluster and has no scheduled tasks, and that nothing was changed or started; a deck on a machine still reloads.
+- **Does not assert:** the clients (`cluster/schedules/003`) or an agent's own `schedule` command (`substrate/commands/004`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/schedules/002 — A deck in a cluster starts with no scheduled tasks.
+- **Layer:** L1/fast unit (`src/daemon.rs`).
+- **Agent:** none.
+- **Asserts:** a schedules file with one task registers it on a deck on a machine and nothing on a deck in a cluster.
+- **Does not assert:** a task firing.
+- **Platform coverage:** mac+linux.
+
+##### cluster/schedules/003 — The TUI on a deck in a cluster offers no schedules and says why.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_substrate_tui.rs`), on the e2e stand-in for a cluster deck.
+- **Agent:** none.
+- **Asserts:** the button bar has no Schedules button and the help does not list the manager; `s`, `S` and `Ctrl+s` open nothing and the status line says the deck runs in a cluster and has no scheduled tasks; `schedule reload` from the deck's own shell fails with the same sentence.
+- **Does not assert:** the desktop, which has no schedules manager.
+- **Platform coverage:** linux.
+
+##### cluster/schedules/004 — The schedule commands are refused in the deck's own pod.
+- **Layer:** CLI, lane 1 (`tests/e2e_cluster_deck.rs`), with the installation's folder as the pod mounts it.
+- **Agent:** none.
+- **Asserts:** `schedule add`, `update`, `list`, `enable`, `disable`, `remove`, `run-now` and `reload` each fail with the usual sentence and that nothing was changed, and no schedules file is written.
+- **Does not assert:** an agent's own `schedule` command (`substrate/commands/004`).
+- **Platform coverage:** mac+linux.
+
+### Adding a deck in a cluster (PRD #2662 M9d)
+
+#### cluster/setup
+
+##### cluster/setup/071 — The TUI's Set it up by hand checks a cluster and installs through it, step by step.
+- **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_cluster_setup.rs`), against the stand-in `kubectl` of `tests/support/cluster_reads.rs` with `prepare`'s writes allowed, and a stand-in `helm` that records its arguments and leaves the chart's objects behind.
+- **Agent:** none.
+- **Asserts:** `A` then `m` opens the settings screen, which finds `helm` and the kubeconfig's current context; a made-up key typed as the deck's name is refused on `c`, is never drawn and reaches no `kubectl` call; the check's lines appear; `i` without a size is refused for Agent CPU; with a size, the check, prepare, helm and the wait for the deck are each shown done, helm is run with the deck's name, context, namespace and values file, and the link the stand-in cannot open stops it at Add, which says so; Escape keeps what was typed.
+- **Does not assert:** the deck added and opened (`cluster/setup/078`, `substrate/kind/052`), a real cluster or a real `helm`.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/072 — Add a deck asks where the deck runs and offers the agent and Set it up by hand.
+- **Layer:** L1/TestBackend + insta (`src/ui_add_deck.rs`), at 100×30 and 80×24.
+- **Agent:** none.
+- **Asserts:** `A` is the `add_deck` key; the first step lists Another machine (SSH) and Kubernetes cluster (Substrate), the agent that installs it and **Set it up by hand** for the cluster only.
+- **Does not assert:** the desktop's screen.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/073 — Enter starts the chosen agent with the kind the deck briefs.
+- **Layer:** L1 (`src/ui_add_deck.rs`).
+- **Agent:** none.
+- **Asserts:** Enter makes a new card in the home directory named "add a deck", running the agent chosen with ◀/▶, with the `add-cluster-deck` or `add-deck` kind and no seed of the TUI's own; with no agent installed the overlay says so and offers Other, and Enter opens the command's edit instead of starting anything.
+- **Does not assert:** the daemon composing the brief (`authoring_seeds` unit tests) or a real agent.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/074 — A TUI attached to a deck elsewhere shows the command to run on this computer.
+- **Layer:** L1 + insta (`src/ui_add_deck.rs`).
+- **Agent:** none.
+- **Asserts:** with the TUI attached elsewhere, Enter and `m` start nothing and show `dot-agent-deck remote setup --cluster`; a TUI on a cluster deck that runs on this computer can still set it up by hand.
+- **Does not assert:** detecting a TUI run over ssh, which reads the environment `connect` sets.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/075 — The settings screen shows its fields, the tools, the check and the decks found.
+- **Layer:** L1 + insta (`src/ui_add_deck.rs`), at 100×30, 100×40 and 80×24.
+- **Agent:** none.
+- **Asserts:** each field and its placeholder, both tools found, the check's lines with **Install anyway** when the only objection is an unread Substrate version, and the decks found with Add or the name they have here; the selected row stays in view at 80×24.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/076 — A key typed into any field is refused and never drawn.
+- **Layer:** L1 (`src/ui_add_deck.rs`), two key shapes.
+- **Agent:** none.
+- **Asserts:** pasting a made-up key into every field and credential row, then `i`, refuses each field and installs nothing; neither the fields, the edit in progress nor any refusal shows the key.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/077 — Install shows each step, and Prepare and show the command lists what to run.
+- **Layer:** L1 + insta (`src/ui_add_deck.rs`).
+- **Agent:** none.
+- **Asserts:** the installing screen lists each step's progress with Back disabled while it runs; after a failure it says nothing after the step ran and Escape goes back; Prepare and show the command, once confirmed, lists the helm command, the values file, the add command and the owner's command.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/078 — An added deck shows its readiness and Open it now.
+- **Layer:** L1 + insta (`src/ui_add_deck.rs`), at 100×30 and 80×24.
+- **Agent:** none.
+- **Asserts:** the deck added, its readiness headline and failing lines, the Substrate owner's step, and `o` leaving the TUI with the deck's name for `connect`, taken once.
+- **Does not assert:** `connect` opening it, which needs a deck in a cluster (`cluster/link/*`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/079 — Tab moves to the decks found and a adds the selected one.
+- **Layer:** L1 (`src/ui_add_deck.rs`).
+- **Agent:** none.
+- **Asserts:** a deck already here says its name, another starts being added; an answer for an earlier opening is dropped.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/080 — Enter on a setting the install fixed opens Change install settings.
+- **Layer:** L1 + insta (`src/ui_substrate.rs`), at 100×30 and 80×24.
+- **Agent:** none.
+- **Asserts:** the view lists what the install fixed and lets only the sizes be chosen and edited; **Ask an agent** shows the command to run on this computer; Escape returns to the whole form on the row chosen before.
+- **Does not assert:** Apply on the credentials (`cluster/setup/084`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/081 — The setup agent is refused a start with an option the deck knows skips its questions.
+- **Layer:** L2 synthetic, lane 1 (`tests/e2e_cluster_setup.rs`), raw `start-agent` requests to a spawned daemon.
+- **Agent:** none; the commands are refused before anything runs, and the one started is a stand-in script named `claude` that runs `cat`.
+- **Asserts:** for Claude Code (including its whole-Bash `--allowedTools`), Codex (including the joined `-anever`), OpenCode and Antigravity, a start of the `add-cluster-deck` agent with its blanket-approval option is refused, naming the option by its usual spelling; a program that is no agent the deck knows, with an option, without one, handed an agent's whole command or behind `sh -c`, and a start with no command, are refused with a sentence of their own, which repeats none of its words, and leave no agent; a command that names an agent and carries no such option starts; Pi has no such option.
+- **Does not assert:** a launcher that adds an option the command does not show, or an agent's own settings file; the other spellings, a shell's `-c` script, a command of more than one command or with an expansion (refused as unreadable, with that sentence), cmd's characters on Windows, a launcher's own options, the other programs that are no agent the deck knows, and an option's value that looks like an option or names an agent, which `src/blanket_approval.rs`'s unit tests check for the cases they list, with near-miss controls; that those cases are every form an agent's CLI accepts.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/090 — Prepare and show the command says what it writes, and where, before it writes.
+- **Layer:** L1 + insta (`src/ui_add_deck.rs`), and the shared `src/cluster_setup/install.rs` units.
+- **Agent:** none.
+- **Asserts:** without helm, `i` opens a screen listing the namespace (and its label) in the named context, the deck's link Secrets in that namespace and the values file on this computer, with no install started; it offers Write them and show the command on Enter, and Escape goes back to the settings; a value that changes while the list is up (as a late contexts answer can change the context) closes it and Enter installs nothing; with the Substrate version unread the button reads Prepare and show the command anyway and its choice accepts the version, so missing helm and an unread version is not a dead end (the shared units check that `install` then goes ahead); a shown command's text is drawn with control and bidirectional characters escaped.
+- **Does not assert:** that Enter then prepares the cluster, a real cluster or helm (`cluster/setup/071`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/091 — The TUI's Where step offers Other, to type the command that starts an agent.
+- **Layer:** L1 (`src/ui_add_deck.rs`).
+- **Agent:** none.
+- **Asserts:** ▶ reaches Other after the installed agents and wraps back to the first; Enter there opens the command's edit, and Enter in it starts that command with the `add-cluster-deck` kind, as the desktop's Other… does; a key typed as the command is not drawn.
+- **Does not assert:** the daemon's refusal of a blanket-approval option (`cluster/setup/081`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/092 — A kubeconfig field holding a key never reaches kubectl.
+- **Layer:** L1 (`src/ui_add_deck.rs`), and the shared `src/cluster_setup/form.rs` and `mod.rs` units.
+- **Agent:** none.
+- **Asserts:** a made-up key typed as the kubeconfig path leaves the contexts and the decks found refused for the Kubeconfig field, with no search started and the key drawn nowhere; the shared units check that the contexts lookup and the search refuse such a path before running kubectl, and that Add on a deck found saves the kubeconfig as an absolute path.
+- **Platform coverage:** mac+linux.
+
+### Removing, upgrading and changing a deck in a cluster (PRD #2662 M9e)
+
+##### cluster/setup/082 — Remove deck asks once, naming the deck and its agents.
+- **Layer:** L1 + insta (`src/ui_manage_deck.rs`), at 100×24 and 80×24.
+- **Agent:** none.
+- **Asserts:** the confirmation names the deck and its agents, says nothing is saved first and what is not deleted, and offers **Remove deck** and **Cancel**; Escape closes it having run nothing.
+- **Does not assert:** the removal itself (`substrate/kind/048`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/083 — Upgrade warns about GitOps before anything runs.
+- **Layer:** L1 (`src/ui_manage_deck.rs`), at 100×24 and 80×24.
+- **Agent:** none.
+- **Asserts:** the screen names the decks, says helm upgrades each to this client's version keeping its values, and shows the GitOps warning once for one deck or several.
+- **Does not assert:** the upgrade (`substrate/kind/051`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/084 — The credentials list is edited, then applied behind a warning.
+- **Layer:** L1 + insta (`src/ui_manage_deck.rs`).
+- **Agent:** none.
+- **Asserts:** rows are added, edited and deleted, a custom row staying as it was; Apply asks with the new list and the GitOps warning; a purpose the list refuses keeps the list open with the reason and applies nothing.
+- **Does not assert:** the change through Helm (`substrate/kind/055`).
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/085 — A finished removal leaves the TUI; an incomplete one stays.
+- **Layer:** L1 + insta (`src/ui_manage_deck.rs`).
+- **Agent:** none.
+- **Asserts:** a removal that forgot the deck shows its steps and what is not deleted, and Enter leaves the TUI; an incomplete one shows what is left and Escape only closes it.
+- **Does not assert:** the steps' order (`src/cluster_setup/manage.rs`'s stand-in tests).
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/086 — `remote upgrade` of a deck in a cluster refuses --json.
+- **Layer:** L1 (fast tier, real CLI with piped stdout, a cluster-decks file, stand-in `kubectl` and `helm` that record being run; `tests/deck_registry_cli.rs`).
+- **Agent:** none.
+- **Asserts:** `remote upgrade <cluster deck> --json` prints nothing on stdout, says on stderr to run it without `--json`, exits non-zero and runs neither `kubectl` nor `helm`.
+- **Does not assert:** the Helm upgrade itself (`substrate/kind/051`).
+- **Platform coverage:** linux+mac.
+
+##### cluster/setup/087 — An agent in a deck pane cannot remove, upgrade or change a deck in a cluster.
+- **Layer:** L1 (fast tier, real CLI with a deck pane's identity in its environment and no deck to ask; `tests/deck_registry_cli.rs`).
+- **Agent:** none.
+- **Asserts:** `remote remove --uninstall`, `remote upgrade <name>` and `cluster-deck credentials` each print the deck's refusal of an agent's request, exit non-zero and run neither `kubectl` nor `helm`.
+- **Does not assert:** the deck's own refusal of `RemoveDeck` from an agent pane (`src/control_plane.rs`'s access tests), or a deck that says the caller is an agent by its process tree.
+- **Platform coverage:** linux+mac.
+
+##### cluster/setup/088 — Removing an unknown deck does not repeat the name typed.
+- **Layer:** L1 (fast tier, real CLI; `tests/deck_registry_cli.rs`).
+- **Agent:** none.
+- **Asserts:** `remote remove <a token-shaped name> --uninstall` is refused without the name in stdout or stderr, and runs nothing.
+- **Does not assert:** other commands' handling of a typed name.
+- **Platform coverage:** linux+mac.
+
+##### cluster/setup/089 — Long text in the manage overlay scrolls, keeping the warning and the selected row in view.
+- **Layer:** L1 (`src/ui_manage_deck.rs`, 80x24 `TestBackend`).
+- **Agent:** none.
+- **Asserts:** Upgrade for 60 decks keeps the GitOps warning at the top while PgDn scrolls the deck names to the last, with the footer saying there is more above or below; Down through a 30-row credentials list keeps the selected row in view; PgUp and Down reach every line of a 60-line result, and scrolling closes nothing.
+- **Does not assert:** mouse-wheel scrolling, or the desktop app's equivalent.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/093 — A delete Substrate refuses is shown in the TUI with its reason and the owner's command.
+- **Layer:** L1 (`src/ui_manage_deck.rs`, the deck's control API client against a stand-in server that refuses with `FailedPrecondition` and a reason).
+- **Agent:** none.
+- **Asserts:** the removal is incomplete; the result screen says the deck stays installed and shows Substrate's reason and `kubectl ate … delete actor …` with the deck's saved kubeconfig and context, and not the deck's token.
+- **Does not assert:** a real Substrate, or the client's later steps (`src/cluster_setup/manage.rs`'s stand-in tests).
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/094 — `D`, confirm and the result, in a terminal.
+- **Layer:** L2 (lane 1, PTY + vt100 over the real binary's `connect`, a stand-in deck in a cluster reached through its link, stand-in `kubectl` and `helm`; `tests/e2e_cluster_deck.rs`).
+- **Agent:** none.
+- **Asserts:** `D` opens the confirmation naming the deck and saying every sandbox is deleted; `Enter` runs the removal, whose result shows each step done and that `Enter` leaves the TUI; `helm uninstall` ran and the deck is gone from this computer's list; `Enter` then ends the TUI.
+- **Does not assert:** a real cluster or Substrate (`substrate/kind/048`), or a deck that has agents.
+- **Platform coverage:** unix only (lane 1 runs it on Linux).
+
+##### cluster/setup/095 — In an agent's pane the TUI removes, upgrades and changes nothing.
+- **Layer:** L1 (`src/ui_manage_deck.rs`, with the caller's answer handed in).
+- **Agent:** none.
+- **Asserts:** with the caller an agent, confirming Remove deck, Upgrade and a changed credentials list each ends with the refusal the CLI gives an agent (`cluster/setup/087`), with no step shown.
+- **Does not assert:** how the caller is told (`manage::caller_is_agent`, shared with the CLI), or a TUI in a real agent's pane.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/096 — A warning the window cuts off cannot be confirmed.
+- **Layer:** L1 (`src/ui_manage_deck.rs`, `TestBackend` at 40x10 and 80x24).
+- **Agent:** none.
+- **Asserts:** at 40x10 Remove deck, Upgrade and Apply say to make the window bigger, offer no button to go on, and Enter does nothing, before the first frame too; at 80x24 each shows its whole warning and its button.
+- **Does not assert:** a real terminal's resize, or the desktop app, which has none of the three.
+- **Platform coverage:** mac+linux.
+
+##### cluster/setup/097 — A removal that kept another deck's sandbox finishes and says so.
+- **Layer:** L1 (`src/cluster_setup/manage.rs`), against stand-in `kubectl` and `helm`.
+- **Agent:** none.
+- **Asserts:** the release is uninstalled and the entry forgotten; the result names the sandbox, why it stayed, and which of the Substrate owner's steps to leave out, before those steps; a deck from a repository names it too.
+- **Does not assert:** which sandboxes are kept (`substrate/removal/001`).
+- **Platform coverage:** Unix.
+
+## Desktop decks in clusters (PRD #2662)
+
+##### desktop/cluster-setup/001 — The desktop's Add a deck asks where the deck runs and starts the cluster agent with its kind.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`).
+- **Agent:** none; synthetic runtime and the cluster setup fixture.
+- **Asserts:** the first step lists Another machine (SSH) and Kubernetes cluster (Substrate), the cluster chosen, with the shared words; Start the agent starts the chosen agent in HOME with `add-cluster-deck`, or `add-deck` on SSH; a daemon that does not list `add-cluster-deck` leaves Start off on the cluster and says so; a command with a blanket-approval option leaves Start off before anything is asked, with the deck's sentence, and the daemon's own refusal is shown when it comes; `m` and Set it up by hand open the settings screen and Escape comes back; opened from Ask an agent, it leads with what to tell the agent.
+- **Does not assert:** the daemon composing the brief, a real agent or a native webview.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/cluster-setup/002 — The desktop's Set it up by hand checks, installs, shows the command and adds a deck found.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterSetup.test.tsx`), against the cluster setup fixture; the backend's DTOs and its refusal of keys are the desktop crate's units in `desktop/src-tauri/src/cluster_setup.rs`.
+- **Agent:** none.
+- **Asserts:** the fields with the TUI's labels and placeholders, the Cluster chosen from the kubeconfig's contexts, kubectl and helm with their versions, and Prepare and show the command without helm; a made-up key in a field or a credential row is refused and never shown on the screen or in any field; Check's lines in place; Install refuses a missing size, lists each step and keeps Escape from leaving while it runs; Prepare and show the command, once confirmed, lists the helm command, the values file, the add command and the owner's; Add on a deck found; the Added screen's readiness, asked again, and Open it now, with its answer shown when the deck is not listed yet.
+- **Does not assert:** a real cluster, `kubectl` or `helm`, which `cluster/setup/071` drives through the TUI.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/cluster-setup/003 — A cluster deck's section on the desktop Dashboard says why it is not ready.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterSetup.test.tsx`, and the Dashboard in `desktop/src/App.test.tsx`).
+- **Agent:** none.
+- **Asserts:** on a Dashboard of a local deck and a cluster deck, only the cluster deck's section shows its readiness, asked of that deck alone; a ready deck and one whose readiness could not be asked show nothing; one waiting for the Substrate owner shows the headline, the failing line and the owner's command, says it is checked again every 60 seconds, and stops asking once ready.
+- **Does not assert:** the backend's check against a deck in a cluster (`substrate/kind/*`).
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/cluster-setup/004 — The desktop's Change install settings shows the fixed values and saves the size at once.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/SubstratePanel.test.tsx`).
+- **Agent:** none; the Substrate fixture.
+- **Asserts:** a setting the install fixed offers Change install settings and no Edit; the view lists what the install fixed, read-only, and saves the agents' memory to the deck at once; Ask an agent opens Add a deck on the cluster with what to tell the agent, or, with no Add a deck around the panel, shows `dot-agent-deck remote setup --cluster`.
+- **Does not assert:** a real deck's refusal of a fixed key (the daemon's units).
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/cluster-setup/005 — The desktop's Prepare and show the command says what it writes before it writes.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterSetup.test.tsx`); the list itself is the backend's, from the shared library (`cluster_setup_show_command_writes`, the desktop crate's units).
+- **Agent:** none; the cluster setup fixture.
+- **Asserts:** without helm, Install's place reads Prepare and show the command; pressing it lists the namespace in the named context, the link Secrets and the values file, and installs nothing; Back and Escape return to the settings, and Write them and show the command runs it; with the Substrate version unread the button reads Prepare and show the command anyway and runs with the version accepted; a list that arrives after a field changed opens nothing, and Write them installs exactly the values its list was made from.
+- **Does not assert:** a real cluster or helm.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/cluster-setup/006 — A field is masked, and Check and Install wait, until the deck's review answers for it.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterSetup.test.tsx`), with a review the test holds and fails.
+- **Agent:** none.
+- **Asserts:** while the review of a made-up key is pending, and after it fails, the field is a password field, and Check and Install call nothing and say why; a review that answers hides the key, and a plain value is text once reviewed.
+- **Does not assert:** the deck's detector (`src/cluster_setup/form.rs` units), which the webview does not copy.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/cluster-setup/007 — A check for another cluster or other values is not shown.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterSetup.test.tsx`), with a check the test holds.
+- **Agent:** none.
+- **Asserts:** a check answer that arrives after the context changed is dropped, with Install's label unchanged; a finished check's lines and its Install anyway go away when another field changes.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/cluster-setup/008 — A click outside does not close Add a deck while an install runs.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`), with an install the test holds.
+- **Agent:** none.
+- **Asserts:** during Set it up by hand's install a click on the backdrop leaves the dialog and its progress open; once the install has finished, the same click closes it.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/cluster-setup/010 — `a` adds the found deck the keyboard is on, and asks an agent from Change install settings, as in the TUI.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterSetup.test.tsx`, `desktop/src/components/SubstratePanel.test.tsx`).
+- **Agent:** none; the cluster setup and Substrate fixtures.
+- **Asserts:** `a` with the keyboard on a found deck's Add adds that deck; in Change install settings, `a` opens Add a deck on the cluster with what to tell the agent; `a` typed into a field does neither.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/cluster-setup/011 — The browser preview reads a package runner's command as the deck does.
+- **Layer:** desktop Vitest (`desktop/src/lib/clusterSetup.test.ts`), and a Rust unit in `src/blanket_approval.rs` that reads the same file.
+- **Agent:** none.
+- **Asserts:** for each case in `desktop/src/lib/cluster-setup-commands.json`, as macOS and Linux read it and as Windows does, the preview's reader accepts a command that starts an agent and refuses the others; the Rust unit gives the same answer for each and has the same packages.
+- **Does not assert:** commands outside the file, where the preview refuses some that the deck accepts.
+- **Platform coverage:** Node, and the Rust unit on each platform.
+
+##### desktop/cluster-setup/009 — A list of what the command route writes that arrives during an install leaves the install alone.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterSetup.test.tsx`), with lists and an install the test holds.
+- **Agent:** none.
+- **Asserts:** after Prepare and show the command is pressed twice and the second list's confirmation is confirmed, the first list arriving during the install opens no confirmation, the progress stays on screen and the dialog stays busy.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/cluster-setup/012 — Remove deck asks in the TUI's words, runs and shows each step.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterManageDialog.test.tsx`, `desktop/src/components/AgentOverviewUpgrade.test.tsx`), and Rust units in `desktop/src-tauri/src/cluster_setup.rs` for the commands.
+- **Agent:** none; the cluster setup fixture.
+- **Asserts:** the ⋯ menu of a deck in a cluster offers Upgrade, Upgrade decks in a cluster and Remove deck, whether or not the deck answers; the question names the deck, its agents once counted and what is not deleted; nothing runs before Remove deck is pressed; each step shows, and a removal that did not finish shows what is left with its command; the dialog stays open while it runs. The units: the question carries the shared words, an agent's app is refused, and a removal the deck never got and one whose answer was lost say which.
+- **Does not assert:** a real cluster (`substrate/kind/056`).
+- **Platform coverage:** jsdom on Node; the units on each platform, the last on Unix.
+
+##### desktop/cluster-setup/013 — Upgrade of a deck in a cluster goes through its cluster, after the GitOps warning.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterManageDialog.test.tsx`, `desktop/src/components/AgentOverviewUpgrade.test.tsx`).
+- **Agent:** none; the cluster setup fixture.
+- **Asserts:** the section's Upgrade opens the cluster upgrade and never the ssh one, and the top bar's Upgrade all does not count the deck; the question shows the warning and names the decks, and exactly those are upgraded.
+- **Does not assert:** `helm upgrade` itself (`substrate/kind/051`).
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/cluster-setup/014 — A warning the window cuts off cannot be confirmed.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterManageDialog.test.tsx`), with the dialog's height stood in for, and the browser tier (`desktop/e2e/cluster-manage.spec.ts`) with a real layout.
+- **Agent:** none; the cluster setup fixture.
+- **Asserts:** while the dialog is taller than the window shows, its confirming button is off and it says to make the window bigger; made bigger, the button works.
+- **Platform coverage:** jsdom on Node; Chromium and WebKit.
+
+##### desktop/cluster-setup/015 — Change credentials edits the deck's list, confirms it and applies it.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterManageDialog.test.tsx`, `desktop/src/components/SubstratePanel.test.tsx`), and a Rust unit in `desktop/src-tauri/src/cluster_setup.rs`.
+- **Agent:** none; the cluster setup and Substrate fixtures; a made-up key.
+- **Asserts:** the button and `c` in Change install settings open the list with the deck's own rows; Apply confirms the new list after the GitOps warning, Back keeps the edit and leaves an answer still on its way unused, and confirming sends the list the question was asked with, after which the settings are read again; a typed prefix keeps its last space; a key typed into the list is refused and shown nowhere.
+- **Does not assert:** the change through Helm (`substrate/kind/055`).
+- **Platform coverage:** jsdom on Node; the unit on each platform.
+
+##### desktop/cluster-setup/017 — Enter confirms and `a` applies in the deck's dialogs, as in the TUI.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/ClusterManageDialog.test.tsx`).
+- **Agent:** none; the cluster setup fixture.
+- **Asserts:** Enter confirms Remove deck once its warning is shown whole, and closes the result; it does nothing while the warning is cut off, while the key is held down or while the change runs, and on Cancel it is Cancel's; in Change credentials `a` opens the confirmation from outside a field and is typed inside one.
+- **Platform coverage:** jsdom on Node.
+
+##### desktop/cluster-setup/016 — A deck that is being removed says so above its settings.
+- **Layer:** desktop jsdom Vitest (`desktop/src/components/SubstratePanel.test.tsx`).
+- **Agent:** none; the Substrate fixture.
+- **Asserts:** with the daemon's `being_removed`, the panel shows Being removed and what it means, in the TUI's words, above the settings and in Change install settings; without it, nothing.
+- **Platform coverage:** jsdom on Node.
+
+##### substrate/kind/056 — The desktop app's backend removes an installed cluster deck.
+- **Layer:** desktop crate unit test that runs only with the KinD cluster (`desktop/src-tauri/src/cluster_kind_tests.rs`), set up as `substrate/kind/032` is; self-skips as it does.
+- **Agent:** shell stand-in in the deck's agent image; dummy git credential only.
+- **Asserts:** with one agent running, Remove deck's question counts the agent; the removal shows its four steps done, leaves an atespace with no sandbox, which `kubectl ate delete atespace` then deletes and so holds no template either, uninstalls the deck and takes it off this computer's list.
+- **Does not assert:** the webview, the Tauri commands' webview and agent-pane checks, or Upgrade, which installs a published chart (`substrate/kind/051` upgrades from the checkout's).
+- **Platform coverage:** Linux with KinD.
+
+##### substrate/kind/032 — The desktop app's backend opens an installed cluster deck through its own lease and starts and stops an agent with its actions.
+- **Layer:** desktop crate unit test that runs only with the KinD cluster (`desktop/src-tauri/src/cluster_kind_tests.rs`); installs a deck as `substrate/kind/031` does, through `tests/support/cluster_install.rs` included by path, using the root crate's `target/debug/dot-agent-deck` for the client commands; self-skips without the cluster, its fixtures or that binary, and fails instead under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`.
+- **Agent:** shell stand-in in the deck's agent image; dummy git credential only.
+- **Asserts:** after `remote add --kubernetes`, the desktop's start-up read of the registry (`cluster_decks::load_at_start`) lists the deck under its id; with it selected, a save of the agents' CPU that `substrate_set` makes is answered through `DaemonLinks`' trusted link; once the deck read the repository and the start was approved, `start_agent_action` with it and a size starts an agent on that deck and leaves exactly one `EndpointTunnels` lease held; an attach through that lease's client shows the cloned file and answers a typed line; `stop_agent_action` stops it and the deck then lists no agent.
+- **Does not assert:** the webview, the Tauri commands' webview check or event emits, the desktop's terminal pane, or a forward that drops.
+- **Platform coverage:** Linux with KinD.
+
+##### cluster/link/007 — The desktop states a missing kubectl and an ended forward.
+- **Layer:** L1/fast unit (`desktop/src-tauri/src/endpoint_tunnels.rs`).
+- **Agent:** none.
+- **Asserts:** opening a deck in a cluster with no `kubectl` holds no lease and fails with the missing-`kubectl` sentence, which the deck's banner shows with Reconnect; an ended forward's banner says the connection through kubectl port-forward ended, why, and that it is being started again. `desktop/src/lib/clusterDecks.test.ts` covers the Daemon selector listing the deck and its Stop daemon withheld.
+- **Does not assert:** the banner's layout, which is every disconnected deck's.
+- **Platform coverage:** linux, macOS.
+
+##### cluster/link/009 — Reconnect opens a deck in a cluster afresh.
+- **Layer:** L1/fast unit (`desktop/src-tauri/src/daemon_bridge.rs`), through the backend's Reconnect path.
+- **Agent:** none.
+- **Asserts:** a routine request for a deck in a cluster reuses the held connection; the person's Reconnect lets it go, so the next open reads the client Secret again and starts a new forward.
+- **Does not assert:** that the reopened connection uses the new Secret's certificates: the test's `kubectl` does not exist, so it proves the held connection is released and a new open attempted, not a rotation end to end.
+- **Platform coverage:** linux, macOS.
+
+##### cluster/registry/004 — The app lists a cluster deck registered while it is open.
+- **Layer:** L1/fast unit (`desktop/src-tauri/src/deck_list_watch.rs`); Vitest (`desktop/src/lib/clusterDecks.test.ts`).
+- **Agent:** none.
+- **Asserts:** the app's poll of `cluster-decks.toml` lists a deck registered from a terminal, then a second, each time putting the settings into force again and telling the window; reads nothing while the file is unchanged and keeps its list while the file cannot be read; the settings hook takes the list the change event carries, dropping a malformed row.
+- **Does not assert:** the fleet's own reaction to the settings put into force, which the deck list's poll shares.
+- **Platform coverage:** linux, macOS.
+
+##### cluster/registry/007 — The window keeps the newest cluster-deck list.
+- **Layer:** Vitest (`desktop/src/lib/clusterDecks.test.ts`).
+- **Agent:** none.
+- **Asserts:** the window orders cluster-deck lists by the revision the backend put them into force at, which settings reads and change events both carry: an event is kept over replies to older reads, a read sent first but answered last with the newer revision is kept over later-sent older replies, and an older event arriving late does not replace a newer list; a late cluster-deck listener makes the window read the list again; one listener of each kind is kept over re-renders and removed on close, a late registration included; the bridge passes the list and its revision through, an empty list included.
+- **Does not assert:** the backend's revisions, which `cluster/registry/004` and `cluster/registry/008` cover.
+- **Platform coverage:** linux, macOS.
+
+##### cluster/registry/008 — A settings read does not apply a cluster deck the poll has not.
+- **Layer:** L1/fast unit (`desktop/src-tauri/src/deck_list_watch.rs`).
+- **Agent:** none.
+- **Asserts:** after a deck in a cluster is registered and before the next poll, a settings read answers the list in force with its revision, without the new deck, and puts nothing into force; the next poll then puts the deck into force with the settings and sends the window a later revision.
+- **Does not assert:** a real Tauri window reading its settings; the read is `load_snapshot_at`, which the settings command calls.
+- **Platform coverage:** linux, macOS.
+
+##### cluster/registry/009 — A desktop save does not take a cluster deck's name.
+- **Layer:** L1/fast unit (`desktop/src-tauri/src/decks.rs`).
+- **Agent:** none.
+- **Asserts:** with a deck in a cluster named `team` registered after the add form checked the name, the desktop's save of an SSH deck named `team` is refused as a duplicate and writes nothing, and a deck added without a name, on a host that would derive `team`, gets another name.
+- **Does not assert:** two processes racing; the check runs under the lock the cluster registration takes, which `cluster/registry/005` races.
+- **Platform coverage:** linux, macOS.
+
+##### cluster/registry/010 — A settings read does not apply a correction or removal the poll has not.
+- **Layer:** L1/fast unit (`desktop/src-tauri/src/deck_list_watch.rs`).
+- **Agent:** none.
+- **Asserts:** with a deck in a cluster in force, a correction of its context and then its removal, each read by a settings read before the next poll, leave the list in force unchanged until the poll; each poll then puts the change into force with the settings, so the deck resolves to the corrected context and then to nothing, and tells the window under a later revision.
+- **Does not assert:** a real Tauri window; the read is `load_snapshot_at`, which the settings command calls.
+- **Platform coverage:** linux, macOS.
+
+##### cluster/registry/011 — A malformed cluster-deck file blocks only the desktop edits that give a name.
+- **Layer:** L1/fast unit (`desktop/src-tauri/src/decks.rs`).
+- **Agent:** none.
+- **Asserts:** with `cluster-decks.toml` malformed, holding a fabricated secret and an escape sequence, the desktop removes an SSH deck and changes another's address; adding a deck and renaming one are refused with a message naming `cluster-decks.toml` and not `remotes.toml`, neither the message nor its logged detail holds the secret or the escape, and `remotes.toml` keeps only what the accepted edits wrote.
+- **Does not assert:** the window showing the message; the message is the one the settings save and the rename command return.
+- **Platform coverage:** linux, macOS.
+
+##### cluster/registry/014 — An ssh deck and a cluster deck of one id are both reachable.
+- **Layer:** desktop unit (`desktop/src-tauri/src/cluster_decks.rs`, `desktop/src-tauri/src/deck_list_watch.rs`).
+- **Agent:** none.
+- **Asserts:** a cluster deck is listed as `cluster:<deck id>`, a form no ssh row's id can take; with ssh rows whose ids are `cluster-<deck id>`, `cluster-<deck id>-2` and `<deck id>`, each row and the cluster deck are listed, chosen, saved to `desktop.toml` and restored after a restart each as itself, and All daemons has every one. While the app is open, an ssh row of such an id added after the cluster deck, or a cluster deck added after the row, takes no other deck's place: the window's choice stays the deck it named, through both the deck-list and the cluster-deck polls.
+- **Does not assert:** the selector's rendering.
+- **Platform coverage:** mac+linux+windows.
+
+##### cluster/registry/015 — A chosen deck that is gone never becomes another.
+- **Layer:** desktop unit (`desktop/src-tauri/src/cluster_decks.rs`).
+- **Agent:** none.
+- **Asserts:** a saved choice of a cluster deck that is no longer registered falls back as a missing ssh deck does, saying the deck is no longer configured, and is never resolved to an ssh row whose id resembles it (`cluster-<deck id>`) or to another cluster deck; a saved choice of an ssh row that is gone never resolves to the cluster deck.
+- **Does not assert:** the selector's rendering of the fallback.
+- **Platform coverage:** mac+linux+windows.
+
+##### cluster/registry/006 — A cluster-deck change the settings could not take is tried again.
+- **Layer:** L1/fast unit (`desktop/src-tauri/src/deck_list_watch.rs`).
+- **Agent:** none.
+- **Asserts:** while the settings cannot be read, a registered deck is not listed, nothing is put into force and the window is told nothing; once they read again, the next poll applies the change whole though the cluster file did not change again.
+- **Does not assert:** a real unreadable `desktop.toml`; the settings read is scripted.
+- **Platform coverage:** linux, macOS.
+
+##### substrate/trust/013 — The desktop's New agent reviews a repository's start before it starts.
+- **Layer:** Vitest (`desktop/src/components/RepositoryStartFields.test.tsx`), on a fake deck.
+- **Agent:** none.
+- **Asserts:** one agent starts only after Start, from what was prepared and with only the size that was typed; a team starts with its task and is asked for no command; a reading is shown and can be cancelled, and its late answer opens nothing; what changed without asking is listed with Revoke trust, which leaves the start new; Start does nothing as the review is drawn, or, unless it is trusted, before its text was on screen to its end; `s` and `r` answer as in the TUI, and not when held, with Ctrl or in the list of teams; a start that is not trusted any more is reviewed again.
+- **Does not assert:** the backend's words, which `the_review_uses_the_tuis_words` (`desktop/src-tauri/src/repository_start.rs`) compares with the TUI's.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/sizes/006 — In the desktop app, a size typed for a team is each agent's.
+- **Layer:** Vitest (`desktop/src/components/RepositoryStartFields.test.tsx`), on a fake deck.
+- **Agent:** none.
+- **Asserts:** the fields say so, the review shows the number for each role, and Start sends what was reviewed.
+- **Does not assert:** the deck's own refusals.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/sizes/013 — In the desktop app, an image typed for a team is each agent's.
+- **Layer:** Vitest (`desktop/src/components/RepositoryStartFields.test.tsx`, `desktop/src/components/AgentTilePlacement.test.tsx`), on a fake deck.
+- **Agent:** none.
+- **Asserts:** the field says where the image comes from; the review shows it in full for each role and Start sends it; a pane's header names an image that is not the deck's, and only that.
+- **Does not assert:** the deck's own refusals.
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/dispatch/006 — In the desktop app, a person starts a dispatcher from a repository.
+- **Layer:** Vitest (`desktop/src/components/RepositoryStartFields.test.tsx`), on a fake deck.
+- **Agent:** none.
+- **Asserts:** the third choice under Start asks for a command and no task, and its start names the dispatcher, which the deck then instructs.
+- **Does not assert:** the deck's instructions (`substrate/dispatch/005`).
+- **Platform coverage:** mac+linux+windows.
+
+##### substrate/trust/014 — In the desktop app, a start an agent asked for is counted, and a person opens its review.
+- **Layer:** Vitest (`desktop/src/TrustRequests.test.tsx`), on a fake deck.
+- **Agent:** none.
+- **Asserts:** nothing opens by itself; Approve approves what is shown, starts nothing and leaves no notice; Close leaves it waiting; Deny names the request; one answered in another client closes with a notice, but not while this client's answer is under way; a deck that disconnects leaves it open, an answer given meanwhile fails in it, and it can be answered once the deck is back; a deck the app no longer shows closes it, saying that it keeps waiting; `p`, `a` and `d` do as in the TUI, and `p` nothing in a text field; one that cannot be read keeps waiting and offers no answer.
+- **Does not assert:** a deck's own list (`substrate/trust/015`).
+- **Platform coverage:** mac+linux+windows.

@@ -288,6 +288,11 @@ pub async fn run(client: DaemonClient, state: SharedState, config: SubscriberCon
                     Ok(Some(BroadcastMsg::RestoreWarning(notice))) => {
                         state.write().await.apply_restore_warning(&notice);
                     }
+                    // PRD #2662 M2: an agent in Substrate changed link state.
+                    // The render loop badges its card and its pane.
+                    Ok(Some(BroadcastMsg::Placement(notice))) => {
+                        state.write().await.apply_placement(&notice);
+                    }
                     // PR #2660 fix24: a client renamed an agent through the
                     // daemon. The render loop retitles its pane's cards.
                     Ok(Some(BroadcastMsg::AgentLabel(label))) => {

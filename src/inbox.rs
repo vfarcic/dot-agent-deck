@@ -892,6 +892,13 @@ pub enum PostError {
     RecipientGone { pane_id: String },
 }
 
+impl PostError {
+    /// Whether the message may go in once others are gone.
+    pub fn is_for_room(&self) -> bool {
+        matches!(self, Self::InboxFull { .. } | Self::DeckFull { .. })
+    }
+}
+
 /// [`Inbox::publish`]'s result. Subscribers whose inbox is full are named,
 /// not skipped silently.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1633,6 +1640,11 @@ impl Inbox {
     /// Every message the inbox holds, oldest first.
     pub fn all(&self) -> &[Message] {
         &self.messages
+    }
+
+    /// Every message, of every pane, oldest first.
+    pub fn messages(&self) -> impl Iterator<Item = &Message> {
+        self.messages.iter()
     }
 
     /// The copy of `id` held for `pane_id`, or the offer with that id.

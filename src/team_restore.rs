@@ -815,6 +815,158 @@ fn agent_of(attempt: &AttemptId) -> Option<&str> {
 pub(crate) use relinking::listing_omits_for_test;
 pub(crate) use relinking::relink;
 
+/// PRD #2662 M9f: give the agents a cluster deck took back after its restart
+/// their seats in their teams again: their roles, their team's title and, for
+/// an on-demand instance, the instance it was, then the tasks they owe and
+/// the reports they had not read; and the dispatched units, each with the way
+/// back for its report. They kept their ids and went on working, so
+/// nothing is restored through the journal, as it is on a machine.
+#[cfg(unix)]
+pub(crate) async fn reseat_adopted(
+    registry: &std::sync::Arc<crate::agent_pty::AgentPtyRegistry>,
+    state: &crate::state::SharedState,
+) {
+    let Some(cluster) = registry.cluster_state() else {
+        return;
+    };
+    let mut orchestrators = Vec::new();
+    for saved in cluster.agents() {
+        let pane = crate::substrate::launch::saved_pane(&saved);
+        let Some(crate::agent_pty::TabMembership::Orchestration {
+            name,
+            role_name,
+            is_start_role,
+            orchestration_cwd,
+            display_title,
+            orchestration_id: Some(id),
+            ..
+        }) = &saved.tab_membership
+        else {
+            continue;
+        };
+        if !registry.agent_is_live_on_pane(&saved.agent_id, &pane) {
+            continue;
+        }
+        if *is_start_role {
+            orchestrators.push(crate::inbox::Recipient::bound(&pane, &saved.agent_id));
+        }
+        let identity = crate::state::OrchestrationIdentity {
+            id: id.clone(),
+            name: name.clone(),
+        };
+        let project = orchestration_cwd.as_deref().or(saved.cwd.as_deref());
+        let instances =
+            crate::state::on_demand::instance_role_names_for(project, name, role_name).await;
+        let mut state = state.write().await;
+        state.record_orchestration_title(
+            &identity,
+            display_title.as_deref(),
+            project.unwrap_or_default(),
+        );
+        state.register_orchestration_role(
+            &pane,
+            role_name,
+            *is_start_role,
+            identity.clone(),
+            project,
+        );
+        if let Some(names) = instances {
+            state.adopt_restored_instances(&identity, &names);
+        }
+    }
+    let registry = std::sync::Arc::clone(registry);
+    let restored = tokio::task::spawn_blocking(move || {
+        crate::substrate::repository_runs::prune(&registry);
+        restore_work(&registry, cluster.dir(), &orchestrators);
+    });
+    if let Err(e) = restored.await {
+        tracing::warn!(error = %e, "the team's open tasks could not be carried over");
+    }
+}
+
+/// The dispatched units, open tasks and unread messages kept in `dir`, as the
+/// daemon process before this one left them. Blocking.
+#[cfg(unix)]
+pub(crate) fn restore_work(
+    registry: &crate::agent_pty::AgentPtyRegistry,
+    dir: &std::path::Path,
+    orchestrators: &[crate::inbox::Recipient],
+) {
+    let live = |pane: &str, agent: &str| registry.agent_is_live_on_pane(agent, pane);
+    let mut here: std::collections::HashSet<_> = registry.live_pane_agents().into_iter().collect();
+    // One that is known by now to have been stopped at its memory limit, or
+    // not to have started: its dispatcher is still to be told, and closes it.
+    here.extend(registry.lost_agents());
+    // One whose end the deck saw before this, such as one whose sandbox was
+    // deleted while the deck was away: it still owes what it did, and its end
+    // is told below, as that of one that ends later is.
+    here.extend(registry.agents_that_ended());
+    let finished = crate::inbox_hub::finished_units(dir);
+    let owing = registry.dispatched_units().keep_in(
+        dir,
+        &|pane, agent| here.contains(&(pane.to_string(), agent.to_string())),
+        &|unit| finished.contains(unit),
+    );
+    let told = crate::inbox_hub::ended_units(dir);
+    for unit in owing {
+        let (pane, agent) = unit.kind.terminal();
+        let terminal = (pane.to_string(), agent.to_string());
+        if told.get(&unit.id).is_some_and(|of| of.contains(&terminal)) {
+            continue;
+        }
+        let caller = crate::dispatch_return::DispatchCaller {
+            pane_id: unit.dispatcher.pane_id.clone(),
+            agent_id: unit.dispatcher.agent_id.clone(),
+            unit_name: unit.name.clone(),
+        };
+        registry.register_dispatch_return(pane, agent, &unit.id, caller, None);
+    }
+    let units = {
+        let units = registry.dispatched_units();
+        let terminals = units.live().map(|unit| {
+            let (pane, agent) = unit.kind.terminal();
+            (unit.id.clone(), (pane.to_string(), agent.to_string()))
+        });
+        terminals.collect()
+    };
+    registry.inbox().restore_team_work(
+        dir,
+        orchestrators,
+        &live,
+        &|pane, agent| {
+            let ended = registry.agents_that_ended();
+            ended.iter().any(|(p, a)| p == pane && a == agent)
+        },
+        &units,
+    );
+    // What the daemon process before this one did not get to say.
+    for (pane, agent) in registry.live_pane_agents() {
+        registry.tell_of_a_block_on_carried_over_tasks(&pane, &agent);
+    }
+    let agents = registry.cluster_state().map(|cluster| cluster.agents());
+    if let Some(agents) = &agents {
+        let there = agents.iter().map(|saved| saved.agent_id.clone()).collect();
+        registry.inbox().keep_told_failures(&there);
+    }
+    let teams: std::collections::BTreeSet<String> = agents
+        .into_iter()
+        .flatten()
+        .filter_map(|saved| match saved.tab_membership {
+            Some(crate::agent_pty::TabMembership::Orchestration {
+                orchestration_id, ..
+            }) => orchestration_id,
+            _ => None,
+        })
+        .collect();
+    for team in &teams {
+        registry.tell_of_lost_workers(team, None);
+    }
+    registry.tell_of_lost_units(None);
+    for (pane, agent) in registry.agents_that_ended() {
+        registry.tell_of_an_end_before_the_restore(&pane, &agent);
+    }
+}
+
 mod relinking {
     use super::*;
     use crate::agent_restore::Daemon;

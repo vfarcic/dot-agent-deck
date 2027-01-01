@@ -1,0 +1,71 @@
+# One DOT Deck (dot-agent-deck) in this release's namespace. `dot-agent-deck
+# cluster-deck prepare` writes a values file with the deck's name, its id and
+# its default size, and prints the `helm` command that installs it. No value
+# here, and none that file holds, is key material: the link's keys are Secrets
+# that `prepare` creates, which this chart mounts and never renders.
+
+deck:
+  # The name people know the deck by: lowercase letters, digits and `-`.
+  name: ""
+  # The deck id `prepare` drew: eight characters of lowercase base 32. Every
+  # object's name carries it, because Substrate authorises the deck's account
+  # by its namespace and name.
+  id: ""
+
+# The size an agent gets until someone chooses another, as CPU and memory.
+# Required: a deck never starts with a size nobody chose. The deck saves it
+# at its first start; after that it is the deck's own setting, changed from
+# either client, and a new value here does not change it. Cores (2, "1.5",
+# "0.001", at most three decimals) or millicores ("500m"); memory as 8Gi,
+# 1.5Gi, 512Mi.
+defaultSize:
+  cpu: ""
+  memory: ""
+
+# The credentials the deck gives its agents, any number of rows or none, each
+# at most once. A row says what a credential is for and names the Kubernetes
+# Secret that holds it; the value never goes here. Substrate's gateway adds
+# each one only to requests to its own hosts.
+#
+# credentials:
+#   - for: anthropic              # an Anthropic API key
+#     secret: deck-secrets/anthropic/api-key     # namespace/secret/key
+#   - for: claude-subscription    # a token made with `claude setup-token`
+#     secret: deck-secrets/claude/token
+#   - for: openai                 # an OpenAI API key
+#     secret: deck-secrets/openai/api-key
+#   - for: git:github.com         # git:<host>, one row for each host
+#     secret: deck-secrets/github                # namespace/secret
+#   - for: custom:openrouter.ai   # custom:<host>, any other key sent in a header
+#     secret: deck-secrets/openrouter/api-key
+#     env: OPENROUTER_API_KEY     # the variable the agent reads
+#     header: authorization       # the default
+#     prefix: "Bearer "           # the default; "" for none
+credentials: []
+
+# Both images, pinned by digest. A release fills them with its own; a
+# development build gets them from `cargo xtask images`.
+images:
+  # The deck's daemon.
+  deck: ""
+  # The image the deck's agents run in, unless a project names its own.
+  agent: ""
+
+# Where the deck reaches Substrate from inside the cluster.
+substrate:
+  controlApi: api.ate-system.svc:443
+  router: atenet-router.ate-system.svc:8444
+
+# The deck's own volume: its settings, its saved agents and its logs.
+storage:
+  size: 1Gi
+  # Empty: the cluster's default StorageClass.
+  className: ""
+
+# The deck's container. Its agents run in Substrate, not here.
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 1Gi

@@ -206,8 +206,12 @@
      it is overridden by a `:root` rule inside `@media (max-width: 680px)`,
      media queries add no specificity, and a custom property declared later in
      source order would win over it unconditionally. */
-  --bottom-rail-height: 0px;
+  --bottom-rail-height: var(--approval-bar-height);
+  /* The bar at the very bottom saying an approval is waiting (issue #2511),
+     40px while it is shown: the rest of the app ends above it. */
+  --approval-bar-height: 0px;
 }
+:root:has(.trust-waiting-marker) { --approval-bar-height: 40px; }
 
 /* Dark values (PRD #743 M3), delivered twice because both paths are required:
    the media query is the OS default and must NOT apply when the user has
@@ -479,9 +483,9 @@ button:disabled { cursor: not-allowed; opacity: .46; }
 code, kbd, .instrument strong, .agent-instruments strong, time { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, monospace; font-variant-numeric: tabular-nums; }
 
 .control-deck { min-height: 100vh; background: var(--canvas); }
-.deck-main { min-height: 100vh; margin-left: var(--rail-width); transition: margin-right .18s ease; }
+.deck-main { min-height: 100vh; margin: 0 0 var(--bottom-rail-height) var(--rail-width); transition: margin-right .18s ease; }
 
-.rail { position: fixed; z-index: 40; inset: 0 auto 0 0; width: var(--rail-width); padding: 14px 10px; display: flex; flex-direction: column; align-items: center; background: var(--shell); color: var(--shell-ink); border-right: 1px solid var(--shell-line-deep); }
+.rail { position: fixed; z-index: 40; inset: 0 auto var(--approval-bar-height) 0; width: var(--rail-width); padding: 14px 10px; display: flex; flex-direction: column; align-items: center; background: var(--shell); color: var(--shell-ink); border-right: 1px solid var(--shell-line-deep); }
 .brand-mark { width: 36px; height: 36px; display: block; }
 .rail nav { width: 100%; margin-top: 28px; display: grid; gap: 7px; }
 .rail nav button, .rail-bottom button { width: 52px; height: 48px; margin: auto; padding: 0; display: grid; place-items: center; border: 1px solid transparent; border-radius: 5px; color: var(--shell-muted); background: transparent; cursor: pointer; }
@@ -626,7 +630,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .agent-identity > div { min-width: 0; }
 .agent-state-mark { width: 8px; height: 8px; margin-top: 5px; flex: 0 0 8px; border: 2px solid var(--paper-strong); border-radius: 50%; background: var(--faint); box-shadow: 0 0 0 1px currentColor; }
 /* Issue #2411: the daemon's three working states, each shown by its own word, share Running's colour. */
-.agent-state-mark.status-running, .agent-state-mark.status-working, .agent-state-mark.status-thinking, .agent-state-mark.status-compacting { color: var(--teal); background: var(--teal); }
+.agent-state-mark.status-working, .agent-state-mark.status-thinking, .agent-state-mark.status-compacting { color: var(--teal); background: var(--teal); }
 .agent-state-mark.status-passed { color: var(--green); background: var(--green); }
 .agent-state-mark.status-failed, .agent-state-mark.status-error { color: var(--red); background: var(--red); }
 /* Issue #714: blocked shares failed's colour (a person has to act) but not its
@@ -651,7 +655,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .agent-title-line > .agent-identity-facts { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--muted); font-family: "JetBrains Mono", monospace; font-size: var(--text-sm); text-overflow: ellipsis; white-space: nowrap; }
 .agent-identity p { margin: 3px 0 0; overflow: hidden; color: var(--muted); font-family: "JetBrains Mono", monospace; font-size: var(--text-sm); text-overflow: ellipsis; white-space: nowrap; }
 .status-label { padding: 2px 4px; border-radius: 2px; color: var(--faint); background: var(--paper-sunken-strong); font-size: var(--text-xs); font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
-.status-label.status-running, .status-label.status-working, .status-label.status-thinking, .status-label.status-compacting { color: var(--teal); background: var(--teal-soft); }
+.status-label.status-working, .status-label.status-thinking, .status-label.status-compacting { color: var(--teal); background: var(--teal-soft); }
 .status-label.status-passed { color: var(--green); background: var(--green-soft); }
 .status-label.status-failed, .status-label.status-error { color: var(--red); background: var(--red-soft); }
 .status-label.status-blocked { color: var(--red); background: var(--red-soft); outline: 1px dashed var(--red); outline-offset: -1px; }
@@ -663,6 +667,11 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 /* PRD #1666: the inbox line beside the status, and the undelivered-message notice under it. */
 /* Issue #2075 — a question waiting, and for how long: the overview's ORCHESTRATOR
    chip's shape in the Needs Input colour, since this one is asking for a person. */
+/* PRD #2662 M2 — where an agent runs, when not on its deck's machine. */
+.placement-badge { flex: 0 0 auto; padding: 1px 4px; border-radius: 2px; color: var(--violet); background: var(--violet-soft); font-family: "JetBrains Mono", monospace; font-size: var(--text-base); font-weight: 800; letter-spacing: .04em; white-space: nowrap; }
+button.placement-badge { border: 0; cursor: pointer; }
+.sandbox-use { color: var(--ink-soft, inherit); font-family: "JetBrains Mono", monospace; font-size: var(--text-sm); }
+.sandbox-use.is-close { color: var(--amber); }
 .question-badge { flex: 0 0 auto; padding: 1px 4px; border-radius: 2px; color: var(--amber); background: var(--amber-soft); font-family: "JetBrains Mono", monospace; font-size: var(--text-base); font-weight: 800; letter-spacing: .04em; white-space: nowrap; }
 .agent-inbox-badge { color: var(--muted); font-family: "JetBrains Mono", monospace; font-size: var(--text-base); white-space: nowrap; flex-shrink: 0; }
 /* PRD #1666 §6.4: a long list of deliveries waiting on Retry or Cancel scrolls in
@@ -954,7 +963,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .deck-result-forwards ul { margin: 0; padding-left: 16px; }
 .deck-result-forwards li { font-family: "JetBrains Mono", monospace; overflow-wrap: anywhere; }
 
-.dialog-backdrop { z-index: 100; align-items: flex-start; justify-content: center; padding: 11vh 18px 20px; }
+.dialog-backdrop { z-index: 100; bottom: var(--approval-bar-height); align-items: flex-start; justify-content: center; padding: 11vh 18px 20px; }
 .confirm-dialog { width: min(380px, 100%); padding: 15px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--paper-strong); box-shadow: 0 18px 50px rgb(var(--scrim-rgb) / .22); }
 /* `max-height` and `overflow-y` (issue #2312): at the type scale's sizes a long
    message or an Upgrade decision with its stop list can be taller than a short
@@ -972,6 +981,8 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 /* Issue #2312: at the type scale's sizes the three buttons can wrap onto two
    rows, and in a short window the preview shrinking to nothing no longer leaves
    them room. The body scrolls too, so the buttons stay on screen. */
+.confirm-dialog .left-branches { min-height: 0; flex-shrink: 1; overflow-y: auto; }
+.confirm-dialog .left-branches pre { margin: 0 0 16px; padding: 8px 10px; overflow-x: auto; text-align: left; font-size: var(--text-sm); border: 1px solid var(--line); border-radius: 5px; background: var(--paper); user-select: text; }
 .confirm-dialog.has-worktree-preview > p { min-height: 0; flex-shrink: 1; overflow-y: auto; }
 /* Issue #2436 — `ConfirmDialog`'s own card (not the other dialogs that reuse
    `.confirm-dialog`) grows to fit its buttons, up to a cap, so two or three
@@ -1113,6 +1124,8 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .trust-body .trust-value { color: var(--ink); }
 .trust-body .trust-mark { color: var(--red); }
 .trust-body code.trust-value { font-size: var(--text-base); white-space: pre-wrap; }
+/* A person approves what these say: each space is theirs to see. */
+[data-testid="repository-review"] .trust-value { overflow-wrap: anywhere; white-space: break-spaces; }
 .trust-body .trust-text { margin: 2px 0 0 12px; padding: 0; color: var(--ink); font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
 .confirm-dialog.trust-dialog .trust-intro { margin: 8px 0; max-width: none; color: var(--ink); }
 .trust-body .trust-diff { margin: 2px 0 4px 12px; }
@@ -1123,6 +1136,8 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .trust-body .trust-diff-marker { flex: none; width: 1ch; font-weight: 700; white-space: pre; user-select: none; }
 .trust-body .trust-diff-text { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .trust-body .trust-diff-text strong { text-decoration: underline; }
+.trust-body .repository-changes { margin: 2px 0 6px; padding-left: 22px; color: var(--ink); }
+.trust-body.branch-names .new-agent-field { grid-template-columns: 116px minmax(0, 1fr); margin: 8px 0; }
 .trust-body .trust-role { margin-top: 9px; padding-top: 7px; border-top: 1px solid var(--line); }
 .confirm-dialog.trust-dialog .trust-notice, .confirm-dialog.trust-dialog .trust-error { margin: 0 auto 10px; max-width: none; }
 .confirm-dialog.trust-dialog .trust-error { color: var(--red); }
@@ -1142,6 +1157,59 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .add-deck-choices .button[aria-pressed="true"] { border-color: var(--teal); background: var(--teal-soft); color: var(--ink); box-shadow: inset 0 0 0 1px var(--teal); }
 .add-deck-command { display: flex; flex-direction: column; gap: 4px; font-size: var(--text-sm); color: var(--muted); }
 .add-deck-command input { padding: 6px 8px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--paper); color: var(--ink); font-family: "JetBrains Mono", monospace; font-size: var(--text-base); }
+/* PRD #2662 M9d — Add a deck's first step, and Set it up by hand for a deck in a cluster. */
+.add-deck-dialog.is-by-hand { width: min(760px, 100%); }
+.add-deck-where { margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; gap: 6px; }
+.add-deck-where legend { padding: 0; margin-bottom: 4px; font-weight: 600; font-size: var(--text-base); }
+.add-deck-where-choice { display: flex; align-items: center; gap: 8px; font-size: var(--text-base); }
+.cluster-setup { display: flex; flex-direction: column; gap: 10px; }
+.cluster-setup-fields { display: flex; flex-direction: column; gap: 8px; }
+.cluster-setup-field { grid-template-columns: 132px minmax(0, 1fr); width: 100%; }
+.cluster-setup-control { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+.cluster-setup-control .settings-input, .cluster-setup-control select { width: 100%; }
+.cluster-setup-advanced { align-self: flex-start; padding: 2px 0; border: 0; background: none; color: var(--ink); font: inherit; cursor: pointer; }
+.cluster-setup-credentials { display: flex; flex-direction: column; gap: 6px; }
+.cluster-setup-credential { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: 6px; align-items: center; }
+.cluster-setup-credential .settings-error { grid-column: 1 / -1; }
+.cluster-setup-tools, .cluster-setup-lines, .cluster-setup-progress ul, .cluster-setup-found ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 5px; font-size: var(--text-base); line-height: 1.45; }
+.cluster-setup-tools li { display: flex; align-items: flex-start; gap: 6px; }
+.cluster-setup-tools li.is-pass, .cluster-setup-progress li.is-pass { color: var(--green); }
+.cluster-setup-tools li.is-fail, .cluster-setup-progress li.is-fail { color: var(--red-ink); }
+.cluster-setup-tools li.is-warn { color: var(--amber-ink); }
+.cluster-setup-progress li.is-note { color: var(--muted); padding-left: 16px; }
+.cluster-setup-lines li.is-fail .substrate-mark { color: var(--red-ink); }
+.cluster-setup-lines li.is-pass .substrate-mark { color: var(--teal); }
+.cluster-setup-lines li.is-warn .substrate-mark { color: var(--amber-ink); }
+.cluster-setup-lines li.is-info .substrate-mark { color: var(--amber-ink); }
+.cluster-setup-lines .substrate-remedy { display: block; padding-left: 16px; color: var(--muted); }
+.cluster-setup-found h3 { margin: 0 0 4px; font-size: var(--text-base); }
+.cluster-setup-found li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cluster-setup-shown p, .cluster-setup-added p { margin: 0; font-size: var(--text-base); line-height: 1.5; }
+.cluster-setup-confirm { display: grid; gap: 8px; }
+.cluster-setup-confirm p { margin: 0; font-size: var(--text-base); line-height: 1.5; }
+.cluster-setup-confirm ul { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: var(--text-base); line-height: 1.5; overflow-wrap: anywhere; }
+.cluster-setup-command, .cluster-setup-values { margin: 0; padding: 6px 8px; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); font-family: "JetBrains Mono", monospace; font-size: var(--text-sm); white-space: pre-wrap; word-break: break-all; }
+.cluster-setup-values { max-height: 12em; color: var(--muted); }
+.cluster-setup-added-lead { color: var(--green); }
+/* PRD #2662 M9e — Remove deck, Upgrade and Change credentials. The warning keeps its height, the text below it and a run's lines scroll, and a dialog that still does not fit scrolls as a whole, which turns its confirming button off. */
+.confirm-dialog.cluster-manage-dialog { width: min(560px, 100%); display: flex; flex-direction: column; }
+.confirm-dialog.cluster-manage-dialog > * { flex-shrink: 0; }
+.confirm-dialog.cluster-manage-dialog p { max-width: none; }
+.confirm-dialog.cluster-manage-dialog .cluster-manage-warning { color: var(--ink); }
+.confirm-dialog.cluster-manage-dialog > .cluster-manage-detail { min-height: 3em; flex-shrink: 1; overflow-y: auto; }
+.cluster-manage-credentials { margin-bottom: 14px; text-align: left; }
+.confirm-dialog.cluster-manage-dialog > .cluster-manage-log { min-height: 3em; max-height: 45vh; margin-bottom: 14px; flex-shrink: 1; overflow-y: auto; text-align: left; }
+.confirm-dialog.cluster-manage-dialog .cluster-manage-log p { margin: 0 0 4px; color: var(--ink); white-space: pre-wrap; user-select: text; }
+.cluster-manage-result { margin-top: 8px; }
+.confirm-dialog.cluster-manage-dialog .cluster-manage-result.is-failed p { color: var(--red-ink); }
+.cluster-readiness { display: flex; flex-direction: column; gap: 5px; }
+.cluster-readiness p { margin: 0; }
+.cluster-readiness.is-ready .cluster-readiness-headline { color: var(--green); }
+.cluster-deck-readiness { margin: 0 12px 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 5px; border: 1px solid var(--amber); border-radius: var(--radius); background: var(--paper); font-size: var(--text-base); }
+.cluster-deck-readiness p { margin: 0; }
+.substrate-install-settings { display: flex; flex-direction: column; gap: 8px; }
+.substrate-install-settings h3, .substrate-install-settings h4 { margin: 0; }
+.substrate-ask-agent p { margin: 0 0 4px; }
 /* Issue #2663 — Add a deck, at the foot of the Dashboard. */
 .overview-add-deck { display: flex; justify-content: center; padding: 14px 0 6px; }
 
@@ -1190,7 +1258,16 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .new-agent-current .new-agent-keys { flex: 1; }
 .new-agent-unset { color: var(--faint); font-family: inherit; font-weight: 400; }
 .new-agent-field { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center; gap: 9px; font-size: var(--text-base); }
-.new-agent-field > span { color: var(--muted); font-weight: 650; }
+.new-agent-field > span, .new-agent-field > label { color: var(--muted); font-weight: 650; }
+.new-agent-field > .new-agent-hint { grid-column: 2; }
+/* PRD #2662 M9a — a deck in a cluster: a wider label column for Subdirectory, and each size beside where it comes from; an image is long, and has that in its field, or under it. */
+.new-agent-form.is-repository .new-agent-field { grid-template-columns: 92px minmax(0, 1fr); row-gap: 3px; }
+.new-agent-form.is-repository .new-agent-field.is-size { grid-template-columns: 92px 96px minmax(0, 1fr); }
+.new-agent-field.is-size > .new-agent-hint { grid-column: 3; }
+.new-agent-start-what { position: relative; margin: 0; padding: 0 0 0 101px; border: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.new-agent-start-what > legend { position: absolute; left: 0; padding: 0; color: var(--muted); font-weight: 650; }
+.new-agent-form.is-repository .new-agent-start-what > label { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); font-weight: 400; }
+.new-agent-field input[type="radio"] { height: auto; margin: 0; padding: 0; }
 .new-agent-field > strong { min-width: 0; overflow: hidden; font-family: "JetBrains Mono", monospace; font-size: var(--text-base); text-overflow: ellipsis; white-space: nowrap; }
 .new-agent-field input[data-testid="new-agent-command"] { font-family: "JetBrains Mono", monospace; }
 .new-agent-chips { display: flex; flex-wrap: wrap; gap: 5px; }
@@ -1232,14 +1309,14 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 /* Below 1440px the counters button shows its counts without their words,
    which its accessible name and each count's tooltip still carry. Measured:
    with the widest button the fixtures make, the words fit beside the title
-   down to about 1220px, and down to about 1390px since the Table | Cards
+   down to about 1220px, and down to about 1390px since the dashboard's view
    switch joined the actions (PRD #2374). */
 @media (max-width: 1439px) {
   .dashboard-counters-button .dashboard-counters-word { display: none; }
 }
 /* From 1240px down to the phone layout the dashboard's actions do not fit
    beside its title with room to spare (measured locally they fit to about
-   990px; CI's wider fallback font overflowed at 961px; with the Table | Cards
+   990px; CI's wider fallback font overflowed at 961px; with the view
    switch, PRD #2374, to about 1135px; and 1180px became 1240px for an Open
    daemons button that issue #1308 later removed with the Daemons screen; the
    breakpoint stayed at 1240px), so they take a row of their own under it. */
@@ -1257,19 +1334,18 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 
 @media (max-width: 680px) {
   /* The rail is a 54px BOTTOM bar here. */
-  :root { --rail-width: 0px; --bottom-rail-height: 54px; }
-  .rail { width: 100%; height: 54px; inset: auto 0 0; padding: 4px 8px; flex-direction: row; border: 0; border-top: 1px solid var(--shell-line-deep); }
+  :root { --rail-width: 0px; --bottom-rail-height: calc(54px + var(--approval-bar-height)); }
+  .rail { width: 100%; height: 54px; inset: auto 0 var(--approval-bar-height); padding: 4px 8px; flex-direction: row; border: 0; border-top: 1px solid var(--shell-line-deep); }
   .brand-mark, .rail-bottom { display: none; }
   .rail nav { margin: 0; display: flex; justify-content: space-around; }
   .rail nav button { width: 48px; height: 44px; margin: 0; }
   .rail nav button span { display: none; }
   .rail nav button.is-active { box-shadow: inset 0 -3px 0 var(--shell-teal); }
-  .deck-main { margin: 0 0 54px; }
   .topbar { padding: 0 10px; position: static; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
   .branch-line span:last-child, .top-actions .secondary { display: none; }
   .top-actions .button span { display: none; }
   .deck-attention-name { max-width: 9ch; }
-  /* PRD #2374: the Table | Cards switch shows its icons only; each button's
+  /* PRD #2374: the dashboard's view switch shows its icons only; each button's
      aria-label and title still name it. */
   /* The counters stay: they are the only place the totals are shown. */
   .top-actions .dashboard-counters-button.secondary { display: inline-flex; }
@@ -1318,8 +1394,11 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
   .deck-row-actions { padding-left: 0; }
 }
 
+/* No transition at all, not a very short one: `transition-property` is `all` by
+   default, so any length starts one for every change of every element, which
+   stays at its old value until the next frame (a ⋯ menu under the top bar). */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: 0s !important; }
 }
 
 /* ---- Agent overview: the fleet at a glance, with no terminals (PRD #745) ---- */
@@ -1747,6 +1826,20 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 /* PRD #1790 PR C: the cell wraps for the warning alone, which takes a line of its own under the name, so the name keeps its width and the sentence is read whole. */
 .overview-agent-name:has(.overview-restore-warning) { flex-wrap: wrap; }
 .overview-restore-warning { order: 1; flex: 1 0 100%; min-width: 0; color: var(--red); font-family: "JetBrains Mono", monospace; font-size: var(--text-xs); white-space: normal; overflow-wrap: anywhere; }
+/* PRD #2662 M9h — Start again, under the row's reason, or beside an exited role's. */
+.start-again { flex: 0 0 auto; }
+.overview-agent-name > .start-again { order: 1; }
+.overview-ended-head:has(.start-again) { flex-wrap: wrap; }
+.overview-ended-head:has(.start-again) .overview-ended-reason { white-space: normal; overflow-wrap: anywhere; }
+/* PRD #2662 M5a — the row's Blocked line, which opens the blocked hosts list. */
+.overview-agent-name:has(.overview-blocked-line) { flex-wrap: wrap; }
+.overview-blocked-line { order: 1; flex: 0 1 auto; min-width: 0; color: var(--red); font-family: "JetBrains Mono", monospace; font-size: var(--text-xs); white-space: normal; overflow-wrap: anywhere; }
+.overview-blocked-line.button.secondary { color: var(--red); }
+.blocked-hosts-dialog { width: min(560px, 100%); }
+.blocked-hosts-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 40vh; overflow-y: auto; }
+.blocked-hosts-list label { display: flex; gap: 8px; align-items: center; font-family: "JetBrains Mono", monospace; font-size: var(--text-sm); }
+.blocked-hosts-status { margin: 0; font-size: var(--text-sm); }
+.blocked-hosts-status.failed { color: var(--red); }
 /* PRD #2828: what a press of Send saved task came to takes a line of its own too, because a refusal can hold a path and a command; the button stays where it is. */
 .overview-saved-task { display: contents; }
 .overview-agent-name:has(.overview-saved-task [role="status"]) { flex-wrap: wrap; }
@@ -1756,7 +1849,8 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .more-menu-opener:hover, .more-menu-opener:focus-visible, .more-menu-opener[aria-expanded="true"] { color: var(--teal); border-color: var(--teal-focus); background: var(--teal-soft); }
 .more-menu-list { position: absolute; z-index: 20; top: 24px; right: 0; min-width: 160px; padding: 4px; display: grid; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--paper-strong); box-shadow: 0 10px 30px rgb(var(--scrim-rgb) / .2); }
 /* PR #2491 — a ⋯ menu stays inside the window: MoreMenu places it (placeMenu) and caps its width to the window, and a long item ellipsizes, its whole text on hover. */
-.more-menu-list { max-width: calc(100vw - 16px); grid-template-columns: minmax(0, 1fr); }
+/* `width`: the list hangs from its small button, so without it the list takes its minimum width and cuts a longer item there. */
+.more-menu-list { width: max-content; max-width: calc(100vw - 16px); grid-template-columns: minmax(0, 1fr); }
 .more-menu-label { display: block; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .more-menu-list button { min-width: 0; padding: 6px 8px; border: 0; border-radius: 4px; color: var(--ink); background: transparent; font-size: var(--text-sm); text-align: left; cursor: pointer; }
 .more-menu-list button:hover, .more-menu-list button:focus-visible { background: var(--teal-soft); }
@@ -1799,13 +1893,13 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .toast .toast-hint .button { width: auto; height: auto; display: inline-flex; vertical-align: middle; border: 1px solid var(--line-strong); white-space: nowrap; }
 
 /* Issue #2511 — the marker saying an approval is waiting while something the
-   user is in (an agent's pane, a dialog, a sheet) holds the review back. Top
-   centre, over the pane's header rather than its terminal, and above every
-   overlay layer (the dialogs are 100) but under the toasts (120), so it is on
-   screen whatever is open. It is a modal peer of the open overlay
+   user is in (an agent's pane, a dialog, a sheet) holds the review back. A
+   bar of its own at the very bottom of the window: the rail, the dashboard,
+   the panes, the dialogs and the toasts end above it (`--approval-bar-height`),
+   so it covers none of them, and it is on screen whatever is open. It is a modal peer of the open overlay
    (`APPROVAL_PEER_PROPS`), so it stays clickable over the pane. */
-.trust-waiting-marker { position: fixed; z-index: 110; top: 8px; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 24px); }
-.trust-waiting-marker .button { gap: 6px; white-space: nowrap; box-shadow: 0 6px 18px rgb(var(--scrim-rgb) / .22); }
+.trust-waiting-marker { position: fixed; z-index: 110; inset: auto 0 0; height: var(--approval-bar-height); padding: 0 12px; display: flex; align-items: center; justify-content: center; border-top: 1px solid var(--line-strong); background: var(--canvas); }
+.trust-waiting-marker .button { gap: 6px; white-space: nowrap; }
 .trust-waiting-marker .trust-waiting-action { font-weight: 700; }
 
 /* PRD #2557 — an agent's Brief, drawn with the app's own tokens. A tone sets four variables its parts read. */
@@ -1959,6 +2053,41 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 /* Issue #2620 — a waiting press's Cancel sits on its receipt line; the receipts sit under the message field. */
 .fleet-cancel-press { align-self: center; }
 .fleet-delivery.is-queued .fleet-delivery-state { color: var(--ink-soft); }
+
+/* PRD #2662 — Settings → Substrate: the deck's settings as a table (key,
+   value, where the value comes from, Edit), the inline edit, and the
+   connection check's lines in the CLI's marks. */
+.substrate-panel code { font-family: "JetBrains Mono", monospace; font-size: var(--text-sm); }
+.substrate-settings { width: 100%; border-collapse: collapse; font-size: var(--text-base); }
+.substrate-settings th, .substrate-settings td { padding: 5px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
+.substrate-settings thead th { color: var(--muted); font-size: var(--text-sm); font-weight: 650; }
+.substrate-settings tbody th { font-weight: 500; white-space: nowrap; }
+.substrate-settings td:nth-child(3) { white-space: nowrap; }
+.substrate-settings td:last-child { width: 1%; }
+.substrate-value { color: var(--ink); font-family: "JetBrains Mono", monospace; font-size: var(--text-sm); overflow-wrap: anywhere; }
+.substrate-value.is-muted { color: var(--muted); }
+.substrate-source { color: var(--muted); font-size: var(--text-sm); }
+.substrate-source.is-set { color: var(--teal); }
+/* The edited row spans the Value, Source and Edit columns, and the field takes
+   its whole width, so a long address or image is shown whole; Save, Cancel
+   and the source sit under it. */
+.substrate-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.substrate-edit .settings-input { flex: 1 1 100%; min-width: 0; }
+.substrate-refusal { margin-top: 6px; }
+.substrate-check-head { display: flex; align-items: center; gap: 10px; }
+.substrate-report ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 5px; font-size: var(--text-base); line-height: 1.45; }
+.substrate-report li { color: var(--ink); }
+.substrate-report li.is-skipped { color: var(--muted); }
+.substrate-report li.is-fail .substrate-mark { color: var(--red-ink); }
+.substrate-report li.is-pass .substrate-mark { color: var(--teal); }
+/* A `[note]` and a `[warn]` line are amber, the app's warning colour, as the TUI draws them in yellow; the word tells them apart. Red is a piece that failed. */
+.substrate-report li:is(.is-info, .is-warn) .substrate-mark { color: var(--amber-ink); }
+.substrate-description { margin: 2px 0 0; color: var(--muted); font-size: var(--text-sm); font-weight: 400; white-space: normal; }
+.substrate-remedy { display: block; padding-left: 4.5ch; color: var(--ink); }
+.substrate-verdict { margin: 8px 0 0; font-weight: 650; }
+.substrate-verdict.is-ok { color: var(--teal); }
+.substrate-verdict.is-not-yet { color: var(--red-ink); }
+
 /* PRD #2737 — a page the dispatcher designed: a frame as wide as the view and as tall as its page, then the frame's dock (a press's progress and the message box), kept in view while the page scrolls. */
 .fleet-page { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 /* Issue #3151 — the script sets the height of the page itself, so the border goes around it: inside that height it would leave the page taller than what the frame shows, and the first scroll over it would move the page by the difference and not the Brief. */

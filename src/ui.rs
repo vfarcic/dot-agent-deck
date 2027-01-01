@@ -20,6 +20,7 @@ use crate::config::{BellConfig, DashboardConfig};
 use crate::embedded_pane::{EmbeddedPaneController, HydratedPane};
 use crate::event::{AgentType, EventType, OrchestrationSurface};
 use crate::features::Features;
+use crate::substrate::repository::LeftBranches;
 use crate::worktree::KeptWorktree;
 // PRD #80 introduced a UI-dispatch `Action` enum in this module (the renamed
 // `KeyResult`), which collides with the keybinding-action enum. Import the
@@ -369,6 +370,13 @@ pub enum UiMode {
     /// host sample (disk per watched role, load per core, memory).
     /// Read-only; Escape closes it.
     HostMetrics,
+    /// PRD #2662 M5a: the selected Substrate agent's blocked hosts, opened
+    /// by the `blocked_hosts` key (default `b`). Its state lives in
+    /// `UiState::blocked`.
+    BlockedHosts,
+    /// PRD #2662 M9a: New agent on a deck in a cluster, which starts one from
+    /// a repository. Its state lives in `UiState::repository_form`.
+    RepositoryForm,
     /// Issue #1635: the upgrade dialog, opened by the `open_upgrade` key
     /// (default `u`) or a click on the footer's update badge. Its state lives
     /// in `UiState::upgrade_dialog`.
@@ -410,6 +418,18 @@ pub enum UiMode {
     /// keyboard, so nothing typed reaches the new pane behind it; closing it
     /// returns to `UiState::antigravity_notice_resume`.
     AntigravityNotice,
+    /// PRD #2662: the "Substrate connection" form — the attached deck's
+    /// Substrate settings and the connection check, opened by the
+    /// `substrate_connection` key (default `,`). Its state lives in
+    /// `UiState::substrate` ([`substrate_view`]).
+    SubstrateConnection,
+    /// PRD #2662 M9d: the **Add a deck** overlay, opened by the `add_deck`
+    /// key (default `A`). Its state lives in `UiState::add_deck`
+    /// ([`add_deck_view`]).
+    AddDeck,
+    /// PRD #2662 M9e: Remove deck, Upgrade or the credentials list of the
+    /// attached deck in a cluster ([`manage_deck_view`]).
+    ManageDeck,
     /// PRD #2905: the What's new list, opened by the `whats_new` key (default
     /// `W`), the footer hint's `[What's new]` button or from Help. Its state
     /// lives in `UiState::whats_new`.
@@ -2209,6 +2229,20 @@ struct UiState {
     /// overlay's view of it and the footer row's state
     /// ([`interrupted_work_view`]).
     interrupted: interrupted_work_view::InterruptedWork,
+    /// PRD #2662: the Substrate connection form ([`substrate_view`]).
+    substrate: substrate_view::SubstrateForm,
+    /// PRD #2662 M9d: the Add a deck overlay ([`add_deck_view`]).
+    add_deck: add_deck_view::AddDeck,
+    /// PRD #2662 M9d: whether the attached deck in a cluster is ready, for
+    /// the footer.
+    attached_readiness: add_deck_view::AttachedReadiness,
+    /// PRD #2662 M9e: Remove deck, Upgrade or the credentials list, while open.
+    manage_deck: Option<manage_deck_view::ManageDeck>,
+    /// PRD #2662 M5a: the blocked hosts list, while it is open.
+    blocked: Option<blocked_view::BlockedDialog>,
+    /// PRD #2662 M9a: New agent on a deck in a cluster, from its opening until
+    /// the start it sends is accepted.
+    repository_form: Option<repository_view::RepositoryForm>,
     /// PRD #2905: the What's new hint and list ([`whats_new_view`]).
     whats_new: whats_new_view::WhatsNewUi,
     /// PRD #2974: the startup notice while it is open ([`startup_notice_view`]).
@@ -2303,6 +2337,8 @@ struct UiState {
     /// "approval waiting" badge. `0` when none waits, when the deck is free
     /// for them, and while a review is open.
     trust_requests_held: usize,
+    /// PRD #2662 M9f: whether pressing the footer's marker opens one of them.
+    trust_requests_openable: bool,
     /// PRD #1666 part 2 (G-fix7e): where this frame drew the restart notice's
     /// rows, if it drew them ([`render_bottom_bar`]), so a modal overlay is
     /// laid out above them rather than over them ([`overlay_area`]).
@@ -2443,15 +2479,19 @@ struct UiState {
     /// the pane's renames because it restarted or has no name, and they are
     /// taken back ([`take_back_rename`]).
     held_labels: HashMap<String, RefusedLabel>,
-    /// Issue #308: maps pane_id → the agent type its config DECLARED
-    /// (`agent = "…"` on the role), for panes that made a declaration.
+    /// Issue #308: maps pane_id → the agent type this pane was STARTED with:
+    /// what its config declared (`agent = "…"` on the role), else what its
+    /// command names (`AgentType::from_command`). That is the type the
+    /// daemon's record carries, which the desktop shows (PRD #2662, CLAUDE.md
+    /// rule 22), so an agent that has not reported reads the same in both.
     ///
     /// The card shows `SessionState.agent_type`, and falls back to this only
-    /// while that is `AgentType::None` ([`render_session_card`]). A role this
-    /// TUI starts, restores or adds to an open tab gets a card that carries
-    /// `resolved_agent_type`, the declaration included, so it names the agent
-    /// before the agent reports (PRD #2828). This covers a role's card that
-    /// has no type of its own. It changes nothing but what is drawn.
+    /// while that is `AgentType::None` ([`shown_agent_type`], for the card and
+    /// the stats bar). A role this TUI starts, restores or adds to an open tab
+    /// gets a card that carries `resolved_agent_type`, the declaration
+    /// included, so it names the agent before the agent reports (PRD #2828).
+    /// This covers a card that has no type of its own. It changes nothing but
+    /// what is drawn.
     ///
     /// **Lifecycle.** Entries are removed on exactly the paths that remove
     /// [`Self::pane_metadata`]: closing a pane (`Action::ClosePane`) and
@@ -2463,8 +2503,10 @@ struct UiState {
     /// rehydrated id before allocating again. So a leftover entry can only be
     /// looked up by the pane that put it there.
     ///
-    /// Only orchestration ROLE panes can carry a declaration, so they are the
-    /// only panes ever inserted — at spawn and on session restore.
+    /// Inserted for the panes this deck starts or adds itself: orchestration
+    /// role panes, at spawn and on session restore, and the New agent form's.
+    /// A pane learned from the daemon's records carries its type on its
+    /// session.
     pane_declared_agent: HashMap<String, AgentType>,
     /// Issue #1965: dead-slot pane id ([`dead_slot_pane_id`]) → the role whose
     /// agent exited there, as the daemon reported it
@@ -2673,6 +2715,10 @@ struct UiState {
     /// PRD #92 F1 widened this from 2 to 3 options; Detach remains the
     /// default so the existing muscle memory does not become destructive.
     quit_confirm_selected: usize,
+    /// PRD #2662 M9b: whether this TUI is attached to a deck in a cluster,
+    /// asked of the deck; `None` until it has answered. Its cluster keeps it running, so the quit
+    /// dialog offers Detach and Cancel, and no Stop.
+    deck_in_cluster: Option<bool>,
     /// PRD #1790: what Stop's restart does to each agent, by this build's
     /// forecast over the local state directory, shown in the quit dialog;
     /// empty until it is read, and when nothing could be read.
@@ -3194,6 +3240,12 @@ struct TextSelection {
 }
 
 impl UiState {
+    /// PRD #2662 M9h: whether the deck has scheduled tasks. One in a cluster
+    /// has none.
+    fn has_schedules(&self) -> bool {
+        self.deck_in_cluster != Some(true)
+    }
+
     #[cfg(test)]
     fn has_orchestration_tab_state(&self, id: TabId) -> bool {
         self.orchestration_tabs.contains_key(&id)
@@ -3244,6 +3296,12 @@ impl UiState {
             last_focused_pane_id: None,
             restart_notice: None,
             interrupted: Default::default(),
+            substrate: Default::default(),
+            add_deck: Default::default(),
+            attached_readiness: Default::default(),
+            manage_deck: None,
+            blocked: None,
+            repository_form: None,
             whats_new: Default::default(),
             startup_notice: Default::default(),
             trust_prompt: None,
@@ -3261,6 +3319,7 @@ impl UiState {
             trust_request_retry_at: None,
             trust_request_denials: Vec::new(),
             trust_requests_held: 0,
+            trust_requests_openable: false,
             restart_notice_area: None,
             status_message_area: None,
             confirm_choices_drawn: None,
@@ -3336,6 +3395,7 @@ impl UiState {
             config_gen_exists: None,
             config_gen_selected: 0,
             quit_confirm_selected: 0,
+            deck_in_cluster: None,
             quit_forecast: Vec::new(),
             quit_forecast_slot: None,
             forecasts_live: false,
@@ -3529,12 +3589,28 @@ pub(crate) fn dashboard_layout_percents(zoomed: bool) -> (u16, u16) {
 /// first frame after it agree and no pane reflows when focus moves to it.
 /// That is why there is no pane count or focus parameter: neither changes the
 /// answer. Factors out the common chrome math so the dashboard (67%) and
-/// orchestration (66%) helpers can share the body and only differ on the width
-/// percentage.
-fn right_column_pane_dims(area: Rect, width_percent: u16, show_tab_bar: bool) -> (u16, u16) {
+/// orchestration (66%) helpers can share the body and only differ on the
+/// split.
+///
+/// PRD #2662 M9a: the column's width comes from the same split the layout
+/// draws ([`split_cards_area`]), whose rounding differs from integer
+/// percentage math at some widths (at 180 columns 67% is 120, the split's
+/// column 121). A spawn one column narrower than its pane was resized by its
+/// first frame, which needlessly clears its replay and redraws the agent.
+fn right_column_pane_dims(
+    area: Rect,
+    (left_percent, panes_percent): (u16, u16),
+    show_tab_bar: bool,
+) -> (u16, u16) {
     let chrome_rows: u16 = if show_tab_bar { 1 } else { 0 };
     let main_height = area.height.saturating_sub(chrome_rows + 1); // +1 for hints bar
-    let right_width = area.width * width_percent / 100;
+    let (_, column) = split_cards_area(
+        Rect::new(0, 0, area.width, 1),
+        &[String::new()],
+        left_percent,
+        panes_percent,
+    );
+    let right_width = column.map_or(0, |column| column.width);
     let rows = main_height.saturating_sub(2);
     let cols = right_width.saturating_sub(2);
     (rows, cols)
@@ -3544,7 +3620,7 @@ fn right_column_pane_dims(area: Rect, width_percent: u16, show_tab_bar: bool) ->
 /// [`right_column_pane_dims`]). `show_tab_bar` matches
 /// `TabManager::show_tab_bar` and adds 1 row of chrome.
 pub(crate) fn dashboard_pane_dims(area: Rect, show_tab_bar: bool) -> (u16, u16) {
-    right_column_pane_dims(area, DASHBOARD_PANES_PERCENT, show_tab_bar)
+    right_column_pane_dims(area, dashboard_layout_percents(false), show_tab_bar)
 }
 
 /// Orchestration role pane: right 66% of width (the orchestration
@@ -3582,8 +3658,11 @@ pub(crate) fn orchestration_role_pane_dims(
     show_tab_bar: bool,
     narrow: bool,
 ) -> (u16, u16) {
-    let (_, panes_percent) = orchestration_split_percents(narrow);
-    right_column_pane_dims(frame_area, panes_percent, show_tab_bar)
+    right_column_pane_dims(
+        frame_area,
+        orchestration_split_percents(narrow),
+        show_tab_bar,
+    )
 }
 
 /// Order an orchestration tab's cards by role config order (`role_pane_ids`),
@@ -4312,6 +4391,9 @@ pub fn reported_instance_role(
             description: None,
             prompt_template: None,
             clear: false,
+            size: None,
+            // PRD #2662 M3: not known here. The daemon placed the instance, and
+            // its card shows where from the listing, not from this.
         });
     instance.name = role_name.to_string();
     instance.start = false;
@@ -4519,6 +4601,11 @@ fn seed_hydrated_card(st: &mut crate::state::AppState, h: &HydratedPane) {
         h.restore_warning.as_deref(),
         &h.incarnation,
     );
+    // PRD #2662 M2: a Substrate agent's badge, as the listing saw it; a later
+    // placement notice replaces it.
+    if let Some(placement) = h.placement.clone() {
+        st.set_pane_placement(&h.pane_id, &h.agent_id, placement);
+    }
 }
 
 /// Journal/restore/189: whether startup hydration's listing `h` comes from a
@@ -5032,11 +5119,63 @@ fn ended_role_for<'a>(
         .map(|held| &held.role)
 }
 
-/// Issue #1965: for each synthetic dead slot in `role_pane_ids`, remember the
-/// role whose agent exited there, so its card says which role died and why.
-/// Matched on the orchestration instance's id and the role's index, the two
-/// keys the slot itself was minted from; a slot with no reported role keeps
-/// its plain `No agent` card. `from` is the daemon process `ended` came from.
+/// PRD #2662 M9h: the agent of `session`'s card, when it did not start and a
+/// person may start it again.
+fn failed_to_start(ui: &UiState, snapshot: &AppState, session: &SessionState) -> Option<String> {
+    let pane = session.pane_id.as_deref()?;
+    let agent = session.agent_id.as_deref();
+    if let Some(role) = ended_role_for(ui, pane, agent, &session.incarnation) {
+        let again = role.placement.as_ref().is_some_and(|view| view.start_again);
+        return again.then(|| role.agent_id.clone());
+    }
+    snapshot.failed_start_to_repeat(pane).map(str::to_string)
+}
+
+/// The agent type a card shows: the one its agent reported, else the one its
+/// pane was started with ([`UiState::pane_declared_agent`]). `None` reads `No
+/// agent`.
+fn shown_agent_type<'a>(
+    session: &'a SessionState,
+    started_with: Option<&'a AgentType>,
+) -> &'a AgentType {
+    match (&session.agent_type, started_with) {
+        (AgentType::None, Some(started_with)) => started_with,
+        (reported, _) => reported,
+    }
+}
+
+/// The stats bar's counts, over the cards as they read and as the desktop
+/// counts them (CLAUDE.md rule 22): a role whose card says it exited has no
+/// agent any more and is left out, and an agent that has not reported counts
+/// by the type its pane was started with.
+fn dashboard_stats(ui: &UiState, state: &AppState) -> crate::state::DashboardStats {
+    state.stats_of(state.sessions.values().filter_map(|session| {
+        let pane_id = session.pane_id.as_deref();
+        let exited = pane_id.is_some_and(|pane_id| {
+            ended_role_for(
+                ui,
+                pane_id,
+                session.agent_id.as_deref(),
+                &session.incarnation,
+            )
+            .is_some()
+        });
+        let started_with = pane_id.and_then(|pane_id| ui.pane_declared_agent.get(pane_id));
+        (!exited).then(|| {
+            let shown = shown_agent_type(session, started_with);
+            (
+                session,
+                !crate::state::reads_no_agent(shown, &session.status),
+            )
+        })
+    }))
+}
+
+/// Issue #1965: for each slot in `role_pane_ids`, remember the role whose agent
+/// exited there, so its card says which role died and why. A synthetic dead
+/// slot is matched on the orchestration instance's id and the role's index, the
+/// two keys the slot itself was minted from, and any other on its pane; a slot
+/// with no reported role keeps the card it has. `from` is the daemon process `ended` came from.
 fn remember_ended_roles(
     ui: &mut UiState,
     role_pane_ids: &[Option<String>],
@@ -5045,12 +5184,15 @@ fn remember_ended_roles(
     from: &crate::daemon_client::Incarnation,
 ) {
     for (role_index, slot) in role_pane_ids.iter().enumerate() {
-        let Some(slot) = slot.as_deref().filter(|p| is_dead_slot_pane_id(p)) else {
+        let Some(slot) = slot.as_deref() else {
             continue;
         };
+        let dead = is_dead_slot_pane_id(slot);
         if let Some(role) = ended.iter().rev().find(|role| {
-            role.role_index == role_index
-                && role.orchestration_id.as_deref() == Some(orchestration_id)
+            role.pane_id == slot
+                || dead
+                    && role.role_index == role_index
+                    && role.orchestration_id.as_deref() == Some(orchestration_id)
         }) {
             remember_ended_role(ui, slot.to_string(), role.clone(), from.clone());
         }
@@ -6535,9 +6677,9 @@ fn surface_one_orchestration(
                     .insert(role.pane_id.clone(), role_config.name.clone());
                 ui.pane_names
                     .insert(role.pane_id.clone(), role_config.name.clone());
-                if let Some(declared) = role_config.declared_agent_type() {
+                if let Some(agent_type) = role_config.resolved_agent_type() {
                     ui.pane_declared_agent
-                        .insert(role.pane_id.clone(), declared);
+                        .insert(role.pane_id.clone(), agent_type);
                 }
                 // Bring the newly-spawned role into view — only the focused
                 // role pane's box is drawn (every other slot reserves zero rows, PRD #311), so
@@ -7069,6 +7211,9 @@ pub struct NewPaneRequest {
     /// the start so the daemon records it on the agent. `None` for a plain
     /// card and an orchestration.
     authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
+    /// PRD #2662 M9a: on a deck in a cluster, the repository the agent works
+    /// on, in place of `dir`.
+    repository: Option<crate::substrate::repository::RepositorySource>,
 }
 
 /// PRD #80: the single action layer. Every keyboard-only command and (from
@@ -7351,6 +7496,32 @@ pub enum Action {
     HideInterruptedWork,
     /// PRD #1790 stage 2: a key or click in the interrupted work list.
     InterruptedWork(interrupted_work_view::Press),
+    /// PRD #2662: open the Substrate connection form (default `,`).
+    OpenSubstrateConnection,
+    /// PRD #2662: a key or click in the Substrate connection form.
+    Substrate(substrate_view::Press),
+    /// PRD #2662 M9d: open the Add a deck overlay (default `A`).
+    OpenAddDeck,
+    /// PRD #2662 M9d: a key or click in the Add a deck overlay.
+    AddDeck(add_deck_view::Press),
+    /// PRD #2662 M9e: ask before removing the attached deck in a cluster
+    /// (default `D`).
+    OpenRemoveDeck,
+    /// PRD #2662 M9e: a key or click in the Remove deck, Upgrade or
+    /// credentials overlay.
+    ManageDeck(manage_deck_view::Press),
+    /// PRD #2662 M5a: open the selected card's blocked hosts (default `b`).
+    OpenBlockedHosts,
+    /// PRD #2662 M9h: open New agent filled in with what the selected card's
+    /// failed start was given (default `t`).
+    StartAgain,
+    /// PRD #2662 M9f: open the review of the start from a repository that
+    /// waits for a person: the footer's marker, or its key.
+    OpenWaitingApproval,
+    /// PRD #2662 M5a: a key or click in the blocked hosts list.
+    Blocked(blocked_view::Press),
+    /// PRD #2662 M9a: a press in New agent on a deck in a cluster.
+    Repository(repository_view::Press),
     /// PRD #1790 decision D4: send the selected card's agent its held saved
     /// task (default `T`).
     SendSavedTask,
@@ -8308,11 +8479,38 @@ fn handle_copy_mode_key(key: KeyEvent, ui: &mut UiState) -> Action {
     Action::Continue
 }
 
+/// What the bar says when a paste was dropped for its size
+/// ([`crossterm::event::Event::PasteDropped`]).
+fn paste_dropped_notice() -> String {
+    format!(
+        "Paste dropped: it is longer than {} MiB",
+        crossterm::event::MAX_PASTE_BYTES / (1024 * 1024)
+    )
+}
+
 /// Handle a paste from the terminal: in pane input it goes to the focused
 /// pane, wrapped in bracketed-paste markers when the pane's program turned
 /// them on; in any other mode it goes into the deck's own text field that has
 /// the keyboard, or nowhere ([`paste_into_own_field`]).
 fn forward_paste(ui: &mut UiState, pane: &dyn PaneController, text: &str) {
+    // PRD #2662: a paste into the Substrate connection form's edit.
+    if ui.mode == UiMode::SubstrateConnection {
+        substrate_view::paste(ui, text);
+        return;
+    }
+    // PRD #2662 M9d: and into the Add a deck overlay's.
+    if ui.mode == UiMode::AddDeck {
+        add_deck_view::paste(ui, text);
+        return;
+    }
+    if ui.mode == UiMode::ManageDeck {
+        manage_deck_view::paste(ui, text);
+        return;
+    }
+    if ui.mode == UiMode::RepositoryForm {
+        repository_view::paste(ui, text);
+        return;
+    }
     if ui.mode == UiMode::PaneInput
         && let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>()
         && let Some(pane_id) = embedded.focused_pane_id()
@@ -8587,7 +8785,12 @@ fn word_bounds_at(screen: &vt100::Screen, row: u16, col: u16, shown: (u16, u16))
 /// [`Action::ForwardToPane`]: write a keystroke's bytes to the focused pane.
 /// Out of `dispatch_action` so the L1 selection seam ([`PaneSelectionSeam`])
 /// types through the code the live loop runs.
-fn forward_to_focused_pane(ui: &mut UiState, embedded: &EmbeddedPaneController, bytes: &[u8]) {
+fn forward_to_focused_pane(
+    ui: &mut UiState,
+    snapshot: &AppState,
+    embedded: &EmbeddedPaneController,
+    bytes: &[u8],
+) {
     let Some(pane_id) = embedded.focused_pane_id() else {
         return;
     };
@@ -8613,10 +8816,26 @@ fn forward_to_focused_pane(ui: &mut UiState, embedded: &EmbeddedPaneController, 
         // sentence per pane. The submit debounce above can hold an
         // Enter typed during the disconnect until after the reattach
         // found the restarted deck.
-        if embedded.pane_lost_reason(&pane_id)
-            != Some(crate::embedded_pane::PaneLostReason::DeckRestarted)
-        {
-            ui.status_message = Some((e.to_string(), std::time::Instant::now()));
+        use crate::embedded_pane::{PaneLostReason, START_AGAIN_MESSAGE, START_LARGER_MESSAGE};
+        let said = match embedded.pane_lost_reason(&pane_id) {
+            Some(PaneLostReason::DeckRestarted) => None,
+            // PRD #2662 M9h: as its card offers it. A key that is unbound
+            // offers nothing.
+            Some(reason @ (PaneLostReason::StartFailed | PaneLostReason::SandboxLost))
+                if snapshot.failed_start_to_repeat(&pane_id).is_some()
+                    && !ui.keybindings.notation(KbAction::StartAgain).is_empty() =>
+            {
+                let key = ui.keybindings.notation(KbAction::StartAgain);
+                let message = match reason {
+                    PaneLostReason::SandboxLost => START_LARGER_MESSAGE,
+                    _ => START_AGAIN_MESSAGE,
+                };
+                Some(PaneError::CommandFailed(message.replace("{key}", &key)))
+            }
+            _ => Some(e),
+        };
+        if let Some(said) = said {
+            ui.status_message = Some((said.to_string(), std::time::Instant::now()));
         }
     }
     ui.last_pane_keystroke_at = Some(std::time::Instant::now());
@@ -8674,6 +8893,14 @@ pub struct CloseConfirmState {
     /// tree's state ([`close_preview_for_plan`]). `None` offers Cancel and
     /// Close only, as before.
     pub dispatched_worktree: Option<String>,
+    /// PRD #2662: the closing agents run in Substrate, so the dialog says what
+    /// closing deletes ([`crate::agent_pty::closing_deletes`]) and offers no
+    /// worktree choice: both worktree fields are `None`.
+    pub in_substrate: bool,
+    /// PRD #2662 M9f: the branches of the closing team, which stay in its
+    /// repository, for the dialog to say how to delete them. Asked for once,
+    /// as [`Self::kept_worktree`] is.
+    pub left_branches: Option<LeftBranches>,
 }
 
 /// PRD #241 fact-check follow-up: how much a confirmed close destroys, and
@@ -8912,6 +9139,8 @@ fn arm_close_confirmation(
         scope,
         kept_worktree: preview.kept_worktree,
         dispatched_worktree: preview.dispatched_worktree,
+        in_substrate: preview.in_substrate,
+        left_branches: preview.left_branches,
         ..prompt
     };
     ui.close_confirm_target = Some(target);
@@ -9037,6 +9266,10 @@ struct ClosePreview {
     kept_worktree: Option<KeptWorktree>,
     /// Issue #1958: the worktree the close may keep on request.
     dispatched_worktree: Option<String>,
+    /// PRD #2662: [`CloseConfirmState::in_substrate`].
+    in_substrate: bool,
+    /// [`CloseConfirmState::left_branches`].
+    left_branches: Option<LeftBranches>,
 }
 
 /// Issue #717: ask the daemon whether confirming `plan` would leave a
@@ -9055,10 +9288,25 @@ struct ClosePreview {
 /// against the capabilities of the same daemon process that answered the
 /// preview (its `Hello` on this connection): an older daemon would ignore the
 /// keep and remove a clean worktree, so against it the choice is hidden.
-fn close_preview_for_plan(plan: &ClosePlan, tab_manager: &TabManager) -> ClosePreview {
+///
+/// PRD #2662: an agent in Substrate works in its sandbox, which its close
+/// deletes whole, so there is no worktree to ask about.
+fn close_preview_for_plan(
+    plan: &ClosePlan,
+    tab_manager: &TabManager,
+    snapshot: &AppState,
+) -> ClosePreview {
     let pane_ids = close_plan_pane_ids(plan, tab_manager);
+    let in_substrate = |pane: &String| snapshot.pane_placement(pane).is_some();
+    let sandboxed = match plan {
+        ClosePlan::Instance { pane_id, .. } => in_substrate(pane_id),
+        _ => pane_ids.iter().any(in_substrate),
+    };
     if pane_ids.is_empty() {
-        return ClosePreview::default();
+        return ClosePreview {
+            in_substrate: sandboxed,
+            ..ClosePreview::default()
+        };
     }
     let path = crate::endpoint_resolve::client_attach_socket_path();
     let Ok((hello, resp)) = send_daemon_request_blocking_with_hello_at(
@@ -9066,11 +9314,22 @@ fn close_preview_for_plan(plan: &ClosePlan, tab_manager: &TabManager) -> ClosePr
         &crate::daemon_protocol::AttachRequest::DispatchWorktreeClosePreview { pane_ids },
         CLOSE_PREVIEW_TIMEOUT,
     ) else {
-        return ClosePreview::default();
+        return ClosePreview {
+            in_substrate: sandboxed,
+            ..ClosePreview::default()
+        };
     };
+    if sandboxed {
+        return ClosePreview {
+            in_substrate: true,
+            left_branches: resp.left_branches,
+            ..ClosePreview::default()
+        };
+    }
     let preview = crate::daemon_client::WorktreeClosePreview {
         kept_worktree: resp.kept_worktree,
         dispatched_worktree: resp.dispatched_worktree,
+        left_branches: None,
     };
     let capabilities = crate::daemon_client::DaemonCapabilities::from_hello(&hello);
     let dispatched_worktree = preview
@@ -9079,6 +9338,8 @@ fn close_preview_for_plan(plan: &ClosePlan, tab_manager: &TabManager) -> ClosePr
     ClosePreview {
         kept_worktree: preview.kept_worktree,
         dispatched_worktree,
+        in_substrate: false,
+        left_branches: None,
     }
 }
 
@@ -9410,7 +9671,9 @@ fn handle_quit_confirm_key(key: KeyEvent, ui: &mut UiState, managed_agents_count
     // PRD #92 F1: Stop joins the dialog as a third option. Order is
     // Detach (0, default) / Stop (1) / Cancel (2). Detach stays the
     // default so the existing muscle memory does not become destructive.
-    const QUIT_OPTION_COUNT: usize = 3;
+    // PRD #2662 M9b: a deck in a cluster offers Detach (0) / Cancel (1).
+    let on_cluster = ui.deck_in_cluster == Some(true);
+    let quit_option_count: usize = if on_cluster { 2 } else { 3 };
     match key.code {
         // Ctrl+C from inside the dialog: skip the explicit KIND_DETACH
         // frame and just exit. The daemon treats the socket close as
@@ -9423,14 +9686,14 @@ fn handle_quit_confirm_key(key: KeyEvent, ui: &mut UiState, managed_agents_count
             Action::Continue
         }
         KeyCode::Down | KeyCode::Char('j') => {
-            if ui.quit_confirm_selected + 1 < QUIT_OPTION_COUNT {
+            if ui.quit_confirm_selected + 1 < quit_option_count {
                 ui.quit_confirm_selected += 1;
             }
             Action::Continue
         }
         KeyCode::Enter => match ui.quit_confirm_selected {
             0 => Action::DetachAndQuit,
-            1 => {
+            1 if !on_cluster => {
                 // PRD #92 F1 Stop: if no managed agents, proceed directly;
                 // otherwise step through the secondary y/n dialog so the
                 // user has to confirm the destructive action explicitly.
@@ -10147,6 +10410,54 @@ fn handle_trust_prompt_key(key: KeyEvent, ui: &mut UiState) -> Action {
     Action::Continue
 }
 
+/// Give each card of `snapshot` the name its pane was given, once a frame.
+fn name_cards(ui: &mut UiState, snapshot: &AppState) {
+    // Apply pending pane names to sessions that have appeared
+    if !ui.pane_names.is_empty() {
+        for (sid, session) in &snapshot.sessions {
+            if let Some(ref pane_id) = session.pane_id
+                && let Some(name) = ui.pane_names.remove(pane_id)
+            {
+                ui.pane_display_names.insert(pane_id.clone(), name.clone());
+                ui.display_names.insert(sid.clone(), name);
+            }
+        }
+    }
+
+    // Restore display names for sessions whose pane already has a name
+    // (handles session restart after /clear)
+    for (sid, session) in &snapshot.sessions {
+        if let Some(ref pane_id) = session.pane_id
+            && !ui.display_names.contains_key(sid)
+            && let Some(name) = ui.pane_display_names.get(pane_id).cloned()
+        {
+            ui.display_names.insert(sid.clone(), name);
+        }
+    }
+}
+
+/// PRD #2662 M9f: cards for the roles that a team which did not start could
+/// not close again, so that they can be looked at and closed.
+fn show_left_roles(
+    ui: &mut UiState,
+    state: &SharedState,
+    pane: &dyn PaneController,
+    left: &[crate::tab::LeftRole],
+    cwd: &str,
+) {
+    for one in left {
+        let id = &one.pane_id;
+        let (agent_id, attached_on) = (pane.pane_agent_id(id), pane.pane_incarnation(id));
+        let mut st = state.blocking_write();
+        st.register_pane(id.clone());
+        let learned_from = attached_on.unwrap_or_else(|| st.stream_incarnation.clone());
+        let cwd = Some(cwd.to_string());
+        st.insert_placeholder_session_learned(id.clone(), cwd, None, agent_id, learned_from);
+        ui.pane_display_names.insert(id.clone(), one.role.clone());
+        ui.pane_names.insert(id.clone(), one.role.clone());
+    }
+}
+
 /// PRD #2174: a star-prompt choice that could not be saved says why on the
 /// status line, as the desktop app's toast does, since the reminder would
 /// otherwise come back at a later launch with no word of it.
@@ -10603,6 +10914,38 @@ pub fn card_stats_border_label(usable_width: u16, last: &str, tools: usize) -> O
     ]
     .into_iter()
     .find(|form| form.width() <= usable_width as usize)
+}
+
+/// PRD #2662 M3: a card title that ends with a Substrate mark, cut to
+/// `max_width` so the mark's state word survives: where the title is too wide,
+/// the name in `segments[yielding]` (`" · reviewer "` on a live card,
+/// `"reviewer "` on an ended one) gives way first, down to one character and
+/// an ellipsis, and only then is the line cut from its end as
+/// [`truncate_styled_segments`] cuts any title.
+fn truncate_title_keeping_mark(
+    mut segments: Vec<(String, Style)>,
+    yielding: usize,
+    max_width: usize,
+) -> Vec<Span<'static>> {
+    use unicode_width::UnicodeWidthStr;
+    let total: usize = segments.iter().map(|(text, _)| text.width()).sum();
+    if total > max_width
+        && let Some((text, _)) = segments.get_mut(yielding)
+    {
+        let lead = if text.starts_with(" · ") { " · " } else { "" };
+        let trail = if text.ends_with(' ') { " " } else { "" };
+        // A name the producer spelled as the lead itself is left to the end cut.
+        if let Some(name) = text.get(lead.len()..text.len().saturating_sub(trail.len()))
+            && lead.len() + trail.len() <= text.len()
+        {
+            let name_width = name.width();
+            let keep = name_width.saturating_sub(total - max_width).max(2);
+            if keep < name_width {
+                *text = format!("{lead}{}{trail}", truncate_with_ellipsis(name, keep));
+            }
+        }
+    }
+    truncate_styled_segments(segments, max_width)
 }
 
 /// Truncate a sequence of styled title segments so their rendered width —
@@ -11664,6 +12007,33 @@ fn handle_normal_key(
     // so it opens on an empty dashboard too.
     if pressed(KbAction::HostMetrics) {
         return Action::OpenHostMetrics;
+    }
+    // PRD #2662: the Substrate connection form. Needs no card either.
+    if kb.matches(KbAction::SubstrateConnection, &key) {
+        return Action::OpenSubstrateConnection;
+    }
+    // PRD #2662 M9d: Add a deck. Needs no card either.
+    if kb.matches(KbAction::AddDeck, &key) {
+        return Action::OpenAddDeck;
+    }
+    // PRD #2662 M9e: Remove deck, on a deck in a cluster. Needs no card.
+    if kb.matches(KbAction::RemoveDeck, &key) {
+        return Action::OpenRemoveDeck;
+    }
+    // PRD #2662 M5a: the selected card's blocked hosts (default `b`). The
+    // dispatcher resolves the card.
+    if kb.matches(KbAction::BlockedHosts, &key) && total > 0 {
+        return Action::OpenBlockedHosts;
+    }
+    // PRD #2662 M9h: start the selected agent again (default `t`). The
+    // dispatcher resolves the card.
+    if kb.matches(KbAction::StartAgain, &key) && total > 0 {
+        return Action::StartAgain;
+    }
+    // PRD #2662 M9f: the start from a repository that waits (default `p`).
+    // Needs no card.
+    if kb.matches(KbAction::ReviewApproval, &key) {
+        return Action::OpenWaitingApproval;
     }
     // PRD #1666 §6.4: the selected card's deck messages waiting on Retry or
     // Cancel (default `i`). The dispatcher resolves the card.
@@ -12997,6 +13367,7 @@ fn build_new_pane_request(form: &NewPaneFormState, default_command: &str) -> New
             orchestration_config: None,
             seed_prompt: Some(preset.seed.clone()),
             authoring_kind: None,
+            repository: None,
         };
     }
     if let Some(builtin) = form.selected_builtin() {
@@ -13038,6 +13409,7 @@ fn build_new_pane_request(form: &NewPaneFormState, default_command: &str) -> New
             orchestration_config: None,
             seed_prompt: Some(seed),
             authoring_kind: Some(builtin.authoring_kind()),
+            repository: None,
         };
     }
     NewPaneRequest {
@@ -13047,6 +13419,7 @@ fn build_new_pane_request(form: &NewPaneFormState, default_command: &str) -> New
         orchestration_config: form.selected_orchestration().cloned(),
         seed_prompt: None,
         authoring_kind: None,
+        repository: None,
     }
 }
 
@@ -13324,6 +13697,14 @@ fn global_action_for_mode(kb: &KeybindingConfig, mode: UiMode, key: &KeyEvent) -
         || mode == UiMode::UpgradeAll
         || mode == UiMode::TrustPrompt
         || mode == UiMode::AntigravityNotice
+        // PRD #2662: and so does the Substrate form.
+        || mode == UiMode::SubstrateConnection
+        // PRD #2662 M9d: and Add a deck.
+        || mode == UiMode::AddDeck
+        // PRD #2662 M9e: and Remove deck, Upgrade and the credentials list.
+        || mode == UiMode::ManageDeck
+        // PRD #2662 M9a: and New agent on a deck in a cluster.
+        || mode == UiMode::RepositoryForm
         || mode == UiMode::StartupNotice
     {
         return None;
@@ -13641,6 +14022,16 @@ fn modal_owns_clicks(mode: &UiMode) -> bool {
             // PRD #1258 M3: the host overlay's [Close] button lives
             // in `modal_button_rects`, like help's.
             | UiMode::HostMetrics
+            // PRD #2662: and the Substrate connection form's.
+            | UiMode::SubstrateConnection
+            // PRD #2662 M9d: and Add a deck's.
+            | UiMode::AddDeck
+            // PRD #2662 M9e: and Remove deck's, Upgrade's and the credentials list's.
+            | UiMode::ManageDeck
+            // PRD #2662 M5a: and the blocked hosts list's.
+            | UiMode::BlockedHosts
+            // PRD #2662 M9a: and New agent's on a deck in a cluster.
+            | UiMode::RepositoryForm
             // PRD #1666 §6.4: so do the deck-messages picker's.
             | UiMode::InboxAttention
             // PRD #1666 part 2 (G-fix7d): and the restart
@@ -13697,6 +14088,16 @@ fn overlay_blocks_mouse(mode: &UiMode) -> bool {
         | UiMode::NewPaneForm
         // PRD #1258 M3: the host overlay sits over the dashboard like help.
         | UiMode::HostMetrics
+        // PRD #2662: so does the Substrate connection form.
+        | UiMode::SubstrateConnection
+        // PRD #2662 M9d: and Add a deck.
+        | UiMode::AddDeck
+        // PRD #2662 M9e: and Remove deck, Upgrade and the credentials list.
+        | UiMode::ManageDeck
+        // PRD #2662 M5a: and the blocked hosts list.
+        | UiMode::BlockedHosts
+        // PRD #2662 M9a: and New agent on a deck in a cluster.
+        | UiMode::RepositoryForm
         // Issue #142: the Schedules manager is a topmost modal as well.
         // The wheel over it belongs to ITS list (handled before this guard),
         // never to whatever pane the centered dialog happens to cover.
@@ -14171,8 +14572,18 @@ fn dispatch_action(
 ) -> Flow {
     match action {
         // ===== PRD #80 global command actions (formerly inline in run_tui) =====
-        // Ctrl+n: new pane (open directory picker).
-        Action::NewPane => open_new_pane_dir_picker(ui),
+        // Ctrl+n: new pane (open directory picker, or on a deck in a cluster
+        // the form that asks for a repository).
+        Action::NewPane => match pane.deck_in_cluster() {
+            Some(true) => repository_view::open(ui),
+            Some(false) => open_new_pane_dir_picker(ui),
+            None => {
+                ui.status_message = Some((
+                    "The deck did not answer in time. Try again.".to_string(),
+                    std::time::Instant::now(),
+                ));
+            }
+        },
         // Ctrl+l: toggle the orchestration sidebar/pane-column split (PRD
         // #336). The split is GLOBAL — one press changes every orchestration
         // tab, open or opened later — but the chord is still only *actionable*
@@ -14296,7 +14707,7 @@ fn dispatch_action(
                 // #1958: and whether it may keep that worktree on request.
                 let preview = plan
                     .as_ref()
-                    .map(|plan| close_preview_for_plan(plan, tab_manager))
+                    .map(|plan| close_preview_for_plan(plan, tab_manager, snapshot))
                     .unwrap_or_default();
                 arm_close_confirmation(ui, prompt, target, scope, preview);
             }
@@ -14537,7 +14948,7 @@ fn dispatch_action(
                 let scope = plan.as_ref().map_or(CloseScope::Pane, ClosePlan::scope);
                 let preview = plan
                     .as_ref()
-                    .map(|plan| close_preview_for_plan(plan, tab_manager))
+                    .map(|plan| close_preview_for_plan(plan, tab_manager, snapshot))
                     .unwrap_or_default();
                 arm_close_confirmation(ui, CloseConfirmState::default(), target, scope, preview);
             }
@@ -14828,7 +15239,12 @@ fn dispatch_action(
                 // commands and prompts are approved as they now read, and what
                 // opens is exactly that text. Otherwise the trust prompt asks
                 // first, and nothing is spawned while it is open.
-                if let Some(chosen) = req.orchestration_config.as_ref() {
+                //
+                // PRD #2662 M9f: a team of a repository was approved in its own
+                // review, and the deck starts what it prepared.
+                if let Some(chosen) = req.orchestration_config.as_ref()
+                    && req.repository.is_none()
+                {
                     // PRD #2828: before the user is asked to approve what
                     // could not be started there.
                     if let Some(why) = crate::orchestrator_context::team_folder_refusal(&req.dir) {
@@ -14908,12 +15324,20 @@ fn dispatch_action(
                     // PRD #2828: without its instructions the orchestrator would
                     // never get its role, so nothing is started, as the daemon
                     // and the desktop start nothing.
-                    let published = match prepare_orchestrator_context(
-                        &orch_config,
-                        &req.dir,
-                        None,
-                        Attendance::Attended,
-                    ) {
+                    //
+                    // PRD #2662 M9f: the deck gives the orchestrator of a
+                    // repository's team its first message.
+                    let prepared = match req.repository {
+                        Some(_) => Ok(None),
+                        None => prepare_orchestrator_context(
+                            &orch_config,
+                            &req.dir,
+                            None,
+                            Attendance::Attended,
+                        )
+                        .map(Some),
+                    };
+                    let published = match prepared {
                         Ok(published) => published,
                         Err(error) => {
                             tracing::warn!(reason = %error, "the orchestration was not started: its context could not be published");
@@ -14930,8 +15354,10 @@ fn dispatch_action(
                     // a compaction or `/clear` re-arm reads the task back from
                     // this orchestration's own context rather than from the
                     // project's shared mirror.
-                    let (prompt, context_path) =
-                        (Some(published.prompt), Some(published.context_path));
+                    let (prompt, context_path) = match published {
+                        Some(p) => (Some(p.prompt), Some(p.context_path)),
+                        None => (None, None),
+                    };
                     // PRD #89 M2b.2: keep a copy of the prepared prompt for the
                     // capture snapshot below — `prompt` itself is moved into
                     // `open_orchestration_tab`. Empty when the orchestration
@@ -14957,14 +15383,25 @@ fn dispatch_action(
                         // role PTYs at that width rather than at the default.
                         tab_manager.orchestration_split_narrow(),
                     );
-                    match tab_manager.open_orchestration_tab(
-                        &orch_config,
-                        &dir_str,
-                        prompt,
-                        display_title.as_deref(),
-                        spawn_dims,
-                    ) {
+                    let opened = match &req.repository {
+                        Some(repository) => tab_manager.open_repository_team(
+                            &orch_config,
+                            repository,
+                            &dir_str,
+                            display_title.as_deref(),
+                            spawn_dims,
+                        ),
+                        None => tab_manager.open_orchestration_tab(
+                            &orch_config,
+                            &dir_str,
+                            prompt,
+                            display_title.as_deref(),
+                            spawn_dims,
+                        ),
+                    };
+                    match opened {
                         Ok((tab_idx, role_pane_ids)) => {
+                            ui.repository_form = None;
                             tab_manager.set_orchestration_context_path(tab_idx, context_path);
                             // PRD #110 followup: snapshot each role
                             // pane's daemon agent_id before the
@@ -15046,9 +15483,10 @@ fn dispatch_action(
                                 // the whole point for a launcher command, and
                                 // the only option at all for an agent that
                                 // announces itself late (Codex) or never (Pi).
-                                if let Some(declared) = role.declared_agent_type() {
+                                // PRD #2662: so does one whose command names it.
+                                if let Some(agent_type) = role.resolved_agent_type() {
                                     ui.pane_declared_agent
-                                        .insert(role_pane_ids[i].clone(), declared);
+                                        .insert(role_pane_ids[i].clone(), agent_type);
                                 }
                             }
                             // Issue #523: the pane the tab seated as the
@@ -15066,38 +15504,43 @@ fn dispatch_action(
                             // the others from the re-resolved config rather than
                             // duplicating them as plain panes. The non-start role
                             // panes deliberately get NO `pane_metadata` entry.
-                            ui.pane_metadata.insert(
-                                role_pane_ids[start_idx].clone(),
-                                config::SavedPane {
-                                    dir: dir_str.clone(),
-                                    name: orch_config.roles[start_idx].name.clone(),
-                                    command: orch_config.roles[start_idx].command.clone(),
-                                    mode: None,
-                                    orchestration: Some(config::OrchestrationSnapshot {
-                                        version: config::ORCHESTRATION_SNAPSHOT_VERSION,
-                                        roles: orch_config
-                                            .roles
-                                            .iter()
-                                            .map(|r| r.name.clone())
-                                            .collect(),
-                                        start_role_index: start_idx,
-                                        orchestrator_prompt: captured_prompt.clone(),
-                                        config_name: orch_config.name.clone(),
-                                        project_path: dir_str.clone(),
-                                        // Issue #929: every role was just
-                                        // started; each save re-records the
-                                        // live ones (`record_started_roles`).
-                                        started_role_indices: (0..orch_config.roles.len())
-                                            .collect(),
-                                        // PRD #89 review-fix F4: capture the
-                                        // user-typed tab title so the
-                                        // daemon-empty restore rebuilds the tab
-                                        // under the user's name, not the
-                                        // canonical config/cwd name.
-                                        display_title: display_title.clone(),
-                                    }),
-                                },
-                            );
+                            //
+                            // PRD #2662 M9f: a team of a repository is not
+                            // saved: the deck keeps it, and brings it back.
+                            if req.repository.is_none() {
+                                ui.pane_metadata.insert(
+                                    role_pane_ids[start_idx].clone(),
+                                    config::SavedPane {
+                                        dir: dir_str.clone(),
+                                        name: orch_config.roles[start_idx].name.clone(),
+                                        command: orch_config.roles[start_idx].command.clone(),
+                                        mode: None,
+                                        orchestration: Some(config::OrchestrationSnapshot {
+                                            version: config::ORCHESTRATION_SNAPSHOT_VERSION,
+                                            roles: orch_config
+                                                .roles
+                                                .iter()
+                                                .map(|r| r.name.clone())
+                                                .collect(),
+                                            start_role_index: start_idx,
+                                            orchestrator_prompt: captured_prompt.clone(),
+                                            config_name: orch_config.name.clone(),
+                                            project_path: dir_str.clone(),
+                                            // Issue #929: every role was just
+                                            // started; each save re-records the
+                                            // live ones (`record_started_roles`).
+                                            started_role_indices: (0..orch_config.roles.len())
+                                                .collect(),
+                                            // PRD #89 review-fix F4: capture the
+                                            // user-typed tab title so the
+                                            // daemon-empty restore rebuilds the tab
+                                            // under the user's name, not the
+                                            // canonical config/cwd name.
+                                            display_title: display_title.clone(),
+                                        }),
+                                    },
+                                );
+                            }
                             // PRD #1790 Stage 4: the tab records which team
                             // it is now, while its start role carries the
                             // snapshot (`journal/restore/231`).
@@ -15134,9 +15577,12 @@ fn dispatch_action(
                             ));
                         }
                         Err(e) => {
+                            show_left_roles(ui, state, pane, e.left(), &dir_str);
                             let message = e.to_string();
                             let why = e.start_failure_words();
-                            if let Some(form) = submitted_orchestration_form.filter(|_| {
+                            if repository_view::refused(ui, &why) {
+                                // Said on the form it came from.
+                            } else if let Some(form) = submitted_orchestration_form.filter(|_| {
                                 message.contains(
                                     crate::daemon_protocol::START_ERR_ORCHESTRATION_TITLE_IN_USE,
                                 )
@@ -15161,6 +15607,7 @@ fn dispatch_action(
                     // PRD #211: a user-started Antigravity start counts towards
                     // the experimental notice, once the daemon accepts it.
                     let starts_antigravity = spawn_agent_type == Some(AgentType::Antigravity);
+                    let started_agent_type = spawn_agent_type.clone();
                     // PRD #20 M8: Wrapper-strategy agents (Codex is the only
                     // one) launch WRAPPED so their stdout is monitored
                     // transparently, but the wrap is applied by the DAEMON, not
@@ -15193,6 +15640,9 @@ fn dispatch_action(
                     // so the UI maps below mirror EXACTLY what the daemon has —
                     // no separate normalization helper to drift (M2.11 fixup 4).
                     let form_name = Some(req.name.as_str());
+                    // PRD #2662 M9a: an agent started from a repository has
+                    // no directory here.
+                    let dir = req.repository.is_none().then_some(dir_str.as_str());
                     // PRD #76 M2.15: pre-compute spawn dims via the
                     // shared layout helpers so the agent PTY opens
                     // at the eventual size (no 24×80 → resize
@@ -15205,8 +15655,9 @@ fn dispatch_action(
                     // `cmd` were both resolved before the dims block.
                     match pane.create_pane_with_options(
                         cmd,
-                        Some(&dir_str),
+                        dir,
                         AgentSpawnOptions {
+                            repository: req.repository.clone(),
                             display_name: form_name,
                             // Issue #1199: a dashboard card has no tab
                             // membership.
@@ -15248,29 +15699,42 @@ fn dispatch_action(
                                     attached_on.unwrap_or_else(|| st.stream_incarnation.clone());
                                 st.insert_placeholder_session_learned(
                                     new_id.clone(),
-                                    Some(dir_str.clone()),
+                                    dir.map(str::to_string),
                                     card_agent_type,
                                     new_agent_id,
                                     learned_from,
                                 );
                             }
+                            // PRD #2662: the type the daemon's record carries,
+                            // for the card until the agent's first hook, which
+                            // may never come.
+                            if let Some(agent_type) = started_agent_type {
+                                ui.pane_declared_agent.insert(new_id.clone(), agent_type);
+                            }
                             ui.pane_display_names
                                 .insert(new_id.clone(), resolved_name.clone());
                             ui.pane_names.insert(new_id.clone(), resolved_name);
-                            adopt_opened_plain_pane(
-                                ui,
-                                &new_id,
-                                config::SavedPane {
-                                    dir: dir_str.clone(),
-                                    name: req.name.clone(),
-                                    command: req.command,
-                                    mode: None,
-                                    // PRD #89 M2b.2: capture is a later step
-                                    // (M2b.3); the schema field exists now so
-                                    // older/newer snapshots round-trip.
-                                    orchestration: None,
-                                },
-                            );
+                            // PRD #2662 M9a: an agent started from a
+                            // repository is not saved to be started again: the
+                            // deck keeps it in its sandbox and lists it to
+                            // whoever attaches.
+                            if let Some(dir) = dir {
+                                adopt_opened_plain_pane(
+                                    ui,
+                                    &new_id,
+                                    config::SavedPane {
+                                        dir: dir.to_string(),
+                                        name: req.name.clone(),
+                                        command: req.command,
+                                        mode: None,
+                                        // PRD #89 M2b.2: capture is a later step
+                                        // (M2b.3); the schema field exists now so
+                                        // older/newer snapshots round-trip.
+                                        orchestration: None,
+                                    },
+                                );
+                            }
+                            ui.repository_form = None;
                             // PRD #196: this is a successful INTERACTIVE spawn
                             // (the orchestration path has its own branch above);
                             // the plain card was genuinely created, so commit the
@@ -15306,8 +15770,12 @@ fn dispatch_action(
                             // dashboard layout dims (above); the pre-draw
                             // `resize_panes_to_layout` reconciles it to the
                             // exact rect next frame. No resize here.
+                            let from = match &req.repository {
+                                Some(repository) => format!("from {}", repository.url),
+                                None => format!("in {dir_str}"),
+                            };
                             ui.status_message = Some((
-                                format!("Created agent {new_id} in {dir_str}"),
+                                format!("Created agent {new_id} {from}"),
                                 std::time::Instant::now(),
                             ));
                             // PRD #196: the plain card was genuinely created on
@@ -15320,7 +15788,10 @@ fn dispatch_action(
                                 record_antigravity_start(ui);
                             }
                         }
+                        Err(e @ PaneError::CommandFailed(_))
+                            if repository_view::refused(ui, &e.start_failure_words()) => {}
                         Err(e) => {
+                            ui.repository_form = None;
                             ui.status_message =
                                 Some((new_agent_failed(&e), std::time::Instant::now()));
                         }
@@ -15335,6 +15806,9 @@ fn dispatch_action(
         // ===== PRD #80 M5: modal button actions =====
         // quit-confirm [Stop]: resolve like Enter-on-Stop — straight to
         // shutdown with no managed agents, else the secondary Stop dialog.
+        // PRD #2662 M9b: a deck in a cluster offers no Stop; a stale click
+        // stops nothing.
+        Action::RequestStop if ui.deck_in_cluster == Some(true) => {}
         Action::RequestStop => {
             let count = snapshot
                 .sessions
@@ -15561,7 +16035,7 @@ fn dispatch_action(
         }
         Action::ForwardToPane(bytes) => {
             if let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>() {
-                forward_to_focused_pane(ui, embedded, &bytes);
+                forward_to_focused_pane(ui, snapshot, embedded, &bytes);
             }
         }
         // PRD #127 finding #4: open the manager dialog. Shared by the dashboard
@@ -15695,6 +16169,75 @@ fn dispatch_action(
             interrupted_work_view::send_saved_task(ui, agent.as_deref());
         }
         Action::InterruptedWork(press) => interrupted_work_view::press(ui, press),
+        Action::OpenSubstrateConnection => substrate_view::open(ui),
+        Action::Substrate(press) => substrate_view::press(ui, press),
+        Action::OpenAddDeck => add_deck_view::open(ui),
+        Action::OpenRemoveDeck => manage_deck_view::open_remove(ui),
+        Action::ManageDeck(press) => {
+            if let Some(action) = manage_deck_view::press(ui, press) {
+                return dispatch_action(
+                    action,
+                    ui,
+                    pane,
+                    state,
+                    tab_manager,
+                    snapshot,
+                    filtered,
+                    selected_id,
+                    frame_area,
+                );
+            }
+        }
+        Action::AddDeck(press) => {
+            if let Some(action) = add_deck_view::press(ui, press) {
+                return dispatch_action(
+                    action,
+                    ui,
+                    pane,
+                    state,
+                    tab_manager,
+                    snapshot,
+                    filtered,
+                    selected_id,
+                    frame_area,
+                );
+            }
+        }
+        Action::OpenBlockedHosts => {
+            let pane = selected_id
+                .and_then(|sid| snapshot.sessions.get(sid))
+                .and_then(|session| session.pane_id.clone());
+            if !pane.is_some_and(|pane| blocked_view::open(ui, snapshot, &pane)) {
+                ui.status_message = Some((
+                    "This agent does not run in Substrate, so nothing it reaches is blocked."
+                        .to_string(),
+                    std::time::Instant::now(),
+                ));
+            }
+        }
+        Action::StartAgain => {
+            let session = selected_id.and_then(|sid| snapshot.sessions.get(sid));
+            let failed = session.and_then(|session| failed_to_start(ui, snapshot, session));
+            match failed {
+                Some(agent) => repository_view::open_again(ui, agent),
+                None => {
+                    ui.status_message = Some((
+                        "Start again is for an agent or team you started that did not start, and an agent you started that ran out of memory.".to_string(),
+                        std::time::Instant::now(),
+                    ));
+                }
+            }
+        }
+        Action::Blocked(press) => blocked_view::press(ui, press),
+        Action::Repository(press) => repository_view::press(ui, press),
+        Action::OpenWaitingApproval => {
+            if !repository_view::open_waiting(ui, snapshot) {
+                ui.status_message = Some((
+                    "No approval is waiting.".to_string(),
+                    std::time::Instant::now(),
+                ));
+            }
+        }
         Action::OpenWhatsNew => whats_new_view::open(ui),
         Action::DismissWhatsNew => whats_new_view::dismiss(ui),
         Action::CloseWhatsNew => whats_new_view::close(ui),
@@ -15706,8 +16249,18 @@ fn dispatch_action(
                 notice.scroll = notice.scroll.saturating_add_signed(by);
             }
         }
-        Action::OpenUpgrade => open_upgrade_dialog(ui),
-        Action::OpenUpgradeAll => open_upgrade_all_dialog(ui),
+        // PRD #2662 M9e: on a deck in a cluster, `u` and `U` upgrade through
+        // Helm, behind the warning.
+        Action::OpenUpgrade => {
+            if !manage_deck_view::open_upgrade(ui, false) {
+                open_upgrade_dialog(ui)
+            }
+        }
+        Action::OpenUpgradeAll => {
+            if !manage_deck_view::open_upgrade(ui, true) {
+                open_upgrade_all_dialog(ui)
+            }
+        }
         Action::UpgradeAllChoose(choice) => {
             if let Some((dialog, _)) = ui.upgrade_all.as_mut() {
                 let effect = dialog.choose(choice);
@@ -15719,6 +16272,10 @@ fn dispatch_action(
                 let effect = dialog.choose(choice);
                 apply_upgrade_effect(ui, effect);
             }
+        }
+        Action::OpenScheduledTasks if !ui.has_schedules() => {
+            let said = crate::substrate::cluster_deck::NO_SCHEDULES;
+            ui.status_message = Some((said.to_string(), std::time::Instant::now()));
         }
         Action::OpenScheduledTasks => {
             let tasks = config::LoadedSchedules::load().tasks;
@@ -16914,6 +17471,7 @@ fn relisted_running_panes(
                 orchestrator_context_path: None,
                 incarnation: incarnation.clone(),
                 restore_warning: record.restore_warning,
+                placement: record.placement,
                 on_demand_instance: false,
             })
             .collect();
@@ -19032,6 +19590,7 @@ mod saved_restore_tests {
 
     fn pane(name: &str, dir: &str, kind: Option<AgentType>) -> crate::embedded_pane::HydratedPane {
         crate::embedded_pane::HydratedPane {
+            placement: None,
             pane_id: name.into(),
             agent_id: name.into(),
             display_name: Some(name.into()),
@@ -19273,9 +19832,12 @@ fn restore_orchestration_tab(
             // the snapshot was saved; an old snapshot, every role.
             &orch_snap.roles_to_start_on_restore(orch_config.roles.len()),
         )
-        .map_err(|e| RebuildFailure {
-            started_any: e.started_any(),
-            message: e.to_string(),
+        .map_err(|e| {
+            show_left_roles(ui, state, pane, e.left(), &saved_pane.dir);
+            RebuildFailure {
+                started_any: e.started_any(),
+                message: e.to_string(),
+            }
         })?;
     // Snapshot each role pane's daemon agent_id before
     // the placeholder insert so the strict-equality
@@ -19349,10 +19911,13 @@ fn restore_orchestration_tab(
         // declared badge, so a session restore looks
         // like the tab that was saved rather than
         // reverting every launcher role to
-        // "No agent".
-        if let Some(declared) = role.declared_agent_type() {
+        // "No agent". A role that was not started runs none.
+        if let Some(agent_type) = role
+            .resolved_agent_type()
+            .filter(|_| !is_dead_slot_pane_id(&role_pane_ids[i]))
+        {
             ui.pane_declared_agent
-                .insert(role_pane_ids[i].clone(), declared);
+                .insert(role_pane_ids[i].clone(), agent_type);
         }
     }
     // Re-capture the orchestration metadata onto the
@@ -19540,6 +20105,11 @@ fn orchestrator_rearm_owner(
     start_pane_id: &str,
 ) -> RearmOwner {
     use crate::pane::DaemonRearmFile;
+    // PRD #2662 M9f: a deck in a cluster re-arms its own: its agents read no
+    // file a client could write.
+    if pane.deck_in_cluster() == Some(true) {
+        return RearmOwner::Daemon;
+    }
     if !recorded_by_daemon {
         return RearmOwner::Tui;
     }
@@ -19751,6 +20321,12 @@ fn poll_trust_requests(ui: &mut UiState, snapshot: &AppState, pane: &dyn PaneCon
     let Some(list) = snapshot.trust_requests.as_ref() else {
         return;
     };
+    // PRD #2662 M9f: a start from a repository does not open by itself: a
+    // person asks for its review.
+    repository_view::close_settled(ui, list);
+    let from_repositories = repository_view::waiting(ui, snapshot);
+    ui.trust_requests_held = from_repositories;
+    ui.trust_requests_openable = from_repositories > 0;
     if let Some(prompt) = ui.trust_prompt.as_ref()
         && let Some((id, digest)) = prompt.request_key()
     {
@@ -19787,12 +20363,14 @@ fn poll_trust_requests(ui: &mut UiState, snapshot: &AppState, pane: &dyn PaneCon
         && (!ui.pending_trust_restores.is_empty()
             || !matches!(ui.mode, UiMode::Normal | UiMode::PaneInput))
     {
-        ui.trust_requests_held = list
+        ui.trust_requests_held += list
             .requests
             .iter()
             .filter(|request| {
-                !ui.trust_requests_seen
-                    .contains(&(request.id, request.digest.clone()))
+                !request.from_repository
+                    && !ui
+                        .trust_requests_seen
+                        .contains(&(request.id, request.digest.clone()))
             })
             .count();
     }
@@ -19806,8 +20384,10 @@ fn poll_trust_requests(ui: &mut UiState, snapshot: &AppState, pane: &dyn PaneCon
         return;
     }
     let Some(request) = list.requests.iter().find(|request| {
-        !ui.trust_requests_seen
-            .contains(&(request.id, request.digest.clone()))
+        !request.from_repository
+            && !ui
+                .trust_requests_seen
+                .contains(&(request.id, request.digest.clone()))
     }) else {
         return;
     };
@@ -20783,12 +21363,21 @@ fn handle_key_event(
                 open_quit_confirm(ui, false);
                 Action::Continue
             }
+            UiMode::CloseConfirm if key.code == KeyCode::Char('c') => {
+                ui.pending_copy = close_copy_text(&ui.close_confirm);
+                Action::Continue
+            }
             UiMode::CloseConfirm => handle_close_confirm_key(&mut ui.close_confirm, key),
             UiMode::ScheduledTasks => handle_scheduled_tasks_key(key, ui),
             UiMode::HostMetrics => handle_host_metrics_key(key, ui, &kb),
             UiMode::InboxAttention => handle_inbox_attention_key(key, ui, &kb),
             UiMode::RestartNotice => handle_restart_notice_key(key, ui, &kb),
             UiMode::InterruptedWork => interrupted_work_view::handle_key(key, ui, &kb),
+            UiMode::SubstrateConnection => substrate_view::handle_key(key, ui),
+            UiMode::AddDeck => add_deck_view::handle_key(key, ui),
+            UiMode::ManageDeck => manage_deck_view::handle_key(key, ui),
+            UiMode::BlockedHosts => blocked_view::handle_key(key, ui),
+            UiMode::RepositoryForm => repository_view::handle_key(key, ui),
             UiMode::WhatsNew => whats_new_view::handle_key(key, ui, &kb),
             UiMode::StartupNotice => startup_notice_view::handle_key(key, ui),
             // Issue #1635: `Ctrl+C` keeps its PRD #40 safety net here too, even
@@ -21065,6 +21654,8 @@ pub fn run_tui(
 
     let mut tick: u64 = 0;
     let mut ui = UiState::new(config, keybindings);
+    // Asked before the first frame: a cluster deck's has other buttons.
+    ui.deck_in_cluster = pane.deck_in_cluster();
     ui.forecasts_live = true;
     // PRD #385: where a pane selection is copied to. Created here so the
     // native clipboard, once opened at the first copy, lives as long as the
@@ -21102,6 +21693,11 @@ pub fn run_tui(
         .as_any()
         .downcast_ref::<EmbeddedPaneController>()
         .map(EmbeddedPaneController::last_command_reader);
+    // PRD #2662: so does the Substrate connection form.
+    ui.substrate.link = pane
+        .as_any()
+        .downcast_ref::<EmbeddedPaneController>()
+        .map(EmbeddedPaneController::daemon_link);
     // PRD #1258 M3: the host overlay asks the same daemon, on the same client.
     ui.host_metrics_reader = pane
         .as_any()
@@ -21218,6 +21814,11 @@ pub fn run_tui(
             let lookup_config = |cache: &mut std::collections::HashMap<String, ConfigLookup>,
                                  cwd: &str|
              -> ConfigLookup {
+                // PRD #2662 M9h: a team with no live role names no directory,
+                // and this TUI's own is not its.
+                if cwd.is_empty() {
+                    return Ok(None);
+                }
                 if let Some(cached) = cache.get(cwd) {
                     return cached.clone();
                 }
@@ -21395,16 +21996,17 @@ pub fn run_tui(
                     instance_names,
                 });
             }
-            // Issue #1965: which role died and why, for the dead slots, from
-            // the daemon process these panes came from. A daemon request, so
-            // asked here rather than at the commit point.
+            // Issue #1965: which role died and why, for the dead slots and
+            // the roles that ended in a sandbox, from the daemon process
+            // these panes came from. A daemon request, so asked here rather
+            // than at the commit point.
             let learned_from = hydrated
                 .first()
                 .map(|h| h.incarnation.clone())
                 .unwrap_or(crate::daemon_client::Incarnation::UNNAMED);
-            let ended = if buckets
-                .iter()
-                .any(|b| !b.dead_slot_synthetic_ids.is_empty())
+            let mut dead = buckets.iter().map(|b| &b.dead_slot_synthetic_ids);
+            let ended = if dead.any(|ids| !ids.is_empty())
+                || hydrated.iter().any(|h| h.placement.is_some())
             {
                 embedded.ended_roles(&learned_from)
             } else {
@@ -21588,17 +22190,15 @@ pub fn run_tui(
                             );
                         }
                         // Issue #1965: say which role died and why on its
-                        // dead slot, from the daemon process these panes came
+                        // card, from the daemon process these panes came
                         // from.
-                        if !dead_slot_synthetic_ids.is_empty() {
-                            remember_ended_roles(
-                                &mut ui,
-                                &role_pane_ids,
-                                &bucket.orchestration_id,
-                                &ended,
-                                &learned_from,
-                            );
-                        }
+                        remember_ended_roles(
+                            &mut ui,
+                            &role_pane_ids,
+                            &bucket.orchestration_id,
+                            &ended,
+                            &learned_from,
+                        );
                         // CodeRabbit PR #118 finding #3: seed placeholder
                         // sessions for dead slots only after the tab has
                         // been built, so an `Err` from the open never
@@ -22115,6 +22715,7 @@ pub fn run_tui(
                     // which the daemon refuses for an agent it already
                     // brought back on its own.
                     from_snapshot: true,
+                    repository: None,
                 },
             ) {
                 Ok((new_id, _resolved)) => {
@@ -22384,6 +22985,9 @@ pub fn run_tui(
             // arrived.
             interrupted_work_view::sync(&mut ui, &snapshot.stream_incarnation);
             interrupted_work_view::drain(&mut ui);
+            // PRD #2662 M5a: the blocked hosts list follows the agent's
+            // placement, and takes its allows' answers.
+            blocked_view::drain(&mut ui, &snapshot);
 
             // PR #2660 fix24: names another client (or this one) set through the
             // daemon, onto those agents' cards. fix26: each onto that agent's
@@ -22393,28 +22997,7 @@ pub fn run_tui(
             let embedded = pane.as_any().downcast_ref::<EmbeddedPaneController>();
             sync_daemon_labels(&mut ui, embedded, &state);
 
-            // Apply pending pane names to sessions that have appeared
-            if !ui.pane_names.is_empty() {
-                for (sid, session) in &snapshot.sessions {
-                    if let Some(ref pane_id) = session.pane_id
-                        && let Some(name) = ui.pane_names.remove(pane_id)
-                    {
-                        ui.pane_display_names.insert(pane_id.clone(), name.clone());
-                        ui.display_names.insert(sid.clone(), name);
-                    }
-                }
-            }
-
-            // Restore display names for sessions whose pane already has a name
-            // (handles session restart after /clear)
-            for (sid, session) in &snapshot.sessions {
-                if let Some(ref pane_id) = session.pane_id
-                    && !ui.display_names.contains_key(sid)
-                    && let Some(name) = ui.pane_display_names.get(pane_id).cloned()
-                {
-                    ui.display_names.insert(sid.clone(), name);
-                }
-            }
+            name_cards(&mut ui, &snapshot);
 
             // Scope sessions to only those visible in the active tab.
             let filtered = tab_scoped_cards(&snapshot, &ui, &tab_manager);
@@ -22472,6 +23055,14 @@ pub fn run_tui(
             // last pass is on screen in this one, not a 16 ms input poll later,
             // and its shown age starts from what the daemon reported.
             poll_host_metrics(&mut ui, std::time::Instant::now());
+            // PRD #2662: and the Substrate connection form's answers.
+            substrate_view::drain(&mut ui);
+            add_deck_view::drain(&mut ui);
+            if ui.deck_in_cluster.is_none() {
+                ui.deck_in_cluster = pane.deck_in_cluster_if_answered();
+            }
+            add_deck_view::poll_attached(&mut ui);
+            manage_deck_view::drain(&mut ui);
             // PRD #1885: a saved orchestration held back for approval asks now.
             open_next_trust_restore(&mut ui);
             // Issue #2330: and so does one the daemon refused to start.
@@ -22480,6 +23071,23 @@ pub fn run_tui(
             poll_agent_permissions(&mut ui, &snapshot, &*pane);
             // PRD #1666 §6.4: the picker shows the daemon's current rows.
             poll_inbox_attention(&mut ui, &snapshot);
+            // PRD #2662 M9f: what the deck answered New agent's form; a start
+            // it approved is made here.
+            if let Some(request) = repository_view::drain(&mut ui) {
+                let frame_area = terminal.get_frame().area();
+                dispatch_action(
+                    Action::SpawnPane(request),
+                    &mut ui,
+                    &*pane,
+                    &state,
+                    &mut tab_manager,
+                    &snapshot,
+                    &filtered,
+                    None,
+                    frame_area,
+                );
+                continue;
+            }
 
             let has_pane_control = pane.is_available();
             let tab_view = match tab_manager.active_tab() {
@@ -22981,7 +23589,7 @@ pub fn run_tui(
                     if is_scroll && ui.mode == UiMode::StartupNotice {
                         let up = matches!(mouse.kind, crossterm::event::MouseEventKind::ScrollUp);
                         startup_notice_view::scroll(&mut ui, if up { -1 } else { 1 });
-                        if !crossterm::event::poll(std::time::Duration::from_millis(0))? {
+                        if !crate::terminal_input::poll(std::time::Duration::from_millis(0))? {
                             break;
                         }
                         continue;
@@ -23465,6 +24073,15 @@ pub fn run_tui(
                     continue;
                 }
 
+                // PRD #2662: the terminal layer dropped a paste over its limit.
+                if matches!(ev, Event::PasteDropped) {
+                    ui.status_message = Some((paste_dropped_notice(), std::time::Instant::now()));
+                    if !crate::terminal_input::poll(std::time::Duration::from_millis(0))? {
+                        break;
+                    }
+                    continue;
+                }
+
                 // Handle paste: wrap in bracketed paste sequences if the child app enabled it.
                 if let Event::Paste(text) = ev {
                     forward_paste(&mut ui, &*pane, &text);
@@ -23806,6 +24423,9 @@ fn render_tab_strip(
 /// derive PTY size from the layout (invariant 2). See
 /// `docs/develop/rendering-contract.md`.
 struct FrameLayout {
+    /// Everything laid out here: the frame above the rows [`FooterRows`] paints
+    /// over it afterwards.
+    area: Rect,
     /// Tab-bar row, present only when the tab strip is shown this frame
     /// (`TabBarInfo::show`).
     tab_bar: Option<Rect>,
@@ -23887,6 +24507,19 @@ impl FrameLayout {
     /// pane column once every other slot reserves zero rows, that is simply
     /// `panes_area` (dims shared with the pane that is actually expanded this
     /// frame).
+    /// PRD #2662 M4: the panes drawn this frame: those given a non-empty
+    /// rect. A stacked layout gives every pane but the expanded one an empty
+    /// rect; the dashboard with no pane column draws none.
+    fn drawn_pane_ids(&self) -> Vec<&str> {
+        match &self.content {
+            FrameContent::Cards { pane_rects, .. } => pane_rects
+                .iter()
+                .filter(|(_, rect)| rect.height > 0 && rect.width > 0)
+                .map(|(id, _)| id.as_str())
+                .collect(),
+        }
+    }
+
     fn pane_target_dims(&self) -> Vec<(&str, u16, u16)> {
         // Inner area of a bordered pane = outer minus 1 cell on each side,
         // then bounded by what the daemon will actually give the child
@@ -24010,6 +24643,7 @@ fn compute_frame_layout(
     };
 
     FrameLayout {
+        area: frame_area,
         tab_bar: tab_bar_rect,
         hints,
         content,
@@ -24515,6 +25149,7 @@ mod deck_attention_tests {
             description: None,
             prompt_template: None,
             clear: true,
+            size: None,
         };
         vec![
             Tab::Dashboard {
@@ -24534,6 +25169,7 @@ mod deck_attention_tests {
                     name: "team".to_string(),
                     default: false,
                     on_demand: false,
+                    branches: Default::default(),
                     roles: vec![role("coder", false), role("captain", true)],
                 },
                 status: OrchestrationStatus::WaitingForOrchestrator,
@@ -24985,6 +25621,8 @@ fn render_card_grid(
     // badge. The live deck passes `AppState::orchestrator_pane_ids`; the L1
     // seams pass `None`, so their snapshots do not move.
     orchestrator_panes: Option<&HashSet<String>>,
+    // PRD #2662 M2: the live deck's placement badges; `None` in the L1 seams.
+    placements: Option<&AppState>,
 ) -> Rect {
     // 1 row for the title + 1 row for the stats bar at the bottom of the deck.
     let available_for_cards = area.height.saturating_sub(2);
@@ -25114,9 +25752,8 @@ fn render_card_grid(
                 if n <= 9 { Some(n as u8) } else { None }
             };
             let card_area = col_chunks[col_idx];
-            // Issue #308: what this pane's config said it runs, for a launcher
-            // command that says nothing itself. Consulted only while the pane's
-            // agent has not identified itself.
+            // Issue #308: what this pane was started with, consulted only while
+            // its agent has not identified itself.
             let declared_agent_type = session
                 .pane_id
                 .as_deref()
@@ -25137,7 +25774,17 @@ fn render_card_grid(
                     &session.incarnation,
                 )
             }) {
-                render_ended_role_card(frame, card_area, ended, is_selected, card_number, ui.mode);
+                let again = ended.placement.as_ref().is_some_and(|p| p.start_again);
+                let again = again.then(|| start_again_line(&ui.keybindings, false));
+                render_ended_role_card(
+                    frame,
+                    card_area,
+                    ended,
+                    is_selected,
+                    card_number,
+                    ui.mode,
+                    again.as_deref(),
+                );
                 ui.card_rects.push((flat_index, card_area));
                 continue;
             }
@@ -25158,6 +25805,45 @@ fn render_card_grid(
                 session.pane_id.as_deref().is_some_and(|pane_id| {
                     orchestrator_panes.is_some_and(|panes| panes.contains(pane_id))
                 }),
+                session
+                    .pane_id
+                    .as_deref()
+                    .and_then(|pane_id| placements.and_then(|p| p.pane_placement_badge(pane_id)))
+                    .as_deref(),
+                session
+                    .pane_id
+                    .as_deref()
+                    .and_then(|pane_id| placements.and_then(|p| p.pane_blocked_line(pane_id)))
+                    .as_deref(),
+                session
+                    .pane_id
+                    .as_deref()
+                    .and_then(|pane_id| placements.and_then(|p| p.pane_placement(pane_id)))
+                    .and_then(|placement| {
+                        placement
+                            .start_failed_line()
+                            .or_else(|| placement.kept_line())
+                    })
+                    .as_deref(),
+                session
+                    .pane_id
+                    .as_deref()
+                    .and_then(|pane_id| placements.and_then(|p| p.pane_placement(pane_id)))
+                    .filter(|placement| placement.start_again)
+                    .map(|placement| start_again_line(&ui.keybindings, placement.out_of_memory))
+                    .as_deref(),
+                &session
+                    .pane_id
+                    .as_deref()
+                    .and_then(|pane_id| placements.and_then(|p| p.pane_placement(pane_id)))
+                    .map(crate::agent_pty::PlacementView::restart_lines)
+                    .unwrap_or_default(),
+                &session
+                    .pane_id
+                    .as_deref()
+                    .and_then(|pane_id| placements.and_then(|p| p.pane_placement(pane_id)))
+                    .map(sandbox_rows)
+                    .unwrap_or_default(),
             );
             // PRD #80 M4: record this card's screen rect (paired with its flat
             // selection index) for the mouse hit-test. Safe to mutate `ui` here
@@ -25203,6 +25889,10 @@ fn draw_frame<B: ratatui::backend::Backend>(
     sources: &FrameSources,
 ) -> Result<(), B::Error> {
     let protocol_refusal = sources.snapshot.protocol_refusal;
+    // PRD #2662 M9b: why the link to a deck in a cluster is down, if it is;
+    // M9d: otherwise, while it is not ready yet, why not.
+    let link_problem = crate::cluster_link::connection::current_problem()
+        .or_else(|| add_deck_view::readiness_footer(ui.attached_readiness.readiness.as_ref()));
     let embedded_panes = sources
         .pane
         .as_any()
@@ -25217,6 +25907,7 @@ fn draw_frame<B: ratatui::backend::Backend>(
             sources.features.experimental,
             sources.show_hook_notice,
             protocol_refusal.is_some(),
+            link_problem.as_deref(),
         );
         // PRD #144: the bottom bar wraps to more rows when its buttons do not
         // fit one, so its actual height is reserved before the layout pass.
@@ -25231,6 +25922,8 @@ fn draw_frame<B: ratatui::backend::Backend>(
         );
         if let Some(embedded) = embedded_panes {
             resize_panes_to_layout(&frame_layout, embedded);
+            // PRD #2662 M4: which panes a person can see this frame.
+            embedded.set_shown_panes(&frame_layout.drawn_pane_ids());
         }
         render_frame(
             frame,
@@ -25250,6 +25943,8 @@ fn draw_frame<B: ratatui::backend::Backend>(
             &sources.features,
             &sources.snapshot.hook_binary_notices,
             protocol_refusal,
+            link_problem.as_deref(),
+            ui,
         );
     })?;
     record_flushed_confirmation(ui, completed.buffer);
@@ -25438,6 +26133,14 @@ fn render_frame(
     // Extracted into `build_pane_status` so the join can
     // be unit-tested without a live daemon.
     let pane_status: HashMap<&str, SessionStatus> = build_pane_status(state);
+    // PRD #2662 M2: a Substrate agent's pane carries its placement badge after
+    // its name on the top border, the words its card shows.
+    let pane_titles = pane_titles_with_placement(
+        &ui.pane_display_names,
+        &pane_controller.list_panes().unwrap_or_default(),
+        state,
+        ui,
+    );
 
     // Destructure the content the layout pass resolved: dashboard and
     // orchestration tabs both render as the card grid.
@@ -25511,6 +26214,7 @@ fn render_frame(
             &ui.keybindings,
             !filtered.is_empty(),
             config_action_label(state, ui, filtered),
+            ui.has_schedules(),
         );
         render_bottom_bar(frame, ui, hints_area, has_pane_control, &ctx_buttons);
 
@@ -25520,7 +26224,7 @@ fn render_frame(
                 embedded,
                 right,
                 pane_ids,
-                &ui.pane_display_names,
+                &pane_titles,
                 &pane_status,
                 &ui.selection,
                 copy_mode_shown(ui),
@@ -25534,7 +26238,7 @@ fn render_frame(
             record_drawn_panes(ui, drawn);
         }
 
-        render_overlays(frame, ui);
+        render_overlays(frame, layout.area, ui);
         return;
     }
 
@@ -25576,12 +26280,13 @@ fn render_frame(
             .split(vertical[1]);
             frame.render_widget(msg, inner[1]);
 
-            render_stats_bar(frame, &state.aggregate_stats(), vertical[2]);
+            render_stats_bar(frame, &dashboard_stats(ui, state), vertical[2]);
         }
         let ctx_buttons = dashboard_context_buttons(
             &ui.keybindings,
             !filtered.is_empty(),
             config_action_label(state, ui, filtered),
+            ui.has_schedules(),
         );
         render_bottom_bar(frame, ui, hints_area, has_pane_control, &ctx_buttons);
         // Still render live terminal panes even when filter matches zero sessions.
@@ -25591,7 +26296,7 @@ fn render_frame(
                 embedded,
                 right,
                 pane_ids,
-                &ui.pane_display_names,
+                &pane_titles,
                 &pane_status,
                 &ui.selection,
                 copy_mode_shown(ui),
@@ -25604,7 +26309,7 @@ fn render_frame(
             );
             record_drawn_panes(ui, drawn);
         }
-        render_overlays(frame, ui);
+        render_overlays(frame, layout.area, ui);
         return;
     }
 
@@ -25619,8 +26324,9 @@ fn render_frame(
             tick,
             wall_now,
             Some(&state.orchestrator_pane_ids),
+            Some(state),
         );
-        render_stats_bar(frame, &state.aggregate_stats(), stats_area);
+        render_stats_bar(frame, &dashboard_stats(ui, state), stats_area);
     }
 
     // Full-width hints bar
@@ -25628,6 +26334,7 @@ fn render_frame(
         &ui.keybindings,
         !filtered.is_empty(),
         config_action_label(state, ui, filtered),
+        ui.has_schedules(),
     );
     render_bottom_bar(frame, ui, hints_area, has_pane_control, &ctx_buttons);
 
@@ -25638,7 +26345,7 @@ fn render_frame(
             embedded,
             right,
             pane_ids,
-            &ui.pane_display_names,
+            &pane_titles,
             &pane_status,
             &ui.selection,
             copy_mode_shown(ui),
@@ -25652,7 +26359,7 @@ fn render_frame(
         record_drawn_panes(ui, drawn);
     }
 
-    render_overlays(frame, ui);
+    render_overlays(frame, layout.area, ui);
 }
 
 /// PRD #1666 part 2 (G-fix7e): the frame a modal overlay is laid out in — the
@@ -25670,10 +26377,10 @@ fn render_frame(
 /// PRD #2828: a dialog that would cover part of a status message of more than
 /// one row goes above the message ([`message_bar_area`]), so without room
 /// above the notice it is laid out there.
-fn overlay_area(frame: &mut Frame, ui: &mut UiState) -> Rect {
+fn overlay_area(frame: &mut Frame, full: Rect, ui: &mut UiState) -> Rect {
     let full = match ui.status_message_area {
-        Some(message) => rows_above(frame.area(), message.y),
-        None => frame.area(),
+        Some(message) => rows_above(full, message.y),
+        None => full,
     };
     let above = match ui.restart_notice_area {
         Some(notice) if notice.y > full.y => rows_above(full, notice.y),
@@ -25725,7 +26432,8 @@ fn message_bar_area(frame: &mut Frame, ui: &mut UiState, area: Rect) -> Rect {
     {
         return area;
     }
-    let full = frame.area();
+    // The bar is the last row of the frame's layout, which dialogs stay in.
+    let full = dialog_frame(frame.area(), rows_above(frame.area(), area.bottom()), ui);
     if modal_bottom(frame, full, ui) <= area.y {
         return area;
     }
@@ -25842,8 +26550,27 @@ fn modal_drawing(frame: &mut Frame, area: Rect, ui: &mut UiState) -> Vec<Vec<(u1
     rows.split_off(first)
 }
 
-fn render_overlays(frame: &mut Frame, ui: &mut UiState) {
-    let area = overlay_area(frame, ui);
+/// The fewest rows a dialog's box takes: its borders and one row between them.
+const DIALOG_MIN_ROWS: u16 = 3;
+
+/// The part of the frame a dialog may take: `above`, the frame above the
+/// [`FooterRows`], which are painted later and would cover a dialog's last
+/// rows. Where `above` has no room for a box, the dialog takes the whole frame
+/// instead. So does Help, which does not scroll and needs all the rows of a
+/// 40-row terminal: [`FooterRows::render`] draws it again over the rows it
+/// paints.
+fn dialog_frame(whole: Rect, above: Rect, ui: &UiState) -> Rect {
+    if above.height < DIALOG_MIN_ROWS || ui.mode == UiMode::Help {
+        whole
+    } else {
+        above
+    }
+}
+
+/// Draw the open dialog in its part of the frame ([`dialog_frame`]).
+fn render_overlays(frame: &mut Frame, above: Rect, ui: &mut UiState) {
+    let full = dialog_frame(frame.area(), above, ui);
+    let area = overlay_area(frame, full, ui);
     // PRD #80 M5/M7: rebuilt below for whichever modal/overlay is shown;
     // cleared here so a click can't hit an affordance from a prior frame once
     // the overlay closes.
@@ -25871,7 +26598,7 @@ type QuitForecastSlot =
 /// PRD #1790: start reading the quit dialog's forecast when it opens, take
 /// it once read, and forget it when the dialog closes.
 fn follow_quit_forecast(ui: &mut UiState) {
-    if ui.mode != UiMode::QuitConfirm {
+    if ui.mode != UiMode::QuitConfirm || ui.deck_in_cluster == Some(true) {
         ui.quit_forecast_slot = None;
         ui.quit_forecast.clear();
         return;
@@ -25921,10 +26648,32 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
         }
     }
     if ui.mode == UiMode::Help {
-        ui.modal_button_rects = render_help_overlay(frame, area, &ui.keybindings);
+        ui.modal_button_rects =
+            render_help_overlay(frame, area, &ui.keybindings, ui.has_schedules());
     }
     if ui.mode == UiMode::HostMetrics {
         ui.modal_button_rects = render_host_metrics_overlay(frame, area, &ui.host_metrics);
+    }
+    if ui.mode == UiMode::AddDeck {
+        ui.modal_button_rects = add_deck_view::render(frame, area, &ui.add_deck);
+    }
+    if ui.mode == UiMode::ManageDeck
+        && let Some(deck) = ui.manage_deck.as_ref()
+    {
+        ui.modal_button_rects = manage_deck_view::render(frame, area, deck);
+    }
+    if ui.mode == UiMode::SubstrateConnection {
+        ui.modal_button_rects = substrate_view::render(frame, area, &ui.substrate);
+    }
+    if ui.mode == UiMode::BlockedHosts
+        && let Some(dialog) = ui.blocked.as_ref()
+    {
+        ui.modal_button_rects = blocked_view::render(frame, area, dialog);
+    }
+    if ui.mode == UiMode::RepositoryForm
+        && let Some(form) = ui.repository_form.as_ref()
+    {
+        ui.modal_button_rects = repository_view::render(frame, area, form);
     }
     // PRD #2905: the What's new list.
     if ui.mode == UiMode::WhatsNew {
@@ -26008,6 +26757,7 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
             area,
             ui.quit_confirm_selected,
             &ui.quit_forecast,
+            ui.deck_in_cluster == Some(true),
         ));
     }
     if ui.mode == UiMode::CloseConfirm {
@@ -26789,6 +27539,62 @@ fn record_drawn_panes(ui: &mut UiState, drawn: DrawnPanes) {
     }
 }
 
+/// PRD #2662 M2: `names` with each Substrate agent's placement badge after
+/// its pane's name (`name · Substrate · reconnecting`), so the pane's top
+/// border says where the agent runs and how its link is. A pane `names` does
+/// not name takes its title in `panes`, as the border of an unbadged one does.
+fn pane_titles_with_placement(
+    names: &HashMap<String, String>,
+    panes: &[crate::pane::PaneInfo],
+    state: &AppState,
+    ui: &UiState,
+) -> HashMap<String, String> {
+    let mut titles = names.clone();
+    for (pane_id, badge) in state.placement_badges() {
+        let name = names
+            .get(pane_id)
+            .or_else(|| {
+                panes
+                    .iter()
+                    .find(|p| p.pane_id == pane_id && !p.title.is_empty())
+                    .map(|p| &p.title)
+            })
+            .cloned()
+            .unwrap_or_else(|| format!("pane {pane_id}"));
+        titles.insert(pane_id.to_string(), format!("{name} · {badge}"));
+    }
+    // Badge review SF-2: a listing drops an agent that exited from the live
+    // placements, so a pane whose Substrate role ended keeps the mark its
+    // ended card shows ([`ended_role_for`]), as the desktop's ended pane does.
+    for (pane_id, name) in names {
+        if state.pane_placement_badge(pane_id).is_some() {
+            continue;
+        }
+        let session = state
+            .sessions
+            .values()
+            .find(|s| s.pane_id.as_deref() == Some(pane_id.as_str()));
+        let ended = match session {
+            Some(session) => ended_role_for(
+                ui,
+                pane_id,
+                session.agent_id.as_deref(),
+                &session.incarnation,
+            ),
+            None => ended_role_for(
+                ui,
+                pane_id,
+                None,
+                &crate::daemon_client::Incarnation::UNNAMED,
+            ),
+        };
+        if let Some(placement) = ended.and_then(|e| e.placement.as_ref()) {
+            titles.insert(pane_id.clone(), format!("{name} · {}", placement.badge()));
+        }
+    }
+    titles
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_terminal_panes(
     frame: &mut Frame,
@@ -27292,7 +28098,6 @@ fn render_stats_bar(frame: &mut Frame, stats: &DashboardStats, area: Rect) {
         format!("{} tools", stats.total_tools),
         text_primary(),
     ));
-
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
@@ -27452,6 +28257,7 @@ fn dashboard_context_buttons(
     keybindings: &KeybindingConfig,
     has_cards: bool,
     config_label: &'static str,
+    has_schedules: bool,
 ) -> Vec<Button> {
     let mut buttons = vec![
         Button::new(
@@ -27474,7 +28280,8 @@ fn dashboard_context_buttons(
         ),
     ];
     // PRD #80 / PRD #127 finding #4 / PRD #144: the `[Schedules s]` open
-    // button is always shown — it opens the manager, which is itself how you
+    // button is shown on every deck that has schedules (PRD #2662 M9h: one in
+    // a cluster has none) — it opens the manager, which is itself how you
     // CREATE the first schedule (its `[Add a]` action works on an empty list),
     // so gating it on a non-empty schedule list would hide the only entry
     // point. The notation is folded into `label` with an EMPTY shortcut field;
@@ -27482,15 +28289,17 @@ fn dashboard_context_buttons(
     // any overflow onto a fresh row (no shortcut-only chips), so this renders
     // `[Schedules s]` in full like every other button. The notation is
     // config-derived so a remap of `open_scheduled_tasks` is reflected.
-    buttons.push(Button::new(
-        format!(
-            "Schedules {}",
-            display_notation(keybindings, KbAction::OpenScheduledTasks)
-        ),
-        "",
-        Action::OpenScheduledTasks,
-        true,
-    ));
+    if has_schedules {
+        buttons.push(Button::new(
+            format!(
+                "Schedules {}",
+                display_notation(keybindings, KbAction::OpenScheduledTasks)
+            ),
+            "",
+            Action::OpenScheduledTasks,
+            true,
+        ));
+    }
     buttons
 }
 
@@ -27830,6 +28639,7 @@ fn bottom_bar_rows(ui: &UiState, width: u16, frame_height: u16) -> u16 {
                 &ui.keybindings,
                 true,
                 CONFIG_ACTION_GENERATE,
+                ui.has_schedules(),
             ));
             let widths: Vec<u16> = buttons
                 .iter()
@@ -28107,13 +28917,7 @@ fn render_bottom_bar_below_notice(
                         };
                         frame.render_widget(Clear, badge_area);
                         frame.render_widget(
-                            Paragraph::new(Line::styled(
-                                badge.text,
-                                Style::default()
-                                    .fg(Color::Black)
-                                    .bg(Color::Yellow)
-                                    .add_modifier(Modifier::BOLD),
-                            )),
+                            Paragraph::new(Line::styled(badge.text, waiting_badge_style())),
                             badge_area,
                         );
                         rects.insert(0, (Action::OpenUpgrade, badge_area));
@@ -28148,6 +28952,14 @@ fn text_cells(text: &str) -> u16 {
     u16::try_from(unicode_width::UnicodeWidthStr::width(text)).unwrap_or(u16::MAX)
 }
 
+/// A badge on the button bar: the theme's yellow behind its own background
+/// colour. A light theme's yellow is dark, so black on it could not be read.
+fn waiting_badge_style() -> Style {
+    Style::default()
+        .fg(Color::Yellow)
+        .add_modifier(Modifier::REVERSED | Modifier::BOLD)
+}
+
 /// Issue #2511: the desktop app's "approval waiting" marker, in its words, at
 /// the right end of the bar's LAST row, which a tall dialog does not reach:
 /// left of whatever is pressable at that end (the update badge, Rename's
@@ -28155,8 +28967,9 @@ fn text_cells(text: &str) -> u16 {
 /// whose click targets it then drops. With `typed_end` (a text input's end,
 /// cursor included) it starts no further left than that and covers no
 /// button, and is left out when there is no such room, so typing is never
-/// hidden. Nothing to press: the review opens on its own once the dialog
-/// holding it back closes.
+/// hidden. A review held back by a dialog opens on its own once that closes;
+/// one of a repository's start is opened by pressing the marker or, where keys
+/// are the deck's own, the key it names (PRD #2662 M9f).
 fn render_trust_waiting_badge(
     frame: &mut Frame,
     ui: &mut UiState,
@@ -28166,10 +28979,15 @@ fn render_trust_waiting_badge(
     if ui.trust_requests_held == 0 || area.height == 0 || area.width == 0 {
         return;
     }
-    let text = format!(
-        " {} ",
-        crate::trust_prompt::approvals_waiting_label(ui.trust_requests_held)
-    );
+    let label = crate::trust_prompt::approvals_waiting_label(ui.trust_requests_held);
+    let opens = ui.trust_requests_openable && matches!(ui.mode, UiMode::Normal | UiMode::PaneInput);
+    let text = match opens && ui.mode == UiMode::Normal {
+        true => format!(
+            " {label}: {} ",
+            ui.keybindings.notation(KbAction::ReviewApproval)
+        ),
+        false => format!(" {label} "),
+    };
     let bw =
         u16::try_from(unicode_width::UnicodeWidthStr::width(text.as_str())).unwrap_or(u16::MAX);
     if bw > area.width {
@@ -28211,18 +29029,16 @@ fn render_trust_waiting_badge(
     };
     frame.render_widget(Clear, badge_area);
     frame.render_widget(
-        Paragraph::new(Line::styled(
-            text,
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        )),
+        Paragraph::new(Line::styled(text, waiting_badge_style())),
         badge_area,
     );
     // A click on it presses nothing hidden beneath it.
     ui.button_rects
         .retain(|(_, rect)| rect.intersection(badge_area).is_empty());
+    if opens {
+        ui.button_rects
+            .push((Action::OpenWaitingApproval, badge_area));
+    }
 }
 
 /// PRD #80 M5: render a left-aligned row of modal buttons into `row` and
@@ -28765,6 +29581,7 @@ fn render_quit_confirm(
     area: Rect,
     selected: usize,
     forecast: &[(String, crate::interrupted_work::ComesBack)],
+    on_cluster: bool,
 ) -> ConfirmDrawing {
     // PRD #1790: under the choices, what Stop's restart does to each agent.
     // The popup widens, up to the terminal, to show each agent's forecast on
@@ -28824,11 +29641,20 @@ fn render_quit_confirm(
     // PRD #92 F1: Stop joins as a third option (index 1) to restore the
     // pre-daemon "user gesture that takes everything down". Detach stays
     // the default so existing muscle memory does not become destructive.
-    let options = [
-        ("Detach", "leave agents running on the daemon"),
-        ("Stop", "shut down agents and daemon"),
-        ("Cancel", "return to dashboard"),
-    ];
+    // PRD #2662 M9b: a deck in a cluster is kept running by its cluster, so
+    // it offers no Stop.
+    let options: &[(&str, &str)] = if on_cluster {
+        &[
+            ("Detach", "leave the deck running in its cluster"),
+            ("Cancel", "return to dashboard"),
+        ]
+    } else {
+        &[
+            ("Detach", "leave agents running on the daemon"),
+            ("Stop", "shut down agents and daemon"),
+            ("Cancel", "return to dashboard"),
+        ]
+    };
 
     let mut text = vec![
         Line::from(""),
@@ -28854,6 +29680,11 @@ fn render_quit_confirm(
             format!("{indent}  {cursor} {label:<7} \u{2014} {desc}"),
             style,
         ));
+    }
+    // The dialog's rows stay those of three choices, so the buttons keep the
+    // blank row above the key hint (`QUIT_CONFIRM.rows`).
+    if on_cluster {
+        text.push(Line::from(""));
     }
     if !forecast_lines.is_empty() {
         text.push(Line::from(""));
@@ -28885,11 +29716,15 @@ fn render_quit_confirm(
     // PRD #80 M5: explicit clickable buttons ALONGSIDE the option list above.
     // Drawn on the blank row just above the keyboard hint. [Stop] resolves
     // like Enter-on-Stop (see Action::RequestStop).
-    let buttons = [
+    let all_buttons = [
         Button::new("Detach", "", Action::DetachAndQuit, true),
         Button::new("Stop", "", Action::RequestStop, true),
         Button::new("Cancel", "", Action::DismissModal, true),
     ];
+    let buttons: Vec<_> = all_buttons
+        .into_iter()
+        .filter(|button| !(on_cluster && matches!(button.action, Action::RequestStop)))
+        .collect();
     let btn_row = Rect {
         x: column.x + 1,
         y: popup_area.y + popup_area.height.saturating_sub(3),
@@ -28898,8 +29733,62 @@ fn render_quit_confirm(
     };
     ConfirmDrawing {
         buttons: render_confirm_buttons(frame, &buttons, btn_row),
-        choices: QUIT_CONFIRM.choices(column, 0, options.map(|(label, _)| label), selected),
+        choices: QUIT_CONFIRM.choices(column, 0, options.iter().map(|(label, _)| *label), selected),
     }
+}
+
+/// What a close says about the branches its team leaves, in at most `room` rows
+/// of `width` cells. The command is never shown in part without saying so:
+/// [`close_copy_text`] has it whole.
+fn left_branches_rows(left: &LeftBranches, width: usize, room: usize) -> Vec<Line<'static>> {
+    let inner = width.saturating_sub(6).max(1);
+    let mut rows = vec![Line::default()];
+    let mut note = repository_view::wrapped(&left.note(), inner);
+    let command = left.delete_command();
+    let fits = room.saturating_sub(1 + note.len());
+    // No room for even the command's beginning.
+    let tiny = fits < command.len().min(3);
+    if tiny {
+        note = match room {
+            0 | 1 => Vec::new(),
+            _ => vec!["c copies how to delete the team's branches.".into()],
+        };
+    }
+    let note = note.into_iter();
+    rows.extend(note.map(|row| Line::styled(format!("  {row}"), text_primary())));
+    if tiny {
+        return if rows.len() > 1 { rows } else { Vec::new() };
+    }
+    let wide = |row: &String| row.len() > width.saturating_sub(6);
+    let cut = command.len() > fits || command.iter().any(wide);
+    let shown = if cut && command.len() + 1 > fits {
+        fits - 1
+    } else {
+        command.len()
+    };
+    let more = command.len() - shown;
+    rows.extend(command.into_iter().take(shown).map(|row| {
+        let row = truncate_with_ellipsis(&row, inner);
+        Line::styled(format!("    {row}"), text_dim())
+    }));
+    if cut {
+        let what = match more {
+            0 => "cut to fit".to_string(),
+            more => format!("and {more} more of the team's branches"),
+        };
+        rows.push(Line::styled(
+            format!("    \u{2026} {what}: c copies it whole"),
+            text_primary(),
+        ));
+    }
+    rows
+}
+
+/// What `c` copies in the close question: the whole command that deletes the
+/// branches the closing team leaves.
+fn close_copy_text(state: &CloseConfirmState) -> Option<String> {
+    let left = state.left_branches.as_ref()?;
+    Some(left.delete_command().join("\n"))
 }
 
 /// PRD #241 M3: the close confirmation dialog. Same shape as
@@ -28919,7 +29808,7 @@ fn render_close_confirm(
     // Issue #2285: plus one line per worktree inside it that keeps it.
     let kept_lines: u16 = state.kept_worktree.as_ref().map_or(0, |kept| {
         3 + u16::try_from(kept_worktree_nested_lines(kept).len()).unwrap_or(0)
-    });
+    }) + if state.in_substrate { 2 } else { 0 };
     // Saturating rather than `as u16`: the path arrives over the wire, and a
     // wrapping cast would turn an absurd length into a tiny popup instead of a
     // wide one clamped to the terminal.
@@ -28929,12 +29818,30 @@ fn render_close_confirm(
         .map_or(0, |kept| kept.path.chars().count().saturating_add(8))
         .try_into()
         .unwrap_or(u16::MAX);
-    let popup_width = want_width.max(64).min(area.width.saturating_sub(4));
+    // PRD #2662: the sandbox sentence, whole; the tab's is a little wider.
+    let deletes = state
+        .in_substrate
+        .then(|| crate::agent_pty::closing_deletes(state.scope == CloseScope::Tab));
+    let deletes_width = deletes.map_or(0, |deletes| deletes.len() as u16 + 6);
+    let popup_width = want_width
+        .max(deletes_width)
+        .max(64)
+        .min(area.width.saturating_sub(4));
     // Issue #1958: the keep choice is one more option row, below the first
     // choice, so it grows the popup without moving the choices.
     let options = close_confirm_options(state);
     let extra_options: u16 = (options.len() - 2).try_into().unwrap_or(0);
-    let popup_height = CLOSE_CONFIRM.popup_height(kept_lines + extra_options, area);
+    let above = kept_lines + extra_options;
+    // PRD #2662 M9f: below the choices, so a terminal too low for it hides no
+    // choice.
+    let left = state.left_branches.as_ref().map_or(Vec::new(), |left| {
+        let room = area
+            .height
+            .saturating_sub(4)
+            .saturating_sub(CLOSE_CONFIRM.rows + above);
+        left_branches_rows(left, popup_width.into(), room.into())
+    });
+    let popup_height = CLOSE_CONFIRM.popup_height(above + left.len() as u16, area);
     let x = (area.width.saturating_sub(popup_width)) / 2;
     let y = (area.height.saturating_sub(popup_height)) / 2;
     let popup_area = Rect::new(x, y, popup_width, popup_height);
@@ -28977,6 +29884,16 @@ fn render_close_confirm(
         text.push(Line::from(""));
     }
 
+    if let Some(deletes) = deletes {
+        text.push(Line::styled(
+            format!("  {deletes}"),
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ));
+        text.push(Line::from(""));
+    }
+
     // The labels share one column; seven wide, as always, unless a longer
     // label (issue #1958's keep choice) is drawn.
     let label_width = options
@@ -28999,10 +29916,15 @@ fn render_close_confirm(
             style,
         ));
     }
+    text.extend(left);
 
+    let copy = match close_copy_text(state) {
+        Some(_) => "  c: copy",
+        None => "",
+    };
     text.push(Line::from(""));
     text.push(Line::styled(
-        "  Up/Down: navigate  Enter: confirm  Esc: cancel",
+        format!("  Up/Down: navigate  Enter: confirm  Esc: cancel{copy}"),
         text_primary(),
     ));
 
@@ -29710,7 +30632,7 @@ pub fn render_help_overlay_with_bindings_to_buffer(
             // The live overlay returns its clickable button rects; the
             // snapshot path doesn't need them.
             let frame_area = frame.area();
-            let _ = render_help_overlay(frame, frame_area, keybindings);
+            let _ = render_help_overlay(frame, frame_area, keybindings, true);
         })
         .expect("TestBackend draw should succeed");
     terminal.backend().buffer().clone()
@@ -29768,6 +30690,7 @@ fn render_help_overlay(
     frame: &mut Frame,
     area: Rect,
     keybindings: &KeybindingConfig,
+    has_schedules: bool,
 ) -> Vec<(Action, Rect)> {
     let cyan = Style::default()
         .fg(Color::Cyan)
@@ -29794,9 +30717,10 @@ fn render_help_overlay(
         }
     };
 
-    let left: Vec<Line> = vec![
+    // Each column fits a 40-row terminal, headings without a blank row
+    // below them; `dashboard/help/004` holds that.
+    let mut left: Vec<Line> = vec![
         Line::styled("  Global (chords work from any pane)", cyan),
-        Line::from(""),
         // PRD #241 M4: the old "Command mode (dashboard)" named only the
         // outbound trip, so a user already in command mode read it as dead
         // text and could not find the way back to their pane (issue #88).
@@ -29816,7 +30740,6 @@ fn render_help_overlay(
         help_key_line("Ctrl+c", "Quit"),
         Line::from(""),
         Line::styled("  Tab Navigation", cyan),
-        Line::from(""),
         help_key_line(
             &format!("Tab / Right / {}", n(KbAction::MoveRight)),
             "Next tab",
@@ -29825,11 +30748,12 @@ fn render_help_overlay(
             &format!("Shift+Tab / Left / {}", n(KbAction::MoveLeft)),
             "Prev tab",
         ),
-        help_key_line(&format!("{MOD_KEY}+PgDn"), "Next tab"),
-        help_key_line(&format!("{MOD_KEY}+PgUp"), "Prev tab"),
+        help_key_line(
+            &format!("{MOD_KEY}+PgDn / {MOD_KEY}+PgUp"),
+            "Next / prev tab",
+        ),
         Line::from(""),
         Line::styled("  Dashboard (command mode)", cyan),
-        Line::from(""),
         help_key_line(
             &format!("{} / Down", n(KbAction::MoveDown)),
             "Select next card",
@@ -29872,7 +30796,14 @@ fn render_help_overlay(
             ),
             "Approve / deny permission",
         ),
-        help_key_line(&lettered(KbAction::OpenScheduledTasks), "Schedules manager"),
+    ];
+    if has_schedules {
+        left.push(help_key_line(
+            &lettered(KbAction::OpenScheduledTasks),
+            "Schedules manager",
+        ));
+    }
+    left.extend([
         help_key_line(&lettered(KbAction::HostMetrics), "Host of this deck"),
         help_key_line(
             &n(KbAction::InboxAttention),
@@ -29921,26 +30852,23 @@ fn render_help_overlay(
         // PRD #385 M5/M7: from the binding table, so a remapped key shows.
         help_key_line(&n(KbAction::CopyMode), "Copy mode (select & copy)"),
         help_key_line(&n(KbAction::Help), "Toggle this help"),
-    ];
+    ]);
 
     let right: Vec<Line> = vec![
         // These lines describe every pane.
         Line::styled("  Mouse", cyan),
-        Line::from(""),
         Line::from("  Mouse click     Focus pane"),
         // PRD #385: in the pane under the pointer, copied on release.
         Line::from("  Drag            Select & copy"),
         Line::from("  Ctrl+click      Open hyperlink"),
         Line::from(""),
         Line::styled("  New Agent Form", cyan),
-        Line::from(""),
         Line::from("  Tab             Switch field"),
         Line::from("  \u{25c0}/\u{25b6}             Cycle mode"),
         Line::from("  Enter           Next field / confirm"),
         Line::from("  Esc             Cancel"),
         Line::from(""),
         Line::styled("  Directory Picker", cyan),
-        Line::from(""),
         Line::from("  j / Down        Select next"),
         Line::from("  k / Up          Select previous"),
         Line::from("  l / Right / Enter   Enter directory"),
@@ -29951,15 +30879,36 @@ fn render_help_overlay(
         Line::from("  q               Cancel"),
         Line::from(""),
         Line::styled("  Session", cyan),
-        Line::from(""),
         Line::from("  Panes auto-saved continuously."),
         Line::from("  Restored automatically on launch."),
+        Line::from(""),
+        // PRD #2662: command-mode keys like the Dashboard ones, listed here
+        // because the left column has no row to spare.
+        Line::styled("  Deck settings (command mode)", cyan),
+        Line::from(format!(
+            "  {:<16}Substrate connection",
+            n(KbAction::SubstrateConnection)
+        )),
+        // PRD #2662 M5a: the selected Substrate agent's blocked hosts.
+        Line::from(format!("  {:<16}Blocked hosts", n(KbAction::BlockedHosts))),
+        // PRD #2662 M9f: the start from a repository that waits.
+        Line::from(format!(
+            "  {:<16}Waiting approval",
+            n(KbAction::ReviewApproval)
+        )),
+        // PRD #2662 M9h: the selected agent, which did not start.
+        Line::from(format!("  {:<16}Start again", n(KbAction::StartAgain))),
+        // PRD #2662 M9d, M9e: one row for both, since a 40-row terminal has no
+        // other to spare.
+        Line::from(format!(
+            "  {:<16}Add a deck / remove deck",
+            format!("{} / {}", n(KbAction::AddDeck), n(KbAction::RemoveDeck))
+        )),
         // PRD #2905: the What's new list stays reachable after its hint is
-        // dismissed. In this column, which has rows to spare, so the overlay
-        // does not grow taller.
+        // dismissed. In this column, which has rows to spare for it, so the
+        // overlay does not grow taller.
         Line::from(""),
         Line::styled("  Updates", cyan),
-        Line::from(""),
         // This column's key width, as its fixed rows above use.
         Line::from(format!(
             "  {:<16}What's new: list / dismiss",
@@ -32460,7 +33409,8 @@ fn card_border_glyph(is_selected: bool, mode: UiMode) -> (BorderType, Modifier) 
 /// Error colour, and the body says why ([`crate::ended_role::EndedRole::reason`])
 /// and, where rows are left, the last lines the pane showed under
 /// [`crate::ended_role::LAST_OUTPUT`]. The words are the desktop row's
-/// (`tests/fixtures/ended-role.json`).
+/// (`tests/fixtures/ended-role.json`). A role that ran in Substrate keeps its
+/// placement mark after its name (PRD #2662 M3).
 fn render_ended_role_card(
     frame: &mut Frame,
     area: Rect,
@@ -32468,6 +33418,9 @@ fn render_ended_role_card(
     is_selected: bool,
     card_number: Option<u8>,
     mode: UiMode,
+    // PRD #2662 M9h: what the card's Start again key is, for a role a person
+    // may start again ([`start_again_line`]).
+    again: Option<&str>,
 ) {
     let error = palette::status_color(&SessionStatus::Error);
     let title_bold = text_primary().add_modifier(Modifier::BOLD);
@@ -32476,13 +33429,38 @@ fn render_ended_role_card(
     let badge = format!(" {} ", crate::ended_role::STATUS);
     let badge_width = unicode_width::UnicodeWidthStr::width(badge.as_str());
     let max_title = (area.width as usize).saturating_sub(badge_width + 2);
-    let title = truncate_styled_segments(
-        vec![
-            (format!(" {sel_prefix}{num_prefix}"), title_bold),
-            (format!("{} ", ended.role_name), title_bold),
-        ],
-        max_title,
-    );
+    let mut title = vec![
+        (format!(" {sel_prefix}{num_prefix}"), title_bold),
+        (format!("{} ", ended.role_name), title_bold),
+    ];
+    // PRD #2662 M3: a Substrate role keeps its mark when it ends, the live
+    // card's words: `Substrate · link lost` when the deck lost its link for
+    // good, `Substrate` otherwise. Where the whole title does not fit beside
+    // `Exited`, the mark takes a body row of its own under the reason, as a
+    // live card's does (badge review SF-3); a card with one body row keeps
+    // it in the title, where the role name gives way before it.
+    let mark_style = Style::default()
+        .fg(palette::PLACEMENT)
+        .add_modifier(Modifier::BOLD);
+    let mark = ended
+        .placement
+        .as_ref()
+        .map(|placement| format!(" {} ", placement.badge()));
+    let title_width: usize = title
+        .iter()
+        .map(|(text, _)| unicode_width::UnicodeWidthStr::width(text.as_str()))
+        .sum();
+    let mark_row = mark.as_ref().is_some_and(|mark| {
+        title_width + unicode_width::UnicodeWidthStr::width(mark.as_str()) > max_title
+            && area.height.saturating_sub(2) >= 2
+    });
+    let title = match &mark {
+        Some(mark) if !mark_row => {
+            title.push((mark.clone(), mark_style));
+            truncate_title_keeping_mark(title, 1, max_title)
+        }
+        _ => truncate_styled_segments(title, max_title),
+    };
     let base_border_style = if is_selected {
         Style::default().fg(palette::SELECTED)
     } else {
@@ -32511,10 +33489,22 @@ fn render_ended_role_card(
     let line = |text: String, style: Style| {
         Line::from(truncate_styled_segments(vec![(text, style)], width))
     };
-    let mut lines = vec![line(ended.reason(), Style::default().fg(error))];
+    let mut lines = vec![line(
+        with_start_again(ended.reason(), again, rows),
+        Style::default().fg(error),
+    )];
+    if let Some(again) = again.filter(|_| rows > 1) {
+        lines.push(line(again.to_string(), text_primary()));
+    }
+    if mark_row
+        && rows > lines.len()
+        && let Some(mark) = &mark
+    {
+        lines.push(line(mark.trim().to_string(), mark_style));
+    }
     let output = &ended.last_output;
-    if !output.is_empty() && rows >= 2 {
-        let room = rows - 1;
+    if !output.is_empty() && rows > lines.len() {
+        let room = rows - lines.len();
         if room >= 2 {
             lines.push(line(
                 format!("{}:", crate::ended_role::LAST_OUTPUT),
@@ -32534,6 +33524,24 @@ fn render_ended_role_card(
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+/// PRD #2662 M9h: how the card of an agent that did not start offers to start
+/// it again, or (`larger`) one that was stopped at its memory limit; the
+/// desktop's button says the same.
+fn start_again_line(keys: &KeybindingConfig, larger: bool) -> String {
+    let key = keys.notation(KbAction::StartAgain);
+    let larger = if larger { " larger" } else { "" };
+    format!("{key}: Start again{larger}")
+}
+
+/// `why` an agent did not start as the first of a card's `rows`: where that is
+/// the one row, after `again`, which a cut would hide.
+fn with_start_again(why: String, again: Option<&str>, rows: usize) -> String {
+    match again {
+        Some(again) if rows == 1 => format!("{again} · {why}"),
+        _ => why,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_session_card(
     frame: &mut Frame,
@@ -32547,13 +33555,13 @@ fn render_session_card(
     // PRD #341 M4: which mode the deck is being rendered in. Only the selected
     // card's accent reads it (see `selected_card_border_style`).
     mode: UiMode,
-    // Issue #308: the agent this pane's config DECLARED, for a pane that made a
-    // declaration and whose agent has not identified itself yet. Used ONLY when
-    // the observed `session.agent_type` is still the neutral placeholder, so an
-    // agent that has reported always wins — a declaration cannot keep
-    // mislabelling a card once the pane says otherwise. `None` for every pane
-    // with no declaration, which is every pane before this key existed and the
-    // default for the L1 render seams.
+    // Issue #308: the agent this pane was started with, by its config's
+    // declaration or its command, for a pane whose agent has not identified
+    // itself yet. Used ONLY when the observed `session.agent_type` is still the
+    // neutral placeholder, so an agent that has reported always wins — a
+    // declaration cannot keep mislabelling a card once the pane says otherwise.
+    // `None` for a pane that names no agent, and the default for the L1 render
+    // seams.
     declared_agent_type: Option<&AgentType>,
     // Issue #413: the instant the bottom border's `Last:` field is measured
     // against. Passed in, never read here, so a card renders as a pure function
@@ -32563,21 +33571,45 @@ fn render_session_card(
     // agent `inbox send` messages — so its title carries an ORCHESTRATOR
     // badge, as the desktop's tile does. Only the live card grid sets it.
     is_orchestrator: bool,
+    // PRD #2662 M2: where this pane's agent runs when that is not here, as
+    // the badge reads (`Substrate`, `Substrate · starting`, …): the words
+    // the desktop's tile shows. Only the live card grid sets it.
+    placement: Option<&str>,
+    // PRD #2662 M5a: `Blocked: pypi.org (+2 more)` while the agent's network
+    // refused a host ([`crate::agent_pty::PlacementView::blocked_line`]), the
+    // line the desktop's tile shows. Only the live card grid sets it.
+    blocked: Option<&str>,
+    // PRD #2662 M9a: `Did not start: <why>` for an agent whose start failed
+    // ([`crate::agent_pty::PlacementView::start_failed_line`]), or (M9b)
+    // `Ended: <why>. Its sandbox was kept…` for one that ended with its
+    // sandbox kept ([`crate::agent_pty::PlacementView::kept_line`]), the line
+    // the desktop's tile shows. Only the live card grid sets it.
+    start_failed: Option<&str>,
+    // PRD #2662 M9h: what the card's Start again key is ([`start_again_line`]),
+    // when a person may start the agent again.
+    again: Option<&str>,
+    // PRD #2662 M9a: the agent was taken back after the deck restarted
+    // ([`crate::agent_pty::PlacementView::restart_lines`]), the lines the
+    // desktop's pane header shows. Only the live card grid sets them.
+    restarted: &[String],
+    // PRD #2662 M9g, M9i: the size of the agent's sandbox and what it uses
+    // ([`sandbox_rows`]). Only the live card grid sets it.
+    sandbox: &[(String, Style)],
 ) {
     // The type the card SHOWS. A launcher command (`devbox run -- codex`)
-    // identifies nothing, so without the declaration this stays
+    // identifies nothing, so without a declaration this stays
     // `AgentType::None` and the card reads "No agent" — for Codex, until the
     // first delegated task, because it posts nothing before its first turn.
     // Note this is a display decision and nothing more.
-    let shown_agent_type = if session.agent_type == crate::event::AgentType::None {
-        declared_agent_type
-            .cloned()
-            .unwrap_or(crate::event::AgentType::None)
-    } else {
-        session.agent_type.clone()
-    };
-    let is_placeholder = shown_agent_type == crate::event::AgentType::None;
-    let (status_label, status_style) = if is_placeholder {
+    let shown_agent_type = shown_agent_type(session, declared_agent_type).clone();
+    // PRD #2662 follow-ups F1: a live Error is shown, whatever the type.
+    let is_placeholder = crate::state::reads_no_agent(&shown_agent_type, &session.status);
+    // PRD #2662 M9a (rule 22): an agent whose start failed for good never
+    // ran, so it reads Error, as the desktop's row, pane and card do, rather
+    // than a placeholder or a status it never had.
+    let (status_label, status_style) = if start_failed.is_some() {
+        status_style(&SessionStatus::Error)
+    } else if is_placeholder {
         ("No agent", text_primary())
     } else {
         status_style(&session.status)
@@ -32706,6 +33738,29 @@ fn render_session_card(
     // `flash_dot`'s `●` is ambiguous-width, so one column), so measuring in
     // columns left this budget as it was.
     let max_title = (area.width as usize).saturating_sub(badge_width + 2);
+    // PRD #2662 M2/M3: the Substrate mark ends the agent's name in the title,
+    // ahead of an `orphaned` marker, where the whole title fits beside the
+    // status. Where it does not, it takes a row of its own below, as the
+    // ORCHESTRATOR badge does, so neither the agent's type and name nor the
+    // mark's state word is cut; a card with no row to spare keeps it in the
+    // title and cuts the name instead (decided below, once its rows are known).
+    let placement_style = Style::default()
+        .fg(palette::PLACEMENT)
+        .add_modifier(Modifier::BOLD);
+    let placement_text = placement.map(|badge| format!(" {badge} "));
+    let mut title_segments = title_segments;
+    let placement_in_title = placement_text.as_ref().is_some_and(|text| {
+        let used: usize = title_segments
+            .iter()
+            .map(|(text, _)| unicode_width::UnicodeWidthStr::width(text.as_str()))
+            .sum();
+        used + unicode_width::UnicodeWidthStr::width(text.as_str()) <= max_title
+    });
+    let placement_at = title_segments.len() - usize::from(is_orphaned);
+    if placement_in_title && let Some(text) = &placement_text {
+        title_segments.insert(placement_at, (text.clone(), placement_style));
+    }
+    let placement_wants_row = placement_text.is_some() && !placement_in_title;
     // Issue #1947: the orchestrator seat's ORCHESTRATOR badge — the desktop
     // tile's word — ends the title when the whole title still fits beside it.
     // Every title segment ends with a space, so the badge needs none of its
@@ -32720,7 +33775,6 @@ fn render_session_card(
         && title_width + unicode_width::UnicodeWidthStr::width(CARD_ORCHESTRATOR_BADGE)
             <= max_title;
     let seat_row = is_orchestrator && !seat_in_title;
-    let mut title_segments = title_segments;
     if seat_in_title {
         title_segments.push((CARD_ORCHESTRATOR_BADGE.to_string(), title_bold));
     }
@@ -32984,6 +34038,41 @@ fn render_session_card(
         ));
     }
 
+    // PRD #2662 M9a: the deck restarted and took the agent back, and the
+    // messages that may not have reached it. Drawn by the card, not in the
+    // agent's terminal, so nothing the agent draws hides them; they wrap, as
+    // they are longer than a card is wide.
+    let mut wrapped_restart: Vec<usize> = Vec::new();
+    for line in restarted {
+        wrapped_restart.push(attention.len());
+        attention.push((
+            line.clone(),
+            Style::default().fg(palette::status_color(&SessionStatus::Blocked)),
+        ));
+    }
+
+    // PRD #2662 M9a: why the agent never started. Shown on a card that
+    // reads "No agent" too, which a start that failed before the agent ran
+    // always does.
+    if let Some(start_failed) = start_failed {
+        let rows = usize::from(inner.height);
+        attention.push((
+            with_start_again(start_failed.to_string(), again, rows),
+            Style::default().fg(palette::status_color(&SessionStatus::Error)),
+        ));
+        if let Some(again) = again.filter(|_| rows > 1) {
+            attention.push((again.to_string(), text_primary()));
+        }
+    }
+
+    // PRD #2662 M5a: hosts the agent's network refused; `b` lists them.
+    if !is_placeholder && let Some(blocked) = blocked {
+        attention.push((
+            blocked.to_string(),
+            Style::default().fg(palette::status_color(&SessionStatus::Blocked)),
+        ));
+    }
+
     // Issue #1678: background work the agent left running after its turn
     // ended, under the status rows and above the prompt. `fit_card_rows`
     // sheds the separator, prompts and `Dir:` before a status row, but it
@@ -33011,11 +34100,13 @@ fn render_session_card(
     // PRD #2828: and the doorbell's hold, which shares them the same way.
     let wraps = usize::from(wrapped_notice.is_some())
         + usize::from(wrapped_warning.is_some())
-        + usize::from(wrapped_hold.is_some());
+        + usize::from(wrapped_hold.is_some())
+        + wrapped_restart.len();
     let other_rows = attention.len().saturating_sub(wraps.max(1))
         + usize::from(background.is_some() && !shares_row)
         + usize::from(seat_row)
-        + usize::from(question_row);
+        + usize::from(question_row)
+        + usize::from(placement_wants_row);
     let notice_rows = ((inner.height as usize).saturating_sub(density.max_tools() + other_rows)
         / wraps.max(1))
     .clamp(1, CARD_AGENT_NOTICE_ROWS);
@@ -33032,7 +34123,9 @@ fn render_session_card(
                 .map(|row| Line::from(Span::styled(row, style)))
                 .collect();
         }
-        let wraps_here = wrapped_notice == Some(index) || wrapped_warning == Some(index);
+        let wraps_here = wrapped_notice == Some(index)
+            || wrapped_warning == Some(index)
+            || wrapped_restart.contains(&index);
         if !wraps_here || (shares_row && index == 0) || notice_rows == 1 {
             return vec![plain((text, style))];
         }
@@ -33054,6 +34147,19 @@ fn render_session_card(
         }
         None => status_lines.extend(attention.flat_map(|(i, item)| wrapped(i, item))),
     }
+    // PRD #2662 M3: the Substrate mark the title had no room for, after the
+    // attention rows, so at Minimal density a reason keeps the one row. A card
+    // whose rows are all spoken for keeps the mark in its title instead, where
+    // the agent's name gives way to it.
+    let placement_row = placement_wants_row
+        && status_lines.len() + 1 + usize::from(seat_row) + usize::from(question_row)
+            <= inner.height as usize;
+    if placement_row && let Some(text) = &placement_text {
+        status_lines.push(plain((text.trim().to_string(), placement_style)));
+    } else if placement_wants_row && let Some(text) = &placement_text {
+        title_segments.insert(placement_at, (text.clone(), placement_style));
+    }
+    let placement_cut_title = placement_wants_row && !placement_row;
     // Issue #1947: the ORCHESTRATOR badge the title had no room for, after the
     // attention rows, so at Minimal density a reason keeps the one row.
     if seat_row {
@@ -33111,7 +34217,13 @@ fn render_session_card(
         (chip_inbox, max_title)
     };
 
-    let title_spans = truncate_styled_segments(title_segments, title_budget);
+    // PRD #2662 M3: a mark kept in a title too narrow for it keeps its state
+    // word whole; the agent's name gives way before it.
+    let title_spans = if placement_cut_title {
+        truncate_title_keeping_mark(title_segments, 2, title_budget)
+    } else {
+        truncate_styled_segments(title_segments, title_budget)
+    };
     block = block.title(Line::from(title_spans)).title({
         let mut badge = vec![Span::styled(status_text, status_style)];
         if let Some(marker) = held_marker {
@@ -33152,9 +34264,42 @@ fn render_session_card(
         lines.push(Line::from(""));
     }
     lines.extend(tool_lines);
+    // Where a row is left: nothing gives way to them.
+    for (text, style) in sandbox {
+        let room = usize::from(inner.height).saturating_sub(lines.len());
+        if room > 0 {
+            let rows = card_wrapped_rows(text, w, room).into_iter();
+            lines.extend(rows.map(|row| Line::from(Span::styled(row, *style))));
+        }
+    }
 
     let content = Paragraph::new(lines);
     frame.render_widget(content, inner);
+}
+
+/// PRD #2662 M9g, M9i: the rows a card has for the size of its agent's sandbox,
+/// its image when that is not the deck's, and what the agent uses of it, in the
+/// words the desktop shows; the one that matters more first, as a short card
+/// has room for one, and what to do about an agent close to its limit last.
+fn sandbox_rows(placement: &crate::agent_pty::PlacementView) -> Vec<(String, Style)> {
+    let size = Some(placement.size.words()).filter(|words| !words.is_empty());
+    let size = size.map(|words| (format!("Size: {words}"), text_primary()));
+    let image = placement.size.own_image();
+    let image = image.map(|image| (format!("Image: {image}"), text_primary()));
+    let warning = Style::default().fg(palette::status_color(&SessionStatus::WaitingForInput));
+    match placement.usage {
+        Some(used) if used.close_to_limit() => {
+            let advice = used.advice().map(|text| (text.to_string(), warning));
+            [Some((used.line(), warning)), size, image, advice]
+                .into_iter()
+                .flatten()
+                .collect()
+        }
+        used => {
+            let used = used.map(|used| (used.line(), text_primary()));
+            [size, image, used].into_iter().flatten().collect()
+        }
+    }
 }
 
 /// Issue #1947: the orchestrator seat's card badge, at the end of its title or
@@ -33779,6 +34924,47 @@ struct FooterRows {
     experimental: Option<Rect>,
     hook_notice: Option<Rect>,
     protocol_refusal: Option<Rect>,
+    /// PRD #2662 M9b review P2-4: why the link to a deck in a cluster is
+    /// down, on rows of its own across the whole width, as the other
+    /// connection problems here are, so a busy deck's counts cannot push it
+    /// off screen.
+    link_problem: Option<Rect>,
+}
+
+/// The most rows a link problem takes ([`FooterRows::link_problem`]).
+const LINK_PROBLEM_ROWS: usize = 3;
+
+/// The lines a link problem is shown in at `width` columns, at most
+/// `rows`. Escaped again at the seam that writes to the terminal, whatever
+/// path the text took to get here. A problem cut short ends its last line in
+/// `…`, so a reader can tell there was more.
+fn link_problem_lines(problem: &str, width: u16, rows: usize) -> Vec<String> {
+    let text = crate::untrusted_text::escape_control_and_bidi(problem);
+    let mut lines = substrate_view::wrapped("⚠ ", "  ", &text, width as usize);
+    if lines.len() > rows {
+        lines.truncate(rows);
+        if let Some(last) = lines.last_mut() {
+            let keep = usize::from(width).saturating_sub(1);
+            *last = format!("{}…", last.chars().take(keep).collect::<String>());
+        }
+    }
+    lines
+}
+
+/// The rows a link problem may take of `height` rows left: at most
+/// [`LINK_PROBLEM_ROWS`], and at most half of them, so a small terminal
+/// keeps room for its layout and its button bar.
+fn link_problem_room(height: u16) -> usize {
+    LINK_PROBLEM_ROWS.min(usize::from(height) / 2)
+}
+
+/// The bottom `rows` of `area`, taken from it; `None` for no rows.
+fn take_footer_rows(area: &mut Rect, rows: u16) -> Option<Rect> {
+    (rows > 0).then(|| {
+        let chunks = Layout::vertical([Constraint::Fill(1), Constraint::Length(rows)]).split(*area);
+        *area = chunks[0];
+        chunks[1]
+    })
 }
 
 impl FooterRows {
@@ -33795,33 +34981,51 @@ impl FooterRows {
         experimental: bool,
         hook_notice: bool,
         protocol_refusal: bool,
+        link_problem: Option<&str>,
     ) -> (Rect, Self) {
         let mut area = full;
-        let mut take = |wanted: bool| {
-            wanted.then(|| {
-                let chunks =
-                    Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).split(area);
-                area = chunks[0];
-                chunks[1]
-            })
-        };
+        let experimental = take_footer_rows(&mut area, u16::from(experimental));
+        let hook_notice = take_footer_rows(&mut area, u16::from(hook_notice));
+        let protocol_refusal = take_footer_rows(&mut area, u16::from(protocol_refusal));
+        let link_rows = link_problem.map_or(0, |problem| {
+            link_problem_lines(problem, full.width, link_problem_room(area.height)).len()
+        });
+        let link_problem = take_footer_rows(&mut area, link_rows as u16);
         let rows = FooterRows {
-            experimental: take(experimental),
-            hook_notice: take(hook_notice),
-            protocol_refusal: take(protocol_refusal),
+            experimental,
+            hook_notice,
+            protocol_refusal,
+            link_problem,
         };
         (area, rows)
     }
 
     /// Paint the reserved rows. `features` must be the snapshot the
-    /// reservation used (Greptile P2), so the gate and the label agree.
+    /// reservation used (Greptile P2), so the gate and the label agree. An
+    /// open Help is drawn over them ([`render_overlays`]).
     fn render(
         &self,
         frame: &mut Frame,
         features: &Features,
         hook_notices: &[crate::hook_binary::HookBinaryNotice],
         protocol_refusal: Option<crate::state::ProtocolRefusal>,
+        link_problem: Option<&str>,
+        ui: &mut UiState,
     ) {
+        if let (Some(problem), Some(area)) = (link_problem, self.link_problem) {
+            let lines: Vec<Line> = link_problem_lines(problem, area.width, area.height.into())
+                .into_iter()
+                .map(|line| {
+                    Line::styled(
+                        line,
+                        Style::default()
+                            .fg(palette::status_color(&SessionStatus::Error))
+                            .add_modifier(Modifier::BOLD),
+                    )
+                })
+                .collect();
+            frame.render_widget(Paragraph::new(lines), area);
+        }
         if let Some(area) = self.experimental {
             render_experimental_footer(frame, features, area);
         }
@@ -33834,6 +35038,11 @@ impl FooterRows {
                     .style(Style::default().fg(Color::Yellow)),
                 area,
             );
+        }
+        if ui.mode == UiMode::Help {
+            let full = frame.area();
+            let area = overlay_area(frame, full, ui);
+            draw_modal(frame, area, ui);
         }
     }
 }
@@ -34164,7 +35373,21 @@ pub fn render_quit_confirm_forecast_to_buffer(
 ) -> ratatui::buffer::Buffer {
     draw_to_buffer(width, height, |frame| {
         let frame_area = frame.area();
-        render_quit_confirm(frame, frame_area, selected, forecast);
+        render_quit_confirm(frame, frame_area, selected, forecast, false);
+    })
+}
+
+/// PRD #2662 M9b: [`render_quit_confirm_to_buffer`] on a deck in a cluster,
+/// which offers Detach and Cancel.
+#[doc(hidden)]
+pub fn render_quit_confirm_on_cluster_to_buffer(
+    selected: usize,
+    width: u16,
+    height: u16,
+) -> ratatui::buffer::Buffer {
+    draw_to_buffer(width, height, |frame| {
+        let frame_area = frame.area();
+        render_quit_confirm(frame, frame_area, selected, &[], true);
     })
 }
 
@@ -34333,10 +35556,11 @@ pub fn render_card_for_mode_to_buffer(
     )
 }
 
-/// Issue #308 L1 seam: render one session card with a pane DECLARATION in play
-/// — the `agent = "…"` a role or mode wrote in `.dot-agent-deck.toml`, which the
-/// deck keeps in `UiState::pane_declared_agent` and hands to the renderer beside
-/// the session.
+/// Issue #308 L1 seam: render one session card with the agent type its pane was
+/// STARTED with in play — the `agent = "…"` a role wrote in
+/// `.dot-agent-deck.toml`, or else the agent its command names — which the deck
+/// keeps in `UiState::pane_declared_agent` and hands to the renderer beside the
+/// session.
 ///
 /// This exists because the declared badge has exactly one interesting branch and
 /// no other public seam can reach it. `render_session_card` shows
@@ -34396,6 +35620,12 @@ pub fn render_card_with_declared_agent_to_buffer(
                 declared_agent_type,
                 now,
                 false,
+                None,
+                None,
+                None,
+                None,
+                &[],
+                &[],
             );
         })
         .expect("TestBackend draw should succeed");
@@ -34471,6 +35701,12 @@ pub fn render_dashboard_cards_to_buffer(
                     None,
                     now,
                     false,
+                    None,
+                    None,
+                    None,
+                    None,
+                    &[],
+                    &[],
                 );
             }
         })
@@ -34559,6 +35795,7 @@ pub fn render_card_grid_to_buffer(
                 sessions.len(),
                 0,
                 now,
+                None,
                 None,
             );
         })
@@ -34674,6 +35911,34 @@ pub fn render_orchestration_frame_to_buffer(
     width: u16,
     height: u16,
 ) -> ratatui::buffer::Buffer {
+    render_orchestration_frame_with_placements_to_buffer(
+        role_names,
+        &[],
+        focused_role_index,
+        split_narrow,
+        zoomed,
+        width,
+        height,
+    )
+}
+
+/// PRD #2662 M3: [`render_orchestration_frame_to_buffer`] with where each role
+/// runs. `placements[i]` is role `i`'s placement, recorded for its pane exactly
+/// as a daemon notice records it ([`AppState::set_pane_placement`]), so its
+/// sidebar card and its pane border carry the same mark a live frame draws;
+/// `None`, or an index past the end of `placements`, is a local role, which
+/// carries none. With an empty `placements` the frame is the one
+/// [`render_orchestration_frame_to_buffer`] draws.
+#[doc(hidden)]
+pub fn render_orchestration_frame_with_placements_to_buffer(
+    role_names: &[&str],
+    placements: &[Option<crate::agent_pty::PlacementView>],
+    focused_role_index: usize,
+    split_narrow: bool,
+    zoomed: bool,
+    width: u16,
+    height: u16,
+) -> ratatui::buffer::Buffer {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -34779,6 +36044,9 @@ pub fn render_orchestration_frame_to_buffer(
         ui.display_names.insert(session_id, (*role).to_string());
         ui.pane_display_names
             .insert(pane_ids[i].clone(), (*role).to_string());
+        if let Some(Some(placement)) = placements.get(i) {
+            state.set_pane_placement(&pane_ids[i], &i.to_string(), placement.clone());
+        }
     }
 
     let tab_view = ActiveTabView::Orchestration {
@@ -34875,7 +36143,7 @@ pub fn render_button_bar_with_bindings_to_buffer(
     let mut terminal = Terminal::new(backend).expect("TestBackend should construct");
     // Seam renders the full global+context bar (including the always-on
     // Schedules button) so every remappable label is exercised.
-    let ctx_buttons = dashboard_context_buttons(keybindings, true, CONFIG_ACTION_GENERATE);
+    let ctx_buttons = dashboard_context_buttons(keybindings, true, CONFIG_ACTION_GENERATE, true);
     let mut ui = UiState::new(DashboardConfig::default(), keybindings.clone());
     terminal
         .draw(|frame| {
@@ -34919,7 +36187,7 @@ pub fn render_button_bar_for_mode_to_buffer(
 
     let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).expect("TestBackend should construct");
-    let ctx_buttons = dashboard_context_buttons(keybindings, true, CONFIG_ACTION_GENERATE);
+    let ctx_buttons = dashboard_context_buttons(keybindings, true, CONFIG_ACTION_GENERATE, true);
     let mut ui = UiState::new(DashboardConfig::default(), keybindings.clone());
     ui.mode = mode;
     terminal
@@ -35373,7 +36641,7 @@ impl PaneSelectionSeam {
     /// A key typed while the focused pane takes input.
     pub fn key(&mut self, key: KeyEvent) {
         if let Action::ForwardToPane(bytes) = handle_pane_input_key(key, false) {
-            forward_to_focused_pane(&mut self.ui, &self.ctrl, &bytes);
+            forward_to_focused_pane(&mut self.ui, &AppState::default(), &self.ctrl, &bytes);
         }
     }
 
@@ -37231,6 +38499,24 @@ pub fn render_host_metrics_overlay_to_buffer(
     terminal.backend().buffer().clone()
 }
 
+/// PRD #2662 L1 seam: the Substrate connection form as the live form draws
+/// it ([`substrate_view::render`]), over a form holding `settings`, `report`
+/// and `refusal`; `supported = false` draws what a deck outside a
+/// cluster gets.
+#[doc(hidden)]
+pub fn render_substrate_connection_to_buffer(
+    settings: Option<&crate::substrate::settings::SubstrateSettingsView>,
+    report: Option<&crate::substrate::check::SubstrateTestReport>,
+    refusal: Option<&str>,
+    supported: bool,
+    width: u16,
+    height: u16,
+) -> ratatui::buffer::Buffer {
+    draw_to_buffer(width, height, |frame| {
+        substrate_view::render_seeded(frame, settings, report, refusal, supported);
+    })
+}
+
 /// PRD #1258 M3 L1 seam: start on an empty dashboard holding `report` as the
 /// attached daemon's answer, press `keys` one at a time through the production
 /// [`handle_key_event`] (key resolution from `keybindings`, the mode handlers,
@@ -37906,7 +39192,7 @@ pub fn render_help_overlay_to_buffer(width: u16, height: u16) -> ratatui::buffer
     let keybindings = KeybindingConfig::default();
     render_overlay_to_buffer(width, height, |frame| {
         let frame_area = frame.area();
-        let _ = render_help_overlay(frame, frame_area, &keybindings);
+        let _ = render_help_overlay(frame, frame_area, &keybindings, true);
     })
 }
 
@@ -37945,6 +39231,7 @@ pub fn render_new_pane_form_to_buffer(
         .map(|n| OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: (*n).to_string(),
             roles: Vec::new(),
         })
@@ -37982,6 +39269,7 @@ pub fn render_new_pane_orchestration_guard_to_buffer(
     let orchestrations = vec![OrchestrationConfig {
         default: false,
         on_demand: false,
+        branches: Default::default(),
         name: "tdd-cycle".to_string(),
         roles: vec![crate::project_config::OrchestrationRoleConfig {
             agent: None,
@@ -37991,6 +39279,7 @@ pub fn render_new_pane_orchestration_guard_to_buffer(
             description: None,
             prompt_template: None,
             clear: true,
+            size: None,
         }],
     }];
     let mut form = NewPaneFormState::new(
@@ -38031,6 +39320,7 @@ pub fn render_new_pane_orchestration_name_collision_to_buffer(
     let orchestrations = vec![OrchestrationConfig {
         default: false,
         on_demand: false,
+        branches: Default::default(),
         name: "tdd-cycle".to_string(),
         roles: vec![crate::project_config::OrchestrationRoleConfig {
             agent: None,
@@ -38040,6 +39330,7 @@ pub fn render_new_pane_orchestration_name_collision_to_buffer(
             description: None,
             prompt_template: None,
             clear: true,
+            size: None,
         }],
     }];
     let mut form = NewPaneFormState::new(
@@ -38149,11 +39440,13 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: true,
+            size: None,
         };
         let config = crate::project_config::OrchestrationConfig {
             name: "team".to_string(),
             default: false,
             on_demand: false,
+            branches: Default::default(),
             roles: vec![role("orchestrator", true), role("coder", false)],
         };
         let slot = |role_index: usize, pane_id: &str, is_start_role: bool| OrchestrationRoleSlot {
@@ -38214,7 +39507,7 @@ mod tests {
     use std::collections::HashMap;
     use tempfile::tempdir;
 
-    fn default_ui() -> UiState {
+    pub(super) fn default_ui() -> UiState {
         UiState::default()
     }
 
@@ -38812,30 +40105,44 @@ mod tests {
     fn dashboard_pane_dims_match_the_rendered_focused_pane() {
         // Drift guard: the spawn size equals the inner area of the rect the
         // layout pass gives the focused pane, so a spawned agent does not
-        // reflow on its first frame.
-        let frame_area = Rect::new(0, 0, 100, 30);
+        // reflow on its first frame. PRD #2662 M9a: across widths whose
+        // percentage rounds differently from the split's (180, 181), with and
+        // without the tab bar.
         let pane_ids = vec!["p0".to_string(), "p1".to_string(), "p2".to_string()];
-        let layout = compute_frame_layout(
-            frame_area,
-            &ActiveTabView::Dashboard {
-                exclude_pane_ids: vec![],
-                zoomed: false,
-            },
-            &TabBarInfo {
-                show: false,
-                labels: vec![],
-                active_index: 0,
-                orchestration_statuses: vec![],
-            },
-            &pane_ids,
-            Some("p1"),
-            1,
-        );
-        let targets = layout.pane_target_dims();
-        let expected = dashboard_pane_dims(frame_area, false);
-        assert_eq!(targets.len(), 3);
-        for (id, rows, cols) in targets {
-            assert_eq!((rows, cols), expected, "pane {id}");
+        for width in [80, 100, 101, 120, 133, 160, 179, 180, 181, 200, 241] {
+            for show in [false, true] {
+                let frame_area = Rect::new(0, 0, width, 40);
+                let layout = compute_frame_layout(
+                    frame_area,
+                    &ActiveTabView::Dashboard {
+                        exclude_pane_ids: vec![],
+                        zoomed: false,
+                    },
+                    &TabBarInfo {
+                        show,
+                        labels: if show {
+                            vec!["Dashboard".to_string(), "Other".to_string()]
+                        } else {
+                            vec![]
+                        },
+                        active_index: 0,
+                        orchestration_statuses: vec![],
+                    },
+                    &pane_ids,
+                    Some("p1"),
+                    1,
+                );
+                let targets = layout.pane_target_dims();
+                let expected = dashboard_pane_dims(frame_area, show);
+                assert_eq!(targets.len(), 3);
+                for (id, rows, cols) in targets {
+                    assert_eq!(
+                        (rows, cols),
+                        expected,
+                        "pane {id} at width {width}, tab bar {show}"
+                    );
+                }
+            }
         }
     }
 
@@ -38854,6 +40161,44 @@ mod tests {
         // drift bug.
         let (rows, cols) = orchestration_role_pane_dims(Rect::new(0, 0, 100, 30), false, false);
         assert_eq!((rows, cols), (27, 64));
+    }
+
+    #[test]
+    fn orchestration_role_pane_dims_match_the_rendered_role_pane() {
+        // PRD #2662 M9a: the role pane's spawn size equals the inner area the
+        // layout pass gives it, at widths whose percentage rounds differently
+        // from the split's, in both splits.
+        let pane_ids = vec!["r0".to_string(), "r1".to_string()];
+        for width in [80, 100, 101, 133, 160, 179, 180, 181, 200, 241] {
+            for narrow in [false, true] {
+                let frame_area = Rect::new(0, 0, width, 40);
+                let layout = compute_frame_layout(
+                    frame_area,
+                    &ActiveTabView::Orchestration {
+                        role_pane_ids: pane_ids.clone(),
+                        split_narrow: narrow,
+                        zoomed: false,
+                    },
+                    &TabBarInfo {
+                        show: true,
+                        labels: vec!["orchestration".into()],
+                        active_index: 0,
+                        orchestration_statuses: vec![Some(vec![])],
+                    },
+                    &pane_ids,
+                    Some("r1"),
+                    1,
+                );
+                let expected = orchestration_role_pane_dims(frame_area, true, narrow);
+                for (id, rows, cols) in layout.pane_target_dims() {
+                    assert_eq!(
+                        (rows, cols),
+                        expected,
+                        "role pane {id} at width {width}, narrow {narrow}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -39136,6 +40481,7 @@ mod tests {
         let cfg = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "team".to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -39146,6 +40492,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -39155,6 +40502,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
             ],
         };
@@ -39205,6 +40553,7 @@ mod tests {
         let cfg = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "team".to_string(),
             roles: vec![OrchestrationRoleConfig {
                 agent: None,
@@ -39214,6 +40563,7 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: false,
+                size: None,
             }],
         };
         let open = |orchestration_id: Option<&str>| {
@@ -39292,6 +40642,7 @@ mod tests {
         let cfg = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "team".to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -39302,6 +40653,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -39311,6 +40663,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
             ],
         };
@@ -39352,6 +40705,14 @@ mod tests {
             !ids[0].is_empty() && !is_dead_slot_pane_id(&ids[0]),
             "{ids:?}"
         );
+
+        // PRD #2662: one role's close asks about that role alone, so it is
+        // told nothing of what closing the whole team leaves.
+        let one = ClosePlan::Pane {
+            pane_id: expected[1].clone(),
+            session_id: "s".into(),
+        };
+        assert_eq!(close_plan_pane_ids(&one, &tm), expected[1..2]);
 
         // The Dashboard is never closable, so a plan pointing at it yields
         // nothing to ask about rather than a panic.
@@ -39519,6 +40880,7 @@ mod tests {
         let cfg = |name: &str| OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: name.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -39529,6 +40891,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -39538,6 +40901,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
             ],
         };
@@ -39635,6 +40999,7 @@ mod tests {
         let cfg = |name: &str| OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: name.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -39645,6 +41010,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -39654,6 +41020,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
             ],
         };
@@ -39668,6 +41035,7 @@ mod tests {
                 orchestration_config: Some(cfg(name)),
                 seed_prompt: None,
                 authoring_kind: None,
+                repository: None,
             };
             let _ = dispatch_action(
                 Action::SpawnPane(Box::new(req)),
@@ -40187,6 +41555,7 @@ mod tests {
         let cfg = |name: &str| OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: name.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -40197,6 +41566,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -40206,6 +41576,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
             ],
         };
@@ -40975,6 +42346,7 @@ mod tests {
         membership: Option<TabMembership>,
     ) -> HydratedPane {
         HydratedPane {
+            placement: None,
             pane_id: pane_id.to_string(),
             agent_id: agent_id.to_string(),
             display_name: None,
@@ -42865,6 +44237,7 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: true,
+                size: None,
             }
         }
 
@@ -42872,6 +44245,7 @@ mod tests {
         let cfg = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "tdd-cycle".into(),
             roles: vec![
                 mk_role("orch", true),
@@ -43454,6 +44828,7 @@ mod tests {
         let local = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "review".into(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -43464,6 +44839,7 @@ mod tests {
                     description: Some("Coordinates".into()),
                     prompt_template: Some("You coordinate.".into()),
                     clear: true,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -43473,6 +44849,7 @@ mod tests {
                     description: Some("Reviews code".into()),
                     prompt_template: Some("Run tests.".into()),
                     clear: false,
+                    size: None,
                 },
             ],
         };
@@ -43928,6 +45305,7 @@ mod tests {
         let config = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "code-review".to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -43938,6 +45316,7 @@ mod tests {
                     description: None,
                     prompt_template: Some("You coordinate the team.".to_string()),
                     clear: true,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -43947,6 +45326,7 @@ mod tests {
                     description: Some("Implements code changes".to_string()),
                     prompt_template: None,
                     clear: true,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -43956,11 +45336,12 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: true,
+                    size: None,
                 },
             ],
         };
 
-        let content = build_orchestrator_context(&config);
+        let content = build_orchestrator_context(&config, None);
 
         // Contains the orchestrator's own template.
         assert!(content.contains("You coordinate the team."));
@@ -44101,6 +45482,7 @@ mod tests {
         let config = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "test".to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -44111,6 +45493,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: true,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -44120,11 +45503,12 @@ mod tests {
                     description: Some("Does work".to_string()),
                     prompt_template: None,
                     clear: true,
+                    size: None,
                 },
             ],
         };
 
-        let content = build_orchestrator_context(&config);
+        let content = build_orchestrator_context(&config, None);
         // Starts directly with available agents (no template preamble).
         assert!(content.starts_with("## Available agents"));
         assert!(content.contains("**worker**: Does work"));
@@ -44137,6 +45521,7 @@ mod tests {
         let config = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "test".to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -44147,6 +45532,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: true,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -44156,6 +45542,7 @@ mod tests {
                     description: Some("Does work".to_string()),
                     prompt_template: None,
                     clear: true,
+                    size: None,
                 },
             ],
         };
@@ -44199,6 +45586,7 @@ mod tests {
         let config = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "test".to_string(),
             roles: vec![OrchestrationRoleConfig {
                 agent: None,
@@ -44208,6 +45596,7 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: true,
+                size: None,
             }],
         };
         let first = crate::orchestrator_context::prepare_orchestrator_prompt(
@@ -44369,6 +45758,7 @@ mod tests {
             .map(|name| OrchestrationConfig {
                 default: false,
                 on_demand: false,
+                branches: Default::default(),
                 name: (*name).to_string(),
                 roles: Vec::new(),
             })
@@ -44435,6 +45825,7 @@ mod tests {
         .map(|name| OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: (*name).to_string(),
             roles: Vec::new(),
         })
@@ -46777,10 +48168,20 @@ mod tests {
                 "Error: Failed to load extension".into(),
                 "Cannot find module './usage-file.ts'".into(),
             ],
+            placement: None,
         }
     }
 
     fn ended_role_card_text(width: u16, height: u16, selected: bool) -> String {
+        ended_card_text(&ended_reviewer(), width, height, selected)
+    }
+
+    fn ended_card_text(
+        ended: &crate::ended_role::EndedRole,
+        width: u16,
+        height: u16,
+        selected: bool,
+    ) -> String {
         let backend = ratatui::backend::TestBackend::new(width, height);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal
@@ -46788,14 +48189,164 @@ mod tests {
                 render_ended_role_card(
                     frame,
                     Rect::new(0, 0, width, height),
-                    &ended_reviewer(),
+                    ended,
                     selected,
                     Some(2),
                     UiMode::Normal,
+                    ended
+                        .placement
+                        .as_ref()
+                        .filter(|p| p.start_again)
+                        .map(|_| "t: Start again"),
                 );
             })
             .unwrap();
         buffer_to_string(terminal.backend().buffer())
+    }
+
+    /// PRD #2662 M3: the reviewer as a Substrate role that ended with its link
+    /// as `link` says.
+    fn ended_substrate_reviewer(
+        link: crate::agent_pty::LinkView,
+        reason: &str,
+    ) -> crate::ended_role::EndedRole {
+        crate::ended_role::EndedRole {
+            last_output: vec![format!("[dot-agent-deck] {reason}")],
+            placement: crate::ended_role::placement_at_end(Some(crate::agent_pty::PlacementView {
+                link,
+                ..crate::agent_pty::PlacementView::default()
+            })),
+            ..ended_reviewer()
+        }
+    }
+
+    /// Scenario: draw the ended card of a Substrate role whose link the deck
+    /// lost for good, 60 columns wide. Its title keeps the role's
+    /// `Substrate · link lost` mark after its name, in front of `Exited`, and
+    /// the body says its Substrate link was lost, then why (PRD #2662 M3,
+    /// M9a).
+    #[test]
+    fn an_ended_substrate_role_card_says_its_link_was_lost() {
+        let ended = ended_substrate_reviewer(
+            crate::agent_pty::LinkView::Failed,
+            "the agent host could not be reached within 120s",
+        );
+        insta::assert_snapshot!(ended_card_text(&ended, 60, 6, false), @r"
+        ┌ 2 reviewer  Substrate · link lost ─────────────── Exited ┐
+        │its Substrate link was lost                               │
+        │Last output:                                              │
+        │[dot-agent-deck] the agent host could not be reached with…│
+        │                                                          │
+        └──────────────────────────────────────────────────────────┘
+        ");
+    }
+
+    /// Scenario: draw the ended card of a Substrate role that ended any other
+    /// way: its title reads plain `Substrate`, with no link word, and a local
+    /// role's ended card carries no mark (PRD #2662 M3).
+    #[test]
+    fn an_ended_substrate_role_card_that_ended_otherwise_reads_substrate() {
+        let ended = ended_substrate_reviewer(crate::agent_pty::LinkView::Connected, "bye");
+        let card = ended_card_text(&ended, 60, 6, false);
+        let title = card.lines().next().unwrap_or_default();
+        assert!(title.contains("reviewer  Substrate ─"), "{card}");
+        assert!(!title.contains("link lost"), "{card}");
+        let local = ended_role_card_text(60, 6, false);
+        assert!(!local.contains("Substrate"), "{local}");
+    }
+
+    /// Scenario: draw a selected ended Substrate card too narrow for its whole
+    /// title, with a long role name and one body row, which the reason takes:
+    /// the mark's `link lost` stays whole in the title and `Exited` keeps its
+    /// place, while the role name gives way with an ellipsis (PRD #2662 M3; a
+    /// card with a row to spare gives the mark a row instead, badge review
+    /// SF-3).
+    #[test]
+    fn a_cramped_ended_substrate_card_cuts_the_name_before_the_mark() {
+        let mut ended = ended_substrate_reviewer(crate::agent_pty::LinkView::Failed, "lost");
+        ended.role_name = "security-reviewer".into();
+        let card = ended_card_text(&ended, 44, 3, true);
+        let title = card.lines().next().unwrap_or_default();
+        assert!(title.contains(" Substrate · link lost "), "{card}");
+        assert!(title.contains("Exited"), "{card}");
+        assert!(title.contains("▸ 2 secu") && title.contains('…'), "{card}");
+    }
+
+    /// Scenario: draw a selected ended Substrate card whose link was lost, at the width the orchestration sidebar gives a card in a 90- and a 120-column terminal, at the Normal density. The title has no room for the role's name and its whole mark, so the mark takes a body row of its own under the reason, whole, and the role's name stays whole in the title (badge review SF-3).
+    #[test]
+    fn a_narrow_ended_substrate_card_gives_its_mark_a_row() {
+        let ended = ended_substrate_reviewer(
+            crate::agent_pty::LinkView::Failed,
+            "the agent host could not be reached within 120s",
+        );
+        for terminal in [90u16, 120] {
+            let sidebar = ratatui::layout::Layout::horizontal([
+                ratatui::layout::Constraint::Percentage(34),
+                ratatui::layout::Constraint::Percentage(66),
+            ])
+            .split(Rect::new(0, 0, terminal, 1))[0]
+                .width;
+            let card = ended_card_text(&ended, sidebar, 8, true);
+            let mut lines = card.lines();
+            let title = lines.next().unwrap_or_default();
+            assert!(title.contains("▸ 2 reviewer "), "{terminal}: {card}");
+            assert!(!title.contains('…'), "{terminal}: {card}");
+            assert!(title.contains("Exited"), "{terminal}: {card}");
+            assert!(
+                lines
+                    .next()
+                    .is_some_and(|l| l.contains("its Substrate link was lost")),
+                "{terminal}: the reason stays first: {card}"
+            );
+            assert!(
+                lines.next().is_some_and(|l| l
+                    .trim_start_matches(['│', '┃'])
+                    .starts_with("Substrate · link lost ")),
+                "{terminal}: the whole mark on the next row: {card}"
+            );
+            assert_eq!(
+                card.matches("Substrate ·").count(),
+                1,
+                "{terminal}: the mark shown once: {card}"
+            );
+        }
+    }
+
+    /// Scenario: the focused pane of a Substrate role whose link was lost keeps `coder · Substrate · link lost` on its top border after the next listing drops the ended agent from the live placements, as its ended card does; a pane whose agent still runs reads its live placement, and a local role's ended pane carries no mark (badge review SF-2).
+    #[test]
+    fn an_ended_substrate_pane_keeps_its_mark_on_its_border_after_a_resync() {
+        let mut ui = default_ui();
+        let mut st = AppState::default();
+        st.insert_placeholder_session("7".into(), Some("/work".into()), None, None);
+        let mut ended = ended_substrate_reviewer(crate::agent_pty::LinkView::Failed, "lost");
+        ended.pane_id = "7".into();
+        ended.agent_id = "7".into();
+        ended.role_name = "coder".into();
+        remember_ended_role(
+            &mut ui,
+            "7".into(),
+            ended,
+            crate::daemon_client::Incarnation::UNNAMED,
+        );
+        let mut local = ended_reviewer();
+        local.pane_id = "8".into();
+        local.agent_id = "8".into();
+        remember_ended_role(
+            &mut ui,
+            "8".into(),
+            local,
+            crate::daemon_client::Incarnation::UNNAMED,
+        );
+        let names: HashMap<String, String> = [("7", "coder"), ("8", "reviewer")]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let titles = pane_titles_with_placement(&names, &[], &st, &ui);
+        assert_eq!(
+            titles.get("7").map(String::as_str),
+            Some("coder · Substrate · link lost")
+        );
+        assert_eq!(titles.get("8").map(String::as_str), Some("reviewer"));
     }
 
     /// Scenario: draw the card of an orchestration role whose command exited
@@ -46878,6 +48429,7 @@ mod tests {
                     0,
                     Utc::now(),
                     None,
+                    None,
                 );
             })
             .unwrap();
@@ -46887,6 +48439,56 @@ mod tests {
         assert!(text.contains("its command exited (code 1)"), "{text}");
         assert!(!text.contains("No agent"), "{text}");
         assert!(!text.contains("pane-__dead"), "{text}");
+    }
+
+    /// Scenario: a role reported Working and used a tool, and beside it a
+    /// second agent is Idle; the bar counts both. The daemon then announces
+    /// that the role exited: its card says Exited, and the bar counts the
+    /// second agent alone, as the desktop's counts do (CLAUDE.md rule 22). A
+    /// restart that puts another agent in the pane is counted again.
+    #[test]
+    fn the_stats_bar_leaves_out_a_role_whose_card_says_exited() {
+        let mut st = AppState::default();
+        for (pane, status, tools) in [
+            ("7", SessionStatus::Working, 3),
+            ("8", SessionStatus::Idle, 2),
+        ] {
+            let sid = st.insert_placeholder_session(
+                pane.into(),
+                Some("/work".into()),
+                Some(AgentType::ClaudeCode),
+                Some(pane.into()),
+            );
+            let session = st.sessions.get_mut(&sid).unwrap();
+            session.status = status;
+            session.tool_count = tools;
+        }
+        let bar = |ui: &UiState, st: &AppState| {
+            buffer_to_string(&render_stats_bar_to_buffer(&dashboard_stats(ui, st), 80, 1))
+        };
+        let mut ui = default_ui();
+        let before = bar(&ui, &st);
+        assert!(
+            before.contains("2 active") && before.contains("1 working"),
+            "{before}"
+        );
+
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        state
+            .blocking_write()
+            .queue_ended_role(ended_reviewer(), crate::daemon_client::Incarnation::UNNAMED);
+        drain_ended_roles(&state, &mut ui);
+        let after = bar(&ui, &st);
+        assert!(
+            after.contains("1 active") && after.contains("1 idle") && !after.contains("working"),
+            "{after}"
+        );
+        assert_eq!(dashboard_stats(&ui, &st).total_tools, 2, "{after}");
+
+        let sid = crate::state::placeholder_session_id("7");
+        st.sessions.get_mut(&sid).unwrap().agent_id = Some("9".into());
+        let restarted = bar(&ui, &st);
+        assert!(restarted.contains("2 active"), "{restarted}");
     }
 
     /// Scenario: the daemon announces that the reviewer role exited; the next
@@ -47573,6 +49175,7 @@ mod tests {
         OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: name.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -47583,6 +49186,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -47592,6 +49196,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
             ],
         }
@@ -48323,6 +49928,7 @@ mod tests {
         let three_role_orch = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "orch".to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -48333,6 +49939,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -48342,6 +49949,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -48351,6 +49959,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
             ],
         };
@@ -48471,6 +50080,12 @@ mod tests {
                         None,
                         Utc::now(),
                         is_orchestrator,
+                        None,
+                        None,
+                        None,
+                        None,
+                        &[],
+                        &[],
                     );
                 })
                 .unwrap();
@@ -48585,6 +50200,12 @@ mod tests {
                         None,
                         now,
                         false,
+                        None,
+                        None,
+                        None,
+                        None,
+                        &[],
+                        &[],
                     );
                 })
                 .unwrap();
@@ -48729,6 +50350,12 @@ mod tests {
                     None,
                     Utc::now(),
                     is_orchestrator,
+                    None,
+                    None,
+                    None,
+                    None,
+                    &[],
+                    &[],
                 );
             })
             .unwrap();
@@ -48736,6 +50363,570 @@ mod tests {
             .lines()
             .map(str::to_string)
             .collect()
+    }
+
+    /// The deck's card grid, 80 by 12, for one card on pane `7` whose agent
+    /// reported nothing yet, started with type `started` and, when `failed`,
+    /// whose start failed for good; with the stats bar the deck draws for it.
+    fn start_failed_grid(started: Option<AgentType>, failed: bool) -> (String, String) {
+        status_grid(started, SessionStatus::Idle, failed, None)
+    }
+
+    /// [`start_failed_grid`] for a card in `status`, after `event` about its
+    /// pane reached the deck.
+    fn status_grid(
+        started: Option<AgentType>,
+        status: SessionStatus,
+        failed: bool,
+        event: Option<AgentEvent>,
+    ) -> (String, String) {
+        use crate::agent_pty::{LinkView, PlacementView};
+        let mut state = AppState::default();
+        let mut session = make_session(status);
+        session.agent_type = AgentType::None;
+        session.session_id = "s-7".into();
+        session.pane_id = Some("7".into());
+        session.agent_id = Some("1".into());
+        state.sessions.insert(session.session_id.clone(), session);
+        state.set_pane_placement(
+            "7",
+            "1",
+            PlacementView {
+                link: if failed {
+                    LinkView::StartFailed
+                } else {
+                    LinkView::Connected
+                },
+                start_error: failed.then(|| "the cluster has no room for the agent".into()),
+                ..PlacementView::default()
+            },
+        );
+        if let Some(event) = event {
+            // The deck's own pane, as a real deck has registered it.
+            state.register_pane("7".to_string());
+            state.apply_daemon_report_event(event);
+        }
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        if let Some(agent_type) = started {
+            ui.pane_declared_agent.insert("7".into(), agent_type);
+        }
+        ui.display_names.insert("s-7".into(), "widgets".into());
+        let sessions: Vec<&SessionState> = state.sessions.values().collect();
+        let id = "s-7".to_string();
+        let backend = ratatui::backend::TestBackend::new(80, 12);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                render_card_grid(
+                    frame,
+                    frame.area(),
+                    &mut ui,
+                    &sessions,
+                    &[&id],
+                    1,
+                    0,
+                    Utc::now(),
+                    None,
+                    Some(&state),
+                );
+            })
+            .unwrap();
+        let grid = buffer_to_string(terminal.backend().buffer());
+        let stats = buffer_to_string(&render_stats_bar_to_buffer(
+            &dashboard_stats(&ui, &state),
+            80,
+            1,
+        ));
+        (grid, stats)
+    }
+
+    /// PRD #2662 M9a (rule 22): the card of an agent whose start failed for
+    /// good names the type its start was given (from its command), as the
+    /// desktop names it from the daemon's record, and the stats bar counts it
+    /// under error, as the desktop's counts do. A card whose agent merely has
+    /// not reported yet names its type and reads Idle, and is counted there; a
+    /// command that names no agent the deck knows reads `No agent` and is not
+    /// counted. The desktop says the same of both (`map_agent`).
+    #[test]
+    fn a_failed_start_names_its_type_and_counts_as_an_error() {
+        let (grid, stats) = start_failed_grid(Some(AgentType::ClaudeCode), true);
+        let title = grid
+            .lines()
+            .find(|l| l.contains("widgets"))
+            .unwrap_or_default();
+        assert!(title.contains("ClaudeCode"), "{grid}");
+        assert!(!title.contains("No agent"), "{grid}");
+        assert!(title.contains("Error"), "{grid}");
+        assert!(stats.contains("1 active"), "{stats}");
+        assert!(stats.contains("1 error"), "{stats}");
+
+        // An agent that has not reported yet, or never will because its hooks
+        // are not installed, is still the agent its command started.
+        let (grid, stats) = start_failed_grid(Some(AgentType::ClaudeCode), false);
+        let title = grid
+            .lines()
+            .find(|l| l.contains("widgets"))
+            .unwrap_or_default();
+        assert!(
+            title.contains("ClaudeCode") && title.contains("Idle"),
+            "{grid}"
+        );
+        assert!(!title.contains("No agent"), "{grid}");
+        assert!(
+            stats.contains("1 active") && stats.contains("1 idle"),
+            "{stats}"
+        );
+
+        // A command that names no agent the deck knows, such as a shell.
+        let (grid, stats) = start_failed_grid(None, false);
+        let title = grid
+            .lines()
+            .find(|l| l.contains("widgets"))
+            .unwrap_or_default();
+        assert!(title.contains("No agent"), "{grid}");
+        assert!(
+            stats.contains("0 active") && !stats.contains("idle"),
+            "{stats}"
+        );
+
+        // A failed start whose command named no known agent has no type to
+        // show, and still counts under error.
+        let (grid, stats) = start_failed_grid(None, true);
+        let title = grid
+            .lines()
+            .find(|l| l.contains("widgets"))
+            .unwrap_or_default();
+        assert!(
+            title.contains("No agent") && title.contains("Error"),
+            "{grid}"
+        );
+        assert!(stats.contains("1 error"), "{stats}");
+    }
+
+    /// PRD #2662 (rule 22): the card reads, and the stats bar counts, each
+    /// record of `tests/fixtures/agent-status-words.json` as the desktop's
+    /// row and counts do, which their own tests check against the file.
+    #[test]
+    fn a_card_and_the_stats_bar_read_each_record_as_the_desktop_does() {
+        let words: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/agent-status-words.json"))
+                .unwrap();
+        for case in words["cases"].as_array().unwrap() {
+            let started = serde_json::from_value(case["agent_type"].clone()).unwrap();
+            let status: Option<SessionStatus> =
+                serde_json::from_value(case["status"].clone()).unwrap();
+            let (grid, stats) = status_grid(
+                started,
+                status.unwrap_or(SessionStatus::Idle),
+                case["start_failed"].as_bool().unwrap(),
+                None,
+            );
+            let title = grid.lines().find(|l| l.contains("widgets")).unwrap();
+            let badge = format!("● {}", case["word"].as_str().unwrap());
+            assert!(
+                title.to_lowercase().contains(&badge),
+                "{}: {grid}",
+                case["name"]
+            );
+            match case["counted"].as_str() {
+                Some(word) => assert!(
+                    stats.contains("1 active") && stats.contains(&format!("1 {word}")),
+                    "{}: {stats}",
+                    case["name"]
+                ),
+                None => assert!(stats.contains("0 active"), "{}: {stats}", case["name"]),
+            }
+        }
+    }
+
+    /// PRD #2662 follow-ups review, F1: a message the deck could not deliver
+    /// to a pane that runs no agent it knows turns that card to Error, with
+    /// the notice that says why, as the desktop's tile does.
+    #[test]
+    fn a_shell_a_message_could_not_reach_reads_error_and_says_why() {
+        // The event the daemon's delivery-notice sink sends (`src/daemon.rs`).
+        let event = serde_json::from_value(serde_json::json!({
+            "session_id": "s-7",
+            "agent_type": AgentType::None,
+            "event_type": EventType::Error,
+            "tool_detail": "not delivered: the pane takes no messages",
+            "timestamp": Utc::now(),
+            "pane_id": "7",
+            "agent_id": "1",
+            "metadata": {
+                crate::event::DELIVERY_NOTICE_METADATA_KEY:
+                    "not delivered: the pane takes no messages",
+            },
+        }))
+        .unwrap();
+        let (grid, stats) = status_grid(None, SessionStatus::Idle, false, Some(event));
+        let title = grid.lines().find(|l| l.contains("widgets")).unwrap();
+        assert!(title.contains("● Error"), "{grid}");
+        assert!(
+            grid.contains("not delivered: the pane takes no messages"),
+            "{grid}"
+        );
+        assert!(stats.contains("1 error"), "{stats}");
+    }
+
+    /// PRD #2662 M9b (rule 22): the card of an agent that ended with its
+    /// sandbox kept reads Error with `Ended:`, why, and that closing the
+    /// agent deletes the sandbox, as the desktop's tile does, and the stats
+    /// bar counts it under error.
+    #[test]
+    fn a_card_whose_sandbox_was_kept_reads_error_with_its_line() {
+        use crate::agent_pty::{LinkView, PlacementView};
+        let mut state = AppState::default();
+        let mut session = make_session(SessionStatus::Idle);
+        session.agent_type = AgentType::ClaudeCode;
+        session.session_id = "s-7".into();
+        session.pane_id = Some("7".into());
+        state.sessions.insert(session.session_id.clone(), session);
+        state.set_pane_placement(
+            "7",
+            "1",
+            PlacementView {
+                link: LinkView::Ended,
+                kept: Some("the agent exited by itself".into()),
+                ..PlacementView::default()
+            },
+        );
+        let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+        ui.display_names.insert("s-7".into(), "widgets".into());
+        let sessions: Vec<&SessionState> = state.sessions.values().collect();
+        let id = "s-7".to_string();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 14)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_card_grid(
+                    frame,
+                    frame.area(),
+                    &mut ui,
+                    &sessions,
+                    &[&id],
+                    1,
+                    0,
+                    Utc::now(),
+                    None,
+                    Some(&state),
+                );
+            })
+            .unwrap();
+        let grid = buffer_to_string(terminal.backend().buffer());
+        let words = grid.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains("Substrate · ended"), "{grid}");
+        assert!(words.contains("Error"), "{grid}");
+        assert!(
+            words.contains("Ended: the agent exited by itself. Its sandbox"),
+            "{grid}"
+        );
+        let stats = buffer_to_string(&render_stats_bar_to_buffer(&state.aggregate_stats(), 80, 1));
+        assert!(stats.contains("1 error"), "{stats}");
+    }
+
+    /// PRD #2662 M9h (rule 22): the card of an agent that did not start names
+    /// the key that starts it again, also where the card has one row, and no
+    /// key when a person may not start it again.
+    #[test]
+    fn a_card_whose_start_failed_offers_to_start_it_again() {
+        use crate::agent_pty::{LinkView, PlacementView};
+        let drawn = |height: u16, start_again: bool| {
+            let mut state = AppState::default();
+            let mut session = make_session(SessionStatus::Idle);
+            session.session_id = "s-7".into();
+            session.pane_id = Some("7".into());
+            state.sessions.insert(session.session_id.clone(), session);
+            let view = PlacementView {
+                link: LinkView::StartFailed,
+                start_error: Some("no room".into()),
+                start_again,
+                ..PlacementView::default()
+            };
+            state.set_pane_placement("7", "1", view);
+            let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+            let sessions: Vec<&SessionState> = state.sessions.values().collect();
+            let id = "s-7".to_string();
+            let backend = ratatui::backend::TestBackend::new(60, height);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| {
+                    render_card_grid(
+                        frame,
+                        frame.area(),
+                        &mut ui,
+                        &sessions,
+                        &[&id],
+                        1,
+                        0,
+                        Utc::now(),
+                        None,
+                        Some(&state),
+                    );
+                })
+                .unwrap();
+            buffer_to_string(terminal.backend().buffer())
+        };
+        for height in [14, 5] {
+            let card = drawn(height, true);
+            assert!(card.contains("t: Start again"), "{height}: {card}");
+            assert!(card.contains("Did not start: no room"), "{height}: {card}");
+            let without = drawn(height, false);
+            assert!(!without.contains("Start again"), "{height}: {without}");
+        }
+    }
+
+    /// Scenario: A card of an agent in Substrate shows the size of its sandbox and then what it uses. Close to its limit, the card says that first, which is what a card with room for one line then shows. Stopped at its limit, the card reads Error with the badge, the sentence and Start again larger.
+    #[spec("substrate/memory/009")]
+    #[test]
+    fn memory_009_a_card_shows_what_its_sandbox_uses_and_how_it_ended() {
+        use crate::agent_pty::{LinkView, PlacementView, SandboxUse};
+        let drawn = |height: u16, view: PlacementView| {
+            let mut state = AppState::default();
+            let mut session = make_session(SessionStatus::Working);
+            session.session_id = "s-7".into();
+            session.pane_id = Some("7".into());
+            state.sessions.insert(session.session_id.clone(), session);
+            state.set_pane_placement("7", "1", view);
+            let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
+            let sessions: Vec<&SessionState> = state.sessions.values().collect();
+            let id = "s-7".to_string();
+            let backend = ratatui::backend::TestBackend::new(110, height);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            let area = Rect::new(0, 0, 110, height);
+            terminal
+                .draw(|frame| {
+                    let now = Utc::now();
+                    let state = Some(&state);
+                    render_card_grid(
+                        frame,
+                        area,
+                        &mut ui,
+                        &sessions,
+                        &[&id],
+                        1,
+                        0,
+                        now,
+                        None,
+                        state,
+                    );
+                })
+                .unwrap();
+            buffer_to_string(terminal.backend().buffer())
+        };
+        let mut size = crate::substrate::sizes::AgentSize::default();
+        let given = crate::substrate::settings::SizeSettings {
+            cpu: Some("2".into()),
+            memory: Some("8Gi".into()),
+            image: None,
+        };
+        size.over(&given, crate::substrate::sizes::GivenBy::Deck);
+        let using = |tenths: u64| PlacementView {
+            link: LinkView::Connected,
+            size: size.clone(),
+            usage: Some(SandboxUse {
+                cpu_millis: Some(1340),
+                memory: (tenths << 30) / 10,
+                memory_limit: 8 << 30,
+            }),
+            ..PlacementView::default()
+        };
+        let has = |card: &str, text: &str| assert!(card.contains(text), "{text:?} in:\n{card}");
+        let (used, close) = (
+            "Using 1.3 CPU, 6.1Gi of 8Gi",
+            "Using 7.4Gi of 8Gi: close to its limit",
+        );
+        let roomy = drawn(20, using(61));
+        has(&roomy, "Size: 2 CPU, 8Gi memory");
+        has(&roomy, used);
+        has(&drawn(20, using(74)), close);
+        // What a person can do about it, where the card has room.
+        let keeps = "A running agent keeps its size. Have it push its";
+        has(&drawn(20, using(74)), keeps);
+        assert!(!roomy.contains(keeps));
+        assert!(!drawn(9, using(74)).contains(keeps));
+        // A short card shows the first of the two.
+        let first = |card: &str| card.find("Using").unwrap() < card.find("Size: ").unwrap();
+        assert!(!first(&roomy) && first(&drawn(20, using(74))));
+        let ended = drawn(
+            20,
+            PlacementView {
+                link: LinkView::Failed,
+                lost: Some("Stopped: it used more than its 8Gi of memory.".into()),
+                out_of_memory: true,
+                start_again: true,
+                size: size.clone(),
+                ..PlacementView::default()
+            },
+        );
+        for text in [
+            "Error",
+            "Substrate · out of memory",
+            "Stopped: it used more than its 8Gi of memory.",
+            "t: Start again larger",
+        ] {
+            has(&ended, text);
+        }
+    }
+
+    /// PRD #2662 M9h: a role that ended because it never started says why on
+    /// its card, and the key that starts its team again, also in one row.
+    #[test]
+    fn an_ended_card_that_never_started_offers_to_start_it_again() {
+        let mut ended =
+            ended_substrate_reviewer(crate::agent_pty::LinkView::StartFailed, "no room");
+        if let Some(placement) = ended.placement.as_mut() {
+            placement.start_error = Some("no room".into());
+            placement.start_again = true;
+        }
+        for height in [6, 3] {
+            let card = ended_card_text(&ended, 60, height, true);
+            assert!(card.contains("t: Start again"), "{height}: {card}");
+            assert!(card.contains("Did not start: no room"), "{height}: {card}");
+        }
+    }
+
+    /// PRD #2662 M9a (rule 22): a card whose agent's start failed for good
+    /// reads Error where its status goes, as the desktop's row, pane and card
+    /// do, never `No agent` or the status a session it never had would give,
+    /// with `Did not start:` and its reason beneath.
+    #[test]
+    fn a_card_whose_start_failed_reads_error() {
+        for agent_type in [AgentType::None, AgentType::ClaudeCode] {
+            let mut session = make_session(SessionStatus::Idle);
+            session.agent_type = agent_type.clone();
+            let name = "widgets".to_string();
+            let backend = ratatui::backend::TestBackend::new(60, CardDensity::Normal.card_height());
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| {
+                    render_session_card(
+                        frame,
+                        frame.area(),
+                        &session,
+                        0,
+                        false,
+                        Some(&name),
+                        Some(1),
+                        CardDensity::Normal,
+                        UiMode::Normal,
+                        None,
+                        Utc::now(),
+                        false,
+                        Some("Substrate · start failed"),
+                        None,
+                        Some("Did not start: the cluster has no room for the agent"),
+                        None,
+                        &[],
+                        &[],
+                    );
+                })
+                .unwrap();
+            let rows: Vec<String> = buffer_to_string(terminal.backend().buffer())
+                .lines()
+                .map(str::to_string)
+                .collect();
+            let title = &rows[0];
+            assert!(title.contains("● Error"), "{agent_type:?}: {rows:#?}");
+            assert!(
+                !title.contains("● No agent") && !title.contains("● Idle"),
+                "{rows:#?}"
+            );
+            assert!(
+                rows.iter().any(|row| row.contains("Did not start:")),
+                "{rows:#?}"
+            );
+        }
+    }
+
+    /// PRD #2662 M3: a card number 1 named `name`, selected, with the
+    /// Substrate mark `placement`.
+    fn placed_card_rows(
+        session: &SessionState,
+        name: &str,
+        width: u16,
+        density: CardDensity,
+        placement: &str,
+    ) -> Vec<String> {
+        let name = name.to_string();
+        let backend = ratatui::backend::TestBackend::new(width, density.card_height());
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                render_session_card(
+                    frame,
+                    frame.area(),
+                    session,
+                    0,
+                    true,
+                    Some(&name),
+                    Some(1),
+                    density,
+                    UiMode::Normal,
+                    None,
+                    Utc::now(),
+                    false,
+                    Some(placement),
+                    None,
+                    None,
+                    None,
+                    &[],
+                    &[],
+                );
+            })
+            .unwrap();
+        buffer_to_string(terminal.backend().buffer())
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Scenario: draw a selected Substrate card (`▸ 1 ClaudeCode · reviewer`)
+    /// whose link is reconnecting, too narrow for its name and its mark on one
+    /// line, at the Minimal density with its one row taken by its Blocked
+    /// reason. With no row to spare the mark stays in the title, its
+    /// `reconnecting` whole, and the role name gives way with an ellipsis; at
+    /// the Normal density the same card keeps its name whole and gives the
+    /// mark a row (PRD #2662 M3).
+    #[test]
+    fn a_substrate_card_with_no_row_to_spare_cuts_the_name_before_the_mark() {
+        let session = make_session(SessionStatus::Blocked);
+        let minimal = placed_card_rows(
+            &session,
+            "reviewer",
+            62,
+            CardDensity::Minimal,
+            "Substrate · reconnecting",
+        );
+        let title = &minimal[0];
+        assert!(title.contains(" Substrate · reconnecting "), "{minimal:#?}");
+        assert!(
+            title.contains("▸ 1 ClaudeCode · r") && title.contains('…'),
+            "{minimal:#?}"
+        );
+        assert!(title.contains("Blocked"), "{minimal:#?}");
+        assert!(
+            minimal[1].contains('⚠'),
+            "the reason keeps the one row: {minimal:#?}"
+        );
+
+        let normal = placed_card_rows(
+            &session,
+            "reviewer",
+            62,
+            CardDensity::Normal,
+            "Substrate · reconnecting",
+        );
+        assert!(
+            normal[0].contains("▸ 1 ClaudeCode · reviewer "),
+            "{normal:#?}"
+        );
+        assert!(
+            normal[1..]
+                .iter()
+                .any(|row| row.contains("Substrate · reconnecting")),
+            "{normal:#?}"
+        );
     }
 
     /// Scenario: draw the orchestrator seat's 40-column card in its three
@@ -49130,6 +51321,12 @@ mod tests {
                     None,
                     Utc::now(),
                     false,
+                    None,
+                    None,
+                    None,
+                    None,
+                    &[],
+                    &[],
                 );
             })
             .unwrap();
@@ -51661,6 +53858,7 @@ mod tests {
         OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: name.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -51671,6 +53869,7 @@ mod tests {
                     description: None,
                     prompt_template: Some("Code.".to_string()),
                     clear: true,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -51680,6 +53879,7 @@ mod tests {
                     description: Some("Reviews code".to_string()),
                     prompt_template: Some("Review.".to_string()),
                     clear: true,
+                    size: None,
                 },
             ],
         }
@@ -51825,6 +54025,20 @@ mod tests {
 
         f.focused = f.prev_field();
         assert_eq!(f.focused, FormField::Command);
+    }
+
+    /// PRD #2662: the Substrate form owns the keyboard: no global shortcut
+    /// opens another form, switches tabs or spawns behind it.
+    #[test]
+    fn the_substrate_form_keeps_global_shortcuts_out() {
+        let kb = KeybindingConfig::default();
+        for key in ['n', 'd', 't'] {
+            let key = KeyEvent::new(KeyCode::Char(key), KeyModifiers::CONTROL);
+            assert!(
+                global_action_for_mode(&kb, UiMode::SubstrateConnection, &key).is_none(),
+                "{key:?}"
+            );
+        }
     }
 
     // --- PRD #220: dispatcher mode constants and builder ---
@@ -52386,15 +54600,18 @@ mod tests {
                 "{kind:?}: the TUI and the daemon must compose byte-identical seeds"
             );
         }
-        // Issue #2663 (the maintainer's decision of 2026-12-06): `add-deck` is
-        // the one kind the TUI does not offer.
+        // Issue #2663 (the maintainer's decision of 2026-12-06): the New
+        // Agent form does not offer the two add-a-deck kinds; the TUI's Add a
+        // deck overlay starts them, and the daemon composes their seeds.
         assert_eq!(
             cases.map(|(_, kind)| kind).to_vec(),
             AuthoringKind::ALL
                 .into_iter()
-                .filter(|kind| *kind != AuthoringKind::AddDeck)
+                .filter(|kind| {
+                    !matches!(kind, AuthoringKind::AddDeck | AuthoringKind::AddClusterDeck)
+                })
                 .collect::<Vec<_>>(),
-            "every kind the daemon can compose, but add-deck, has a TUI option checked here"
+            "every kind the daemon can compose, but the add-a-deck ones, has a TUI option checked here"
         );
     }
 
@@ -53412,6 +55629,328 @@ mod tests {
         assert_eq!(ui.quit_confirm_selected, 2);
     }
 
+    /// Scenario: On a TUI attached to a deck in a cluster, press Ctrl+C to open the quit dialog. It offers Detach, which leaves the deck running in its cluster, and Cancel, with their buttons above a whole key hint, and no Stop; its second choice is Cancel, Down stops there, and Enter on it returns to the dashboard rather than stopping the deck; the plain dialog still has Stop in the middle.
+    #[spec("cluster/shutdown/002")]
+    #[test]
+    fn shutdown_002_the_quit_dialog_on_a_cluster_deck_offers_detach_and_no_stop() {
+        let rows = |buffer: ratatui::buffer::Buffer| {
+            let area = *buffer.area();
+            (0..area.height)
+                .map(|y| {
+                    (0..area.width)
+                        .map(|x| buffer[(x, y)].symbol().to_string())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let on_cluster = rows(render_quit_confirm_on_cluster_to_buffer(0, 90, 24));
+        assert!(on_cluster.contains("> Detach"), "{on_cluster}");
+        assert!(
+            on_cluster.contains("leave the deck running in its cluster"),
+            "{on_cluster}"
+        );
+        assert!(
+            on_cluster.contains("Up/Down: navigate  Enter: confirm"),
+            "the key hint is whole:\n{on_cluster}"
+        );
+        assert!(
+            on_cluster.contains("[Detach]") && on_cluster.contains("[Cancel]"),
+            "{on_cluster}"
+        );
+        assert!(on_cluster.contains("Cancel"), "{on_cluster}");
+        assert!(
+            !on_cluster.contains("Stop"),
+            "no Stop on a deck in a cluster:\n{on_cluster}"
+        );
+        let machine = rows(render_quit_confirm_to_buffer(0, 90, 24));
+        assert!(machine.contains("Stop"), "{machine}");
+
+        let mut ui = default_ui();
+        ui.deck_in_cluster = Some(true);
+        ui.mode = UiMode::QuitConfirm;
+        ui.quit_confirm_selected = 0;
+        let down = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
+        handle_quit_confirm_key(down, &mut ui, 3);
+        handle_quit_confirm_key(down, &mut ui, 3);
+        assert_eq!(ui.quit_confirm_selected, 1, "two choices");
+        let result = handle_quit_confirm_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &mut ui,
+            3,
+        );
+        assert!(matches!(result, Action::Continue), "{result:?}");
+        assert_eq!(ui.mode, UiMode::Normal);
+    }
+
+    /// The dashboard with eight agents, one in each status, as link_008 and
+    /// link_013 draw it.
+    fn eight_agents() -> AppState {
+        let mut state = AppState::default();
+        for (i, status) in [
+            SessionStatus::Working,
+            SessionStatus::Thinking,
+            SessionStatus::Compacting,
+            SessionStatus::WaitingForInput,
+            SessionStatus::Error,
+            SessionStatus::Waiting,
+            SessionStatus::Idle,
+            SessionStatus::Working,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut session = make_session(status);
+            session.session_id = format!("agent-{i}");
+            session.tool_count = 6;
+            state.sessions.insert(session.session_id.clone(), session);
+        }
+        state
+    }
+
+    /// The whole frame, footer rows included, at `width` × `height`, as its
+    /// rows of text, and the link problem's reserved area.
+    fn draw_with_link_problem(
+        state: &AppState,
+        width: u16,
+        height: u16,
+        problem: Option<&str>,
+    ) -> (Vec<String>, Option<Rect>) {
+        draw_ui_with_link_problem(&mut UiState::default(), state, width, height, problem)
+    }
+
+    /// [`draw_with_link_problem`] for the screen `ui` is on.
+    fn draw_ui_with_link_problem(
+        ui: &mut UiState,
+        state: &AppState,
+        width: u16,
+        height: u16,
+        problem: Option<&str>,
+    ) -> (Vec<String>, Option<Rect>) {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let filtered = filter_sessions(state, ui);
+        let features = Features::test_with(false);
+        let (area, footer) =
+            FooterRows::reserve(Rect::new(0, 0, width, height), false, false, false, problem);
+        let bar_rows = bottom_bar_rows(ui, area.width, area.height);
+        terminal
+            .draw(|frame| {
+                let noop = crate::embedded_pane::EmbeddedPaneController::for_render_only_tests();
+                let tab_view = ActiveTabView::Dashboard {
+                    exclude_pane_ids: vec![],
+                    zoomed: false,
+                };
+                let tab_bar = TabBarInfo {
+                    show: false,
+                    labels: vec!["Dashboard".into()],
+                    active_index: 0,
+                    orchestration_statuses: vec![],
+                };
+                let layout = compute_frame_layout(area, &tab_view, &tab_bar, &[], None, bar_rows);
+                render_frame(
+                    frame,
+                    state,
+                    ui,
+                    &filtered,
+                    0,
+                    false,
+                    &noop,
+                    &tab_view,
+                    &tab_bar,
+                    &layout,
+                    Utc::now(),
+                );
+                footer.render(frame, &features, &[], None, problem, ui);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows = (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect();
+        (rows, footer.link_problem)
+    }
+
+    /// Scenario: A TUI opened on a deck in a cluster with `connect`, with eight agents in every status, whose kubectl port-forward has just ended, drawn at 80 and at 120 columns. Below the button bar, across the whole width, it shows that the connection through kubectl port-forward ended, kubectl's reason, and that DOT Deck is starting it again, in the words the desktop's deck banner uses, while the counts stay in their own bar; with the forward up, nothing is added.
+    #[spec("cluster/link/008")]
+    #[test]
+    fn link_008_the_tui_states_an_ended_forward_at_80_and_120_columns() {
+        use crate::cluster_link::{connection::problem_of, kubectl::ForwardState};
+        let ended = problem_of(
+            "team-deck",
+            &ForwardState::Down {
+                reason: "kubectl port-forward exited; kubectl said: error: lost connection to pod"
+                    .into(),
+            },
+        )
+        .expect("an ended forward is a problem");
+        let state = eight_agents();
+        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        for width in [80, 120] {
+            let shown = draw_with_link_problem(&state, width, 24, Some(&ended))
+                .0
+                .join("\n");
+            assert!(shown.contains("8 active"), "{shown}");
+            let flat = words(&shown);
+            assert!(
+                flat.contains("⚠ The connection to team-deck through kubectl port-forward ended"),
+                "{width} columns:\n{shown}"
+            );
+            assert!(
+                flat.contains("kubectl said: error: lost connection to pod"),
+                "{width} columns:\n{shown}"
+            );
+            assert!(
+                flat.contains("DOT Deck is starting it again."),
+                "{width} columns:\n{shown}"
+            );
+            let up = draw_with_link_problem(&state, width, 24, None).0.join("\n");
+            assert!(!up.contains("kubectl"), "{up}");
+        }
+        assert_eq!(
+            problem_of("team-deck", &ForwardState::Up { port: 41000 }),
+            None
+        );
+    }
+
+    /// Scenario: The TUI on a deck in a cluster whose forward ended with a long reason is drawn in terminals from one column by one row up to forty by ten. Nothing panics, the problem takes at most half of the rows so the rest of the frame keeps its room, and a problem cut short ends in an ellipsis.
+    #[spec("cluster/link/013")]
+    #[test]
+    fn link_013_the_link_problem_fits_a_tiny_frame() {
+        let problem = format!(
+            "The connection to team-deck through kubectl port-forward ended: kubectl port-forward exited; kubectl said: {}. DOT Deck is starting it again.",
+            "error: lost connection to pod ".repeat(8)
+        );
+        let state = eight_agents();
+        for width in [1u16, 2, 3, 5, 10, 20, 40] {
+            for height in [1u16, 2, 3, 4, 6, 10] {
+                let (rows, reserved) =
+                    draw_with_link_problem(&state, width, height, Some(&problem));
+                assert_eq!(rows.len(), usize::from(height));
+                let taken = reserved.map_or(0, |area| area.height);
+                assert!(
+                    taken <= height / 2,
+                    "{width}x{height}: the problem took {taken} rows"
+                );
+            }
+        }
+        let lines = link_problem_lines(&problem, 40, 3);
+        assert_eq!(lines.len(), 3);
+        assert!(lines[2].ends_with('…'), "{lines:?}");
+        assert!(lines[2].chars().count() <= 40, "{lines:?}");
+    }
+
+    /// Scenario: Help is opened in a 120x40 terminal while a three-row warning is under the button bar. Every row Help has in a taller terminal is there, its closing hint and button included, and the warning is whole again once Help is closed.
+    #[test]
+    fn help_shows_every_row_over_a_link_problem() {
+        let problem = "The connection to team-deck is being started again. ".repeat(6);
+        let draw = |ui: &mut UiState| {
+            draw_ui_with_link_problem(ui, &AppState::default(), 120, 40, Some(&problem))
+        };
+        let mut ui = UiState {
+            mode: UiMode::Help,
+            ..UiState::default()
+        };
+        let (rows, warning) = draw(&mut ui);
+        let warning = warning.expect("the warning has rows");
+        assert_eq!(warning.height, 3);
+        let shown = rows.join("\n");
+        let tall = render_help_overlay_with_bindings_to_buffer(&ui.keybindings, 120, 60);
+        let mut wanted = 0;
+        for y in 0..60 {
+            let row: String = (0..120).map(|x| tall[(x, y)].symbol()).collect();
+            let row = row.trim();
+            if row.chars().any(char::is_alphanumeric) {
+                wanted += 1;
+                assert!(shown.contains(row), "Help lost {row:?}:\n{shown}");
+            }
+        }
+        assert!(wanted > 30, "Help has its rows");
+        assert!(shown.contains("Press ? or Esc to close"), "{shown}");
+        let (col, row) = find_in_rows(&rows, "[Close").expect("the button is drawn");
+        assert!(matches!(
+            hit_test_button(&ui.modal_button_rects, col + 1, row),
+            Some(Action::ToggleHelp)
+        ));
+
+        ui.mode = UiMode::Normal;
+        let (rows, _) = draw(&mut ui);
+        assert!(rows[usize::from(warning.y)].starts_with("⚠ The connection"));
+    }
+
+    /// Scenario: The Substrate form, with a connection check too long for the terminal scrolled to its end, and the startup notice are each open while the attached deck is not ready, so the warning takes three rows under the button bar. The dialog's bottom border and last row stay on screen above the warning, which stays whole.
+    #[test]
+    fn a_link_problem_covers_no_row_of_an_open_dialog() {
+        use crate::cluster_setup::readiness::readiness;
+        use crate::substrate::check::{CheckPiece, PieceId, PieceState};
+        use crate::substrate::settings::{SubstrateSettings, view};
+        let long = "agent-secrets holds the credentials this deck gives its agents. ".repeat(4);
+        let report = crate::substrate::check::SubstrateTestReport::from_pieces(
+            "deck-k7m2q4xa".into(),
+            [PieceId::Credentials, PieceId::Router]
+                .map(|id| CheckPiece {
+                    state: PieceState::Fail,
+                    remedy: Some("Test again.".into()),
+                    ..CheckPiece::skipped(id, long.trim_end())
+                })
+                .to_vec(),
+        );
+        let problem = add_deck_view::readiness_footer(Some(&readiness(&report, None)))
+            .expect("a failing check is a problem");
+        let settings = view(
+            &SubstrateSettings::default(),
+            Path::new("/cfg/substrate.toml"),
+            &crate::substrate::cluster_deck::fixture::install(),
+            vec![],
+        );
+        for (width, height) in [(80, 24), (120, 40), (180, 40)] {
+            let mut form = UiState {
+                mode: UiMode::SubstrateConnection,
+                substrate: substrate_view::SubstrateForm::seeded(
+                    Some(&settings),
+                    Some(&report),
+                    None,
+                    true,
+                ),
+                ..UiState::default()
+            };
+            let mut notice = UiState::default();
+            let text = "A line of the notice.\n\n".repeat(40);
+            let parsed = crate::startup_notice::parse(&text).unwrap().unwrap();
+            startup_notice_view::open(&mut notice, parsed, PathBuf::new());
+            for (ui, last_row) in [(&mut form, "↑/↓ select"), (&mut notice, "[Dismiss")] {
+                let (rows, warning) = draw_ui_with_link_problem(
+                    ui,
+                    &AppState::default(),
+                    width,
+                    height,
+                    Some(&problem),
+                );
+                let shown = rows.join("\n");
+                let warning = usize::from(warning.expect("the warning has rows").y);
+                let (above, below) = rows.split_at(warning);
+                assert!(
+                    above.iter().any(|row| row.contains(last_row)),
+                    "{width}x{height}: no {last_row}:\n{shown}"
+                );
+                assert!(
+                    above
+                        .iter()
+                        .any(|row| row.contains('└') && row.contains('┘')),
+                    "{width}x{height}: no bottom border:\n{shown}"
+                );
+                assert!(below[0].starts_with("⚠ "), "{width}x{height}:\n{shown}");
+                assert!(
+                    !below.iter().any(|row| row.contains(['│', '┘'])),
+                    "{width}x{height}: a dialog's row is under the warning:\n{shown}"
+                );
+            }
+        }
+    }
+
     // -----------------------------------------------------------------------
     // PRD #92 F1 — Stop option in the Ctrl+C dialog
     //
@@ -53735,6 +56274,7 @@ mod tests {
         let config = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: CONFIG_NAME.to_string(),
             roles: vec![
                 OrchestrationRoleConfig {
@@ -53745,6 +56285,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: false,
+                    size: None,
                 },
                 OrchestrationRoleConfig {
                     agent: None,
@@ -53754,6 +56295,7 @@ mod tests {
                     description: None,
                     prompt_template: None,
                     clear: true,
+                    size: None,
                 },
             ],
         };
@@ -53764,6 +56306,7 @@ mod tests {
         // basename (transition_after_dir_pick), so req.name = FORM_TITLE while
         // orchestration_config still carries the canonical CONFIG_NAME.
         let req = NewPaneRequest {
+            repository: None,
             dir: cwd.clone(),
             name: FORM_TITLE.to_string(),
             command: String::new(),
@@ -54364,6 +56907,7 @@ mod tests {
         assert_eq!(team.start_failure_words(), "no room");
         let partly = crate::tab::TabError::PartlyStarted {
             started: 2,
+            undone: Default::default(),
             source: refusal("start-agent"),
         };
         assert_eq!(
@@ -54542,6 +57086,226 @@ mod tests {
         );
     }
 
+    /// PRD #2662 M9f: a [`PaneController`] on which a team's third role does
+    /// not start and its first cannot be closed until `stuck` is cleared. It
+    /// records which card's pane, on which daemon process, was opened and
+    /// closed.
+    struct StuckRolePaneController {
+        process: Option<crate::daemon_client::Incarnation>,
+        stuck: std::sync::atomic::AtomicBool,
+        opened: std::sync::Mutex<Vec<crate::pane::BoundPane>>,
+        closed: std::sync::Mutex<Vec<crate::pane::BoundPane>>,
+        inner: CapturingPaneController,
+    }
+
+    impl PaneController for StuckRolePaneController {
+        fn create_pane_with_options(
+            &self,
+            command: Option<&str>,
+            cwd: Option<&str>,
+            opts: AgentSpawnOptions<'_>,
+        ) -> Result<(String, String), PaneError> {
+            if *self.inner.next.lock().unwrap() == 2 {
+                return Err(PaneError::CommandFailed("no such command".into()));
+            }
+            self.inner.create_pane_with_options(command, cwd, opts)
+        }
+        fn focus_pane(&self, pane_id: &str) -> Result<(), PaneError> {
+            self.inner.focus_pane(pane_id)
+        }
+        fn focus_card(&self, card: &crate::pane::BoundPane) -> Result<(), PaneError> {
+            self.opened.lock().unwrap().push(card.clone());
+            Ok(())
+        }
+        fn pane_agent_id(&self, pane_id: &str) -> Option<String> {
+            self.inner.pane_agent_id(pane_id)
+        }
+        fn pane_incarnation(&self, _pane_id: &str) -> Option<crate::daemon_client::Incarnation> {
+            self.process.clone()
+        }
+        fn close_pane(&self, pane_id: &str) -> Result<(), PaneError> {
+            if pane_id == "pane-0" && self.stuck.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(PaneError::CommandFailed("no answer".into()));
+            }
+            self.inner.close_pane(pane_id)
+        }
+        fn close_card(&self, card: &crate::pane::BoundPane) -> Result<(), PaneError> {
+            self.close_pane(&card.pane_id)?;
+            self.closed.lock().unwrap().push(card.clone());
+            Ok(())
+        }
+        fn list_panes(&self) -> Result<Vec<crate::pane::PaneInfo>, PaneError> {
+            self.inner.list_panes()
+        }
+        fn resize_pane(
+            &self,
+            pane_id: &str,
+            direction: crate::pane::PaneDirection,
+            amount: u16,
+        ) -> Result<(), PaneError> {
+            self.inner.resize_pane(pane_id, direction, amount)
+        }
+        fn rename_pane(&self, pane_id: &str, name: &str) -> Result<RenameOutcome, PaneError> {
+            self.inner.rename_pane(pane_id, name)
+        }
+        fn write_to_pane(&self, pane_id: &str, text: &str) -> Result<(), PaneError> {
+            self.inner.write_to_pane(pane_id, text)
+        }
+        fn name(&self) -> &str {
+            "stuck-role"
+        }
+        fn is_available(&self) -> bool {
+            true
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    /// Scenario: The third role of a team does not start and the first cannot be closed again, once for a team started from the New agent form and once for a saved team that is restored, on a deck that names its process and on one that does not. The dashboard shows a card for the first role and none for the second, which was closed; Enter on the card opens that role's pane, and Close, once the deck answers again, closes it and takes the card away.
+    #[spec("orchestration/roles/003")]
+    #[test]
+    fn roles_003_a_role_a_failed_start_left_behind_has_a_card() {
+        use crate::daemon_client::Incarnation;
+        let named = Some(Incarnation::from(Some("one-process".to_string())));
+        for (process, restored) in [
+            (None, false),
+            (None, true),
+            (named.clone(), false),
+            (named, true),
+        ] {
+            let tmp = tempdir().expect("tempdir");
+            let dir = tmp.path().join("myproj");
+            std::fs::create_dir_all(&dir).expect("project dir");
+            let roles: String = ["stuck-lead", "tidy-coder", "absent-reviewer"]
+                .iter()
+                .map(|name| {
+                    format!(
+                        "[[orchestrations.roles]]\nname = \"{name}\"\ncommand = \"claude\"\n\
+                         start = {}\n",
+                        *name == "stuck-lead"
+                    )
+                })
+                .collect();
+            std::fs::write(
+                dir.join(crate::project_config::CONFIG_FILE_NAME),
+                format!("[[orchestrations]]\nname = \"review\"\n{roles}"),
+            )
+            .expect("project file");
+            let team = load_project_config(&dir)
+                .expect("valid")
+                .expect("present")
+                .orchestrations
+                .remove(0);
+            crate::project_trust::approve_orchestration_for_test(&dir, &team);
+
+            let pane = Arc::new(StuckRolePaneController {
+                process: process.clone(),
+                stuck: true.into(),
+                opened: Default::default(),
+                closed: Default::default(),
+                inner: CapturingPaneController::new(),
+            });
+            let mut ui = default_ui();
+            let mut tm = TabManager::new(pane.clone());
+            let mut app = AppState::default();
+            if let Some(process) = &process {
+                app.learn_stream_incarnation(process.clone());
+            }
+            let state: SharedState = Arc::new(tokio::sync::RwLock::new(app));
+            let area = Rect::new(0, 0, 200, 50);
+            let act = |action, ui: &mut UiState, tm: &mut TabManager| {
+                let snapshot = state.blocking_read().clone();
+                let filtered = filter_sessions(&snapshot, ui);
+                let selected = filtered.first().map(|(id, _)| id.as_str());
+                let _ = dispatch_action(
+                    action,
+                    ui,
+                    pane.as_ref(),
+                    &state,
+                    tm,
+                    &snapshot,
+                    &filtered,
+                    selected,
+                    area,
+                );
+            };
+            if restored {
+                let view = crate::project_trust::TrustCheck::evaluate(
+                    &crate::project_trust::ApprovalStore::default(),
+                    dir.clone(),
+                    &dir,
+                    &team,
+                )
+                .view();
+                let saved_pane = config::SavedPane {
+                    dir: dir.to_string_lossy().into_owned(),
+                    name: "review".to_string(),
+                    command: String::new(),
+                    mode: None,
+                    orchestration: Some(config::OrchestrationSnapshot {
+                        version: 1,
+                        roles: team.roles.iter().map(|role| role.name.clone()).collect(),
+                        start_role_index: 0,
+                        orchestrator_prompt: String::new(),
+                        config_name: team.name.clone(),
+                        project_path: dir.to_string_lossy().into_owned(),
+                        started_role_indices: Vec::new(),
+                        display_title: None,
+                    }),
+                };
+                let held = PendingTrustRestore { saved_pane, view };
+                restore_held_orchestration(&mut ui, pane.as_ref(), &state, &mut tm, area, held);
+            } else {
+                ui.mode = UiMode::NewPaneForm;
+                ui.new_pane_form = Some(NewPaneFormState::new(
+                    dir,
+                    "myproj".to_string(),
+                    String::new(),
+                    vec![team],
+                ));
+                let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+                handle_new_pane_form_key(press(KeyCode::Right), &mut ui);
+                handle_new_pane_form_key(press(KeyCode::Enter), &mut ui);
+                let submit = handle_new_pane_form_key(press(KeyCode::Enter), &mut ui);
+                act(submit, &mut ui, &mut tm);
+            }
+            let said = ui.status_message.clone().expect("the failure is said").0;
+            assert!(said.contains("may still run: stuck-lead"), "{said}");
+            assert_eq!(tm.tab_count(), 1, "no tab opens");
+
+            ui.status_message = None;
+            let now = state.blocking_read().clone();
+            name_cards(&mut ui, &now);
+            let drawn = draw_ui_with_link_problem(&mut ui, &now, 160, 40, None)
+                .0
+                .join("\n");
+            assert!(drawn.contains("stuck-lead"), "{drawn}");
+            assert!(!drawn.contains("tidy-coder"), "{drawn}");
+            {
+                let st = state.blocking_read();
+                assert_eq!(st.sessions.len(), 1);
+                let card = st.sessions.values().next().unwrap();
+                assert_eq!(card.agent_id.as_deref(), Some("original-pane-0"));
+            }
+
+            let its = crate::pane::BoundPane::new("pane-0", process.clone().unwrap_or_default());
+            ui.mode = UiMode::Normal;
+            ui.selected_index = Some(0);
+            act(Action::Focus, &mut ui, &mut tm);
+            assert_eq!(*pane.opened.lock().unwrap(), std::slice::from_ref(&its));
+            assert_eq!(ui.mode, UiMode::PaneInput);
+
+            ui.mode = UiMode::Normal;
+            pane.stuck.store(false, std::sync::atomic::Ordering::SeqCst);
+            act(Action::CloseSelected, &mut ui, &mut tm);
+            assert_eq!(ui.mode, UiMode::CloseConfirm);
+            act(Action::ConfirmCloseSelected, &mut ui, &mut tm);
+            assert_eq!(*pane.closed.lock().unwrap(), [its]);
+            assert!(state.blocking_read().sessions.is_empty());
+        }
+    }
+
     /// Scenario: a saved, approved team whose lead runs Claude Code is restored,
     /// and the lead reports nothing yet, as one that waits at Claude Code's
     /// question whether to trust the folder. Its card is Claude Code's, not one
@@ -54651,6 +57415,7 @@ mod tests {
             orchestration_config: Some(team),
             seed_prompt: None,
             authoring_kind: None,
+            repository: None,
         });
         assert_eq!(cards, [AgentType::ClaudeCode, AgentType::Codex]);
     }
@@ -54669,6 +57434,7 @@ mod tests {
                 orchestration_config: None,
                 seed_prompt: None,
                 authoring_kind: None,
+                repository: None,
             })
         };
         assert_eq!(started_with("claude"), [AgentType::ClaudeCode]);
@@ -55345,6 +58111,7 @@ mod tests {
                 orchestration: view.orchestration.clone(),
                 digest: view.digest.clone(),
                 asked_by: "dispatch".to_string(),
+                from_repository: false,
             }],
         });
         state
@@ -55565,6 +58332,26 @@ mod tests {
             !rows.join("\n").contains("approval waiting"),
             "no badge while the review is open"
         );
+
+        // The theme's yellow behind the terminal's own background colour, so
+        // it reads in a light theme, whose yellow is dark, as in a dark one.
+        let mut ui = default_ui();
+        ui.mode = UiMode::Help;
+        poll_trust_requests(&mut ui, &snapshot, pc.as_ref());
+        let badge = std::cell::RefCell::new(Vec::new());
+        draw_then_paint(&mut ui, 120, 40, false, &[], |frame| {
+            let buffer = frame.buffer_mut();
+            let row = buffer.area.height - 1;
+            badge
+                .borrow_mut()
+                .extend((100..119).map(|x| buffer[(x, row)].clone()));
+        });
+        let text: String = badge.borrow().iter().map(|cell| cell.symbol()).collect();
+        assert_eq!(text, " 1 approval waiting", "the badge's cells");
+        for cell in badge.borrow().iter() {
+            assert_eq!((cell.fg, cell.bg), (Color::Yellow, Color::Reset));
+            assert!(cell.modifier.contains(Modifier::REVERSED), "{cell:?}");
+        }
 
         let mut ui = default_ui();
         *pc.approved.lock().unwrap() = true;
@@ -56826,6 +59613,7 @@ mod tests {
 
     fn open_request(dir: &std::path::Path, config: &OrchestrationConfig) -> Action {
         Action::SpawnPane(Box::new(NewPaneRequest {
+            repository: None,
             dir: dir.to_path_buf(),
             name: config.name.clone(),
             command: String::new(),
@@ -58453,6 +61241,7 @@ mod tests {
         let cfg = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "team".to_string(),
             roles: vec![OrchestrationRoleConfig {
                 agent: None,
@@ -58462,6 +61251,7 @@ mod tests {
                 description: None,
                 prompt_template: None,
                 clear: false,
+                size: None,
             }],
         };
         let (index, _) = tab_manager
@@ -59013,6 +61803,7 @@ mod tests {
     /// produces for the "regular dashboard pane" branch under test (PRD #154).
     fn plain_card_request(dir: &str) -> NewPaneRequest {
         NewPaneRequest {
+            repository: None,
             dir: std::path::PathBuf::from(dir),
             name: "card".to_string(),
             command: "echo hi".to_string(),
@@ -60073,6 +62864,7 @@ mod tests {
     ) {
         let (tx, mut rx) = tokio::sync::broadcast::channel(4);
         let record = crate::agent_pty::AgentRecord {
+            placement: None,
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
@@ -60860,10 +63652,12 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: false,
+            size: None,
         };
         let cfg = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "team".to_string(),
             roles: vec![role("orchestrator", true), role("worker", false)],
         };
@@ -60963,10 +63757,12 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: false,
+            size: None,
         };
         let cfg = OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "team".to_string(),
             roles: vec![role("orchestrator", true), role("worker", false)],
         };
@@ -61074,6 +63870,7 @@ mod tests {
                 let other = OrchestrationConfig {
                     default: false,
                     on_demand: false,
+                    branches: Default::default(),
                     name: "unaffected".into(),
                     roles: vec![role("orchestrator", true)],
                 };
@@ -62423,6 +65220,7 @@ mod tests {
             experimental,
             !hook_notices.is_empty(),
             false,
+            None,
         );
         let bar_rows = bottom_bar_rows(ui, area.width, area.height);
         let completed = terminal
@@ -62452,7 +65250,7 @@ mod tests {
                     &layout,
                     Utc::now(),
                 );
-                footer.render(frame, &features, hook_notices, None);
+                footer.render(frame, &features, hook_notices, None, None, ui);
                 late(frame);
             })
             .unwrap();
@@ -65091,6 +67889,7 @@ mod pane_closure_tests {
             description: None,
             prompt_template: None,
             clear: false,
+            size: None,
         }
     }
 
@@ -65098,6 +67897,7 @@ mod pane_closure_tests {
         OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: "team".to_string(),
             roles: vec![role("lead", true), role("coder", false)],
         }
@@ -65365,6 +68165,7 @@ mod config_drift_tests {
             description: None,
             prompt_template: None,
             clear: true,
+            size: None,
         }
     }
 
@@ -65372,6 +68173,7 @@ mod config_drift_tests {
         OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: name.to_string(),
             roles: roles
                 .iter()
@@ -65821,6 +68623,76 @@ mod config_drift_tests {
             )
             .is_some()
         );
+    }
+
+    /// Scenario: The close question of a team that leaves branches is up. Pressing c copies the whole command that deletes them, however long, and the question stays; with no branches it copies nothing.
+    #[spec::spec("substrate/branches/006")]
+    #[test]
+    fn branches_006_c_copies_the_whole_command_and_closes_nothing() {
+        let branch = format!("deck/build/1a2b3c4d/{}", "x".repeat(150));
+        let left = LeftBranches {
+            url: "https://github.com/acme/widgets".into(),
+            branches: vec![branch.clone()],
+        };
+        let state: SharedState = Default::default();
+        for (left, copied) in [
+            (
+                Some(left),
+                Some(format!(
+                    "git push https://github.com/acme/widgets --delete \\\n  refs/heads/{branch}"
+                )),
+            ),
+            (None, None),
+        ] {
+            let mut ui = UiState::new(DashboardConfig::default(), Default::default());
+            ui.mode = UiMode::CloseConfirm;
+            ui.close_confirm.left_branches = left;
+            let pc = Arc::new(SeamPanes);
+            let mut tabs = TabManager::new(pc.clone());
+            let _ = handle_key_event(
+                KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
+                &mut ui,
+                pc.as_ref(),
+                &state,
+                &mut tabs,
+                &AppState::default(),
+                &[],
+                Rect::new(0, 0, 100, 24),
+            );
+            assert_eq!(ui.pending_copy, copied);
+            assert_eq!(ui.mode, UiMode::CloseConfirm);
+        }
+    }
+
+    /// Scenario: On a deck in a cluster, a person closes one more coder of a team whose agents each have a sandbox. The question is about that agent alone: it says its sandbox is deleted, and shows no command that deletes the team's branches.
+    #[spec::spec("substrate/work/003")]
+    #[test]
+    fn work_003_the_question_of_one_role_names_no_branches() {
+        let mut snapshot = AppState::default();
+        for pane in ["1", "2"] {
+            snapshot.set_pane_placement(pane, pane, Default::default());
+        }
+        let tabs = TabManager::new(Arc::new(SeamPanes));
+        let plan = ClosePlan::Instance {
+            session_id: "two".into(),
+            pane_id: "2".into(),
+        };
+        let mut ui = UiState::new(DashboardConfig::default(), Default::default());
+        arm_close_confirmation(
+            &mut ui,
+            CloseConfirmState::default(),
+            CloseTarget::Session {
+                session_id: "two".into(),
+                agent_id: None,
+            },
+            plan.scope(),
+            close_preview_for_plan(&plan, &tabs, &snapshot),
+        );
+        let drawn = render_close_confirm_to_buffer(&ui.close_confirm, 100, 30);
+        let drawn: String = drawn.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(drawn.contains("Close this instance only?"), "{drawn}");
+        assert!(drawn.contains("sandbox"), "{drawn}");
+        assert!(!drawn.contains("git push"), "{drawn}");
     }
 
     /// Issue #929: the close dialog says an instance closes alone.
@@ -66458,6 +69330,28 @@ mod panic_teardown_tests;
 // PRD #1790 stage 2: the interrupted work list, its footer row and overlay.
 #[path = "ui_interrupted_work.rs"]
 mod interrupted_work_view;
+
+// PRD #2662: the Substrate connection form.
+#[path = "ui_substrate.rs"]
+mod substrate_view;
+
+/// PRD #2662 M9d: the Add a deck overlay.
+#[path = "ui_add_deck.rs"]
+mod add_deck_view;
+pub use add_deck_view::take_open_after_exit;
+
+/// PRD #2662 M9e: Remove deck, Upgrade and the credentials list of a deck in
+/// a cluster.
+#[path = "ui_manage_deck.rs"]
+mod manage_deck_view;
+
+// PRD #2662 M5a: the selected Substrate agent's blocked hosts.
+#[path = "ui_blocked.rs"]
+mod blocked_view;
+
+// PRD #2662 M9a: New agent on a deck in a cluster.
+#[path = "ui_repository_form.rs"]
+mod repository_view;
 
 // PRD #2905: the What's new hint, its list and Ask your agent.
 #[path = "ui_whats_new.rs"]

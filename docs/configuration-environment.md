@@ -27,7 +27,7 @@ DOT_AGENT_DECK_LOG=1 dot-agent-deck           # the new TUI starts a new daemon 
 
 `<temp dir>` is `$TMPDIR`, else `/tmp`. If another user owns `dot-agent-deck-<uid>` there, the daemon uses a sibling with a random suffix, and clients find it. On Windows the endpoints are the named pipes `\\.\pipe\dot-agent-deck-<user>-hook` and `\\.\pipe\dot-agent-deck-<user>-attach`.
 
-`dot-agent-deck daemon endpoint` prints where the running daemon listens. Every process that should reach the same daemon needs the same socket variables, or without them the same `XDG_RUNTIME_DIR` and `TMPDIR`; a TUI that looks elsewhere starts a daemon of its own. Put custom sockets in a directory only you can write to.
+`dot-agent-deck daemon endpoint` prints where the running daemon listens. Every process that should reach the same daemon needs the same socket variables, or without them the same `XDG_RUNTIME_DIR` and `TMPDIR`; a TUI that looks elsewhere starts a daemon of its own. Put custom sockets in a directory only you can write to. When DOT Deck says a socket path is too long, it names the path: the operating system limits a socket's path to about 100 characters, so set `XDG_RUNTIME_DIR`, or the variable that names that socket, to a shorter one.
 
 ## Logging
 
@@ -35,6 +35,8 @@ DOT_AGENT_DECK_LOG=1 dot-agent-deck           # the new TUI starts a new daemon 
 | --- | --- | --- |
 | `DOT_AGENT_DECK_LOG` | unset (a daemon keeps [its own short log](troubleshooting.md#the-daemons-own-log); other processes write none) | Turns on the full log file for the process that has it, including a daemon it starts. `1` or an empty value writes to `/tmp/dot-agent-deck.log` on macOS and Linux (`dot-agent-deck.log` in the temp directory on Windows); any other value is the file path. A daemon that has it writes there instead of to its own log. This file is never cut, so turn it off when you are done. A running daemon has to be restarted to pick it up ([Enabling Debug Logs](troubleshooting.md#enabling-debug-logs), which also covers the desktop app). |
 | `RUST_LOG` | `error,dot_agent_deck=info` | Verbosity of that log, in [`tracing` filter syntax](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html): `RUST_LOG=dot_agent_deck=debug` raises the deck to debug. Needs `DOT_AGENT_DECK_LOG`. |
+
+A deck in a Kubernetes cluster has `DOT_AGENT_DECK_LOG` set when it is installed, to its pod's output: [read it with `kubectl logs`](remote-kubernetes-troubleshooting.md#read-the-decks-log).
 
 A daemon started in the background also writes its output to `daemon.log` in the state directory.
 
@@ -82,7 +84,7 @@ In an agent's pane, `DOT_AGENT_DECK_ATTACH_SOCKET` names the deck's agent socket
 
 Over the agent socket an agent can send deck messages, `close` the panes it started, list `roles`, run `interrupted list` and `interrupted show`, and reload schedules. Everything else the desktop app and the TUI can do, such as starting, stopping or restarting agents, answering prompts or changing settings, is refused from an agent's pane on either socket; do it in the desktop app, the TUI or a terminal outside the deck. Stopping the deck (`daemon stop`) is refused too unless you let agents do it ([When an agent asks to stop the deck](#when-an-agent-asks-to-stop-the-deck)). A plain shell pane you open for yourself keeps the deck's own socket and the client commands it had. The deck tells the two apart by which pane a connection comes from; this keeps an agent from using the deck's own commands to act as you, and is not a sandbox against an agent set on getting around it.
 
-It does not stop a process that has left its pane, such as a background process whose parent exited or a helper several panes share (Codex's shared app server, for one); an agent you start by hand in your own shell pane; a command you type through an agent, such as `! dot-agent-deck daemon stop` in Claude Code; an agent reaching another deck on the same machine; or what any program running as your user can do directly, such as stopping the daemon with `kill`. On Windows, a process whose parent has exited counts as you. To keep an agent from these, run it as another user, in a container or in a VM.
+It does not stop a process that has left its pane, such as a background process whose parent exited or a helper several panes share (Codex's shared app server, for one); an agent you start by hand in your own shell pane; a command you type through an agent, such as `! dot-agent-deck daemon stop` in Claude Code; an agent reaching another deck on the same machine; or what any program running as your user can do directly, such as stopping the daemon with `kill`. On Windows, a process whose parent has exited counts as you. To keep an agent from these, isolate it: [What an agent on your computer or a server can reach](substrate-credentials.md#what-an-agent-on-your-computer-or-a-server-can-reach).
 
 ### When an agent asks to stop the deck
 

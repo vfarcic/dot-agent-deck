@@ -1,9 +1,10 @@
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::event::AgentType;
 use crate::inbox::{OrchestrationSubscriptions, RoleSubscriptions, Subscriptions};
+use crate::substrate::settings::SizeSettings;
 
 pub const CONFIG_FILE_NAME: &str = ".dot-agent-deck.toml";
 
@@ -301,7 +302,30 @@ pub struct OrchestrationConfig {
     /// daemon that advertises
     /// [`crate::daemon_protocol::CAP_ON_DEMAND_ORCHESTRATION`].
     pub on_demand: bool,
+    /// PRD #2662 M9f: how the branches of a team started from a repository
+    /// are named ([`crate::substrate::team_branches`]). A deck on a machine
+    /// names none.
+    pub branches: BranchPatterns,
     pub roles: Vec<OrchestrationRoleConfig>,
+}
+
+/// PRD #2662 M9f: `[orchestrations.branches]`. A branch is its pattern with
+/// `{orchestration}`, `{run}` and, for a worker's, `{role}` filled in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchPatterns {
+    /// The orchestrator's branch.
+    pub base: String,
+    /// Each worker's.
+    pub role: String,
+}
+
+impl Default for BranchPatterns {
+    fn default() -> Self {
+        Self {
+            base: "deck/{orchestration}/{run}/base".into(),
+            role: "deck/{orchestration}/{run}/{role}".into(),
+        }
+    }
 }
 
 /// PRD #111: minimal description of one occupied role slot, as seen by
@@ -428,6 +452,7 @@ impl OrchestrationConfig {
                 description: None,
                 prompt_template: None,
                 clear: true,
+                size: None,
             })
             .collect();
         // PRD #111 reviewer S2: first-wins on duplicate `role_index`,
@@ -465,6 +490,7 @@ impl OrchestrationConfig {
             // tab is a rebuild of panes that already exist, so nothing it
             // decides at open depends on this.
             on_demand: false,
+            branches: Default::default(),
             roles,
         }
     }
@@ -498,6 +524,11 @@ pub struct OrchestrationRoleConfig {
     pub description: Option<String>,
     pub prompt_template: Option<String>,
     pub clear: bool,
+    /// PRD #2662 M9g: the size of its sandbox on a deck in a cluster, each
+    /// number over the deck's default ([`crate::substrate::sizes`]). A deck
+    /// on a machine has none and ignores it.
+    /// Its image too, which the file has as the role's own key.
+    pub size: Option<SizeSettings>,
 }
 
 fn default_clear() -> bool {
@@ -555,6 +586,10 @@ struct RawOrchestration {
     /// both inherit it (omitted) and turn it off (`false`).
     #[serde(default)]
     on_demand: Option<bool>,
+    /// PRD #2662 M9f. A pattern omitted in a block that `extends` another is
+    /// the parent's.
+    #[serde(default)]
+    branches: RawBranchPatterns,
     /// Issue #705: inherit another block's roles wholesale, then patch them.
     ///
     /// Exists because three orchestrations that differ only in each role's
@@ -575,6 +610,12 @@ struct RawOrchestration {
     subscribe: Option<Vec<String>>,
     #[serde(default)]
     roles: Vec<RawRole>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct RawBranchPatterns {
+    base: Option<String>,
+    role: Option<String>,
 }
 
 /// One role as written. Every field but `name` is optional, because in a block
@@ -606,12 +647,56 @@ struct RawRole {
     prompt_template: Option<String>,
     #[serde(default)]
     clear: Option<bool>,
+    /// PRD #2662 M9g: [`OrchestrationRoleConfig::size`].
+    #[serde(default)]
+    size: Option<RawSize>,
+    /// PRD #2662: the image of its sandbox on a deck in a cluster.
+    #[serde(default)]
+    image: Option<String>,
     /// PRD #1666: topics this role receives, beyond its orchestration's.
     #[serde(default)]
     subscribe: Option<Vec<String>>,
     /// PRD #1666: the offer pools this role takes jobs from.
     #[serde(default)]
     take_offers: Option<Vec<String>>,
+}
+
+/// A role's `size`, whose numbers may be written with or without quotes.
+#[derive(Debug, Clone, Deserialize)]
+struct RawSize {
+    #[serde(default)]
+    cpu: Option<toml::Value>,
+    #[serde(default)]
+    memory: Option<toml::Value>,
+}
+
+impl RawSize {
+    /// Each number it names, over the one `role` inherits. Whether it is a
+    /// size is for the deck that uses it.
+    fn over(&self, inherited: Option<SizeSettings>) -> Option<SizeSettings> {
+        let text = |value: &toml::Value| match value {
+            toml::Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        let mut size = inherited.unwrap_or_default();
+        for (named, own) in [(&self.cpu, &mut size.cpu), (&self.memory, &mut size.memory)] {
+            if let Some(value) = named {
+                *own = Some(text(value));
+            }
+        }
+        Some(size)
+    }
+}
+
+/// `size` with the image a role names, over the one it inherits.
+fn with_image(size: Option<SizeSettings>, image: Option<&String>) -> Option<SizeSettings> {
+    let Some(image) = image else {
+        return size;
+    };
+    Some(SizeSettings {
+        image: Some(image.clone()),
+        ..size.unwrap_or_default()
+    })
 }
 
 impl TryFrom<RawProjectConfig> for ProjectConfig {
@@ -712,10 +797,11 @@ fn resolve_orchestration_at(
     }
 
     let this = &raw[index];
-    let (base, base_subscriptions, base_on_demand): (
+    let (base, base_subscriptions, base_on_demand, base_branches): (
         Vec<OrchestrationRoleConfig>,
         OrchestrationSubscriptions,
         bool,
+        BranchPatterns,
     ) = match &this.extends {
         None => Default::default(),
         Some(parent) => {
@@ -776,6 +862,7 @@ fn resolve_orchestration_at(
                 parent.roles.clone(),
                 parent_subscriptions.clone(),
                 parent.on_demand,
+                parent.branches.clone(),
             )
         }
     };
@@ -787,6 +874,10 @@ fn resolve_orchestration_at(
             name: this.name.clone(),
             default: this.default,
             on_demand: this.on_demand.unwrap_or(base_on_demand),
+            branches: BranchPatterns {
+                base: this.branches.base.clone().unwrap_or(base_branches.base),
+                role: this.branches.role.clone().unwrap_or(base_branches.role),
+            },
             roles,
         },
         subscriptions,
@@ -854,6 +945,10 @@ fn apply_role_patches(
                 if let Some(clear) = patch.clear {
                     role.clear = clear;
                 }
+                if let Some(size) = &patch.size {
+                    role.size = size.over(role.size.take());
+                }
+                role.size = with_image(role.size.take(), patch.image.as_ref());
             }
             None => {
                 // Nothing to inherit, so `command` is not optional here. Caught
@@ -877,6 +972,10 @@ fn apply_role_patches(
                     description: patch.description.clone(),
                     prompt_template: patch.prompt_template.clone(),
                     clear: patch.clear.unwrap_or_else(default_clear),
+                    size: with_image(
+                        patch.size.as_ref().and_then(|size| size.over(None)),
+                        patch.image.as_ref(),
+                    ),
                 });
             }
         }
@@ -1156,29 +1255,32 @@ pub fn default_orchestration<'a>(
     })
 }
 
+/// The project file `contents`, of the project in `dir`. Every reader of one
+/// comes through here, so an orchestration without a name is called after its
+/// project's folder everywhere, and a lookup by name finds what a client
+/// opened.
+pub(crate) fn parse_project_config(
+    contents: &str,
+    dir: &Path,
+) -> Result<ProjectConfig, toml::de::Error> {
+    let mut config: ProjectConfig = toml::from_str(contents)?;
+    for orch in &mut config.orchestrations {
+        if orch.name.is_empty() {
+            orch.name = resolve_orchestration_name(&orch.name, dir);
+        }
+    }
+    Ok(config)
+}
+
 pub fn load_project_config(dir: &Path) -> Result<Option<ProjectConfig>, ProjectConfigError> {
     let path = dir.join(CONFIG_FILE_NAME);
     match std::fs::read_to_string(&path) {
-        Ok(contents) => {
-            let mut config: ProjectConfig =
-                toml::from_str(&contents).map_err(|source| ProjectConfigError::Parse {
-                    path: path.display().to_string(),
-                    source,
-                })?;
-            // Round-10 reviewer #1: normalize empty orchestration names
-            // to the cwd-basename fallback at load time, so the daemon's
-            // `handle_delegate` lookup-by-name matches what
-            // `tab.rs::open_orchestration_tab` stored in the
-            // `TabMembership` / `Tab::Orchestration::name`. Both sides
-            // call this loader; doing the normalization here is the one
-            // place that keeps the contract consistent.
-            for orch in &mut config.orchestrations {
-                if orch.name.is_empty() {
-                    orch.name = resolve_orchestration_name(&orch.name, dir);
-                }
-            }
-            Ok(Some(config))
-        }
+        Ok(contents) => parse_project_config(&contents, dir)
+            .map(Some)
+            .map_err(|source| ProjectConfigError::Parse {
+                path: path.display().to_string(),
+                source,
+            }),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(ProjectConfigError::Io {
             path: path.display().to_string(),
@@ -1205,11 +1307,13 @@ mod tests {
             description: None,
             prompt_template: None,
             clear: true,
+            size: None,
         };
         let config = OrchestrationConfig {
             name: "team".to_string(),
             default: false,
             on_demand: false,
+            branches: Default::default(),
             roles: vec![role("orchestrator", true), role("coder", false)],
         };
         assert_eq!(
@@ -1230,6 +1334,7 @@ mod tests {
     }
 
     use super::*;
+    use spec::spec;
 
     // --- Issue #704: which orchestration a run opens when none was named ---
 
@@ -1515,6 +1620,36 @@ agent = \"claude\"
             variant.roles[1].declared_agent_type(),
             plain.orchestrations[0].roles[1].declared_agent_type(),
             "an inherited declaration must resolve identically to the one it came from"
+        );
+    }
+
+    /// Scenario: A project file gives one role an image and a size, and a second team extends it with another image for that role and one for a role that had none. Each role has the image of its own team beside the size it inherits, and a file without images has none.
+    #[spec("substrate/sizes/012")]
+    #[test]
+    fn sizes_012_a_role_names_its_image_and_a_patch_another() {
+        let cfg = parse(
+            "[[orchestrations]]\nname = \"a\"\n[[orchestrations.roles]]\nname = \"lead\"\n\
+             command = \"claude\"\nstart = true\n[[orchestrations.roles]]\nname = \"coder\"\n\
+             command = \"codex\"\nimage = \"one@sha256:1\"\nsize = { cpu = 2 }\n\
+             [[orchestrations]]\nname = \"b\"\nextends = \"a\"\n[[orchestrations.roles]]\n\
+             name = \"coder\"\nimage = \"two@sha256:2\"\n[[orchestrations.roles]]\n\
+             name = \"lead\"\nimage = \"three@sha256:3\"\n",
+        );
+        let of = |team: usize, role: usize| {
+            let size = cfg.orchestrations[team].roles[role].size.clone();
+            size.map(|size| (size.image.unwrap_or_default(), size.cpu.unwrap_or_default()))
+        };
+        let pair = |image: &str, cpu: &str| Some((image.to_string(), cpu.to_string()));
+        assert_eq!(of(0, 0), None);
+        assert_eq!(of(0, 1), pair("one@sha256:1", "2"));
+        assert_eq!(of(1, 0), pair("three@sha256:3", ""));
+        assert_eq!(of(1, 1), pair("two@sha256:2", "2"));
+        let said = crate::config_validation::validate_config(&cfg);
+        assert!(
+            said.iter().any(|issue| issue
+                .message
+                .contains("'coder' has an image that is not one")),
+            "{said:?}"
         );
     }
 

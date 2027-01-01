@@ -226,6 +226,14 @@ pub fn stdio_is_sockets(_pid: u32) -> bool {
     true
 }
 
+/// Whether process `pid` of this machine is an OpenCode 2 private server: an
+/// OpenCode executable run as `serve … --stdio`, on sockets.
+pub fn is_private_server(pid: u32) -> bool {
+    crate::platform::proc::executable_of(pid).is_some_and(|exe| exe_is_opencode(&exe))
+        && arguments_of(pid).is_some_and(|argv| serves_stdio(&argv))
+        && stdio_is_sockets(pid)
+}
+
 /// `root` and every process below it in `rows`, breadth first, each once.
 pub fn subtree(rows: &[ProcRow], root: i32) -> Vec<&ProcRow> {
     let mut children: HashMap<i32, Vec<&ProcRow>> = HashMap::new();

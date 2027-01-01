@@ -259,6 +259,7 @@ async fn chain_smoke_pi_002_worker_receives_delegate_and_signals_work_done_inner
          later, or wait for confirmation."
     );
     let signal = DelegateSignal {
+        size: None,
         pane_id: ORCH_PANE.to_string(),
         task,
         to: vec![WORKER_ROLE.to_string()],

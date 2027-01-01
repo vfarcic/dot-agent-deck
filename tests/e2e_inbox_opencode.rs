@@ -1247,7 +1247,29 @@ const OLD_MAY_WRITE: &str = "inboxWrite(child, { may: { q: id, ...ref } })";
 /// possession TTL while it still holds the task, long enough for the deck to hand out an automatic
 /// repeat and short enough that the watcher keeps its stream. Returns the
 /// task id once the repeat's `not_handed` (or its prompt) is in.
+///
+/// The deck has a third of a keepalive between the TTL running out and the
+/// plugin resuming. A busy machine can run the deck later than that; no repeat
+/// is handed out then and there is nothing to test, so the stall is set up
+/// again with a fresh deck, [`STALL_SETUPS`] times in all.
 fn stalled_repeat(config: Value) -> (OpenCode, String) {
+    for _ in 1..STALL_SETUPS {
+        if let Ok(stalled) = stalled_repeat_once(config.clone()) {
+            return stalled;
+        }
+        eprintln!("the plugin resumed before the deck handed out e:2; stalling a fresh one");
+    }
+    stalled_repeat_once(config).unwrap_or_else(|events| {
+        panic!("precondition: the stall let the deck hand out e:2; events={events}")
+    })
+}
+
+/// How often [`stalled_repeat`] sets its stall up before it fails.
+const STALL_SETUPS: usize = 3;
+
+/// One stall of [`stalled_repeat`]; the fixture's events when the deck handed
+/// out no repeat during it.
+fn stalled_repeat_once(config: Value) -> Result<(OpenCode, String), String> {
     let keepalive = common::load_scaled(Duration::from_millis(300));
     let ms = |d: Duration| u64::try_from(d.as_millis()).unwrap();
     let mut config = config;
@@ -1269,18 +1291,16 @@ fn stalled_repeat(config: Value) -> (OpenCode, String) {
                 .is_some_and(|refs| refs.iter().any(|r| r["id"] == id && r["e"] == 2))
         }) || op.prompts().len() > 1
     };
-    assert!(
-        common::wait_until(WAIT, || repeated(&op)),
-        "precondition: the stall let the deck hand out e:2; events={:?}",
-        op.events()
-    );
+    if !common::wait_until(WAIT, || repeated(&op)) {
+        return Err(format!("{:?}", op.events()));
+    }
     assert_eq!(
         op.watchers().len(),
         1,
         "precondition: the watcher kept its stream through the stall: {}",
         timeline(&op)
     );
-    (op, id)
+    Ok((op, id))
 }
 
 /// The grant that answered the plugin's final check for attempt `e` of `id`.

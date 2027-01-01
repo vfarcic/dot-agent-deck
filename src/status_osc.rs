@@ -129,6 +129,9 @@ pub enum OscState {
     /// `clear`: the record of an earlier report is taken back. Read only of a
     /// [`StartupQuestion`], whose end it is.
     Clear,
+    /// The first `idle` of an agent nothing else announces, with no question
+    /// up ([`Osc7501Scanner::announcing_ready`]). No sequence says it.
+    Ready,
 }
 
 impl OscState {
@@ -162,6 +165,8 @@ pub struct OscSignal {
 pub enum StatusUpdate {
     Working,
     Idle,
+    /// Its prompt is up, before any hook of its ran.
+    Ready,
     /// Error, with the agent's message when it gave one.
     Error(Option<String>),
     /// Needs Input, with what the agent is waiting on when it said.
@@ -183,6 +188,7 @@ impl OscSignal {
         match self.state {
             OscState::Working => StatusUpdate::Working,
             OscState::Idle | OscState::Done | OscState::Clear => StatusUpdate::Idle,
+            OscState::Ready => StatusUpdate::Ready,
             OscState::Error => StatusUpdate::Error(self.msg.clone()),
             OscState::Blocked if self.kind.as_deref() == Some("permission") => {
                 StatusUpdate::Permission(self.msg.clone())
@@ -261,6 +267,17 @@ impl Osc7501Scanner {
             announces: osc.before_query.filter(|_| conpty && osc.answers_query),
             ..Self::new(osc.app)
         }
+    }
+
+    /// PRD #2662: also say when the agent first reports `idle` with none of
+    /// its startup questions up. For an agent whose first hook comes with its
+    /// first prompt and which runs without the deck's wrapper, which says so
+    /// otherwise.
+    pub fn announcing_ready(mut self) -> Self {
+        if let Some(startup) = &mut self.startup {
+            startup.announces_ready = true;
+        }
+        self
     }
 
     /// Whether this reads an agent's startup question alone.
@@ -454,6 +471,8 @@ struct StartupQuestion {
     over: bool,
     /// The agent's own state said so, no hook.
     ready: bool,
+    /// Whether that is reported ([`Osc7501Scanner::announcing_ready`]).
+    announces_ready: bool,
 }
 
 /// The most questions a [`StartupQuestion`] remembers; a further one takes the
@@ -484,11 +503,19 @@ impl StartupQuestion {
             return Some(signal);
         }
         let asked = self.waiting.len();
+        let first_idle = self.announces_ready
+            && !self.over
+            && asked == 0
+            && (signal.state, &id) == (OscState::Idle, &None);
         self.waiting
             .retain(|(asked, _)| !ends_question(signal.state, id.as_deref(), asked.as_deref()));
         if self.waiting.is_empty() {
             self.ready |= signal.state != OscState::Clear;
             self.over |= self.ready;
+        }
+        if first_idle {
+            signal.state = OscState::Ready;
+            return Some(signal);
         }
         if self.waiting.len() == asked {
             return None;
@@ -1019,6 +1046,35 @@ mod tests {
         );
         assert!(updates(&mut scanner, b"\x1b]7501;?\x07").is_empty());
         assert_eq!(scanner.take_query(), None);
+    }
+
+    /// PRD #2662: a Codex no wrapper announces says itself, once, that its
+    /// prompt is up; not after a question of its or a hook, which put it on
+    /// its card, and not where a wrapper runs it.
+    #[test]
+    fn an_unwrapped_codexs_first_idle_says_its_prompt_is_up() {
+        let read = |mut scanner: Osc7501Scanner, text: &str| {
+            let mut out = Vec::new();
+            scanner.scan(text.as_bytes(), &mut out);
+            out.iter().map(OscSignal::update).collect::<Vec<_>>()
+        };
+        let codex = || startup_scanner(&crate::event::AgentType::Codex);
+        let idle = "\x1b]7501;state=idle:app=codex\x07";
+        let twice = format!("{idle}{idle}");
+        assert_eq!(
+            read(codex().announcing_ready(), &twice),
+            [StatusUpdate::Ready]
+        );
+        assert_eq!(read(codex(), &twice), []);
+        let mut started = codex().announcing_ready();
+        started.session_started();
+        assert_eq!(read(started, idle), []);
+        let asked = format!(
+            "\x1b]7501;state=blocked:id=startup/trust:app=codex\x07\
+             \x1b]7501;state=clear:id=startup/trust:app=codex\x07{idle}{idle}"
+        );
+        let said = read(codex().announcing_ready(), &asked);
+        assert_eq!(said[1..], [StatusUpdate::Idle, StatusUpdate::Ready]);
     }
 
     /// Scenario: Codex reports its folder-trust question under a record of its

@@ -404,6 +404,20 @@ pub fn validate_config(config: &ProjectConfig) -> Vec<ValidationIssue> {
             });
         }
 
+        // PRD #2662 M9f: a team no deck in a cluster could start, in a file
+        // that names its branches: any other may be for no such deck.
+        let team = crate::substrate::team_branches::Team::from(orch);
+        if !orch.roles.is_empty()
+            && orch.branches != Default::default()
+            && let Err(why) = crate::substrate::team_branches::preview(&team, &orch.branches)
+        {
+            issues.push(ValidationIssue {
+                severity: Severity::Warning,
+                scope: orch.name.clone(),
+                message: format!("{why}. A deck in a cluster refuses to start this team"),
+            });
+        }
+
         // Exactly one start role.
         let start_count = orch.roles.iter().filter(|r| r.start).count();
         if start_count != 1 {
@@ -441,6 +455,25 @@ pub fn validate_config(config: &ProjectConfig) -> Vec<ValidationIssue> {
                     severity: Severity::Error,
                     scope: orch.name.clone(),
                     message: format!("role '{}' has an empty command", role.name),
+                });
+            }
+            // PRD #2662 M9g: only a deck in a cluster reads it.
+            if let Some(size) = &role.size
+                && let Some((what, why)) = crate::substrate::sizes::refused(size)
+            {
+                issues.push(ValidationIssue {
+                    severity: Severity::Warning,
+                    scope: orch.name.clone(),
+                    message: format!(
+                        "role '{}' has {} that is not one: {why}. A deck in a cluster \
+                         refuses to start this team",
+                        role.name,
+                        if what == "image" {
+                            "an image"
+                        } else {
+                            "a size"
+                        }
+                    ),
                 });
             }
         }
@@ -590,6 +623,7 @@ mod tests {
             },
             prompt_template: None,
             clear: true,
+            size: None,
         }
     }
 
@@ -597,9 +631,27 @@ mod tests {
         OrchestrationConfig {
             default: false,
             on_demand: false,
+            branches: Default::default(),
             name: name.to_string(),
             roles,
         }
+    }
+
+    /// Scenario: `validate` reads a project file whose team has two roles that would share a branch. Nothing says so when the file has no `[orchestrations.branches]` table: only a deck in a cluster names branches. With one, the notice names the two roles.
+    #[spec::spec("substrate/branches/001")]
+    #[test]
+    fn branches_001_validate_speaks_of_branches_only_when_the_file_names_them() {
+        let roles = ["lead", "a b", "a-b"].map(|name| make_role(name, name == "lead"));
+        let mut team = make_orchestration("build", roles.to_vec());
+        let said = |team: &OrchestrationConfig| {
+            let issues = validate_config(&make_orch_config(vec![team.clone()]));
+            let mut said = issues.iter().map(|issue| issue.message.clone());
+            said.find(|said| said.contains("branch"))
+        };
+        assert_eq!(said(&team), None);
+        team.branches.base = "team/{run}".into();
+        let why = said(&team).unwrap();
+        assert!(why.contains("role a b and role a-b"), "{why}");
     }
 
     fn make_orch_config(orchestrations: Vec<OrchestrationConfig>) -> ProjectConfig {
@@ -776,6 +828,7 @@ description = "Does worker tasks"
                     description: None,
                     prompt_template: None,
                     clear: true,
+                    size: None,
                 },
             ],
         )]);
@@ -801,6 +854,7 @@ description = "Does worker tasks"
                     description: Some("malicious".to_string()),
                     prompt_template: None,
                     clear: true,
+                    size: None,
                 },
             ],
         )]);
@@ -826,6 +880,7 @@ description = "Does worker tasks"
                     description: Some("slashy".to_string()),
                     prompt_template: None,
                     clear: true,
+                    size: None,
                 },
             ],
         )]);
@@ -851,6 +906,7 @@ description = "Does worker tasks"
                     description: Some("backslash".to_string()),
                     prompt_template: None,
                     clear: true,
+                    size: None,
                 },
             ],
         )]);
@@ -1380,6 +1436,7 @@ description = "Does worker tasks"
             name: name.to_string(),
             default,
             on_demand: false,
+            branches: Default::default(),
             roles: vec![make_role("orchestrator", true), make_role("worker", false)],
         }
     }
@@ -1459,6 +1516,7 @@ description = "Does worker tasks"
                 name: "placeholder".to_string(),
                 default: true,
                 on_demand: false,
+                branches: Default::default(),
                 roles: vec![],
             },
             declaring("real", false),

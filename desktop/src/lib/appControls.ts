@@ -1,4 +1,4 @@
-import type { DeckView, SavedTaskTarget } from "../types";
+import type { BlockedHostTarget, DeckView, SavedTaskTarget } from "../types";
 import type { AgentStep } from "../hooks/useOverviewView";
 import type { DeckMove } from "./deckOrder";
 
@@ -141,6 +141,20 @@ export type AppControls = {
   stepAgent: (step: AgentStep) => string | undefined;
   /** Show only the agents that need the user, or every agent. */
   setNeedsYouFilter: (on: boolean) => string | undefined;
+  /**
+   * PRD #2662 M5a — open the blocked hosts list of agent `target` (the
+   * tile's or row's Blocked line). Served by the overview.
+   */
+  openBlockedHosts: (target: BlockedHostTarget) => void;
+  /**
+   * PRD #2662 M5a — allow `target.host` for that agent alone: `undefined`
+   * once allowed, or why not.
+   */
+  allowBlockedHost: (target: BlockedHostTarget & { host: string }) => string | undefined | Promise<string | undefined>;
+  /** PRD #2662 M5a — allow `target.host` for every agent on the agent's deck (`network.allow`). */
+  allowBlockedHostOnDeck: (target: BlockedHostTarget & { host: string }) => string | undefined | Promise<string | undefined>;
+  /** PRD #2662 M5a — close the blocked hosts list. */
+  closeBlockedHosts: () => void;
 };
 
 /**

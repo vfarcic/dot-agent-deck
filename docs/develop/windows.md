@@ -300,6 +300,8 @@ From Linux, macOS or Windows, `dot-agent-deck connect` can open the terminal UI 
 - **`remote test` says the deck could not be started**: install it there, or run `remote add` again when it has moved. If the machine itself changed, for example from Linux to Windows, `remote test` notices and corrects your deck list.
 - **The deck's folder there** may have only letters, digits, spaces and `._+-\()` in its path.
 
+**A deck in a Kubernetes cluster** is reached from native Windows as from Linux and macOS, through `kubectl` ([Run a Deck in a Kubernetes Cluster](../remote-kubernetes.md)): `dot-agent-deck remote add --kubernetes` and `dot-agent-deck connect`. It is not tried yet. The commands `dot-agent-deck cluster-deck prepare` and `owner-commands` print are written for a Linux or macOS shell, so run those in WSL. The deck itself and its agents run in the cluster, on Linux; a deck on a Windows machine runs its agents on that machine, not in [Agent Substrate](../substrate.md).
+
 ### Run the daemon as a service
 
 This is part of the native Windows **preview**; see [this page](#the-user-page-for-a-release-that-has-windows-builds) for what else works there. The service is a Task Scheduler task. It runs as you, without administrator rights, and starts when you log in. Its name is `dot-agent-deck-daemon-` and your account's ID, so it stays the same if your user name changes. Install prints the name, in something like:

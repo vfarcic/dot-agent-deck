@@ -1,0 +1,26 @@
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
+#
+# The agent image of images/Dockerfile with Antigravity's CLI added. The
+# published image leaves it out, because we found no permission from Google to
+# pass the program on; downloading it for your own use is between you and
+# Google (https://antigravity.google/terms).
+#
+#   docker build -f images/Dockerfile.antigravity --build-arg BASE=<agent image> images
+#
+# PRD #2662. The KinD tests run this image (scripts/substrate-kind.sh image
+# --e2e). To put Antigravity in the published image instead, move the
+# `agy-*` stages and the last RUN into images/Dockerfile's `agent`.
+ARG BASE
+
+# One stage per architecture, each release asset checked against its SHA-256.
+# renovate.json's manager moves the version and the checksum of both.
+FROM scratch AS agy-amd64
+ADD --checksum=sha256:308f1921e3148e6bd0a3414c033b2e131eca530016c633bb3a0283c7c2d5130b https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.5/agy_cli_linux_x64.tar.gz /agy.tar.gz
+FROM scratch AS agy-arm64
+ADD --checksum=sha256:d6e8f61839a3a4a6fa9e81c2c2621dca02949173f1fa6bc5676f89b8b65abd77 https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.5/agy_cli_linux_arm64.tar.gz /agy.tar.gz
+FROM agy-${TARGETARCH} AS agy
+
+FROM ${BASE}
+RUN --mount=type=tmpfs,target=/tmp --mount=type=bind,from=agy,source=/agy.tar.gz,target=/mnt/agy.tar.gz \
+    tar -xzf /mnt/agy.tar.gz -C /usr/local/bin --no-same-owner --transform 's/^antigravity$/agy/' antigravity \
+    && HOME=/tmp/version agy --version

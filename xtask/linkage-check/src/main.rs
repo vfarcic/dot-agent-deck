@@ -133,6 +133,9 @@ mod code_cleanup_scope;
 /// together. Tests only; the rule reads two files and shells out to nothing.
 #[cfg(test)]
 mod contract_breaks;
+/// PRD #2662: the desktop's tests and `tests/CATALOG.md` name each other,
+/// which the catalog rules, reading `tests/` and `src/`, do not see.
+mod desktop_catalog;
 /// PRD #743: no hard-coded colour under `desktop/src` outside the `:root`
 /// palette, so the desktop app's light/dark appearance cannot rot by attrition.
 /// Tests only — the rule and its scanner both live in the module, and nothing
@@ -197,6 +200,9 @@ mod gh_aw_lock_consistency;
 /// sources. Like `desktop_project_boundary` this carries a live rule — rule 13
 /// in [`RULES`] — as well as its own tests.
 mod git_program_literal;
+/// PRD #2662 M9b: `cargo xtask images`, which builds the deck's two images
+/// into the development KinD cluster through `scripts/substrate-kind.sh`.
+mod images;
 /// Issue #3041: size limits for `CLAUDE.md` and each skill's Markdown, so the
 /// agent instructions do not grow back after a trim. Tests only.
 #[cfg(test)]
@@ -279,6 +285,10 @@ mod reap_orphans;
 /// validator is `scripts/release-channel-vars.sh`, driven here under `bash`.
 #[cfg(all(test, unix))]
 mod release_channel_vars;
+/// PRD #2662: the script that publishes a release's images and chart, and the
+/// two workflows that run it. Tests only, and Unix only.
+#[cfg(all(test, unix))]
+mod release_images;
 /// Issue #2878: a release is published only when every asset is on its
 /// draft. `scripts/release-publish-gate.sh` driven under `bash` against an
 /// offline `gh`, and the job graph of `release.yml` and `release-publish.yml`
@@ -1177,6 +1187,12 @@ const RULES: &[Rule] = &[
         summary: removed_feature_guard::SUMMARY,
         check: rule_removed_feature_guard,
     },
+    Rule {
+        number: 22,
+        name: desktop_catalog::NAME,
+        summary: desktop_catalog::SUMMARY,
+        check: rule_desktop_catalog,
+    },
 ];
 
 /// Everything the rules read, resolved once before any of them runs.
@@ -1703,6 +1719,9 @@ fn main() -> ExitCode {
     if matches!(args.first().map(String::as_str), Some("docs-eval")) {
         return xtask_docs_eval::run(&repo_root(), &args[1..]);
     }
+    if matches!(args.first().map(String::as_str), Some("images")) {
+        return images::run(&repo_root(), &args[1..]);
+    }
     if matches!(args.first().map(String::as_str), Some("affected-checks")) {
         return affected_checks::run(&repo_root(), &args[1..]);
     }
@@ -2050,6 +2069,12 @@ fn duplicate_heading_failures(headings: &BTreeMap<String, Vec<CatalogHeading>>) 
 /// `removed_feature_guard`.
 fn rule_removed_feature_guard(inputs: &Inputs) -> Vec<String> {
     removed_feature_guard::run(&inputs.root)
+}
+
+/// Rule 22 (PRD #2662). Its own read of the desktop's tests; see
+/// `desktop_catalog`.
+fn rule_desktop_catalog(inputs: &Inputs) -> Vec<String> {
+    desktop_catalog::run(&inputs.root)
 }
 
 fn rule_catalog_heading_used_once(inputs: &Inputs) -> Vec<String> {

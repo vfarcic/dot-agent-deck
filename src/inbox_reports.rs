@@ -785,7 +785,9 @@ pub(super) fn dispatch_ended_for(
 
 /// A unit's `dispatch ended` outcome (D7): a deck notice in a live caller's
 /// inbox, held in the accepted-report ledger like any dispatch result, or a
-/// recovery row when the caller is orphaned, gone, or its inbox refused it.
+/// recovery row when the caller is orphaned, gone, or its inbox refused it. A
+/// deck that keeps its team's work owes a caller without room the notice
+/// instead, since a row does not outlive the deck (PRD #2662).
 fn dispatch_ended(
     st: &mut HubState,
     reports: &mut ReportState,
@@ -852,11 +854,14 @@ fn dispatch_ended(
     content.provenance = Some(entry.provenance.clone());
     match st
         .inbox
-        .post_direct(Instant::now(), caller.clone(), content)
+        .post_direct(Instant::now(), caller.clone(), content.clone())
     {
         Ok(id) => {
             reports.accepted.insert(id.to_string(), entry);
             after.wakes.push(caller);
+        }
+        Err(error) if st.keeps_team_work && error.is_for_room() => {
+            st.owe(caller, content, Some(entry), Vec::new());
         }
         Err(error) => {
             tracing::warn!(

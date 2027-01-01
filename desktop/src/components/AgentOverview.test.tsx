@@ -18,12 +18,14 @@ import "../styles.css";
 import stylesheetSource from "../styles.css?raw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureFleet, createFixtureSnapshot, FIXTURE_DAEMON_ID, FIXTURE_PENDING_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID, FIXTURE_UNREACHABLE_DAEMON_ID } from "../data/fixture";
-import { DEFAULT_DESKTOP_SETTINGS, type DesktopSettingsDto, PENDING_DECK_MESSAGE, pendingDeckSnapshot, statusFromDaemon, unconfiguredDeckSnapshot } from "../lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, type DesktopSettingsDto, type DesktopSnapshotDto, mapDesktopSnapshot, PENDING_DECK_MESSAGE, pendingDeckSnapshot, statusFromDaemon, unconfiguredDeckSnapshot } from "../lib/bridge";
 import { tuiStatusWords } from "../test/tuiStatusWords";
+import statusWords from "../../../tests/fixtures/agent-status-words.json";
 import { DISPLAY_LIMITS } from "../lib/displayText";
 import { ENDED_ROLE_WORDS } from "../lib/endedRoles";
+import { statusWord, statusWordLabel } from "../lib/statusWords";
 import { UNREPORTED } from "../types";
-import type { AgentSession, DeckRuntimeState, DeckSnapshot, DeckView } from "../types";
+import type { AgentSession, DaemonAgentStatus, DeckRuntimeState, DeckSnapshot, DeckView } from "../types";
 
 /**
  * The overview's central claim is that it mounts no terminal. Spying on the
@@ -43,6 +45,7 @@ import { DeckShell } from "../App";
 import logoUrl from "../assets/logo.svg";
 import { agentDomKey, agentKey, AgentOverview, ALL_OVERVIEW_COLUMNS, countByStatus, OVERVIEW_CLOCK_TICK_MS, anonymousOrchestrationKey, DEFAULT_OVERVIEW_COLUMNS, gridTemplateFor, groupAgents, groupKey, hoistedCwdOf, orderedColumns, OVERVIEW_COLUMNS_STORAGE_KEY, PERMANENT_COLUMN, readStoredColumns, type OverviewAgent, type OverviewGroupKind, overviewFilterFacts, toOverviewAgent } from "./AgentOverview";
 import { filterDashboardAgents } from "../lib/dashboardFilter";
+import { AgentTile } from "./AgentTile";
 import { OpenPullRequest } from "../lib/githubLinks";
 
 // Existing overview/deck navigation cases exercise the experimental surface.
@@ -3342,6 +3345,23 @@ describe("Waiting in the status counts (issue #1757)", () => {
       { status: "idle", count: 1 },
     ]);
   });
+
+  /// Scenario: count a group holding an idle agent, one that has not reported yet (which reads Idle) and a pane that runs no agent the deck knows. The pane's row says `no agent` and no count includes it, as the TUI's stats bar counts none (CLAUDE.md rule 22).
+  it("leaves a pane that runs no agent out of the status counts", () => {
+    const of = (daemonStatus: DaemonAgentStatus) => ({ status: statusFromDaemon(daemonStatus), daemonStatus }) as unknown as OverviewAgent;
+    expect(countByStatus([of("idle"), of("idle"), of("no_agent")])).toEqual([{ status: "idle", count: 2 }]);
+    expect(statusWordLabel(statusWord(of("no_agent")))).toBe("no agent");
+  });
+
+  /// Scenario: read each record of tests/fixtures/agent-status-words.json, whose row statuses the Rust tests hold the app to. Its table row and the status counts both say the word the TUI's card shows, so a shell a message could not be delivered to reads `error` on each and is counted there (CLAUDE.md rule 22).
+  it("reads one record alike in the table and the counts", () => {
+    for (const { name, row, word, counted } of statusWords.cases) {
+      const daemonStatus = row as DaemonAgentStatus;
+      const agent = { status: statusFromDaemon(daemonStatus), daemonStatus } as unknown as OverviewAgent;
+      expect(statusWordLabel(statusWord(agent)), name).toBe(word);
+      expect(countByStatus([agent]), name).toEqual(counted === null ? [] : [{ status: counted, count: 1 }]);
+    }
+  });
 });
 
 describe("The daemon's status words (issue #2411)", () => {
@@ -3393,6 +3413,74 @@ describe("The daemon's status words (issue #2411)", () => {
   });
 });
 
+describe("an agent whose start failed for good (PRD #2662 M9a)", () => {
+  beforeEach(() => window.localStorage.clear());
+
+  const DID_NOT_START = "Did not start: the cluster has no room for the agent: no worker has room for the actor";
+  /** The words of an agent at work, which an agent that never started must not read as. */
+  const WORKING_WORDS = ["running", "working", "thinking", "compacting"];
+
+  /**
+   * The failed start as a connected cluster deck lists it, through the
+   * projection a live deck renders. A failed start never ran its agent, so it
+   * sent no hook; the desktop crate sends it the status `error`
+   * (`map_agent`, pinned by `start_009_a_failed_start_maps_to_error_not_running`).
+   */
+  function startFailedAgent(template: AgentSession): AgentSession {
+    type DtoAgent = DesktopSnapshotDto["agents"][number];
+    const mapped = mapDesktopSnapshot({
+      connection: { status: "connected", deckId: template.daemonId ?? FIXTURE_DAEMON_ID, socketPath: "/tmp/test.sock",
+        deckKind: "remote", clientProtocolVersion: 11, clientBuildVersion: "test" },
+      agents: [{
+        id: "26", paneId: "pane-26", displayName: "In the cluster", agentType: "pi", cliName: "pi",
+        incarnation: "start-failed-a", rows: 24, cols: 80, status: "error", toolCount: 0, cwd: "/work",
+        tab: { kind: "dashboard" }, placement: "Substrate · start failed", startFailedLine: DID_NOT_START,
+      } as DtoAgent],
+      protocolVersion: 11, source: "daemon",
+    }).agents[0];
+    // The precondition: the deck reads it as the failed start the tile shows.
+    expect(mapped.startFailedLine).toBe(DID_NOT_START);
+    expect(mapped.placement).toBe("Substrate · start failed");
+    return { ...template, ...mapped, daemonId: template.daemonId };
+  }
+
+  /// Scenario: A connected cluster deck lists an agent whose start failed for good, which never sent a hook. The Dashboard's row for it reads Error with the error mark, as the TUI's card does, and not Running or Working (nor Thinking or Compacting); the agent's projected status is failed, not running.
+  it("substrate/start/009: the Dashboard row of a failed start reads error, not working", () => {
+    window.history.replaceState({}, "", "/?fixture=1");
+    const base = createFixtureSnapshot("crowded");
+    const agent = startFailedAgent(base.agents[0] as AgentSession);
+    renderOverview({ snapshot: { ...base, agents: [agent] } });
+    const row = screen.getByTestId(`overview-agent-${agentDomKey(agent)}`);
+    const label = row.querySelector(".overview-state .status-label")?.textContent?.toLowerCase() ?? "";
+    for (const word of WORKING_WORDS) {
+      expect(label, `the row's status reads ${JSON.stringify(label)}`).not.toContain(word);
+      expect(row.querySelector(`.overview-state .agent-state-mark.status-${word}`), `the row's mark is ${word}`).toBeNull();
+    }
+    expect(label).toBe("error");
+    expect(row.querySelector(".overview-state .agent-state-mark.status-error"), "the row's error mark").not.toBeNull();
+    expect(agent.status, "the deck's status column for it").not.toBe("running");
+    expect(agent.status).toBe("failed");
+  });
+
+  /// Scenario: The same failed start's pane is open. Its header shows the `Did not start:` line and its status reads Error with the error mark, as the TUI's card does, and not Running or Working (nor Thinking or Compacting).
+  it("substrate/start/009: the pane header of a failed start reads error, not working", () => {
+    const base = createFixtureSnapshot("crowded");
+    const agent = startFailedAgent(base.agents[0] as AgentSession);
+    render(<AgentTile agent={agent} mode="live"
+      onTerminalInput={vi.fn(async () => {})} onTerminalResize={vi.fn(async () => {})} />);
+    const card = screen.getByRole("article");
+    expect(within(card).getByTestId(`start-failed-line-${agent.id}`)).toHaveTextContent(DID_NOT_START);
+    const header = card.querySelector("header");
+    const label = header?.querySelector(".status-label")?.textContent?.toLowerCase() ?? "";
+    for (const word of WORKING_WORDS) {
+      expect(label, `the header's status reads ${JSON.stringify(label)}`).not.toContain(word);
+      expect(header?.querySelector(`.agent-state-mark.status-${word}`), `the header's mark is ${word}`).toBeNull();
+    }
+    expect(label).toBe("error");
+    expect(header?.querySelector(".agent-state-mark.status-error"), "the header's error mark").not.toBeNull();
+  });
+});
+
 describe("an orchestration role whose agent exited (issue #1965)", () => {
   beforeEach(() => window.localStorage.clear());
 
@@ -3431,8 +3519,31 @@ describe("an orchestration role whose agent exited (issue #1965)", () => {
     expect(within(mixed).queryByText("elsewhere")).not.toBeInTheDocument();
   });
 
+  /// Scenario: A connected deck runs an orchestration whose coder ran in Substrate and ended when the deck lost its link for
+  /// good, and whose reviewer, also in Substrate, ended otherwise. The coder's Exited row carries the Substrate · link lost
+  /// badge, the reviewer's plain Substrate, in the words the TUI's ended card uses, and a local role's row none (PRD #2662 M3).
+  it("keeps an ended Substrate role's badge on its row, link lost when the deck lost its link", () => {
+    window.history.replaceState({}, "", "/?fixture=1");
+    const snapshot = deckWithEndedRole();
+    const local = snapshot.endedRoles![1]!;
+    snapshot.endedRoles = [
+      local,
+      { ...local, paneId: "5", agentId: "5", roleIndex: 2, roleName: "lost-coder", reason: "its Substrate link was lost", headline: "lost-coder ended: its Substrate link was lost", placement: "Substrate · link lost" },
+      { ...local, paneId: "6", agentId: "6", roleIndex: 3, roleName: "done-reviewer", headline: "done-reviewer exited: its command exited (code 1)", placement: "Substrate" },
+    ];
+    renderOverview({ snapshot });
+    const rows = screen.getAllByTestId("overview-ended-role");
+    const row = (name: string) => rows.find((candidate) => candidate.querySelector(".overview-ended-name")?.textContent === name) as HTMLElement;
+    const badge = within(row("lost-coder")).getByTestId("overview-ended-placement");
+    expect(badge).toHaveClass("placement-badge");
+    expect(badge).toHaveTextContent("Substrate · link lost");
+    expect(badge).toHaveAttribute("title", "Ran in Substrate · link lost");
+    expect(within(row("done-reviewer")).getByTestId("overview-ended-placement")).toHaveTextContent(/^Substrate$/);
+    expect(within(row("reviewer")).queryByTestId("overview-ended-placement")).toBeNull();
+  });
+
   /// Scenario: Every role of an orchestration has exited, so no live agent is left to group them by. The dashboard still shows
-  /// the orchestration, headed by its title, with each role's Exited row in role order.
+  /// the orchestration, headed by its title, with each role's Exited row in role order, and its Close button.
   it("gives an orchestration whose roles have all exited a group of its own", () => {
     window.history.replaceState({}, "", "/?fixture=1");
     const snapshot = deckWithEndedRole();
@@ -3445,7 +3556,7 @@ describe("an orchestration role whose agent exited (issue #1965)", () => {
     const group = screen.getByTestId(/^overview-group-orchestration/);
     expect(within(group).getByRole("heading", { level: 3 })).toHaveTextContent("Release review");
     expect(within(group).getAllByTestId("overview-ended-role").map((row) => row.querySelector(".overview-ended-name")?.textContent)).toEqual(["coder", "reviewer"]);
-    expect(within(group).queryByTestId("overview-close-orchestration")).not.toBeInTheDocument();
+    expect(within(group).getByTestId("overview-close-orchestration")).toBeInTheDocument();
   });
 
   /// Scenario: With a dashboard filter active, the exited rows have no agent for the filter to match, so they are left out,

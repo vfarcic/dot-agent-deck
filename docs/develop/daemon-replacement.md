@@ -27,14 +27,14 @@ One-shot CLI commands use an ungated handle on purpose (`an_ungated_client_keeps
 
 ## The process binding
 
-**Agent ids, viewer tokens and TUI pane ids are counters that restart at 1 in each daemon process.** A replacement of the same build passes every compatibility check and can hold unrelated agents under the ids a client still has.
+**Agent ids and TUI pane ids are counters that restart at 1 in each daemon process.** A viewer token starts with such a counter too, and its 128 random bits (PRD #2662) make a repeat unlikely, not impossible. A replacement of the same build passes every compatibility check and can hold unrelated agents under the ids a client still has.
 
 `AttachResponse::instance_id` on the `Hello` reply names the daemon process, and `Incarnation` in `src/daemon_client.rs` carries it. The rules:
 
 - **Record the incarnation beside every agent id a client holds**, taken from the `Hello` on the connection that listed, started or attached the agent. Never re-read it from a later listing, frame or resync.
 - **Act through `DaemonClient::bound_to(incarnation)`.** The handle sends the request only on a connection whose own `Hello` names that process. Otherwise it sends nothing and fails with `ClientError::DaemonRestarted`, which both clients show as the agent being gone. For a run of requests before any id is known, such as an orchestration launch, bind the whole run first with `bound_to_current`.
 - **A missing incarnation fails closed.** `Incarnation::same_process` is never true for an unnamed process, and a handle bound to one sends nothing (`ClientError::DaemonUnnamed`).
-- **Bind a resize that carries a viewer token**, although resize is not gated: a replacement may recognise a recycled token as another client's viewer.
+- **Bind a resize that carries a viewer token**, although resize is not gated: a replacement that recognised a recycled token would take it for another client's viewer.
 - The binding is checked in the client only. A field for the daemon to compare would protect only against a sender that skips the `Hello`, and that sender would skip the field too.
 
 A changed process says that the old agent is not reachable through this daemon. It does not prove that the agent's own process stopped, because a crash or a `SIGKILL` runs no teardown ([`daemon-teardown-paths.md`](daemon-teardown-paths.md)).

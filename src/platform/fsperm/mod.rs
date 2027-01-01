@@ -93,6 +93,18 @@ pub(crate) use windows::{
     make_own_dir_private, task_descriptor_untrusted_writer, untrusted_folder_writer,
     untrusted_path_writer,
 };
+// Windows-only (PRD #2662), for the cluster deck's saved state: a file opened
+// without following a link, and refused when someone else could have written
+// it. Their Unix counterparts are `O_NOFOLLOW` and `cluster_state`'s own
+// `metadata.uid()` and write-bit checks.
+#[cfg(windows)]
+pub(crate) use windows::{refuse_untrusted_file, set_open_without_following};
+
+// For tests elsewhere that need a file or folder somebody else can change, or a
+// link that takes no privilege to create.
+#[cfg(all(windows, test))]
+pub(crate) use windows::tests::{grant_users, junction};
+
 // Issue #3108: what a restore test may expect depends on it.
 #[cfg(all(windows, test))]
 pub(crate) use windows::knows_every_account;

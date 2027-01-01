@@ -68,14 +68,16 @@ pub fn accept_ctrl_c() {
 /// We do not wait for the child — the spawned daemon stays up after this
 /// returns; callers poll the attach endpoint to know when it is ready.
 pub fn spawn_daemon_serve_detached_with_exe(state_dir: &Path, exe: &Path) -> std::io::Result<u32> {
-    spawn_daemon_serve_detached_without_env(state_dir, exe, &[])
+    spawn_daemon_serve_detached_without_env(state_dir, exe, &[], &[])
 }
 
-/// [`spawn_daemon_serve_detached_with_exe`], with each variable in `remove`
+/// [`spawn_daemon_serve_detached_with_exe`], with `args` after `daemon serve`
+/// and each variable in `remove`
 /// left out of the child's otherwise inherited environment (PRD #1487).
 pub fn spawn_daemon_serve_detached_without_env(
     state_dir: &Path,
     exe: &Path,
+    args: &[&str],
     remove: &[&str],
 ) -> std::io::Result<u32> {
     crate::platform::fsperm::ensure_owner_only_dir(state_dir)?;
@@ -83,7 +85,13 @@ pub fn spawn_daemon_serve_detached_without_env(
     let base = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
 
     if job_breakaway_needed() {
-        match spawn_with_flags(exe, &log_path, base | CREATE_BREAKAWAY_FROM_JOB, remove) {
+        match spawn_with_flags(
+            exe,
+            &log_path,
+            base | CREATE_BREAKAWAY_FROM_JOB,
+            args,
+            remove,
+        ) {
             Ok(pid) => return Ok(pid),
             // `CreateProcess` rejects `CREATE_BREAKAWAY_FROM_JOB` with
             // ERROR_ACCESS_DENIED when the job does not permit breakaway. We
@@ -102,7 +110,7 @@ pub fn spawn_daemon_serve_detached_without_env(
         }
     }
 
-    spawn_with_flags(exe, &log_path, base, remove)
+    spawn_with_flags(exe, &log_path, base, args, remove)
 }
 
 /// Spawn `exe daemon serve` with `flags`, wiring stdin to `NUL` and
@@ -115,6 +123,7 @@ fn spawn_with_flags(
     exe: &Path,
     log_path: &Path,
     flags: u32,
+    args: &[&str],
     remove: &[&str],
 ) -> std::io::Result<u32> {
     use std::os::windows::process::CommandExt;
@@ -132,6 +141,7 @@ fn spawn_with_flags(
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("daemon")
         .arg("serve")
+        .args(args)
         .stdin(stdin)
         .stdout(stdout)
         .stderr(stderr)

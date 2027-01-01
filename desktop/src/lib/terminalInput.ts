@@ -58,8 +58,41 @@ function leaseState(agent: AgentSession): SendResult | undefined {
   return undefined;
 }
 
-/** Resolve one agent's terminal-input state. */
-export function terminalInputState(agent: AgentSession): TerminalInputState {
+/**
+ * PRD #2662 M9a — what typing into the terminal of an agent whose start
+ * failed for good says: the words the TUI shows when you type into the same
+ * pane (`embedded_pane::START_FAILED_MESSAGE`, CLAUDE.md rule 22).
+ */
+export const START_FAILED_NOTICE = "The agent did not start — pane is disconnected. Close it to start over.";
+
+/**
+ * PRD #2662 M9h — the same where the agent may be started again: names
+ * **Start again** and its key (`embedded_pane::START_AGAIN_MESSAGE`).
+ */
+export const START_AGAIN_NOTICE = "The agent did not start — pane is disconnected. Press t on the dashboard to Start again, or close it.";
+
+/**
+ * PRD #2662 M9b — what typing into the terminal of an agent that ended with
+ * its sandbox kept says: the TUI's words for the same pane
+ * (`embedded_pane::SANDBOX_KEPT_MESSAGE`, CLAUDE.md rule 22).
+ */
+export const SANDBOX_KEPT_NOTICE = "The agent ended and its sandbox was kept — pane is disconnected. Close it to delete the sandbox.";
+
+/**
+ * PRD #2662 M9i — what typing into the terminal of an agent whose sandbox
+ * ended with it says (`embedded_pane::SANDBOX_LOST_MESSAGE`), and where it may
+ * be started again with more memory (`embedded_pane::START_LARGER_MESSAGE`).
+ */
+export const SANDBOX_LOST_NOTICE = "The agent ended and its sandbox is gone — pane is disconnected. Close it to start over.";
+export const START_LARGER_NOTICE = "The agent was stopped at its memory limit — pane is disconnected. Press t on the dashboard to Start again larger, or close it.";
+
+/** Resolve one agent's terminal-input state. `startAgain`: this window offers Start again for it. */
+export function terminalInputState(agent: AgentSession, startAgain = false): TerminalInputState {
+  // Before the lease: the agent never ran, so nothing about its pane is
+  // being claimed, and this is the sentence that says what to do.
+  if (agent.startFailedLine) return { state: undefined, readOnly: true, tone: "blocked", notice: startAgain ? START_AGAIN_NOTICE : START_FAILED_NOTICE };
+  if (agent.sandboxLost) return { state: undefined, readOnly: true, tone: "blocked", notice: startAgain ? START_LARGER_NOTICE : SANDBOX_LOST_NOTICE };
+  if (agent.keptLine) return { state: undefined, readOnly: true, tone: "blocked", notice: SANDBOX_KEPT_NOTICE };
   const lease = leaseState(agent);
   if (lease) {
     return {

@@ -17,14 +17,21 @@ import { AgentTile, type AgentTileProps } from "./components/AgentTile";
 import { createPaneStepsChannel, usePaneSteps, type PaneStepsChannel } from "./lib/paneSteps";
 import { ConfirmDialog, type ConfirmAction, type ConfirmChoice, type ConfirmState } from "./components/ConfirmDialog";
 import { UpgradeDialog, type UpgradeTarget } from "./components/UpgradeDialog";
-import { AddDeckDialog, AddDeckOpener, type AddDeckStarted } from "./components/AddDeck";
+import { ClusterManageDialog, ClusterManageOpener, type ClusterManageOpening } from "./components/ClusterManageDialog";
+import { AddDeckDialog, AddDeckOpener, type AddDeckOpening, type AddDeckStarted } from "./components/AddDeck";
+import { chooseDeckSelection } from "./components/DeckSelector";
+import { CLUSTER_SETUP_WORDS, type AddedDeck } from "./lib/clusterSetup";
 import { SettingsSheet } from "./components/SettingsSheet";
+import { StartAgainContext, startAgainDraft, type StartAgainTarget } from "./lib/startAgain";
+import type { FailedStart } from "./lib/repositoryStart";
 import { OpenPullRequest, linkAnswers, type FleetReferenceTarget, type LinkAnswer } from "./lib/githubLinks";
 import { isCommitUrl, isIssueUrl } from "./lib/checkedReferences";
 import { isPullRequestUrl } from "./lib/pullRequest";
 import { LocalUpgradeFlow } from "./components/LocalUpgradeFlow";
 import { SelfUpgradeBanner, SelfUpgradeRailButton, noticeOf } from "./components/SelfUpgradeNotice";
 import { tauriSelfUpgradeApi } from "./lib/selfUpgrade";
+import { SETTINGS_SECTIONS } from "./lib/settingsRegistry";
+import { substrateDeckChoices } from "./lib/substrate";
 import { fixtureSelfUpgradeApi } from "./data/fixture";
 import { useSelfUpgradeCheck } from "./hooks/useSelfUpgradeCheck";
 import { SettingsBridgeProvider } from "./lib/settingsBridge";
@@ -322,7 +329,15 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
    * does, so finishing or cancelling it returns to that screen. The
    * Dashboard's Add a deck button and the Daemon selector's entry both open it.
    */
-  const openAddDaemon = useCallback(() => setOverlay("addDaemon", true), [setOverlay]);
+  /* PRD #2662 M9d: what the control that opened it asked for (Change install
+     settings' Ask an agent opens it on the cluster choice). */
+  const [addDeckOpening, setAddDeckOpening] = useState<AddDeckOpening | undefined>(undefined);
+  const openAddDaemon = useCallback((opening?: AddDeckOpening) => {
+    setAddDeckOpening(opening);
+    setOverlay("addDaemon", true);
+  }, [setOverlay]);
+  /** PRD #2662 M9e — the change to a deck in a cluster being asked about or running. */
+  const [clusterManage, setClusterManage] = useState<ClusterManageOpening | undefined>(undefined);
   const closeAddDaemon = useCallback(() => setOverlay("addDaemon", false), [setOverlay]);
   /* Reported 2026-12-07 — once the agent Add a deck started is running, its
      pane opens over the screen the dialog was on, with the keyboard in its
@@ -672,6 +687,21 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     setWhatsNewAsking(true);
     void readWhatsNewAsk().then(open, (cause: unknown) => open({ intro: "", directory: null, problem: cause instanceof Error ? cause.message : String(cause) }));
   }, [askWhatsNewList, readWhatsNewAsk]);
+  /* PRD #2662 M9h: Start again, on the dashboard and in a pane alike. */
+  const [startAgain, setStartAgain] = useState<StartAgainTarget & { start: FailedStart }>();
+  const repositoryStart = runtime.repositoryStart;
+  const startAgainRuntime = useMemo<NewAgentRuntime | undefined>(() => (
+    whatsNewFormRuntime && repositoryStart ? { ...whatsNewFormRuntime, repositoryStart, substrate: runtime.substrate } : undefined
+  ), [repositoryStart, runtime.substrate, whatsNewFormRuntime]);
+  const startAgainAsked = useRef(false);
+  const openStartAgain = useCallback((target: StartAgainTarget) => {
+    if (!repositoryStart || startAgainAsked.current) return;
+    startAgainAsked.current = true;
+    void repositoryStart.failedStart(target.deckId, target.agentId).then(
+      (start) => setStartAgain({ ...target, start }),
+      (cause: unknown) => setTrustNotice({ message: cause instanceof Error ? cause.message : String(cause) }),
+    ).finally(() => { startAgainAsked.current = false; });
+  }, [repositoryStart]);
   const closeWhatsNewForm = useCallback(() => setWhatsNewForm(undefined), []);
   const star = useStarPrompt(runtime, setStarNotice, !whatsNew.launched);
   /**
@@ -874,14 +904,16 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     const stopped = () => setView((current) => current === agentView ? { kind: "overview" } : current);
     const overviewAgent = toOverviewAgent(paneAgent);
     // Issue #2436: a role of an orchestration is also offered closing the whole orchestration.
-    const question = stopAgentConfirmation(overviewAgent, paneDeck.connection, runtime.runAction, stopped, runtime.previewWorktreeClose, orchestrationOf(overviewAgent, paneDeck.agents.map(toOverviewAgent)));
+    const question = stopAgentConfirmation(overviewAgent, paneDeck.connection, runtime.runAction, stopped, runtime.previewWorktreeClose, orchestrationOf(overviewAgent, paneDeck.agents.map(toOverviewAgent), paneDeck.endedRoles));
     const tracked = (stop: ConfirmAction) => async (choice: ConfirmChoice) => {
       const attempt = { view: agentView };
       stoppingAttempt.current = attempt;
       try { await stop(choice); } finally { if (stoppingAttempt.current === attempt) stoppingAttempt.current = undefined; }
     };
     // Issue #2436: closing the whole orchestration is a stop of this agent too, tracked the same way.
-    setAgentStopConfirm({ ...question, ownerView: agentView, action: tracked(question.action), ...(question.alternative ? { alternative: { ...question.alternative, action: tracked(question.alternative.action) } } : {}) });
+    const { alternative } = question;
+    const whole = alternative && { ...alternative, question: { ...alternative.question, action: tracked(alternative.question.action) } };
+    setAgentStopConfirm({ ...question, ownerView: agentView, action: tracked(question.action), alternative: whole });
     return undefined;
   }, [agentView, confirmationOpen, paneAgent, paneDeck, paneDeckAttachable, runtime.runAction]);
   const agentStopContext = agentView && paneDeckAttachable && paneAgent ? { confirmStopAgent: confirmPaneStop } : undefined;
@@ -963,17 +995,20 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   const reopenWhatsNew = whatsNew.reopen;
   const whatsNewContext = useMemo(() => ({ show: () => { setOverlay("settings", false); reopenWhatsNew(); } }), [reopenWhatsNew, setOverlay]);
   /* PRD #2905 review — what every startup dialog waits behind, a list reopened from Settings (on its way or open) included; the star reminder also waits for the connection banner, What's new does not (`WhatsNewGate`). That only one of them opens at a time is each gate's `useStartupTurn`, not a condition here. */
-  const startupDialogsClear = startupNotice.launched && !confirmationOpen && !localUpgrade.pending && !selfUpgradeOpen && !newAgentOpen && !whatsNewAsking && !whatsNewForm && !whatsNew.reopened && !overlaysOpen.settings;
+  const startupDialogsClear = startupNotice.launched && !confirmationOpen && !localUpgrade.pending && !selfUpgradeOpen && !newAgentOpen && !whatsNewAsking && !whatsNewForm && !startAgain && !whatsNew.reopened && !overlaysOpen.settings;
   const starReady = !connectionBanner && startupDialogsClear;
   return (
     <WhatsNewContext.Provider value={whatsNewContext}>
+    <StartAgainContext.Provider value={startAgainRuntime ? openStartAgain : undefined}>
     <OpenPullRequest.Provider value={openPullRequest}>
       <AddDeckOpener.Provider value={openAddDaemon}>
+      <ClusterManageOpener.Provider value={runtime.clusterSetup ? setClusterManage : undefined}>
         <NavigationRail screen={screen} overlays={overlaysOpen} context={railContext} connection={runtime.snapshot.connection} update={<SelfUpgradeRailButton check={selfUpgrade} onOpen={openSelfUpgrade} />} />
         {screenNode}
         {agentStopConfirm && <ConfirmDialog state={agentStopConfirm} onClose={() => setAgentStopConfirm(undefined)} />}
         {selfUpgradeDaemon && selfUpgrade && selfUpgradeApi && <LocalUpgradeFlow entry="notice" copies={{ check: selfUpgrade, api: selfUpgradeApi }} daemon={selfUpgradeDaemon.daemon} runtime={runtime} onClose={() => { setSelfUpgradeDaemon(undefined); recheckSelfUpgrade(); }} />}
-        <ShellSettings runtime={runtime} settings={settings} open={overlaysOpen.settings ?? false} onClose={() => setOverlay("settings", false)} addDaemonOpen={overlaysOpen.addDaemon ?? false} onCloseAddDaemon={closeAddDaemon} onAddDeckStarted={openAddDeckAgent} />
+        <ShellSettings runtime={runtime} settings={settings} open={overlaysOpen.settings ?? false} onClose={() => setOverlay("settings", false)} addDaemonOpen={overlaysOpen.addDaemon ?? false} addDeckOpening={addDeckOpening} onCloseAddDaemon={closeAddDaemon} onAddDeckStarted={openAddDeckAgent} />
+        {clusterManage && runtime.clusterSetup && <ClusterManageDialog api={runtime.clusterSetup} opening={clusterManage} onClose={() => setClusterManage(undefined)} />}
         {localUpgrade.target && <UpgradeDialog target={localUpgrade.target} runtime={runtime} onClose={localUpgrade.close} autoStart />}
         <StartupNoticeGate blocks={startupNotice.blocks} ready={startupDialogsClear} onClose={startupNotice.close} onOpenLink={startupNotice.openLink} />
         {/* PRD #2905: the dialogs that open by themselves — the startup notice, the Antigravity notice, What's new, the trust review and the star reminder, in that order — open one at a time: `useStartupTurn`, which each gate below asks. */}
@@ -994,14 +1029,33 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
             }}
           />
         )}
+        {startAgain && startAgainRuntime && (
+          <NewAgentDialog
+            runtime={startAgainRuntime}
+            initialDeckId={startAgain.deckId}
+            draft={startAgainDraft(startAgain.deckId, startAgain.start)}
+            again={startAgain}
+            onClose={() => setStartAgain(undefined)}
+            onAppeared={(target) => {
+              setStartAgain(undefined);
+              openAgentView(railContext, { ...target, from: "overview" });
+            }}
+            onNotAppeared={({ deckName: onDeck, agentName }) => {
+              setStartAgain(undefined);
+              setTrustNotice({ message: `Started ${agentName ? displayText(agentName, DISPLAY_LIMITS.name) : "an agent"} on ${onDeck}, but the daemon has not listed it yet.` });
+            }}
+          />
+        )}
         <StarPromptGate due={star.due} ready={starReady} onChoose={star.choose} />
         <AntigravityNoticeGate due={antigravityNotice.due} ready={starReady} onChoose={antigravityNotice.choose} />
         {/* Issue #2330: a review a deck asked for waits behind what the star reminder waits behind. */}
         <TrustRequestGate runtime={runtime} fleet={runtime.fleet} ready={starReady} onNotice={setTrustNotice} />
         {/* PRD #1886 part B: an agent is waiting on the answer, so the question opens over whatever is open. */}
         <AgentPermissionGate runtime={runtime} fleet={runtime.fleet} onNotice={setTrustNotice} />
+      </ClusterManageOpener.Provider>
       </AddDeckOpener.Provider>
     </OpenPullRequest.Provider>
+    </StartAgainContext.Provider>
     </WhatsNewContext.Provider>
   );
 }
@@ -1334,7 +1388,7 @@ function Toast({ message, detail, onDismiss, warnings, onDismissWarning, restart
  * holds the runtime, so this is where the bridge is; see
  * `lib/settingsBridge.tsx` for why it is a context and not a fifth panel prop.
  */
-function ShellSettings({ runtime, settings, open, onClose, addDaemonOpen = false, onCloseAddDaemon, onAddDeckStarted }: { runtime: DeckRuntimeState; settings: DesktopSettingsState; open: boolean; onClose: () => void; addDaemonOpen?: boolean; onCloseAddDaemon?: () => void; onAddDeckStarted?: (target: AddDeckStarted) => void }) {
+function ShellSettings({ runtime, settings, open, onClose, addDaemonOpen = false, addDeckOpening, onCloseAddDaemon, onAddDeckStarted }: { runtime: DeckRuntimeState; settings: DesktopSettingsState; open: boolean; onClose: () => void; addDaemonOpen?: boolean; addDeckOpening?: AddDeckOpening; onCloseAddDaemon?: () => void; onAddDeckStarted?: (target: AddDeckStarted) => void }) {
   // Memoised so the context value is stable across renders; `runtime.testEndpoint`
   // is itself stable for the lifetime of the bridge.
   //
@@ -1358,15 +1412,47 @@ function ShellSettings({ runtime, settings, open, onClose, addDaemonOpen = false
       return apply ? apply(() => runtimeRename(deck, name)) : runtimeRename(deck, name);
     };
   }, [runtimeRename, apply]);
+  // PRD #2662: the decks the Substrate panel offers — the ones in a cluster
+  // that the app shows, the selected deck first, which the panel opens on. With
+  // none, Settings has no Substrate section.
+  const substrateSelected = runtime.snapshot.connection.deckId;
+  const substrateDeckKey = runtime.fleet.map((deck) => `${deck.connection.deckId ?? ""}\u0000${deck.connection.clusterDeck === true}\u0000${deckName(deck.connection)}`).join("\u0001");
+  const substrateDecks = useMemo(
+    () =>
+      substrateDeckChoices(
+        substrateDeckKey
+          .split("\u0001")
+          .map((row) => row.split("\u0000"))
+          .map(([id, inCluster, label]) => ({ id: id || undefined, clusterDeck: inCluster === "true", label })),
+        substrateSelected,
+      ),
+    [substrateDeckKey, substrateSelected],
+  );
+  const clusterDeckShown = substrateDecks.length > 0;
+  const settingsSections = useMemo(
+    () => (clusterDeckShown ? SETTINGS_SECTIONS : SETTINGS_SECTIONS.filter((section) => section.id !== "substrate")),
+    [clusterDeckShown],
+  );
   const settingsBridge = useMemo(
     () => ({
       testEndpoint: runtime.testEndpoint,
+      substrate: runtime.substrate,
+      substrateDecks,
       renameDeck,
       defaultDeckName,
       checkDeckName,
     }),
-    [runtime.testEndpoint, renameDeck, defaultDeckName, checkDeckName],
+    [runtime.testEndpoint, runtime.substrate, substrateDecks, renameDeck, defaultDeckName, checkDeckName],
   );
+  /* PRD #2662 M9d: Open it now, once Set it up by hand added a deck — the
+     Daemon selector moves to it, as choosing it there does. The app lists a
+     newly registered deck within a few seconds of its registration. */
+  const openAddedDeck = (deck: AddedDeck): string | undefined => {
+    if (!deck.selection || !settings.clusterDecks?.some((listed) => listed.id === deck.selection)) {
+      return `${deck.name} is not in the Daemon selector yet: the app lists a new deck within a few seconds of adding it, so press ${CLUSTER_SETUP_WORDS.openNow} again in a moment.`;
+    }
+    return chooseDeckSelection(settings, deck.selection);
+  };
   return (
     <SettingsBridgeProvider value={settingsBridge}>
       <SettingsSheet
@@ -1379,10 +1465,11 @@ function ShellSettings({ runtime, settings, open, onClose, addDaemonOpen = false
         problem={settings.problem}
         loaded={settings.loaded}
         mode={runtime.mode}
+        sections={settingsSections}
       />
       {/* Issue #2663 — Add a deck, which starts the agent that installs the
           deck on another machine; Settings → Daemons keeps the form. */}
-      {addDaemonOpen && onCloseAddDaemon && <AddDeckDialog runtime={runtime} onClose={onCloseAddDaemon} onStarted={onAddDeckStarted} />}
+      {addDaemonOpen && onCloseAddDaemon && <AddDeckDialog runtime={runtime} onClose={onCloseAddDaemon} onStarted={onAddDeckStarted} onOpenDeck={openAddedDeck} {...(addDeckOpening ? { opening: addDeckOpening } : {})} />}
     </SettingsBridgeProvider>
   );
 }

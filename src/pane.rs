@@ -329,13 +329,20 @@ pub struct AgentSpawnOptions<'a> {
     /// Issue #1496: the authoring kind of a New agent form start whose seed
     /// the TUI delivers itself (a `schedule` or `dispatcher` card), so the daemon records it on the agent. Read only
     /// with `remember_command`, the form start it belongs to; `None` for every
-    /// other start.
+    /// other start. A kind that is not
+    /// [`known_to_every_daemon`](crate::authoring_seeds::AuthoringKind::known_to_every_daemon)
+    /// (the Add a deck overlay's, PRD #2662 M9d) is one the daemon composes
+    /// and delivers instead, on a deck that advertises it.
     pub authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
     /// PRD #1790 review R7: the TUI's daemon-empty restore replays this pane
     /// from the saved workspace, so the daemon refuses it when its automatic
     /// restore already brought the same agent back. `false` for every other
     /// start.
     pub from_snapshot: bool,
+    /// PRD #2662 M9a: on a deck in a cluster, the repository the agent works
+    /// on, in place of a directory
+    /// ([`crate::daemon_client::StartAgentOptions`]).
+    pub repository: Option<crate::substrate::repository::RepositorySource>,
 }
 
 impl Default for AgentSpawnOptions<'_> {
@@ -353,6 +360,7 @@ impl Default for AgentSpawnOptions<'_> {
             remember_command: false,
             authoring_kind: None,
             from_snapshot: false,
+            repository: None,
         }
     }
 }
@@ -538,6 +546,17 @@ pub trait PaneController: Send + Sync {
     /// overrides this to read its `StreamBackend.agent_id`.
     fn pane_agent_id(&self, _pane_id: &str) -> Option<String> {
         None
+    }
+    /// PRD #2662: whether the daemon behind this controller is a deck in a
+    /// cluster, whose agents each run in a sandbox of their own. It may block
+    /// for a few seconds; `None` when the daemon has not answered in time.
+    fn deck_in_cluster(&self) -> Option<bool> {
+        Some(false)
+    }
+    /// [`Self::deck_in_cluster`] if the daemon has answered already, without
+    /// waiting.
+    fn deck_in_cluster_if_answered(&self) -> Option<bool> {
+        Some(false)
     }
     /// Issue #929: whether an orchestration with `on_demand` set to
     /// `on_demand` may be opened through this controller —

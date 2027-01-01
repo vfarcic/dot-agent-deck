@@ -669,7 +669,11 @@ pub async fn connection_of(
         }
         _ => {}
     }
-    Connection { endpoint, caller }
+    Connection {
+        endpoint,
+        caller,
+        bound: None,
+    }
 }
 
 /// [`place_settled`] for `peer` against `registry`'s panes, on this host,
