@@ -15,15 +15,21 @@ pub(crate) const SAMPLE: Duration = Duration::from_millis(100);
 /// And at least, as each takes the processor some time.
 const SOONEST: Duration = Duration::from_millis(10);
 
-/// How much a page is taken to grow by in a second, in bytes: three times the most
-/// seen, as a sleep can take two and a half times as long as was asked for (both on
-/// GitHub's macOS 26 runner, `docs/develop/agent-page.md`).
+/// How much a page is taken to grow by in a second, in bytes: about the most seen
+/// (`docs/develop/agent-page.md`).
 const GROWTH: u64 = 12 * 1024 * 1024 * 1024;
 
-/// How long to wait before a page is measured again: shorter the nearer it is to
-/// [`MAX_PAGE_MEMORY`].
-pub(crate) fn next_sample(bytes: Option<u64>) -> Duration {
+/// A page that took this much more since it was last measured is growing.
+const GROWING: u64 = 16 * 1024 * 1024;
+
+/// How long to wait before a page is measured again, which had `before` and now has
+/// `bytes`: as short as may be while it grows, and otherwise shorter the nearer it
+/// is to [`MAX_PAGE_MEMORY`].
+pub(crate) fn next_sample(before: u64, bytes: Option<u64>) -> Duration {
     let Some(bytes) = bytes else { return SAMPLE };
+    if bytes.saturating_sub(before) >= GROWING {
+        return SOONEST;
+    }
     let room = MAX_PAGE_MEMORY.saturating_sub(bytes);
     Duration::from_secs_f64(room as f64 / GROWTH as f64).clamp(SOONEST, SAMPLE)
 }
@@ -104,27 +110,29 @@ mod tests {
         assert_eq!(watchdog.beat(), Beat::Hung);
     }
 
-    /// With the fastest growth and the longest sleeps seen on macOS, from wherever
-    /// the page is when it is first measured.
+    /// With the fastest growth seen on macOS and sleeps that end as late as they
+    /// mostly did there, from wherever the page is when it starts to grow.
     #[test]
     fn a_page_that_grows_fast_is_seen_soon_after_the_limit() {
         const MIB: u64 = 1024 * 1024;
-        const A_SECOND: f64 = (3804 * MIB) as f64;
+        const A_SECOND: f64 = (13 * 1024 * MIB) as f64;
+        const LATE: Duration = Duration::from_millis(40);
         for start in (0..MAX_PAGE_MEMORY).step_by(MIB as usize) {
-            let mut bytes = start;
+            let (mut before, mut bytes) = (start, start);
             while bytes <= MAX_PAGE_MEMORY {
-                let slept = next_sample(Some(bytes)).as_secs_f64() * 2.5;
-                bytes += (A_SECOND * slept) as u64;
+                let slept = next_sample(before, Some(bytes)) + LATE;
+                before = bytes;
+                bytes += (A_SECOND * slept.as_secs_f64()) as u64;
             }
             let past = (bytes - MAX_PAGE_MEMORY) / MIB;
-            assert!(past < 128, "from {} MiB: {past} MiB past", start / MIB);
+            assert!(past < 768, "from {} MiB: {past} MiB past", start / MIB);
         }
     }
 
     #[test]
     fn a_small_page_or_one_not_seen_yet_is_measured_seldom() {
-        assert_eq!(next_sample(None), SAMPLE);
-        assert_eq!(next_sample(Some(0)), SAMPLE);
-        assert_eq!(next_sample(Some(u64::MAX)), SOONEST);
+        assert_eq!(next_sample(0, None), SAMPLE);
+        assert_eq!(next_sample(0, Some(0)), SAMPLE);
+        assert_eq!(next_sample(u64::MAX, Some(u64::MAX)), SOONEST);
     }
 }

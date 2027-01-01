@@ -261,6 +261,13 @@ pub mod probe {
         page.view.meter().bytes()
     }
 
+    /// Whether the crate knows which process to measure. Unlike [`process_id`] and
+    /// [`memory`] this does not ask WebKit, so it changes nothing.
+    #[cfg(target_os = "macos")]
+    pub fn knows_process(id: PageId) -> bool {
+        live(id).is_some_and(|page| page.view.meter().pid().is_some())
+    }
+
     /// The memory of the process that draws for every view, where there is one.
     #[cfg(target_os = "macos")]
     pub fn shared_drawing(id: PageId) -> Option<u64> {
@@ -502,7 +509,10 @@ fn shape<'a>(builder: WebViewBuilder<'a>, core: &Rc<Core>, page: &Page) -> WebVi
             // The page's process asks, so it is there, and the first time it asks for
             // the page itself, whose scripts have not run yet. By the next beat they
             // could be past the memory limit.
-            if let Some(page) = live(id) {
+            // TEMPORARY, issue #3131: every other process goes without, as a control.
+            let without = std::process::id() % 2 == 1;
+            println!("without the early look: {without}");
+            if let Some(page) = live(id).filter(|_| !without) {
                 page.view.refresh();
             }
             if loads() {
@@ -722,37 +732,9 @@ fn watch(page: &Live) {
     let limited = page.core.protections.hold(Boundary::Memory);
     std::thread::spawn(move || {
         let (mut since_beat, mut unseen) = (watchdog::BEAT, 0);
-        // TEMPORARY, issue #3131: how far apart the measurements are on macOS.
-        let (began, mut known) = (std::time::Instant::now(), false);
-        let prompt = std::process::id() % 2 == 1;
-        #[cfg(target_os = "macos")]
-        if prompt {
-            // SAFETY: a plain call, for this thread.
-            let set = unsafe {
-                libc::pthread_set_qos_class_self_np(
-                    libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE,
-                    0,
-                )
-            };
-            println!("quality of service set: {set}");
-        }
-        let mut waited = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+        let mut before = 0;
         while !shared.over.load(Relaxed) {
-            let read = std::time::Instant::now();
             let bytes = meter.bytes();
-            let read = read.elapsed();
-            if let Some(bytes) = bytes
-                && (!known || bytes > 64 << 20)
-            {
-                known = true;
-                println!(
-                    "sample at {:?}: {} MiB prompt={prompt} read={read:?} asked={:?} slept={:?}",
-                    began.elapsed(),
-                    bytes >> 20,
-                    waited.0,
-                    waited.1
-                );
-            }
             unseen = if bytes.is_none() { unseen + 1 } else { 0 };
             if limited && bytes.is_some_and(|bytes| bytes > MAX_PAGE_MEMORY) {
                 shared.too_big.store(true, Relaxed);
@@ -776,10 +758,9 @@ fn watch(page: &Live) {
                     }));
                 }
             }
-            let pause = watchdog::next_sample(bytes);
-            let sleeps = std::time::Instant::now();
+            let pause = watchdog::next_sample(before, bytes);
+            before = bytes.unwrap_or(before);
             std::thread::sleep(pause);
-            waited = (pause, sleeps.elapsed());
             since_beat += pause;
         }
     });
