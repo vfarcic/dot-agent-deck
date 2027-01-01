@@ -200,6 +200,16 @@ pub(crate) const TEXT_CLASSES: &[TextClass] = &[
         root_tests: &[],
         root_lib_modules: &[],
     },
+    // Not text, but no gate reads it: the app is outside the root workspace.
+    TextClass {
+        name: "mobile app",
+        read_by: "read by xtask/site's redirect test, which reads every tracked file; the app's \
+                  own checks are `pnpm test` and `pnpm build` in mobile/, and \
+                  .github/workflows/mobile.yml",
+        patterns: &[Pattern::Under("mobile/")],
+        root_tests: &[],
+        root_lib_modules: &[],
+    },
     TextClass {
         name: "prose",
         read_by: "read by xtask/site's redirect test, which reads every tracked file",
@@ -935,6 +945,14 @@ mod tests {
                 "cargo nextest run -p dot-agent-deck --test dogfood_config".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn a_mobile_app_change_runs_the_xtask_tests() {
+        let changed = paths(&["mobile/src/App.tsx", "mobile/pnpm-lock.yaml"]);
+        assert_eq!(commands(&changed), vec![xtask()]);
+        assert!(render("as given", &changed, &plan(&changed)).contains("`pnpm test`"));
+        assert_eq!(commands(&paths(&["mobile/src-tauri/src/lib.rs"])), full());
     }
 
     #[test]

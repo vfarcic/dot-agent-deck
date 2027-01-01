@@ -1,0 +1,195 @@
+# Builds the mobile app (mobile/, PRD #3113) for Android and iOS, starts each
+# build and keeps a screenshot of it. docs/develop/mobile-app.md is its page.
+#
+# ci.yml calls this workflow, and `scripts/ci-changes.sh` says for which changes.
+# ci.yml has why the jobs are here and must stay out of the required checks.
+#
+# No release signing and no secret: Gradle signs a debug APK with a debug key it
+# makes, and the iOS app is built for the simulator.
+name: Mobile
+
+on:
+  workflow_call:
+    inputs:
+      dad_version:
+        description: The version the app is built with.
+        type: string
+        required: true
+      linux_jobs:
+        description: Run mobile-web and mobile-android.
+        type: boolean
+        required: true
+      macos_jobs:
+        description: Run mobile-ios.
+        type: boolean
+        required: true
+
+permissions:
+  contents: read
+
+# No Rust cache, unlike the other workflows: main's caches already fill most of
+# the repository's 10 GB (ci.yml, above `jobs:`), and two more that are rarely
+# read would push out ones that every PR reads.
+jobs:
+  mobile-web:
+    if: inputs.linux_jobs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 12.9.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: mobile/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - run: pnpm build
+      - name: Preserve this attempt's vitest results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mobile-vitest-attempt-${{ github.run_attempt }}
+          path: mobile/junit/vitest.xml
+          if-no-files-found: warn
+
+  mobile-android:
+    if: inputs.linux_jobs
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DAD_VERSION: ${{ inputs.dad_version }}
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 12.9.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: mobile/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+          targets: aarch64-linux-android, x86_64-linux-android
+      - run: pnpm install --frozen-lockfile
+      - name: Choose the JDK and the NDK
+        run: |
+          set -euo pipefail
+          {
+            echo "JAVA_HOME=$JAVA_HOME_17_X64"
+            echo "NDK_HOME=$ANDROID_NDK_HOME"
+          } >> "$GITHUB_ENV"
+      - name: Generate the Android project
+        run: |
+          set -euo pipefail
+          pnpm tauri android init --skip-targets-install
+          pnpm tauri icon ../assets/brand/logo.svg
+      # The only checks of this crate's Rust code: the gates of the root
+      # workspace do not reach it. They come after the icons and the page,
+      # because the crate embeds both when it compiles.
+      - run: cargo fmt --check
+        working-directory: mobile/src-tauri
+      - run: pnpm build
+      - run: cargo clippy --locked --target x86_64-linux-android -- -D warnings
+        working-directory: mobile/src-tauri
+      # arm64 for a phone, x86_64 for the emulator below.
+      - run: pnpm tauri android build --debug --apk --target aarch64 x86_64
+      - name: Keep the APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mobile-android-apk-attempt-${{ github.run_attempt }}
+          path: mobile/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+          if-no-files-found: error
+      - name: Let the emulator use KVM
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Start the app and take a screenshot
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          script: mobile/scripts/start-android.sh mobile/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk mobile/screenshots/android.png
+      - name: Keep the screenshot
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mobile-android-screenshot-attempt-${{ github.run_attempt }}
+          path: mobile/screenshots/android.png
+          if-no-files-found: warn
+
+  mobile-ios:
+    if: inputs.macos_jobs
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      DAD_VERSION: ${{ inputs.dad_version }}
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 12.9.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: mobile/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.100.1
+          targets: aarch64-apple-ios-sim
+      - run: pnpm install --frozen-lockfile
+      - name: Generate the Xcode project
+        run: |
+          set -euo pipefail
+          pnpm tauri ios init --skip-targets-install
+          pnpm tauri icon ../assets/brand/logo.svg
+      - run: pnpm tauri ios build --debug --no-sign --target aarch64-sim
+      - name: Start the app and take a screenshot
+        run: scripts/start-ios.sh "src-tauri/gen/apple/build/arm64-sim/DOT Deck.app" screenshots/ios.png
+      # In an archive of its own, because an artifact drops the executable bit.
+      - name: Pack the app
+        if: always()
+        run: |
+          set -euo pipefail
+          cd src-tauri/gen/apple/build/arm64-sim
+          ditto -c -k --keepParent "DOT Deck.app" dot-deck-simulator.zip
+      - name: Keep the app
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mobile-ios-simulator-app-attempt-${{ github.run_attempt }}
+          path: mobile/src-tauri/gen/apple/build/arm64-sim/dot-deck-simulator.zip
+          if-no-files-found: warn
+      - name: Keep the screenshot
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: mobile-ios-screenshot-attempt-${{ github.run_attempt }}
+          path: mobile/screenshots/ios.png
+          if-no-files-found: warn

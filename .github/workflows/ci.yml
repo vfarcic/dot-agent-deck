@@ -61,18 +61,19 @@ on:
   # Issue #2090 — a manual run of the full matrix against a pushed branch
   # (docs/develop/ci-on-demand.md). All three inputs default to today's
   # behaviour, so `gh workflow run ci.yml --ref <branch>` with no `-f` still
-  # runs every job. They exist so an agent's pre-PR sweep can drop the halves
+  # runs every job, except the mobile ones on a branch that does not change the
+  # mobile app. They exist so an agent's pre-PR sweep can drop the halves
   # it already has: `build_macos=false` when its gates ran on macOS,
   # `linux_jobs=false` for the non-Linux jobs alone, and (issue #2827)
   # `build_windows=false` to leave out `build-windows` and
   # `build-windows-release`, so
-  # `-f linux_jobs=false -f build_windows=false` is `build-macos` alone and
+  # `-f linux_jobs=false -f build_windows=false` is the macOS jobs alone and
   # `-f linux_jobs=false -f build_macos=false` is the two Windows jobs alone.
   # The inputs are read only on this event; every other event ignores them.
   workflow_dispatch:
     inputs:
       build_macos:
-        description: Run build-macos (the only macOS job). false skips it.
+        description: Run the macOS jobs, build-macos and (for a branch that changes the mobile app) mobile-ios. false skips them.
         type: boolean
         default: true
       build_windows:
@@ -214,6 +215,7 @@ jobs:
       devbox_only: ${{ steps.detect.outputs.devbox_only }}
       flake_only: ${{ steps.detect.outputs.flake_only }}
       binary: ${{ steps.detect.outputs.binary }}
+      mobile: ${{ steps.detect.outputs.mobile }}
       # Issue #2090: `false` only on a manual run with `linux_jobs=false`. Not
       # `inputs.linux_jobs` alone, which is empty on every other event.
       linux_jobs: ${{ github.event_name != 'workflow_dispatch' || inputs.linux_jobs }}
@@ -236,6 +238,10 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           EVENT: ${{ github.event_name }}
+          # What to compare the commit with when there is no PR: `main` before
+          # this push, or `main` itself for a manual run of a branch.
+          BASE: ${{ github.event.before || 'main' }}
+          HEAD: ${{ github.sha }}
         run: |
           set -euo pipefail
           files=""
@@ -246,6 +252,11 @@ jobs:
             # that `needs` it.
             # A renamed file counts by its old path too (`previous_filename`).
             files=$(gh api "repos/$REPO/pulls/$PR_NUMBER/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)' || true)
+          elif [ "$EVENT" != merge_group ]; then
+            # Only `mobile` reads these. The API lists at most 300 files, so a
+            # full list counts as unknown.
+            files=$(gh api "repos/$REPO/compare/$BASE...$HEAD" \
+              --jq '.files | if length < 300 then .[] | .filename, (.previous_filename // empty) else empty end' || true)
           fi
           printf '%s' "$files" | scripts/ci-changes.sh "$EVENT" "${PR_AUTHOR:-}" | tee -a "$GITHUB_OUTPUT"
       # Issue #326 — the version the binaries built in this run report. Every
@@ -1448,6 +1459,23 @@ jobs:
           failed="$(printf '%s' "$NEEDS_JSON" | jq -r '[to_entries[] | select(.value.result != "success") | "\(.key)=\(.value.result)"] | join(", ")')"
           if [ -n "$failed" ]; then echo "not green: $failed"; exit 1; fi
 
+  # PRD #3113: builds and starts the mobile app for Android and iOS, when the
+  # change feeds it. The jobs are in mobile.yml, so that a change to them starts
+  # them and a change to this file does not. They run inside this workflow, not
+  # beside it, so that a red on `main` turns this run red: that is the run the
+  # merging agent watches and `main-red-backstop.yml` reads.
+  #
+  # ADVISORY: it must not become a required check or a `needs:` of one while it
+  # runs only for some changes and its runner behaviour is unmeasured.
+  mobile:
+    needs: changes
+    if: needs.changes.outputs.mobile == 'true'
+    uses: ./.github/workflows/mobile.yml
+    with:
+      dad_version: ${{ needs.changes.outputs.dad_version }}
+      linux_jobs: ${{ needs.changes.outputs.linux_jobs != 'false' }}
+      macos_jobs: ${{ github.event_name != 'workflow_dispatch' || inputs.build_macos }}
+
   # CLAUDE.md rule 12's cross-version check, `cargo xver`
   # (docs/develop/cross-version-harness.md), run on a runner instead of a
   # contributor's machine. It pairs the PREVIOUS RELEASE with this PR's branch
@@ -2087,6 +2115,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
       - run: cargo install cargo-audit --locked
       - run: cargo audit
+      # The mobile app is a workspace of its own (docs/develop/mobile-app.md).
+      - run: cargo audit --file mobile/src-tauri/Cargo.lock
       # `cargo audit` skips the crates under vendor/, which have no registry
       # source in Cargo.lock; this audits their upstream releases. The script
       # has why, and what it does not check.

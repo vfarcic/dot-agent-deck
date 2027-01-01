@@ -5,7 +5,8 @@
 # Usage: scripts/ci-changes.sh <event> <author> < changed-paths
 #   <event>   pull_request, push, merge_group or workflow_dispatch
 #   <author>  the pull request's author login; empty for anything else
-#   stdin     the changed paths, one per line, the files a PR view lists. Empty
+#   stdin     the changed paths, one per line: the files a PR view lists, those a
+#             push brought, or on a manual run those the branch changed. Empty
 #             stdin means "unknown", which selects everything.
 #
 # Prints `key=value` lines:
@@ -15,6 +16,8 @@
 #                are skipped, nix runs
 #   binary       the change feeds the binary or the cross-version harness, so
 #                `cross-version` runs (a PR only; a manual run always does)
+#   mobile       the change feeds the mobile app, so `mobile` runs (not on a
+#                merge_group check)
 set -euo pipefail
 
 event=${1:?usage: ci-changes.sh <event> <author> < changed-paths}
@@ -62,6 +65,22 @@ case "$event" in
     ;;
 esac
 
+mobile=false
+if [ "$event" != merge_group ]; then
+  if [ -z "$files" ]; then
+    mobile=true
+  fi
+  while IFS= read -r f; do
+    case "$f" in
+      mobile/* | assets/brand/logo.svg | desktop/scripts/tauri.sh | .cargo/* | \
+        scripts/rustc-gate.sh | .github/workflows/mobile.yml)
+        mobile=true
+        ;;
+    esac
+  done <<< "$files"
+fi
+
 echo "devbox_only=$devbox_only"
 echo "flake_only=$flake_only"
 echo "binary=$binary"
+echo "mobile=$mobile"

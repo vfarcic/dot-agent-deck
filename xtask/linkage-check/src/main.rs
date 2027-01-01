@@ -112,6 +112,10 @@ mod apt_debs_cache;
 mod apt_prefetch;
 #[cfg(all(test, unix))]
 mod build_gate;
+/// PRD #3113: which changes start the mobile app's CI jobs. Tests only, and Unix
+/// only, because the script needs `bash`.
+#[cfg(all(test, unix))]
+mod ci_changes;
 /// The capacity-only red classifier behind `rerun-unacquired.yml`,
 /// `scripts/ci-unacquired-runners.sh`, driven under `bash` against a fake
 /// `gh`. Tests only, and Unix only.

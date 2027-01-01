@@ -1,0 +1,9 @@
+node_modules/
+dist/
+junit/
+screenshots/
+src-tauri/target/
+# The Xcode and Gradle projects, and the icons: generated for each build
+# (docs/develop/mobile-app.md).
+src-tauri/gen/
+src-tauri/icons/

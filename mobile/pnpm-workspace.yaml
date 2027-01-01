@@ -1,0 +1,5 @@
+# Makes this directory its own pnpm project, apart from desktop/. pnpm refuses
+# an install whose dependency has an unapproved build script; esbuild is the
+# only one here (desktop/pnpm-workspace.yaml says more).
+allowBuilds:
+  esbuild: true
