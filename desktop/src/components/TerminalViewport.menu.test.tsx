@@ -114,8 +114,8 @@ describe("the menu of a right click in a terminal on Windows (issue #3115)", () 
     expect(items().map(({ enabled }) => enabled)).toEqual([false, false]);
   });
 
-  /** Scenario: click at a place of the window while the display is scaled to 150 %, or zoomed in the app, which the webview reports the same way. The menu is asked for at that place in the window's real pixels, not where the pointer is by the time it opens. */
-  it("opens at the click, in the window's real pixels", async () => {
+  /** Scenario: click at a place of the window while the webview reports a pixel ratio of 1.5. The menu is asked for at that place times the ratio, not where the pointer is by the time it opens. The ratio is given here: that WebView2's holds the display's scaling and the app's zoom is not measured. */
+  it("opens at the click, converted with the webview's pixel ratio", async () => {
     const ratio = window.devicePixelRatio;
     Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1.5 });
     try {

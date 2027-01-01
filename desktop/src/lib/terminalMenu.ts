@@ -7,8 +7,9 @@
  * once it has been built, about 40 ms later, which was up to 80 pixels away
  * with the mouse in motion. The place is given in the window's real pixels,
  * counted from the top left of what the webview fills: a logical position
- * would follow the display's scaling but not the app's own zoom, and
- * `devicePixelRatio` holds both.
+ * would follow the display's scaling but not the app's own zoom. WebView2's
+ * `devicePixelRatio` holds both. Not every WebKit's holds the zoom, so this is
+ * right on Windows only, the one platform that opens this menu.
  */
 export async function openTerminalMenu(click: { clientX: number; clientY: number }, actions: { copy?: () => void; paste?: () => void }): Promise<void> {
   const at = { x: Math.round(click.clientX * window.devicePixelRatio), y: Math.round(click.clientY * window.devicePixelRatio) };

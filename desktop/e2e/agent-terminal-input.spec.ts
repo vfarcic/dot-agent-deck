@@ -323,6 +323,15 @@ test.describe("agent terminal input", () => {
         await mouse.up({ button: "right" });
       });
       expect(around).toEqual(["0M", "0m"]);
+      // It goes down after the left button and is still held, and moved, once that is up.
+      const after = await heard(async () => {
+        await mouse.down();
+        await mouse.down({ button: "right" });
+        await mouse.up();
+        await drag();
+        await mouse.up({ button: "right" });
+      });
+      expect(after).toEqual(["0M", "0m"]);
       // It goes down and comes up during a drag with the left button.
       const within = await heard(async () => {
         await mouse.down();
