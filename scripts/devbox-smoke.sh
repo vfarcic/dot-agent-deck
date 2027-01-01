@@ -33,6 +33,9 @@ cargo --version
 cargo clippy --version
 rustfmt --version
 cargo nextest --version
+# Which toolchain that was, and that what it builds runs: a version number is
+# the same for nixpkgs' rustc and a rustup one.
+bash "$(dirname "$0")/devbox-check-rust.sh"
 
 echo "== repo tooling =="
 vals version

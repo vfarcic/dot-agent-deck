@@ -89,7 +89,7 @@ The rule is written in the comments of `pyproject.toml` because the `dot-ai-chan
 
 ## The declared minimum Rust toolchain
 
-`rust-version` in `Cargo.toml`'s `[workspace.package]` is **the toolchain this project is built and tested on**: the same version `devbox.json` installs and the workflows ask for. `the_declared_msrv_matches_the_pinned_toolchain` in [`pin_lockstep.rs`](../../xtask/linkage-check/src/pin_lockstep.rs) fails when they disagree. Renovate moves all the copies in one pull request, held for review, and only once devbox can install the version (issue #1478).
+`rust-version` in `Cargo.toml`'s `[workspace.package]` is **the toolchain this project is built and tested on**: the same version the devbox shell installs (`rust-official/flake.nix`) and the workflows ask for. `the_declared_msrv_matches_the_pinned_toolchain` in [`pin_lockstep.rs`](../../xtask/linkage-check/src/pin_lockstep.rs) fails when they disagree. Renovate moves all the copies in one pull request, held for review, and only once nixpkgs carries the version (issue #1478). That pull request needs one step by hand: [the hashes](rust-toolchain.md#raising-the-version).
 
 **Why not a lower, measured minimum** (issue #451). Nothing would keep it true: no job builds on it, so a dependency bump or a new `std` call would raise the real minimum silently, and a measurement on Linux says nothing about the Windows and macOS code. A dev-dependency would also set it for users who build only the binary, because cargo enforces the package's `rust-version` for `cargo build --bin` too.
 

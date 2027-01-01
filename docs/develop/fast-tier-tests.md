@@ -10,7 +10,7 @@ Read this page before you add a test that runs in `cargo test-fast`, above all o
 
 ## When a test may do more
 
-**Read the checkout** when the checkout is what the test is about: the version pins in `devbox.json` against the workflows (`pin_lockstep.rs`), the published pages (`xtask/site`), a workflow's own shell block (`release_workflow_wiring.rs`). Otherwise build a synthetic tree in a temp directory.
+**Read the checkout** when the checkout is what the test is about: the devbox shell's version pins against the workflows (`pin_lockstep.rs`), the published pages (`xtask/site`), a workflow's own shell block (`release_workflow_wiring.rs`). Otherwise build a synthetic tree in a temp directory.
 
 **Run an interpreter** (`bash`, `python3`, `node`, `jq`, `perl`) when the thing under test is a script. When the interpreter is missing, print `SKIP:` and return. Gate the test with `#[cfg(unix)]` when it relies on a Unix `PATH`: a Windows runner can resolve `bash` to the WSL stub.
 

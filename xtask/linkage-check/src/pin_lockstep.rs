@@ -1,6 +1,7 @@
 //! Issue #648: the Rust toolchain and `cargo-nextest` versions are pinned in
-//! **two** places — `devbox.json`, which is what a `devbox shell` installs, and
-//! `.github/workflows/`, which is what CI installs — and the whole point of
+//! **two** places — `devbox.json` and, for the Rust toolchain since issue
+//! #3123, `rust-official/flake.nix`, which are what a `devbox shell` installs,
+//! and `.github/workflows/`, which is what CI installs — and the whole point of
 //! pinning them is that `cargo test-fast` locally and `cargo nextest run` in CI
 //! are the same claim. Nothing checked that, and on 2026-08-11 they diverged:
 //! an automerged Renovate PR moved `devbox.json` to cargo-nextest 0.9.143 while
@@ -71,7 +72,10 @@ fn combined(out: &Output) -> String {
     )
 }
 
-/// A synthetic repository holding nothing but the two files the script reads.
+/// A synthetic repository holding nothing but the files the script reads.
+///
+/// Every fixture gets a `rust-official/` at [`RUST`], flake and hashes agreeing;
+/// [`Fixture::rust_flake`] rewrites it for the tests that need it to drift.
 ///
 /// Every fixture also gets a `default-pnpm.yml` carrying an agreeing pnpm pin
 /// ([`pnpm_workflow`] at [`PNPM`]) unless one of the workflows passed in already
@@ -128,13 +132,46 @@ impl Fixture {
             )
             .expect("write the fixture pnpm workflow");
         }
-        Self { dir }
+        let fixture = Self { dir };
+        fixture.rust_flake(RUST, RUST);
+        fixture
+    }
+
+    /// Write `rust-official/`: this repository's own flake and lock, so a test
+    /// breaks what ships and not a stand-in, at the version the flake asks for
+    /// and the one its hashes are for.
+    fn rust_flake(&self, version: &str, hashed: &str) {
+        let real = repo_root().join("rust-official");
+        let dir = self.dir.path().join("rust-official");
+        fs::create_dir_all(&dir).expect("create the fixture Rust flake dir");
+        fs::copy(real.join("flake.lock"), dir.join("flake.lock")).expect("copy the Rust lock");
+        let flake = fs::read_to_string(real.join("flake.nix")).expect("read the real Rust flake");
+        let set = |text: &str, key: &str, value: &str| -> String {
+            let line = Regex::new(&format!(r#"(?m)^(\s*){key} = "[0-9.]+";$"#)).expect("a regex");
+            assert_eq!(line.find_iter(text).count(), 1, "one `{key}` line");
+            line.replace(text, format!(r#"${{1}}{key} = "{value}";"#))
+                .into_owned()
+        };
+        let flake = set(&flake, "rustVersion", version);
+        let flake = set(&flake, "version", hashed);
+        fs::write(dir.join("flake.nix"), flake).expect("write the fixture Rust flake");
+    }
+
+    /// Replace `from`, which must occur, once in a file of `rust-official/`.
+    fn edit_rust(&self, file: &str, from: &str, to: &str) {
+        let path = self.dir.path().join("rust-official").join(file);
+        let text = fs::read_to_string(&path).expect("read the fixture Rust file");
+        assert!(text.contains(from), "{file} has no {from:?}");
+        fs::write(&path, text.replacen(from, to, 1)).expect("rewrite the fixture Rust file");
     }
 
     fn run(&self) -> Output {
         run_against(self.dir.path())
     }
 }
+
+/// The Rust version the fixtures agree on.
+const RUST: &str = "1.97.1";
 
 /// The pnpm version the fixtures agree on.
 const PNPM: &str = "11.22.0";
@@ -147,10 +184,7 @@ fn good_packages() -> Vec<&'static str> {
     vec![
         "jq@1.8.2",
         "cargo-nextest@0.9.143",
-        "rustc@1.97.1",
-        "cargo@1.97.1",
-        "clippy@1.97.1",
-        "rustfmt@1.97.1",
+        "path:rust-official#rust-toolchain",
         "pnpm@11.22.0",
     ]
 }
@@ -240,8 +274,8 @@ struct RenovateManager {
 /// for the same package goes red here instead of leaving a test comparing the
 /// guard against part of what Renovate reads. pnpm has one (issue #1319), and
 /// so does cargo-nextest (issue #2800); the Rust toolchain, read as package
-/// `rustc`, has two — the workflows and Cargo.toml's `rust-version` (issue
-/// #1478).
+/// `rustc`, has three — the workflows, Cargo.toml's `rust-version` (issue
+/// #1478) and rust-official/flake.nix (issue #3123).
 fn renovate_devbox_managers(dep_name: &str, expected: usize) -> Vec<RenovateManager> {
     let text = fs::read_to_string(repo_root().join("renovate.json")).expect("read renovate.json");
     let config: serde_json::Value =
@@ -363,8 +397,9 @@ fn a_devbox_manager_with_another_versioning_is_refused() {
 /// same shape the guard's `--*-sites` modes print, with the line being the one
 /// the captured `currentValue` sits on.
 ///
-/// The candidate files are the repository root's own files and
-/// `.github/workflows/`'s, which is every place a manager here points at; each
+/// The candidate files are the repository root's own files,
+/// `.github/workflows/`'s and `rust-official/`'s, which is every place a manager
+/// here points at; each
 /// manager's file pattern then picks among them, as Renovate's does among the
 /// repository's files.
 fn renovate_sites(managers: &[RenovateManager], root: &Path) -> Vec<String> {
@@ -372,6 +407,7 @@ fn renovate_sites(managers: &[RenovateManager], root: &Path) -> Vec<String> {
     for (dir, prefix) in [
         (root.to_path_buf(), ""),
         (root.join(".github/workflows"), ".github/workflows/"),
+        (root.join("rust-official"), "rust-official/"),
     ] {
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
@@ -468,7 +504,7 @@ fn renovate_reads_exactly_the_pnpm_sites_the_guard_finds() {
 /// devbox datasource — split into the sites they extract under the workflows
 /// and the ones they extract anywhere else.
 fn renovate_rustc_sites(root: &Path) -> (Vec<String>, Vec<String>) {
-    renovate_sites(&renovate_devbox_managers("rustc", 2), root)
+    renovate_sites(&renovate_devbox_managers("rustc", 3), root)
         .into_iter()
         .partition(|site| site.starts_with(".github/workflows/"))
 }
@@ -512,7 +548,7 @@ fn renovate_reads_exactly_the_toolchain_sites_the_guard_finds() {
 /// Issue #1478: Cargo.toml's `[workspace.package] rust-version` moves in the
 /// grouped Rust PR only because a customManager reads it — Renovate's cargo
 /// manager does not — so this requires renovate.json's `rustc` managers to
-/// extract exactly one site outside the workflows: the declaration
+/// extract exactly one site in Cargo.toml: the declaration
 /// `the_declared_msrv_matches_the_pinned_toolchain` reads, at its line and
 /// value. Zero would leave the MSRV behind on every Rust PR; two would mean the
 /// regex also matches something that is not the declaration.
@@ -520,12 +556,44 @@ fn renovate_reads_exactly_the_toolchain_sites_the_guard_finds() {
 fn renovate_reads_exactly_the_declared_msrv() {
     let (line, declared) = declared_msrv();
     let (_, elsewhere) = renovate_rustc_sites(&repo_root());
+    let in_manifest: Vec<String> = elsewhere
+        .into_iter()
+        .filter(|site| !site.starts_with("rust-official/"))
+        .collect();
     assert_eq!(
-        elsewhere,
+        in_manifest,
         vec![format!("Cargo.toml:{line} {declared}")],
         "renovate.json's `rustc` customManagers must extract Cargo.toml's \
          `[workspace.package] rust-version` and nothing else outside \
-         .github/workflows/ (issue #1478)"
+         .github/workflows/ and rust-official/ (issue #1478)"
+    );
+}
+
+/// Issue #3123: the devbox shell's Rust version moves in the grouped Rust PR
+/// only because a customManager reads it out of rust-official/flake.nix, so this
+/// requires renovate.json to extract exactly one site there, at the version
+/// its hashes are for (which `repository_pins_are_in_lockstep` ties
+/// to the line the lockstep script reads).
+#[test]
+fn renovate_reads_exactly_the_rust_flakes_version() {
+    let root = repo_root();
+    let (_, elsewhere) = renovate_rustc_sites(&root);
+    let in_flake: Vec<&String> = elsewhere
+        .iter()
+        .filter(|site| site.starts_with("rust-official/"))
+        .collect();
+    let flake = fs::read_to_string(root.join("rust-official/flake.nix")).expect("read the flake");
+    let hashed = flake
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("version = \"")?.strip_suffix("\";"))
+        .expect("the flake names the version its hashes are for");
+    assert!(
+        in_flake.len() == 1
+            && in_flake[0].starts_with("rust-official/flake.nix:")
+            && in_flake[0].ends_with(&format!(" {hashed}")),
+        "renovate.json must extract exactly one Rust version, {hashed}, from \
+         rust-official/flake.nix, or the devbox shell stays behind on the next Rust \
+         PR: {in_flake:?}"
     );
 }
 
@@ -916,35 +984,297 @@ fn one_drifted_workflow_among_several_fails() {
     );
 }
 
+/// The shape every Renovate Rust PR arrives in (issue #3123): all the versions
+/// moved and the hashes not, because Renovate cannot run the script that writes
+/// them. The failure has to name that script.
 #[test]
-fn inconsistent_devbox_rust_components_fail() {
+fn rust_hashes_left_behind_by_a_bump_fail() {
     if !bash_present() {
         eprintln!("SKIP: needs `bash` on PATH");
         return;
     }
-    // rustc/cargo/clippy/rustfmt are four packages carrying ONE toolchain; a
-    // bump that moves three of them is its own kind of broken.
+    let fixture = Fixture::new(
+        &good_packages(),
+        &[("ci.yml", workflow("1.98.0", "0.9.143"))],
+    );
+    fixture.rust_flake("1.98.0", "1.97.1");
+    let out = fixture.run();
+    let text = combined(&out);
+    assert!(
+        !out.status.success(),
+        "hashes of another Rust version must fail:\n{text}"
+    );
+    assert!(
+        text.contains("scripts/update-rust-hashes.sh")
+            && text.contains("1.97.1")
+            && text.contains("1.98.0"),
+        "the failure must name both versions and the script to run:\n{text}"
+    );
+
+    fixture.rust_flake("1.98.0", "1.98.0");
+    let out = fixture.run();
+    assert!(
+        out.status.success(),
+        "the same bump with its hashes updated must pass:\n{}",
+        combined(&out)
+    );
+}
+
+/// The devbox shell left on the old version while the workflows moved.
+#[test]
+fn a_rust_flake_behind_the_workflows_fails() {
+    if !bash_present() {
+        eprintln!("SKIP: needs `bash` on PATH");
+        return;
+    }
     let out = Fixture::new(
-        &[
-            "cargo-nextest@0.9.143",
-            "rustc@1.98.0",
-            "cargo@1.98.0",
-            "clippy@1.98.0",
-            "rustfmt@1.97.1",
-            "pnpm@11.22.0",
-        ],
-        &good_workflows(),
+        &good_packages(),
+        &[("ci.yml", workflow("1.98.0", "0.9.143"))],
     )
     .run();
     let text = combined(&out);
     assert!(
-        !out.status.success(),
-        "a devbox toolchain split across two versions must fail:\n{text}"
+        !out.status.success() && text.contains("rust-official/ pins 1.97.1"),
+        "a devbox shell behind CI must fail and name the side to fix:\n{text}"
     );
+}
+
+/// A `rustVersion` Renovate's regex cannot read would stay behind silently.
+#[test]
+fn an_unreadable_rust_flake_version_fails() {
+    if !bash_present() {
+        eprintln!("SKIP: needs `bash` on PATH");
+        return;
+    }
+    let fixture = Fixture::new(&good_packages(), &good_workflows());
+    fixture.edit_rust("flake.nix", "rustVersion = ", "rustVersion  =  ");
+    let out = fixture.run();
+    let text = combined(&out);
     assert!(
-        text.contains("internally inconsistent"),
-        "the failure must say the inconsistency is inside devbox.json, not \
-         between the two sides:\n{text}"
+        !out.status.success() && text.contains("silently stops being tracked"),
+        "a version line in another shape must fail:\n{text}"
+    );
+}
+
+/// Run the guard over good fixtures with one edit to `rust-official/`, and
+/// require it to fail with `message`.
+fn rust_edit_fails(file: &str, from: &str, to: &str, message: &str) {
+    if !bash_present() {
+        eprintln!("SKIP: needs `bash` on PATH");
+        return;
+    }
+    let fixture = Fixture::new(&good_packages(), &good_workflows());
+    let before = fixture.run();
+    assert!(before.status.success(), "{}", combined(&before));
+    fixture.edit_rust(file, from, to);
+    let out = fixture.run();
+    let text = combined(&out);
+    assert!(
+        !out.status.success() && text.contains(message),
+        "{from:?} -> {to:?} in {file} must fail with {message:?}:\n{text}"
+    );
+}
+
+/// Run a copy of scripts/update-rust-hashes.sh over the repository's own flake
+/// with `edit` applied, and give back its output and the flake before and after.
+/// `curl` and `nix-instantiate` are stand-ins: the first serves a manifest whose
+/// hashes are all `f`s, the second accepts or refuses the result.
+#[cfg(unix)]
+fn run_hash_updater(edit: impl Fn(&str) -> String, nix_accepts: bool) -> (Output, String, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new(&good_packages(), &good_workflows());
+    fixture.rust_flake("1.98.0", RUST);
+    let root = fixture.dir.path();
+    let script = "scripts/update-rust-hashes.sh";
+    fs::create_dir(root.join("scripts")).expect("create scripts/");
+    fs::copy(repo_root().join(script), root.join(script)).expect("copy the updater");
+
+    let mut manifest = String::from("date = \"2026-01-02\"\n");
+    for target in [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+    ] {
+        for component in ["rustc", "rust-std", "cargo", "clippy", "rustfmt"] {
+            manifest += &format!(
+                "xz_url = \"https://static.rust-lang.org/dist/2026-01-02/\
+                 {component}-1.98.0-{target}.tar.xz\"\nxz_hash = \"{}\"\n",
+                "f".repeat(64)
+            );
+        }
+    }
+    fs::write(root.join("manifest.toml"), manifest).expect("write the manifest");
+    let bin = root.join("bin");
+    fs::create_dir(&bin).expect("create bin/");
+    let curl = "while [ \"$1\" != -o ]; do shift; done; cat \"$MANIFEST\" > \"$2\"";
+    let nix = if nix_accepts { "exit 0" } else { "exit 1" };
+    for (name, body) in [("curl", curl), ("nix-instantiate", nix)] {
+        let path = bin.join(name);
+        fs::write(&path, format!("#!/usr/bin/env bash\n{body}\n")).expect("write a stand-in");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("make it executable");
+    }
+
+    let flake = root.join("rust-official/flake.nix");
+    let before = edit(&fs::read_to_string(&flake).expect("read the flake"));
+    fs::write(&flake, &before).expect("write the edited flake");
+    let path = std::env::var("PATH").unwrap_or_default();
+    let out = Command::new("bash")
+        .arg(root.join(script))
+        .env("PATH", format!("{}:{path}", bin.display()))
+        .env("MANIFEST", root.join("manifest.toml"))
+        .output()
+        .expect("run the updater");
+    let after = fs::read_to_string(&flake).expect("read the flake again");
+    let files = fs::read_dir(root.join("rust-official")).expect("list rust-official/");
+    assert_eq!(files.count(), 2, "the updater left a temporary file behind");
+    (out, before, after)
+}
+
+/// The updater changes the region between its markers and nothing else.
+#[cfg(unix)]
+#[test]
+fn the_rust_hash_updater_replaces_its_region_only() {
+    if !bash_present() {
+        eprintln!("SKIP: needs `bash` on PATH");
+        return;
+    }
+    let (out, before, after) = run_hash_updater(str::to_string, true);
+    assert!(out.status.success(), "{}", combined(&out));
+    let split = |text: &str| -> [String; 3] {
+        let (head, rest) = text.split_once("# BEGIN PINS\n").expect("a BEGIN marker");
+        let (pins, tail) = rest.split_once("# END PINS\n").expect("an END marker");
+        [head, pins, tail].map(str::to_string)
+    };
+    let ([head, _, tail], [new_head, pins, new_tail]) = (split(&before), split(&after));
+    assert_eq!((head, tail), (new_head, new_tail));
+    assert_eq!(pins.matches(&"f".repeat(64)).count(), 15, "{pins}");
+    assert!(pins.contains("version = \"1.98.0\";"), "{pins}");
+}
+
+/// A flake the updater cannot edit safely stays byte for byte as it was. With
+/// the markers in the wrong order it once cut off everything after the first
+/// and reported success.
+#[cfg(unix)]
+#[test]
+fn the_rust_hash_updater_leaves_a_flake_it_cannot_edit_alone() {
+    if !bash_present() {
+        eprintln!("SKIP: needs `bash` on PATH");
+        return;
+    }
+    let swapped = |s: &str| {
+        s.replace("# BEGIN PINS", "# X PINS")
+            .replace("# END PINS", "# BEGIN PINS")
+            .replace("# X PINS", "# END PINS")
+    };
+    let no_end = |s: &str| s.replace("      # END PINS\n", "");
+    let twice = |s: &str| s.replace("# END PINS\n", "# END PINS\n      # BEGIN PINS\n");
+    let same = |s: &str| s.to_string();
+    type Edit<'a> = &'a dyn Fn(&str) -> String;
+    let cases: [(&str, Edit, bool, &str); 4] = [
+        ("swapped markers", &swapped, true, "it is unchanged"),
+        ("no END marker", &no_end, true, "it is unchanged"),
+        ("a second BEGIN marker", &twice, true, "it is unchanged"),
+        ("a result Nix refuses", &same, false, "not be valid Nix"),
+    ];
+    for (name, edit, nix_accepts, message) in cases {
+        let (out, before, after) = run_hash_updater(edit, nix_accepts);
+        let text = combined(&out);
+        assert!(
+            !out.status.success() && text.contains(message),
+            "{name} must fail with {message:?}:\n{text}"
+        );
+        assert_eq!(before, after, "{name}: the flake changed");
+    }
+}
+
+/// Each component must have a hash for each system, and CI builds the shell on
+/// x86_64 Linux only, so a Mac toolchain without clippy fails nowhere else.
+/// `devbox.json` used to list the four packages one by one (issue #3123).
+#[test]
+fn a_rust_component_missing_for_any_system_fails() {
+    let flake = fs::read_to_string(repo_root().join("rust-official/flake.nix")).expect("the flake");
+    for target in [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+    ] {
+        let start = flake.find(&format!("{target} = {{")).expect("the target");
+        for component in ["rustc", "rust-std", "cargo", "clippy", "rustfmt"] {
+            let line = flake[start..]
+                .lines()
+                .find(|l| l.trim().starts_with(&format!("{component} = ")))
+                .expect("the component");
+            rust_edit_fails(
+                "flake.nix",
+                &format!("{line}\n"),
+                "",
+                &format!("no hash of {component} for {target}"),
+            );
+        }
+    }
+}
+
+/// Hashes for a component do nothing when the flake does not install it, or
+/// does not offer the system at all.
+#[test]
+fn a_rust_component_or_system_the_flake_leaves_out_fails() {
+    rust_edit_fails(
+        "flake.nix",
+        "\"cargo\" \"clippy\"",
+        "\"cargo\"",
+        "does not install clippy",
+    );
+    rust_edit_fails(
+        "flake.nix",
+        "        aarch64-darwin = \"aarch64-apple-darwin\";\n",
+        "",
+        "does not supply aarch64-darwin",
+    );
+}
+
+/// devbox compares a local flake's `flake.nix` alone when it decides whether a
+/// shell is up to date, so a toolchain input in another file could change under
+/// an existing shell without refreshing it.
+#[test]
+fn a_rust_toolchain_input_outside_flake_nix_fails() {
+    let flake = fs::read_to_string(repo_root().join("rust-official/flake.nix")).expect("the flake");
+    let rev = flake
+        .split("github:NixOS/nixpkgs/")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("the nixpkgs revision");
+    let other = "0".repeat(40);
+    rust_edit_fails(
+        "flake.nix",
+        rev,
+        "nixos-unstable",
+        "must name nixpkgs by its full revision",
+    );
+    rust_edit_fails("flake.lock", rev, &other, "flake.lock is not at");
+    rust_edit_fails("flake.nix", rev, &other, "flake.lock is not at");
+    rust_edit_fails(
+        "flake.nix",
+        "      pins = {",
+        "      more = builtins.readFile ./more.json;\n      pins = {",
+        "reads another file",
+    );
+}
+
+/// A nixpkgs Rust package listed beside the official toolchain would put two
+/// compilers in one shell, with nothing comparing the second's version.
+#[test]
+fn a_nixpkgs_rust_package_beside_the_flake_fails() {
+    if !bash_present() {
+        eprintln!("SKIP: needs `bash` on PATH");
+        return;
+    }
+    let mut packages = good_packages();
+    packages.push("clippy@1.97.1");
+    let out = Fixture::new(&packages, &good_workflows()).run();
+    let text = combined(&out);
+    assert!(
+        !out.status.success() && text.contains("lists clippy"),
+        "a second source of a Rust tool must fail and be named:\n{text}"
     );
 }
 
@@ -1089,33 +1419,23 @@ fn unpinned_nextest_tool_fails() {
     );
 }
 
+/// Without its entry in devbox.json the flake's version still agrees with the
+/// workflows, and the shell has no Rust toolchain from it at all.
 #[test]
-fn one_missing_devbox_rust_component_fails() {
+fn a_devbox_without_the_rust_flake_entry_fails() {
     if !bash_present() {
         eprintln!("SKIP: needs `bash` on PATH");
         return;
     }
-    // Raised by Greptile on the PR, and it reproduced exactly: drop `clippy`
-    // and the guard reported `ok` twice and exited 0. The three survivors still
-    // agreed with each other and with the workflows, and `compare` only ever
-    // sees versions that were FOUND — so an absent component was indistinguishable
-    // from one that matches. `a_side_with_no_pins_at_all_fails` below covers the
-    // whole class vanishing; this covers one of four, which is the reachable
-    // case, since a nixpkgs rename moves one package at a time.
     let packages: Vec<&str> = good_packages()
         .into_iter()
-        .filter(|p| !p.starts_with("clippy@"))
+        .filter(|p| !p.starts_with("path:rust-official"))
         .collect();
     let out = Fixture::new(&packages, &good_workflows()).run();
     let text = combined(&out);
     assert!(
-        !out.status.success(),
-        "devbox.json pinning only three of the four Rust components must fail, \
-         not pass on the agreement of the survivors:\n{text}"
-    );
-    assert!(
-        text.contains("pins no clippy"),
-        "the failure must name the component that went missing:\n{text}"
+        !out.status.success() && text.contains("has no \"path:rust-official#rust-toolchain\""),
+        "a devbox.json that does not use the flake must fail and name the entry:\n{text}"
     );
 }
 
@@ -1352,22 +1672,19 @@ fn a_quoted_flow_style_toolchain_pin_fails() {
     );
 }
 
-/// devbox.json's `packages` in the OBJECT form, with `rustc` carrying
+/// devbox.json's `packages` in the OBJECT form, with `cargo-nextest` carrying
 /// per-package options — the exact shape `devbox add … --disable-plugin` leaves
 /// behind, applied to a name this guard actually scans.
-fn object_packages(nextest: &str, rustc: &str, clippy: &str) -> String {
+fn object_packages(nextest: &str, pnpm: &str) -> String {
     format!(
         "{{\n    \
          \"jq\": \"1.8.2\",\n    \
-         \"cargo-nextest\": \"{nextest}\",\n    \
-         \"rustc\": {{\n      \
-         \"version\": \"{rustc}\",\n      \
+         \"cargo-nextest\": {{\n      \
+         \"version\": \"{nextest}\",\n      \
          \"disable_plugin\": true\n    \
          }},\n    \
-         \"cargo\": \"1.97.1\",\n    \
-         \"clippy\": \"{clippy}\",\n    \
-         \"rustfmt\": \"1.97.1\",\n    \
-         \"pnpm\": \"11.22.0\",\n    \
+         \"path:rust-official#rust-toolchain\": \"\",\n    \
+         \"pnpm\": \"{pnpm}\",\n    \
          \"path:tauri-deps#tauri-deps\": \"\"\n  \
          }}"
     )
@@ -1389,11 +1706,7 @@ fn object_form_packages_are_read() {
         eprintln!("SKIP: needs `bash` on PATH");
         return;
     }
-    let out = Fixture::with_packages(
-        &object_packages("0.9.143", "1.97.1", "1.97.1"),
-        &good_workflows(),
-    )
-    .run();
+    let out = Fixture::with_packages(&object_packages("0.9.143", PNPM), &good_workflows()).run();
     assert!(
         out.status.success(),
         "an agreeing object-form devbox.json must pass, or the two drift tests \
@@ -1406,23 +1719,20 @@ fn object_form_packages_are_read() {
 /// were not, the conversion would have silently turned the guard off — which is
 /// exactly what the array-only scanner did on the day devbox rewrote the file.
 #[test]
-fn drifted_object_form_nextest_pin_fails() {
+fn drifted_object_form_pnpm_pin_fails() {
     if !bash_present() {
         eprintln!("SKIP: needs `bash` on PATH");
         return;
     }
-    let out = Fixture::with_packages(
-        &object_packages("0.9.140", "1.97.1", "1.97.1"),
-        &good_workflows(),
-    )
-    .run();
+    let out =
+        Fixture::with_packages(&object_packages("0.9.143", "11.24.0"), &good_workflows()).run();
     let text = combined(&out);
     assert!(
         !out.status.success(),
-        "0.9.140 vs 0.9.143 must fail in the object form too:\n{text}"
+        "11.24.0 vs {PNPM} must fail in the object form too:\n{text}"
     );
     assert!(
-        text.contains("cargo-nextest") && text.contains("0.9.140") && text.contains("0.9.143"),
+        text.contains("pnpm") && text.contains("11.24.0") && text.contains(PNPM),
         "the failure must name the class and BOTH versions:\n{text}"
     );
 }
@@ -1430,7 +1740,7 @@ fn drifted_object_form_nextest_pin_fails() {
 /// A version living inside a per-package object is a pin like any other. This
 /// is the one entry shape the array form cannot express at all, so without it
 /// the `nodejs` entry that #791 created would be readable by nobody — and the
-/// day someone puts `disable_plugin` on a Rust component, the guard would go
+/// day someone puts `disable_plugin` on a scanned package, the guard would go
 /// from comparing that pin to reporting it absent.
 #[test]
 fn a_version_nested_in_a_package_object_is_read() {
@@ -1438,47 +1748,36 @@ fn a_version_nested_in_a_package_object_is_read() {
         eprintln!("SKIP: needs `bash` on PATH");
         return;
     }
-    let out = Fixture::with_packages(
-        &object_packages("0.9.143", "1.98.0", "1.97.1"),
-        &good_workflows(),
-    )
-    .run();
+    let out = Fixture::with_packages(&object_packages("0.9.140", PNPM), &good_workflows()).run();
     let text = combined(&out);
     assert!(
         !out.status.success(),
         "a nested `version` that disagrees must be compared, not skipped:\n{text}"
     );
     assert!(
-        text.contains("internally inconsistent") && text.contains("1.98.0"),
-        "the nested pin must be read as rustc's version and reported against its \
-         three siblings:\n{text}"
+        text.contains("cargo-nextest") && text.contains("0.9.140") && text.contains("0.9.143"),
+        "the nested pin must be read as cargo-nextest's version:\n{text}"
     );
 }
 
-/// The per-name absence check survives the form change. Dropping `clippy` from
-/// the object form must read as missing, not as agreeing by silence — the
-/// Greptile finding that `one_missing_devbox_rust_component_fails` pins for the
-/// array form.
+/// The absence check survives the form change: an object-form devbox.json that
+/// lost the Rust flake's entry must fail, not agree by silence.
 #[test]
-fn one_missing_devbox_rust_component_fails_in_object_form() {
+fn a_devbox_without_the_rust_flake_entry_fails_in_object_form() {
     if !bash_present() {
         eprintln!("SKIP: needs `bash` on PATH");
         return;
     }
-    let packages = object_packages("0.9.143", "1.97.1", "1.97.1")
+    let packages = object_packages("0.9.143", PNPM)
         .lines()
-        .filter(|l| !l.contains("\"clippy\""))
+        .filter(|l| !l.contains("path:rust-official"))
         .collect::<Vec<_>>()
         .join("\n");
     let out = Fixture::with_packages(&packages, &good_workflows()).run();
     let text = combined(&out);
     assert!(
-        !out.status.success(),
-        "an object-form devbox.json missing one Rust component must fail:\n{text}"
-    );
-    assert!(
-        text.contains("pins no clippy"),
-        "the failure must name the component that went missing:\n{text}"
+        !out.status.success() && text.contains("has no \"path:rust-official#rust-toolchain\""),
+        "an object-form devbox.json without the Rust flake must fail:\n{text}"
     );
 }
 
@@ -1496,10 +1795,7 @@ fn a_script_named_after_a_package_is_not_a_pin() {
         eprintln!("SKIP: needs `bash` on PATH");
         return;
     }
-    let fixture = Fixture::with_packages(
-        &object_packages("0.9.143", "1.97.1", "1.97.1"),
-        &good_workflows(),
-    );
+    let fixture = Fixture::with_packages(&object_packages("0.9.143", PNPM), &good_workflows());
     let devbox = fixture.dir.path().join("devbox.json");
     let with_scripts = fs::read_to_string(&devbox)
         .expect("read the fixture devbox.json")
@@ -2010,7 +2306,7 @@ fn declared_msrv() -> (usize, String) {
 ///
 /// `Cargo.toml`'s `[workspace.package] rust-version` says what rustc this
 /// project supports. It is set to the toolchain the project actually tests —
-/// the one `devbox.json` installs and every workflow job asks
+/// the one the devbox shell installs and every workflow job asks
 /// `dtolnay/rust-toolchain` for — because that is the only number anything
 /// here verifies. A floor measured once and then left alone is a claim nothing
 /// re-checks: no job builds on it, so the real minimum moves under it silently.
