@@ -5320,55 +5320,50 @@ async fn run_daemon_restart_installed_cli(
         }
     };
     let client = DaemonClient::new(client_attach_socket_path());
-    let supervised =
-        match tokio::time::timeout(ENDPOINT_RESOLVE_TIMEOUT, client.probe_running()).await {
-            Ok(Ok(Some(hello))) => dot_agent_deck::restart_installed::service_starts_the_daemon(
-                hello.supervised,
-                &dot_agent_deck::platform::paths::home_dir(),
-            ),
-            Ok(Ok(None)) => {
-                return print_restart_report(
-                    json,
-                    &RemoteRestartReport {
-                        running: false,
-                        reply: None,
-                        unsupported: false,
-                    },
-                );
-            }
-            Ok(Err(e)) => {
-                eprintln!("daemon restart-installed: {e}");
-                return ExitCode::from(RESTART_NOT_SENT_EXIT);
-            }
-            Err(_elapsed) => {
-                eprintln!(
-                    "daemon restart-installed: no handshake within {}s",
-                    ENDPOINT_RESOLVE_TIMEOUT.as_secs()
-                );
-                return ExitCode::from(RESTART_NOT_SENT_EXIT);
-            }
-        };
+    match tokio::time::timeout(ENDPOINT_RESOLVE_TIMEOUT, client.probe_running()).await {
+        Ok(Ok(Some(_))) => {}
+        Ok(Ok(None)) => {
+            return print_restart_report(
+                json,
+                &RemoteRestartReport {
+                    running: false,
+                    reply: None,
+                    unsupported: false,
+                },
+            );
+        }
+        Ok(Err(e)) => {
+            eprintln!("daemon restart-installed: {e}");
+            return ExitCode::from(RESTART_NOT_SENT_EXIT);
+        }
+        Err(_elapsed) => {
+            eprintln!(
+                "daemon restart-installed: no handshake within {}s",
+                ENDPOINT_RESOLVE_TIMEOUT.as_secs()
+            );
+            return ExitCode::from(RESTART_NOT_SENT_EXIT);
+        }
+    }
     let request = RestartDaemonRequest {
         confirm,
         expected_version: expect_version,
         successor: RestartSuccessor::Installed,
     };
     // Issue #3150: a daemon started from another copy of the deck than this one
-    // refuses to restart onto its own, and this build then takes its place.
-    let start_this_build = || {
-        let state_dir = dot_agent_deck::config::state_dir();
-        dot_agent_deck::platform::fsperm::ensure_owner_only_dir(&state_dir)?;
-        let exe = std::env::current_exe()?;
-        // The Homebrew link rather than the versioned keg Linux reports.
-        let exe = dot_agent_deck::daemon_restart::resolve_restart_target(&exe).unwrap_or(exe);
-        dot_agent_deck::daemon_attach::spawn_restart_successor(&state_dir, &exe).map(|_| ())
+    // refuses to restart onto its own, and this build then takes its place. Not
+    // on Windows, where nothing upgrades a remote.
+    let take_over = async {
+        #[cfg(unix)]
+        let start =
+            dot_agent_deck::restart_installed::RunningDaemon::at(&client_attach_socket_path())
+                .await
+                .filter(|daemon| daemon.is_replaceable())
+                .map(|daemon| move || daemon.replace_with_this_build());
+        #[cfg(not(unix))]
+        let start = None::<fn() -> std::io::Result<()>>;
+        start
     };
-    let answer = dot_agent_deck::restart_installed::restart_installed(
-        &client,
-        request,
-        supervised,
-        start_this_build,
-    );
+    let answer = dot_agent_deck::restart_installed::restart_installed(&client, request, take_over);
     let report = match answer.await {
         Ok(GatedQuery::Answered(reply)) => RemoteRestartReport {
             running: true,

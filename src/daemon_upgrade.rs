@@ -855,7 +855,9 @@ fn run_upgrade(
                     // Issue #3150: the new build is installed, but the daemon
                     // runs another copy and the installed build did not take
                     // over from it (`crate::restart_installed`).
-                    RestartRefusalReason::VersionMismatch | RestartRefusalReason::TargetMissing
+                    RestartRefusalReason::VersionMismatch
+                    | RestartRefusalReason::TargetMissing
+                    | RestartRefusalReason::TargetUnresolvable
                         if plan.successor == RestartSuccessor::Installed =>
                     {
                         restarting_failed(format!("{message}. {}", other_copy_remedy(&installed)))
@@ -2452,7 +2454,9 @@ mod tests {
             // one names what to do about it.
             let other_copy = matches!(
                 reason,
-                RestartRefusalReason::TargetMissing | RestartRefusalReason::VersionMismatch
+                RestartRefusalReason::TargetMissing
+                    | RestartRefusalReason::VersionMismatch
+                    | RestartRefusalReason::TargetUnresolvable
             );
             let said = if other_copy {
                 format!(

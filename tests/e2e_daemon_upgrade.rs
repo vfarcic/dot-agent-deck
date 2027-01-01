@@ -1131,6 +1131,10 @@ impl dot_agent_deck::remote::SshExecutor for LocalShell {
         let mut shell = Command::new("/bin/sh");
         shell.args(["-c", command]).stdin(Stdio::null());
         SupervisedDaemon::daemon_env(&mut shell, &self.dir, &self.attach);
+        // An ssh session does not have the running daemon's settings.
+        shell
+            .env("DOT_AGENT_DECK_STATE_DIR", self.dir.join("session-state"))
+            .env("DOT_AGENT_DECK_SOCKET", self.dir.join("session-hook.sock"));
         let output = shell.output().expect("run the remote command locally");
         Ok(dot_agent_deck::remote::SshOutput {
             status: output.status.code().unwrap_or(-1),
@@ -1278,6 +1282,7 @@ fn wire_restart_012_an_upgrade_moves_a_daemon_started_from_another_copy_onto_the
         if let Some(pid) = serving.filter(|pid| *pid != daemon.child.id()) {
             fs::write(&daemon.successor_pid, pid.to_string()).expect("record the successor");
         }
+        let env = serving.and_then(dot_agent_deck::platform::proc::environment_of);
 
         let UpgradeOutcome::Restarted { stopped, .. } = &outcome else {
             panic!("the upgrade did not finish: {}", outcome.summary("mac"));
@@ -1286,6 +1291,14 @@ fn wire_restart_012_an_upgrade_moves_a_daemon_started_from_another_copy_onto_the
         assert_eq!(decider.asked.borrow().len(), 1, "asked once, with the set");
         assert_full_set(&decider.asked.borrow()[0], &agents);
         assert_ne!(daemon.hello().unwrap().instance_id, before);
+        let env = env.expect("read the new daemon's environment");
+        for (name, file) in [
+            ("DOT_AGENT_DECK_STATE_DIR", "state"),
+            ("DOT_AGENT_DECK_SOCKET", "hook.sock"),
+        ] {
+            let kept = (name.into(), daemon._dir.path().join(file).into());
+            assert!(env.contains(&kept), "the old daemon's {name} is lost");
+        }
         daemon.assert_replaced();
     }
 }

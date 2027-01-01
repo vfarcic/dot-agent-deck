@@ -14,6 +14,9 @@
 //! Both requests are ones a daemon that advertises the restart already
 //! answers, so this needs nothing from the running daemon's release.
 
+#[cfg(unix)]
+use std::ffi::OsString;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -26,26 +29,18 @@ const RELEASE_POLL: Duration = Duration::from_millis(100);
 /// Bound on one check of whether the endpoint was left.
 const RELEASE_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Whether this build may take over from a daemon that refused to restart onto
-/// its own copy.
+/// Whether a daemon that refused to restart onto its own copy gave a reason for
+/// this build to take over. [`RunningDaemon::is_replaceable`] says whether it can.
 ///
 /// - Only when this build is the version the caller installed, so a caller that
 ///   expects another release never ends up on this one.
 /// - Only for a refusal that says the daemon's own copy is not that build: it
 ///   reports another version, or it is not there.
-/// - Never under a service manager: its service names the copy it runs, and
-///   would start that one again at the next login.
 /// - Not on Windows, where a process started from an ssh session is not known
 ///   to outlive it.
-fn may_take_over(
-    reason: RestartRefusalReason,
-    expected: Option<&str>,
-    this_version: &str,
-    supervised: bool,
-) -> bool {
+fn may_take_over(reason: RestartRefusalReason, expected: Option<&str>, this_version: &str) -> bool {
     let bare = |v: &str| v.strip_prefix('v').unwrap_or(v).to_string();
     cfg!(unix)
-        && !supervised
         && expected.is_some_and(|v| bare(v) == bare(this_version))
         && matches!(
             reason,
@@ -55,54 +50,79 @@ fn may_take_over(
         )
 }
 
-/// Whether a service manager starts the running daemon, given that the daemon
-/// says so (`reported`).
-///
-/// On macOS a daemon up to 0.52.6 can say so wrongly: one that replaced a
-/// daemon the desktop app had started could take the app's own launchd name
-/// for a service's ([`crate::daemon_restart::detect_supervisor`]). So there the
-/// answer also needs a launchd service that mentions the deck.
-pub fn service_starts_the_daemon(reported: bool, home: &Path) -> bool {
-    if !reported || !cfg!(target_os = "macos") {
-        return reported;
-    }
-    launchd_service_mentions_the_deck(&[
-        home.join("Library/LaunchAgents"),
-        "/Library/LaunchAgents".into(),
-        "/Library/LaunchDaemons".into(),
-    ])
+/// The daemon that answers at an endpoint on this machine, read from its
+/// process rather than asked: what a build that takes its place has to know.
+#[cfg(unix)]
+pub struct RunningDaemon {
+    pid: u32,
+    env: Vec<(OsString, OsString)>,
 }
 
-/// Whether a file in one of `dirs` mentions the deck's binary. Paths are plain
-/// bytes in both plist formats. What cannot be read counts as mentioning it,
-/// so a doubt leaves the daemon to its service.
-fn launchd_service_mentions_the_deck(dirs: &[PathBuf]) -> bool {
-    const NAME: &[u8] = b"dot-agent-deck";
-    dirs.iter().any(|dir| match std::fs::read_dir(dir) {
-        Ok(mut entries) => entries.any(|entry| {
-            let Ok(path) = entry.map(|e| e.path()) else {
-                return true;
-            };
-            path.extension().is_some_and(|e| e == "plist")
-                && std::fs::read(&path)
-                    .map_or(true, |plist| plist.windows(NAME.len()).any(|w| w == NAME))
-        }),
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
-    })
+#[cfg(unix)]
+impl RunningDaemon {
+    /// `None` when its process or its environment cannot be read.
+    pub async fn at(endpoint: &Path) -> Option<Self> {
+        let connect = crate::platform::ipc::IpcStream::connect(endpoint);
+        let stream = tokio::time::timeout(RELEASE_PROBE_TIMEOUT, connect)
+            .await
+            .ok()?
+            .ok()?;
+        let pid = crate::platform::peercred::peer_pid(&stream).ok()?;
+        let env = crate::platform::proc::environment_of(pid)?;
+        Some(Self { pid, env })
+    }
+
+    fn var(&self, name: &str) -> Option<OsString> {
+        let (_, value) = self.env.iter().find(|(n, _)| n == name)?;
+        Some(value.clone())
+    }
+
+    fn state_dir(&self) -> PathBuf {
+        crate::platform::paths::state_dir_in(|name| self.var(name))
+    }
+
+    /// Whether this process can start the daemon's replacement as the daemon
+    /// itself would: no service starts it, and its state directory means the
+    /// same from here. A service names the copy it runs, and would start that
+    /// one again at the next login.
+    ///
+    /// The daemon's own word on the service is not used, because a macOS daemon
+    /// up to 0.52.6 that replaced one the desktop app had started could take
+    /// the app's launchd name for a service's
+    /// ([`crate::daemon_restart::detect_supervisor`]).
+    pub fn is_replaceable(&self) -> bool {
+        use crate::daemon_restart::{SupervisionFacts, Supervisor, detect_supervisor};
+        let ppid = crate::platform::proc::parent_pid_of(self.pid).unwrap_or(0);
+        let facts = SupervisionFacts::of(self.pid, ppid, |name| self.var(name)?.into_string().ok());
+        ppid != 0 && detect_supervisor(&facts) == Supervisor::None && self.state_dir().is_absolute()
+    }
+
+    /// Start this process's own build in the daemon's place, with the daemon's
+    /// environment, so it keeps the daemon's state directory and endpoints.
+    pub fn replace_with_this_build(&self) -> std::io::Result<()> {
+        let exe = std::env::current_exe()?;
+        // The Homebrew link rather than the versioned keg Linux reports.
+        let exe = crate::daemon_restart::resolve_restart_target(&exe).unwrap_or(exe);
+        crate::daemon_attach::spawn_restart_successor_in_env(&self.state_dir(), &exe, &self.env)
+            .map(|_| ())
+    }
 }
 
 /// Ask the daemon behind `client` to restart onto the build at its own path
-/// and, when that copy is not the build this process is, to stop so `spawn`
-/// can start this one.
+/// and, when that copy is not the build this process is, to stop so this one
+/// can be started.
+///
+/// `take_over` is awaited only then, while the daemon still runs. It answers
+/// how to start this build in the daemon's place, or `None` to leave the daemon
+/// alone and report its refusal.
 ///
 /// `request.successor` is ignored. An error is [`ClientError::Unanswered`]
 /// whenever the daemon may have stopped, so the caller checks what answers
 /// before it says what happened.
-pub async fn restart_installed(
+pub async fn restart_installed<S: FnOnce() -> std::io::Result<()>>(
     client: &DaemonClient,
     request: RestartDaemonRequest,
-    supervised: bool,
-    spawn: impl FnOnce() -> std::io::Result<()>,
+    take_over: impl Future<Output = Option<S>>,
 ) -> Result<GatedQuery<RestartDaemonReply>, ClientError> {
     let own_copy = RestartDaemonRequest {
         successor: RestartSuccessor::Installed,
@@ -116,10 +136,12 @@ pub async fn restart_installed(
         *reason,
         own_copy.expected_version.as_deref(),
         crate::daemon_upgrade::CLIENT_VERSION,
-        supervised,
     ) {
         return Ok(answer);
     }
+    let Some(spawn) = take_over.await else {
+        return Ok(answer);
+    };
     tracing::info!(
         %message,
         "the daemon was started from another copy; asking it to stop so this build replaces it"
@@ -182,50 +204,48 @@ mod tests {
     fn this_build_takes_over_only_for_its_own_version_and_a_copy_that_is_not_it() {
         use RestartRefusalReason as R;
         for reason in [R::VersionMismatch, R::TargetMissing, R::TargetUnresolvable] {
-            assert!(may_take_over(reason, Some("0.2.0"), "0.2.0", false));
-            assert!(may_take_over(reason, Some("v0.2.0"), "0.2.0", false));
-            assert!(
-                !may_take_over(reason, Some("0.2.0"), "0.2.0", true),
-                "a service would start its own copy again"
-            );
-            assert!(!may_take_over(reason, Some("0.3.0"), "0.2.0", false));
-            assert!(!may_take_over(reason, None, "0.2.0", false));
+            assert!(may_take_over(reason, Some("0.2.0"), "0.2.0"));
+            assert!(may_take_over(reason, Some("v0.2.0"), "0.2.0"));
+            assert!(!may_take_over(reason, Some("0.3.0"), "0.2.0"));
+            assert!(!may_take_over(reason, None, "0.2.0"));
         }
         for reason in [R::InProgress, R::TargetDidNotAnswer, R::Unknown] {
-            assert!(!may_take_over(reason, Some("0.2.0"), "0.2.0", false));
+            assert!(!may_take_over(reason, Some("0.2.0"), "0.2.0"));
         }
     }
 
+    #[cfg(unix)]
     #[test]
-    fn only_a_launchd_service_that_mentions_the_deck_counts_as_one() {
-        let root = tempfile::tempdir().unwrap();
-        let agents = root.path().join("LaunchAgents");
-        let dirs = [agents.clone(), root.path().join("absent")];
-        assert!(!launchd_service_mentions_the_deck(&dirs), "no directory");
-        std::fs::create_dir(&agents).unwrap();
-        std::fs::write(agents.join("com.example.other.plist"), "/usr/bin/other").unwrap();
-        std::fs::write(agents.join("notes.txt"), "dot-agent-deck").unwrap();
-        assert!(!launchd_service_mentions_the_deck(&dirs), "another service");
-        std::fs::write(
-            agents.join("my.deck.plist"),
-            b"bplist00\xff/Applications/Agent Deck.app/Contents/MacOS/dot-agent-deck\x00",
-        )
-        .unwrap();
-        assert!(launchd_service_mentions_the_deck(&dirs));
-        // A plist that cannot be read is not evidence that there is none.
-        std::fs::remove_file(agents.join("my.deck.plist")).unwrap();
-        std::fs::create_dir(agents.join("unreadable.plist")).unwrap();
-        assert!(launchd_service_mentions_the_deck(&dirs));
-    }
-
-    #[test]
-    fn a_daemon_that_reports_no_service_has_none_and_a_report_is_checked_on_macos() {
-        let home = tempfile::tempdir().unwrap();
-        assert!(!service_starts_the_daemon(false, home.path()));
-        let agents = home.path().join("Library/LaunchAgents");
-        std::fs::create_dir_all(&agents).unwrap();
-        std::fs::write(agents.join("deck.plist"), "dot-agent-deck").unwrap();
-        assert!(service_starts_the_daemon(true, home.path()));
+    fn a_daemon_whose_environment_names_its_service_or_a_relative_state_is_not_replaceable() {
+        // A live pid whose parent is neither pid 1 nor a service manager.
+        let pid = std::process::id();
+        let ppid = crate::platform::proc::parent_pid_of(pid).unwrap();
+        let daemon = |vars: &[(&str, &str)]| RunningDaemon {
+            pid,
+            env: vars.iter().map(|(n, v)| (n.into(), v.into())).collect(),
+        };
+        let home = ("HOME", "/home/u");
+        let app = ("XPC_SERVICE_NAME", "application.ai.devopstoolkit.deck.1.2");
+        assert!(daemon(&[home, app]).is_replaceable());
+        assert!(
+            !daemon(&[
+                home,
+                ("INVOCATION_ID", "x"),
+                ("SYSTEMD_EXEC_PID", &pid.to_string())
+            ])
+            .is_replaceable()
+        );
+        let supervisor = crate::daemon_restart::SUPERVISOR_PID_ENV;
+        assert!(!daemon(&[home, (supervisor, &ppid.to_string())]).is_replaceable());
+        assert!(!daemon(&[home, ("DOT_AGENT_DECK_STATE_DIR", "state")]).is_replaceable());
+        assert_eq!(
+            daemon(&[home, ("XDG_STATE_HOME", "/data")]).state_dir(),
+            Path::new("/data/dot-agent-deck")
+        );
+        assert_eq!(
+            daemon(&[home]).state_dir(),
+            Path::new("/home/u/.local/state/dot-agent-deck")
+        );
     }
 
     /// A daemon that answers as released 0.52.4 does when it was started from
@@ -322,12 +342,11 @@ mod tests {
                     expected_version: Some(crate::daemon_upgrade::CLIENT_VERSION.into()),
                     successor: RestartSuccessor::Installed,
                 },
-                false,
-                || {
+                std::future::ready(Some(|| {
                     assert!(!path.exists(), "started beside the daemon it replaces");
                     spawned.set(spawned.get() + 1);
                     Ok(())
-                },
+                })),
             )
         };
         // Live work is named first, and nothing is started.
@@ -369,8 +388,7 @@ mod tests {
                 expected_version: Some(crate::daemon_upgrade::CLIENT_VERSION.into()),
                 successor: RestartSuccessor::Installed,
             },
-            false,
-            || Err(std::io::Error::other("no such build")),
+            std::future::ready(Some(|| Err(std::io::Error::other("no such build")))),
         )
         .await;
         daemon.await.unwrap();

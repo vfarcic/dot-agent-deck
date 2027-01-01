@@ -3353,6 +3353,19 @@ pub fn state_dir() -> PathBuf {
     }
 }
 
+/// [`state_dir`] as a process with the environment `env` resolves it.
+#[cfg(unix)]
+pub fn state_dir_in(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+    let set = |name: &str| env(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    set("DOT_AGENT_DECK_STATE_DIR")
+        .or_else(|| set("XDG_STATE_HOME").map(|d| d.join("dot-agent-deck")))
+        .unwrap_or_else(|| {
+            set("HOME")
+                .unwrap_or_else(home_dir)
+                .join(".local/state/dot-agent-deck")
+        })
+}
+
 /// Default target for `DOT_AGENT_DECK_LOG` when it is set to `1` or to the
 /// empty string — the two values `main.rs`'s `init_logging_from_env` treats as
 /// "on, wherever you normally put it". Any other value of that variable is the
