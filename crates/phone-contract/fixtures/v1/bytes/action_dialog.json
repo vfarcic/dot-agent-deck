@@ -1,0 +1,10 @@
+{
+  "action": {
+    "kind": "dialog",
+    "tool": "confirm",
+    "title": "Deploy?",
+    "message": "To production",
+    "fields": []
+  },
+  "digest": "727057b02b0761f6b28071e0a168ad3ed9e7e9ed56aa121cdc2fcb789553b192"
+}

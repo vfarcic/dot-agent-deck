@@ -1,0 +1,73 @@
+{
+  "id": 5,
+  "ok": {
+    "brief": {
+      "view_id": "v-9",
+      "revision": 4,
+      "composed_at": 1798790000000,
+      "catalog_version": 3,
+      "page_sections": true,
+      "messages": [
+        {
+          "x": 1.5
+        }
+      ],
+      "checked_refs": []
+    },
+    "asked_at": 1798790000000,
+    "not_answering": false,
+    "question": {
+      "id": "q-12_a",
+      "revision": 2,
+      "kind": "permission",
+      "age_ms": 4000,
+      "questions": [
+        {
+          "prompt": "Allow Bash?",
+          "header": "Permission",
+          "multi_select": false,
+          "options": [
+            {
+              "index": 1,
+              "label": "Yes",
+              "role": "allow_once"
+            },
+            {
+              "index": 3,
+              "label": "No",
+              "description": "Tell the agent what to do instead",
+              "role": "deny"
+            }
+          ]
+        }
+      ],
+      "answer": "phone",
+      "action": {
+        "kind": "command",
+        "tool": "Bash",
+        "directory": "/home/me/shop",
+        "command": "rm -r build && make “größer”",
+        "fields": [
+          {
+            "name": "timeout",
+            "value": "120000"
+          },
+          {
+            "name": "run_in_background",
+            "value": "true"
+          }
+        ]
+      },
+      "action_digest": "t3kHyM7je4saq2rczimKplvfowXfRD0D8u_vXZD1d1Y"
+    },
+    "deliveries": [
+      {
+        "number": 7,
+        "state": "waiting",
+        "why": "agent_busy",
+        "text": "Run the tests again.",
+        "sent_at": 1798790000000
+      }
+    ]
+  }
+}

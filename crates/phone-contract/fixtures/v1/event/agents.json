@@ -1,0 +1,31 @@
+{
+  "event": "agents",
+  "revision": 11,
+  "agents": [
+    {
+      "agent": "0LgVUNvjJBb6Y6zIemZgCw",
+      "name": "Tester",
+      "role": "tester",
+      "kind": "Claude Code",
+      "status": "waiting_for_input",
+      "status_since_ms": 61000,
+      "group": {
+        "kind": "orchestration",
+        "name": "shop"
+      },
+      "question": {
+        "since_ms": 4000
+      }
+    },
+    {
+      "agent": "x",
+      "name": "alone",
+      "kind": "Codex",
+      "status": "idle",
+      "status_since_ms": 0,
+      "group": {
+        "kind": "standalone"
+      }
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "id": 5,
+  "ok": {
+    "op": "refresh_brief",
+    "asked": false,
+    "asked_at": 5
+  }
+}

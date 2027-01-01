@@ -14,6 +14,9 @@ members = [
     "xtask/spec",
     # Issue #2083: the shared integration-test harness (`tests/common`).
     "tests/common",
+    # PRD #3113: what the daemon and the phone app share.
+    "crates/phone-client",
+    "crates/phone-contract",
 ]
 # The patched crates below are path dependencies inside the workspace root,
 # which cargo would otherwise make members and lint as our own code.

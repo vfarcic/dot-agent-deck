@@ -1488,6 +1488,8 @@ fn list_rules() -> ExitCode {
 fn scan_sources(root: &Path, tests_dir: &Path) -> (Vec<SpecOccurrence>, ScannedFindings) {
     let mut test_files = collect_test_rs_files(tests_dir);
     test_files.extend(collect_test_rs_files(&root.join("src")));
+    // PRD #3113: the members under `crates/` keep their tests with their code.
+    test_files.extend(collect_test_rs_files(&root.join("crates")));
 
     let mut occurrences: Vec<SpecOccurrence> = Vec::new();
     let mut found = ScannedFindings::default();
@@ -1865,7 +1867,7 @@ fn scan_spec_occurrences(lines: &[&str], spec_re: &Regex) -> Vec<(String, usize)
     out
 }
 
-/// Collect every `#[spec]` test under `tests/` and `src/` using the
+/// Collect every `#[spec]` test under `tests/`, `src/` and `crates/` using the
 /// generator's syn walker, so linkage-check and rule 7 can never
 /// disagree about which functions exist (issue #406).
 fn discover_spec_tests(
@@ -1874,6 +1876,7 @@ fn discover_spec_tests(
     let mut tests = xtask_docs::discover_tests(&config.tests_dir)?;
     // PRD #83: `#[spec]` tests also live in the library crate.
     tests.extend(xtask_docs::discover_tests(&config.src_dir)?);
+    tests.extend(xtask_docs::discover_tests(&config.crates_dir)?);
     Ok(tests)
 }
 

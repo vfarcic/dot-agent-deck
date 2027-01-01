@@ -1,0 +1,4 @@
+{
+  "event": "pairing_ended",
+  "reason": "wrong_digits"
+}

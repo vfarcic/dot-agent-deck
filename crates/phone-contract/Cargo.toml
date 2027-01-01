@@ -1,0 +1,25 @@
+[package]
+name = "dot-agent-deck-phone-contract"
+version = "0.0.0"
+description = "What DOT Deck's daemon and its phone app say to each other"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+
+[features]
+# The encrypted block of a notification (`src/envelope.rs`).
+envelope = ["dep:aes-gcm", "dep:getrandom"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.11"
+base64 = "0.23"
+thiserror = "2"
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"], optional = true }
+getrandom = { version = "0.4", optional = true }
+
+[dev-dependencies]
+spec = { path = "../../xtask/spec" }
+# The tests cover the envelope too.
+dot-agent-deck-phone-contract = { path = ".", features = ["envelope"] }

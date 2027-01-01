@@ -21916,3 +21916,191 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 - **Asserts:** Haiku runs a script in the foreground that writes a unique start marker and sleeps 20 s; once the marker appears, an Escape written through the attach input path interrupts it and Claude shows `Interrupted`; a reply request typed into the pane starts the next turn, after which the script's own operation (selected by the script's name in its program, word or commands) exports while the run is open, marked `deck.operation.end=interrupted`, ending within 5 s of the Escape; no operation is marked `run_end`; the script's finish marker is absent.
 - **Does not assert:** which hooks Claude Code fired (measured by hand on 2.1.322: none for the interrupted call), the card's status after the interrupt (it stays Working until the next turn, since Claude Code fires no `Stop` for an interrupted turn), or a deck message delivered after the interrupt (the deck holds it while the card is Working).
 - **Platform coverage:** linux (lane 2 runs on a developer's machine).
+
+### Phone contract and session (PRD #3113)
+
+The types and byte formats that the daemon and the phone app share, and both ends of their TLS session. Library tests, kept with the code under `crates/`.
+
+##### phone/contract/001 — Each version 1 example still reads and writes to the same JSON.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** every file in `fixtures/v1/` for a request, answer, refusal and event reads with the crate's types and is written back to equal JSON; every request, an answer to each and every event has an example; each file has the checksum in `SHA256SUMS`. An unknown field, event or word from a newer build does no harm, and an unknown request is refused by name.
+- **Does not assert:** that the daemon or the app sends these messages.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/002 — A phone and a deck choose the highest version they have in common.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** the choice for lists in any order, and that a version found insecure is never chosen.
+- **Does not assert:** the `hello` exchange itself (`phone/session/012`).
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/003 — Without a common version the refusal says which side to update.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** `version_unsupported` carries the deck's versions, the insecure ones, and `app` or `deck`.
+- **Does not assert:** the words the app shows.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/004 — A signature serves one purpose and exactly the values it covers.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-client/tests/session.rs`).
+- **Agent:** none.
+- **Asserts:** a signature for sending for five minutes is refused for allowing once and the reverse; changing any one of the seven shared values, or the six only allowing once has, or moving text from one field into the next makes it wrong.
+- **Does not assert:** challenges that are old or used, which the daemon checks.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/005 — Pairing codes read back exactly and fit the drawn size.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** codes for a relay and for direct addresses keep every value and stay within the 195 characters of version 6, level L at their limits; addresses that do not fit are refused, `fitting` drops the last ones; an unknown kind asks to update the app.
+- **Does not assert:** drawing or scanning a code.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/006 — A damaged pairing code is refused.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** RFC 9285's examples both ways and its invalid ones; a code cut at any length, with bytes left over, with another start, without port or address, with five addresses, or with a relay address that is missing, too long or not printable.
+- **Does not assert:** that a changed byte inside a key is noticed: it cannot be, and the connection then fails.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/007 — Actions whose texts look alike have different digests.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** ten commands that differ in an alphabet, an invisible character, blanks, line ends, composition or case all differ.
+- **Does not assert:** how the app marks such characters.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/008 — A moved boundary between parts changes an action's digest.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** actions with the same text split differently between old and new text, path and content, files, field names and values, title and message, tool and directory, or with a part empty instead of missing, all differ; an action that is not whole, is above 32 KiB or carries a part of another kind cannot be made. The phone offers Allow once only for a digest it computed itself that equals the deck's.
+- **Does not assert:** what an agent's hook reports.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/009 — Byte formats match examples that another program made.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** the three signed strings, the digest of one action of each kind, both kinds of pairing code, an agent's token and one notification equal the hex in `fixtures/v1/bytes/`.
+- **Does not assert:** Swift and Kotlin code, which use this crate.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/010 — Values that are not as agreed are refused.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs` and `crates/phone-client/tests/session.rs`).
+- **Agent:** none.
+- **Asserts:** padded or otherwise spelled base64, wrong lengths, compressed points, numbers above 2^53, fractions, `null` in the place of any value in the examples except a Brief's own content, texts that are too long and contradicting fields are refused while reading; a point off the curve and signatures that are cut, extended or not DER are refused when verified; secrets do not show in `Debug`.
+- **Does not assert:** the daemon's answer to them (`phone/session/005`).
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/011 — A pairing signature belongs to one session and its keys.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-client/tests/session.rs`).
+- **Agent:** none.
+- **Asserts:** it is refused for another deck, session, session key or approval key, with the two keys exchanged, and when another key made it.
+- **Does not assert:** the one-time secret or the digits.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/session/001 — A phone whose key signs outside the TLS library connects.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-client/tests/session.rs`).
+- **Agent:** none.
+- **Asserts:** TLS 1.3 with raw public keys on both sides completes with a P-256 key reached only through `PhoneKeys`, both ends compute the same session id and another one for the next connection, the deck learns the proved key, messages go both ways, and a key that fails ends the handshake.
+- **Does not assert:** a key in real phone hardware.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/session/002 — Wrong keys, old versions, other protocols and early data are refused.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-client/tests/session.rs`).
+- **Agent:** none.
+- **Asserts:** a phone refuses another deck's key; a deck reports an unknown phone by its own key and refuses one that is not P-256; TLS 1.2 and another or no application protocol are refused from either side; neither side takes part in early data, although two permissive ends do.
+- **Does not assert:** what the daemon tells a phone it does not know.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/session/003 — A slow key holds up nobody else.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-client/tests/session.rs`).
+- **Agent:** none.
+- **Asserts:** on a single-threaded runtime a second phone connects while the first one's key is still signing, and the first then connects too.
+- **Does not assert:** the timeout of a handshake.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/session/008 — A certificate is not accepted in place of a raw key.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-client/tests/session.rs`).
+- **Agent:** none.
+- **Asserts:** a deck refuses a phone, and a phone refuses a deck, that can offer only a certificate; with the phone's demand for a raw key removed the same deck gets through.
+- **Does not assert:** parsing of certificates, which neither side does.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/session/009 — Each connection is a full handshake and asks the key again.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-client/tests/session.rs`).
+- **Agent:** none.
+- **Asserts:** two connections with the same settings are both full and the key signs twice, also when only one side has resumption off; with both on, the second is resumed and the key is not asked.
+- **Does not assert:** reconnecting over a real network.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/session/010 — A phone has to hold the key it shows.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-client/tests/session.rs`).
+- **Agent:** none.
+- **Asserts:** a phone that shows a paired phone's public key and signs with another is refused for a bad signature.
+- **Does not assert:** what a revoked phone hears.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/session/011 — A deck has to hold the key it shows.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-client/tests/session.rs`).
+- **Agent:** none.
+- **Asserts:** a deck that shows the public key from the pairing code and signs with another is refused by the phone, and hears that the proof was wrong.
+- **Does not assert:** the pairing code's own path to the phone.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/session/012 — A version that was not offered ends the session.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-client/tests/session.rs`).
+- **Agent:** none.
+- **Asserts:** the phone ends the session over the version, before it reads the rest of the answer; an offered version is accepted and a refusal is passed on.
+- **Does not assert:** the daemon's choice (`phone/contract/002`).
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/session/013 — Silence ends in a timeout.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-client/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** connecting to a silent deck, accepting a silent phone, a phone's key that never answers, and a deck that does not answer hello each end with a timeout, here after 200 ms; the phone then lets go of the silent deck's connection.
+- **Does not assert:** the limits in use (10 seconds each), or waits after hello.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/notify/012 — Equal notifications never make equal blocks.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** 200 blocks with the same content and key have distinct nonces and encrypted bytes, and so do two made by separate new processes.
+- **Does not assert:** the message id, which the daemon makes.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/notify/013 — A changed notification does not open.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** every changed byte of the header and of the tag, and changed content, a wrong length of each field, a byte in the padding, another generation, phone or deck, an unknown key and a past expiry are refused, each with its reason.
+- **Does not assert:** that one message is shown once, which needs the phone's storage (`phone/notify/014`).
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/notify/016 — The stored notification opens and the longest names fit.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** the stored block opens with its key; names of 200 and 320 bytes with every other field at its limit fit 1,024 bytes; a longer name is cut between characters.
+- **Does not assert:** how iOS or Android shows it.
+- **Platform coverage:** mac+linux+windows.

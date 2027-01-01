@@ -1,0 +1,21 @@
+{
+  "id": 5,
+  "op": "press",
+  "action": {
+    "instance": "4f2c9a",
+    "number": 7
+  },
+  "agent": "0LgVUNvjJBb6Y6zIemZgCw",
+  "view_id": "v-9",
+  "revision": 4,
+  "component": "go",
+  "text": "Fix issue 12 first",
+  "values": {
+    "/pick": "12",
+    "/many": [
+      "a",
+      "b"
+    ]
+  },
+  "decision": "order"
+}

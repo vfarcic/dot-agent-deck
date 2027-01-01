@@ -1,0 +1,24 @@
+{
+  "action": {
+    "kind": "files",
+    "tool": "Edit",
+    "directory": "/home/me/shop",
+    "files": [
+      {
+        "path": "src/a.rs",
+        "old": "one",
+        "new": "two"
+      },
+      {
+        "path": "/tmp/b",
+        "new": ""
+      },
+      {
+        "path": "c.txt",
+        "old": "gone"
+      }
+    ],
+    "fields": []
+  },
+  "digest": "2898a1245da12a5d2c64ea9beca1ec52bddd9ef97f54a42109d2f2203a3a5a55"
+}

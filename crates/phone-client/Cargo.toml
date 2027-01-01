@@ -1,0 +1,30 @@
+[package]
+name = "dot-agent-deck-phone-client"
+version = "0.0.0"
+description = "The session between DOT Deck's phone app and its daemon"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+
+[features]
+# Software keys, for tests. Never in an app or a daemon.
+test-keys = ["dep:ring"]
+
+[dependencies]
+dot-agent-deck-phone-contract = { path = "../phone-contract" }
+ring = { version = "0.17", optional = true }
+# `ring` is named here and chosen in the code: this workspace's lockfile also
+# has `aws-lc-rs`, and rustls picks none by itself when it sees both.
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "rt", "time"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
+
+[dev-dependencies]
+dot-agent-deck-phone-client = { path = ".", features = ["test-keys"] }
+# `tls12` so that a test can offer it and be refused.
+rustls = { version = "0.23.49", default-features = false, features = ["tls12"] }
+spec = { path = "../../xtask/spec" }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }

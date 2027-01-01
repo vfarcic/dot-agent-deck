@@ -67,13 +67,13 @@ pub(crate) const FULL_GATES: &[&[&str]] = &[
     &["cargo", "test-fast"],
 ];
 
-/// Every xtask package's tests, and no root package, desktop crates or test
+/// The tests of every package under `xtask/` and `crates/`, and no root package, desktop crates or test
 /// harness crate.
 ///
-/// `--workspace --exclude` rather than a `-p` list, so a new `xtask/*` member
+/// `--workspace --exclude` rather than a `-p` list, so a new member there
 /// is included without anyone editing this line;
 /// `the_workspace_has_no_member_this_helper_does_not_account_for` fails if a
-/// member that is not an xtask appears. The test harness crate
+/// member from anywhere else appears. The test harness crate
 /// (`tests/common`, issue #2083) is excluded because it depends on the root
 /// package, so running it would build the root package this plan avoids.
 pub(crate) const XTASK_TESTS: &[&str] = &[
@@ -1102,7 +1102,7 @@ mod tests {
     }
 
     /// The crates a narrowed plan does not run in full, as (manifest dir,
-    /// package name). Every other workspace member is an xtask, which
+    /// package name). The others are in `xtask/` or `crates/`, which
     /// [`XTASK_TESTS`] runs whole.
     const PARTLY_RUN_CRATES: &[(&str, &str)] = &[
         ("", ROOT_PACKAGE),
@@ -1574,13 +1574,14 @@ mod tests {
             .collect();
         for member in &members {
             let accounted = member.starts_with("xtask/")
+                || member.starts_with("crates/")
                 || PARTLY_RUN_CRATES
                     .iter()
                     .any(|(dir, _)| *member == if dir.is_empty() { "." } else { dir })
                 || ROOT_SCANNED_CRATES.iter().any(|(dir, _)| member == dir);
             assert!(
                 accounted,
-                "workspace member {member} is neither an xtask (run whole by XTASK_TESTS) \
+                "workspace member {member} is neither in xtask/ or crates/ (run whole by XTASK_TESTS) \
                  nor scanned by the guard — add it to PARTLY_RUN_CRATES and exclude it \
                  from XTASK_TESTS"
             );

@@ -1,0 +1,11 @@
+{
+  "event": "delivery",
+  "agent": "0LgVUNvjJBb6Y6zIemZgCw",
+  "delivery": {
+    "number": 7,
+    "state": "waiting",
+    "why": "agent_busy",
+    "text": "Run the tests again.",
+    "sent_at": 1798790000000
+  }
+}

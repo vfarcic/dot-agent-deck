@@ -1,0 +1,19 @@
+{
+  "action": {
+    "kind": "command",
+    "tool": "Bash",
+    "directory": "/home/me/shop",
+    "command": "rm -r build && make “größer”",
+    "fields": [
+      {
+        "name": "timeout",
+        "value": "120000"
+      },
+      {
+        "name": "run_in_background",
+        "value": "true"
+      }
+    ]
+  },
+  "digest": "b77907c8cee37b8b1aab6adcce298aa65bdfa305df443d03f2efef5d90f57756"
+}

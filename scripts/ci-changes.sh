@@ -58,7 +58,7 @@ case "$event" in
     fi
     while IFS= read -r f; do
       case "$f" in
-        src/* | build.rs | build_version_resolve.rs | Cargo.toml | Cargo.lock | \
+        src/* | crates/* | build.rs | build_version_resolve.rs | Cargo.toml | Cargo.lock | \
           .cargo/* | scripts/link-gate.sh | scripts/build-gate.sh | scripts/rustc-gate.sh | \
           rust-toolchain | rust-toolchain.toml | vendor/* | xtask/cross-version/*)
           binary=true
@@ -75,7 +75,8 @@ if [ "$event" != merge_group ]; then
   fi
   while IFS= read -r f; do
     case "$f" in
-      mobile/* | assets/brand/logo.svg | desktop/scripts/tauri.sh | .cargo/* | \
+      mobile/* | crates/phone-contract/* | crates/phone-client/* | \
+        assets/brand/logo.svg | desktop/scripts/tauri.sh | .cargo/* | \
         scripts/rustc-gate.sh | .github/workflows/mobile.yml)
         mobile=true
         ;;

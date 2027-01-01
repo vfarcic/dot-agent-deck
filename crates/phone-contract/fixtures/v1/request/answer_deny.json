@@ -1,0 +1,12 @@
+{
+  "id": 5,
+  "op": "answer",
+  "action": {
+    "instance": "4f2c9a",
+    "number": 7
+  },
+  "agent": "0LgVUNvjJBb6Y6zIemZgCw",
+  "question_id": "q-12_a",
+  "question_revision": 2,
+  "deny": true
+}

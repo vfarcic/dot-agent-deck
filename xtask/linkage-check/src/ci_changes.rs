@@ -18,6 +18,10 @@ fn repo_root() -> PathBuf {
 }
 
 fn mobile(event: &str, files: &str) -> bool {
+    answers(event, files, "mobile")
+}
+
+fn answers(event: &str, files: &str, key: &str) -> bool {
     let mut child = Command::new("bash")
         .arg(repo_root().join("scripts/ci-changes.sh"))
         .args([event, ""])
@@ -31,7 +35,7 @@ fn mobile(event: &str, files: &str) -> bool {
     let out = child.wait_with_output().expect("wait for bash");
     assert!(out.status.success());
     let out = String::from_utf8(out.stdout).expect("utf-8");
-    out.lines().any(|line| line == "mobile=true")
+    out.lines().any(|line| line == format!("{key}=true"))
 }
 
 fn workflow(name: &str) -> Yaml {
@@ -48,6 +52,8 @@ fn ci_changes_001_what_feeds_the_mobile_app_starts_its_jobs() {
         for path in [
             "mobile/src/App.tsx",
             "mobile/src-tauri/Cargo.lock",
+            "crates/phone-contract/src/lib.rs",
+            "crates/phone-client/Cargo.toml",
             "assets/brand/logo.svg",
             "desktop/scripts/tauri.sh",
             ".cargo/config.toml",
@@ -64,6 +70,16 @@ fn ci_changes_001_what_feeds_the_mobile_app_starts_its_jobs() {
         assert!(mobile(event, ""), "{event}: unknown means run");
     }
     assert!(!mobile("merge_group", ""));
+}
+
+/// What is under `crates/` is for the daemon to link, so a change there runs
+/// the cross-version harness too.
+#[test]
+fn ci_changes_005_a_shared_crate_feeds_the_binary() {
+    for path in ["crates/phone-contract/src/lib.rs", "src/main.rs"] {
+        assert!(answers("pull_request", path, "binary"), "{path}");
+    }
+    assert!(!answers("pull_request", "mobile/src/App.tsx", "binary"));
 }
 
 #[test]
