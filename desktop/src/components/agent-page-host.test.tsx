@@ -66,6 +66,21 @@ const cancel = () => fireEvent.click(within(screen.getByRole("dialog")).getByRol
 async function ready() { await act(async () => { vi.advanceTimersByTime(600); }); }
 
 describe("desktop/agent-page — the native page host", () => {
+  /// Scenario: the browser engine draws no frames for a while, and a notice of the app comes over the lower part of a shown page. The native view still gives that part up.
+  it("desktop/agent-page/010: makes way for a notice while no frame is drawn", async () => {
+    vi.spyOn(window, "requestAnimationFrame").mockReturnValue(0);
+    const host = await draw();
+    await waitFor(() => expect(host.native.setVisible).toHaveBeenLastCalledWith("native-1", true));
+    const stack = document.createElement("div");
+    stack.className = "toast-stack";
+    stack.getBoundingClientRect = () => new DOMRect(FIRST.x, 340, FIRST.width, 100);
+    document.body.append(stack);
+    try {
+      await waitFor(() => expect(host.native.setBounds).toHaveBeenLastCalledWith("native-1", { ...FIRST, height: 340 - FIRST.y }));
+    } finally {
+      stack.remove();
+    }
+  });
   /// Scenario: a shown page mounts in a measured rectangle and the host renders again with the same page. One native view opens with the exact HTML and rectangle, and unmount closes that view.
   it("desktop/agent-page/009: opens one native view and closes it on unmount", async () => {
     const host = await draw();
