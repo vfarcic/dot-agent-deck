@@ -21882,6 +21882,14 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 - **Does not assert:** the daemon's resize, or the native view.
 - **Platform coverage:** Chromium and WebKit.
 
+##### desktop/agent-page/035 — A focus move inside the agent's pane is not taken by the pane.
+
+- **Layer:** desktop jsdom (`desktop/src/hooks/useInertBackground.test.tsx`).
+- **Agent:** none.
+- **Asserts:** a commit forced between the blur of one control in an overlay and the focus of the next, at `blur` and at `focusout`, leaves the focus with the next control; a move that never arrives ends with the focus on the overlay; a commit with the focus nowhere gives it to the overlay at once (issue #3136).
+- **Does not assert:** what commits at that moment in the real webview; `agent_page_003` goes through the same step there.
+- **Platform coverage:** jsdom on Node.
+
 ## Test Case Catalog — Failed tool calls (issue #1835)
 
 ##### hooks/install/024 — Claude Code's `PostToolUseFailure` hook is installed for a Claude Code that accepts it, and only then.
