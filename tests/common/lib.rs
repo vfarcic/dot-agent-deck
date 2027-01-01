@@ -948,19 +948,8 @@ pub struct TerminalCursorSnapshot {
 // Fixture `git` (issue #834, extended to `tests/` by issue #1121)
 // ---------------------------------------------------------------------------
 
-/// Ambient git LOCATION variables, cleared so a fixture command's repository is
-/// the one at its cwd and nothing else. Mirrors `AMBIENT_LOCATION_VARS` in
-/// `src/worktree_owner.rs` and `xtask/linkage-check/src/repo_state.rs`.
-pub const AMBIENT_LOCATION_VARS: [&str; 8] = [
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_COMMON_DIR",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_NAMESPACE",
-    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-];
+#[path = "../../src/test_git.rs"]
+mod test_git;
 
 /// `git`, to be run from inside `dir`, with the ambient git environment
 /// switched off in both of the groups `xtask/linkage-check`'s `Sandbox`
@@ -992,7 +981,8 @@ pub const AMBIENT_LOCATION_VARS: [&str; 8] = [
 /// that root, which is what every call site here does.
 ///
 /// *Configuration* keeps a developer's `~/.gitconfig` — an `includeIf`, an
-/// `init.templateDir` hook, `commit.gpgsign` — out of a fixture, and supplies
+/// `init.templateDir` hook, `commit.gpgsign` — out of a fixture, and with it an
+/// inherited `GIT_CONFIG` or `GIT_TEMPLATE_DIR` (issue #3123), and supplies
 /// the commit identity by environment instead. That second part is not a
 /// nicety: with no identity in the environment and none in the fixture repo, a
 /// `git commit` fails outright on a host that has no global one, which is every
@@ -1004,16 +994,9 @@ pub fn fixture_git(dir: &Path, sandbox_root: &Path) -> std::process::Command {
     // other call site is required to go through.
     let mut cmd = std::process::Command::new("git"); // linkage-check:allow-bare-git
     cmd.current_dir(dir);
-    for var in AMBIENT_LOCATION_VARS {
-        cmd.env_remove(var);
-    }
-    let absent = sandbox_root.join("no-such-gitconfig");
-    cmd.env("GIT_CONFIG_GLOBAL", &absent)
-        .env("GIT_CONFIG_SYSTEM", &absent)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("HOME", sandbox_root)
+    test_git::isolate(&mut cmd, sandbox_root);
+    cmd.env("HOME", sandbox_root)
         .env("XDG_CONFIG_HOME", sandbox_root)
-        .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_AUTHOR_NAME", "T")
         .env("GIT_AUTHOR_EMAIL", "t@t.t")
         .env("GIT_COMMITTER_NAME", "T")

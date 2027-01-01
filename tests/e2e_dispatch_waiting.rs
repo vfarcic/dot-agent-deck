@@ -22,27 +22,50 @@ fn dispatch_waiting_002_orchestration_unit_waiting_for_the_user_tells_its_dispat
     route::dispatch_waiting(2);
 }
 
-/// The capture check these tests share takes a ring line the deck deleted
-/// again, and still refuses typed prose and deletes that match no ring line.
+/// The deletes of a line the deck took back late are left out of what it
+/// typed; a delete that is not exactly that stays and is refused.
 #[test]
-fn only_a_ring_line_the_deck_took_back_whole_is_let_through() {
-    let line = format!("(abcdef) {} m-1 waiting", inbox::PREFIX.trim());
-    let back = "\u{7f}".repeat(line.chars().count());
-    let half = &back[1..];
-    for fine in [
-        format!("{line}\r"),
-        format!("{line}{back}{line}\r"),
-        format!("{line}\r{back}{line}\r"),
+fn only_a_late_withdrawals_own_deletes_are_left_out() {
+    let ring = "(fzggfm) dot-agent-deck: message m-1 waiting, run: deck inbox fetch";
+    let deletes = |n| "\u{7f}".repeat(n);
+    let n = ring.chars().count();
+    assert_eq!(
+        inbox::without_late_withdrawals(&format!("{ring}\r{}{ring}\r", deletes(n))),
+        format!("{ring}\r{ring}\r")
+    );
+    // The deck quotes its own path when that has a space in it.
+    let quoted = "(fzggfm) dot-agent-deck: message m-1 waiting, run: '/opt/my deck/dot-agent-deck' inbox fetch";
+    assert_eq!(
+        inbox::without_late_withdrawals(&format!("{quoted}\r{}", deletes(quoted.chars().count()))),
+        format!("{quoted}\r")
+    );
+    for unexpected in [
+        format!("{ring}\r{}", deletes(n - 1)),
+        format!("{ring}\r{}", deletes(n + 1)),
+        format!("typed by nobody\r{}", deletes(15)),
+        format!("{ring}\r{}\r{}", deletes(n), deletes(n)),
+        deletes(n),
     ] {
-        assert!(route::only_ring_lines(&fine), "{fine:?}");
+        assert!(
+            inbox::without_late_withdrawals(&unexpected).contains('\u{7f}'),
+            "{unexpected:?}"
+        );
     }
-    assert!(!route::without_lines_taken_back(&format!("{line}\r")).1);
-    for wrong in [
-        "do this task\r".to_string(),
-        format!("{line}\r{half}{line}\r"),
-        format!("do this task{}\r", "\u{7f}".repeat(12)),
-        format!("{line}{back}do this task\r"),
+    // Led by a token like a doorbell line, and not one.
+    for malformed in [
+        "(fzggfm) dot-agent-deck: message m-1 waiting",
+        "(fzggfm) dot-agent-deck: message m-1 waiting, run: deck inbox",
+        "(fzggfm) dot-agent-deck: message m-1 waiting, run: deck inbox fetch and more",
+        "(fzggfm) dot-agent-deck: message m-1 waiting, run: deck and more inbox fetch",
+        "(fzggfm) dot-agent-deck: message m-1 waiting, run: '/opt/my deck inbox fetch",
+        "(fzggfm) dot-agent-deck: message  waiting, run: deck inbox fetch",
+        "(fzggfm) dot-agent-deck: message typed by nobody waiting, run: deck inbox fetch",
     ] {
-        assert!(!route::only_ring_lines(&wrong), "{wrong:?}");
+        let input = format!("{malformed}\r{}", deletes(malformed.chars().count()));
+        assert_eq!(
+            inbox::without_late_withdrawals(&input),
+            input,
+            "{malformed:?}"
+        );
     }
 }

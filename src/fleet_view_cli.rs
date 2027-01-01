@@ -25,7 +25,8 @@ use std::io::Read;
 
 use crate::close_cli::{EXIT_DAEMON_TOO_OLD, EXIT_OK, EXIT_REFUSED, EXIT_UNREACHABLE};
 use crate::pane_cli::{
-    CODE_NO_DAEMON, CODE_NOT_IN_PANE, CODE_UNCONFIRMED, CODE_UNSUPPORTED, pane_identity,
+    CODE_NO_DAEMON, CODE_NOT_IN_PANE, CODE_UNANSWERED, CODE_UNCONFIRMED, CODE_UNSUPPORTED,
+    UNANSWERED, pane_identity,
 };
 use crate::roles_cli::CliOutput;
 
@@ -209,6 +210,9 @@ pub fn send_output_for(
                 &code,
                 EXIT_REFUSED,
             );
+        }
+        Gated::NotConfirmed { why, .. } if why == crate::hook::GATED_NO_ANSWER => {
+            return error(UNANSWERED, CODE_UNANSWERED, EXIT_REFUSED);
         }
         Gated::NotConfirmed { why, .. } if why == crate::hook::GATED_NO_DAEMON => {
             return error(
@@ -586,6 +590,21 @@ mod tests {
             why: "the daemon did not name the verb",
         });
         assert_eq!(old.code, EXIT_DAEMON_TOO_OLD);
+        for kind in [
+            crate::event::FleetViewSendKind::View,
+            crate::event::FleetViewSendKind::Get,
+        ] {
+            let late = send_output_for(
+                kind,
+                false,
+                Gated::NotConfirmed {
+                    refusal: None,
+                    why: crate::hook::GATED_NO_ANSWER,
+                },
+            );
+            assert_eq!(late.code, EXIT_REFUSED);
+            assert!(late.stderr.contains("[unanswered]"), "{}", late.stderr);
+        }
         let refused = send_output(Gated::NotConfirmed {
             refusal: Some(("missing_token".into(), "no token".into())),
             why: "refused",

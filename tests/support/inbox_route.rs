@@ -377,45 +377,6 @@ pub fn only_doorbells(pane: &Pane, messages: &[Value]) {
     }
 }
 
-/// `captured` without the lines the deck took back, and whether there were any.
-/// It does that on a machine that stalls: a ring line that was not submitted in
-/// time is deleted with exactly one delete per character, before its Enter or
-/// after it, and rung again later. Deletes that match no ring line stay.
-pub fn without_lines_taken_back(captured: &str) -> (String, bool) {
-    let mut kept = String::new();
-    let mut rest = captured;
-    let mut any = false;
-    while let Some(at) = rest.find('\u{7f}') {
-        let deletes = rest[at..].chars().take_while(|c| *c == '\u{7f}').count();
-        kept.push_str(&rest[..at]);
-        rest = &rest[at + deletes..];
-        let submitted = kept.ends_with('\r');
-        let start = kept
-            .trim_end_matches('\r')
-            .rfind('\r')
-            .map_or(0, |cr| cr + 1);
-        let line = kept[start..].trim_end_matches('\r');
-        if inbox::token_led(line).is_some() && line.chars().count() == deletes {
-            any = true;
-            if !submitted {
-                kept.truncate(start);
-            }
-        } else {
-            kept.extend(std::iter::repeat_n('\u{7f}', deletes));
-        }
-    }
-    kept.push_str(rest);
-    (kept, any)
-}
-
-/// Whether everything the deck typed is doorbell lines and their Enter.
-pub fn only_ring_lines(captured: &str) -> bool {
-    without_lines_taken_back(captured)
-        .0
-        .split('\r')
-        .all(|line| line.is_empty() || inbox::token_led(line).is_some())
-}
-
 pub fn fetched(
     endpoint: &impl Endpoint,
     pane: &Pane,
@@ -427,10 +388,9 @@ pub fn fetched(
     inbox::status(endpoint, pane, "idle", "codex");
     let path = pane.capture.with_extension("fetches");
     let arrived = || std::fs::read_to_string(&path).is_ok_and(|text| text.contains(id));
-    let taken_back = || {
-        let captured = String::from_utf8_lossy(&inbox::bytes(pane)).into_owned();
-        without_lines_taken_back(&captured).1
-    };
+    // On a machine that stalls the deck can delete a line it typed and ring
+    // again later. What it deleted is checked below.
+    let taken_back = || inbox::bytes(pane).contains(&0x7f);
     assert!(
         common::wait_until(WAIT, arrived)
             || (taken_back() && common::wait_until(RINGS_AGAIN, arrived)),
@@ -476,9 +436,12 @@ pub fn fetched(
         "producer typed message content instead of a fixed doorbell"
     );
     let captured = String::from_utf8(inbox::bytes(pane)).expect("fixture input is UTF-8");
-    let automated = captured.replace("human-draft-route\u{15}", "");
+    let automated =
+        inbox::without_late_withdrawals(&captured.replace("human-draft-route\u{15}", ""));
     assert!(
-        only_ring_lines(&automated),
+        automated
+            .split('\r')
+            .all(|line| line.is_empty() || inbox::token_led(line).is_some()),
         "automated input must contain only doorbell lines and their Enter: {captured:?}"
     );
     block.into()
@@ -500,7 +463,9 @@ pub fn notice(endpoint: &impl Endpoint, orch: &Pane, needle: &str) -> Value {
         "notice sender label: {reply}"
     );
     assert!(
-        only_ring_lines(&String::from_utf8_lossy(&inbox::bytes(orch))),
+        inbox::without_late_withdrawals(&String::from_utf8_lossy(&inbox::bytes(orch)))
+            .split('\r')
+            .all(|line| line.is_empty() || inbox::token_led(line).is_some()),
         "notice prose typed into orchestrator: {:?}",
         inbox::bytes(orch)
     );
@@ -1004,6 +969,21 @@ pub fn cli_command(
     command
 }
 
+/// Run `command`, a deck CLI, again for as long as it reports that the daemon
+/// was late to answer (`[unanswered]`): it then sent nothing, so a repeat is
+/// the first time the daemon sees it. Any other outcome is the caller's to
+/// judge, and so is a daemon that never answers.
+fn answered(command: &mut std::process::Command) -> std::process::Output {
+    let deadline = std::time::Instant::now() + common::load_scaled(Duration::from_secs(30));
+    loop {
+        let out = command.output().unwrap();
+        let late = String::from_utf8_lossy(&out.stderr).contains("[unanswered]");
+        if !late || std::time::Instant::now() >= deadline {
+            return out;
+        }
+    }
+}
+
 /// The real CLI as `pane`'s agent runs it, whatever its outcome.
 pub fn cli_output(
     endpoint: &impl Endpoint,
@@ -1011,7 +991,7 @@ pub fn cli_output(
     cwd: &Path,
     args: &[&str],
 ) -> std::process::Output {
-    cli_command(endpoint, pane, cwd, args).output().unwrap()
+    answered(&mut cli_command(endpoint, pane, cwd, args))
 }
 
 pub fn cli(endpoint: &impl Endpoint, pane: &Pane, cwd: &Path, args: &[&str]) {
@@ -1560,7 +1540,7 @@ pub fn dispatch_waiting(case: u8) {
             Some(value) => command.env(name, value),
             None => command.env_remove(name),
         };
-        let out = command.output().unwrap();
+        let out = answered(&mut command);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "{name}: {stderr}");
         assert!(stderr.contains(&format!("[{code}]")), "{name}: {stderr}");

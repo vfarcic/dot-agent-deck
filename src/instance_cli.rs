@@ -20,7 +20,8 @@ use crate::close_cli::{EXIT_DAEMON_TOO_OLD, EXIT_OK, EXIT_REFUSED, EXIT_UNREACHA
 use crate::event::{InstanceAction, InstanceEntry, InstanceReply, InstanceRequest};
 use crate::hook::Gated;
 use crate::pane_cli::{
-    CODE_NO_DAEMON, CODE_NOT_IN_PANE, CODE_UNCONFIRMED, CODE_UNSUPPORTED, pane_identity,
+    CODE_NO_DAEMON, CODE_NOT_IN_PANE, CODE_UNANSWERED, CODE_UNCONFIRMED, CODE_UNSUPPORTED,
+    UNANSWERED, pane_identity,
 };
 use crate::roles_cli::CliOutput;
 
@@ -129,6 +130,9 @@ pub fn reply_of(sent: Gated, verb: &str) -> Result<InstanceReply, CliOutput> {
                 &code,
                 EXIT_REFUSED,
             ));
+        }
+        Gated::NotConfirmed { why, .. } if why == crate::hook::GATED_NO_ANSWER => {
+            return Err(error(UNANSWERED, CODE_UNANSWERED, EXIT_REFUSED));
         }
         Gated::NotConfirmed { why, .. } if why == crate::hook::GATED_NO_DAEMON => {
             return Err(error(
@@ -304,6 +308,23 @@ mod tests {
         };
         assert_eq!(out.code, EXIT_DAEMON_TOO_OLD);
         assert!(out.stderr.contains("replace the daemon"), "{}", out.stderr);
+    }
+
+    /// A daemon that did not answer in time may be this release, and busy.
+    #[test]
+    fn a_daemon_that_is_late_is_not_an_upgrade_failure() {
+        let Err(out) = reply_of(
+            Gated::NotConfirmed {
+                refusal: None,
+                why: crate::hook::GATED_NO_ANSWER,
+            },
+            "instance list",
+        ) else {
+            panic!("an unanswered question is never a success");
+        };
+        assert_eq!(out.code, EXIT_REFUSED);
+        assert!(out.stderr.contains("[unanswered]"), "{}", out.stderr);
+        assert!(!out.stderr.contains("predates"), "{}", out.stderr);
     }
 
     #[test]

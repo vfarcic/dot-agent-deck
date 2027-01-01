@@ -113,15 +113,15 @@ So the fix takes that possibility away rather than chasing one process. The keep
 
 `tauri dev` watches the tree it runs from. On start it logs `Watching <checkout>/desktop/src-tauri`, `Watching <checkout>`, and the `xtask` members for changes, and vite serves `desktop/` with hot reload — so edits there rebuild and restart the app or reload its window, which CLAUDE.md rule 16 records destroying every terminal pane mid-run. Nothing in the task can prevent that. Run `run-all` and `run-desktop` from a checkout nobody is editing, such as a dedicated GUI worktree, and point agents at a different one.
 
-### A commit breaks the pairing until you restart both (CLAUDE.md rule 15)
+### After a commit the two sides are different builds (CLAUDE.md rule 15)
 
-The build stamp is `<version>-g<sha>[-dirty]`, and `build.rs` recomputes it when `HEAD`, the branch ref or `.git/index` moves. So a commit — or staging that flips the `-dirty` suffix — restamps the desktop on its next rebuild, while the sandbox daemon keeps the stamp it started with. The desktop then refuses the sandbox daemon with a build mismatch. The recovery for the sandbox is:
+The build stamp is `<version>-g<sha>[-dirty]`, and `build.rs` recomputes it when `HEAD`, its reflog, the branch's ref file or the index changes (`git_watch_paths` in `build_version_resolve.rs` has the exact list). So a commit — or staging that flips the `-dirty` suffix — restamps the desktop on its next rebuild, while the sandbox daemon keeps the code and the stamp it started with. The desktop still connects, because it compares the two builds' declared contract breaks and not their stamps; it refuses the daemon when the commit added one or changed the protocol version ([desktop-gui.md](desktop-gui.md#rebuilding-the-daemon-mid-session)). To get both sides back to one build:
 
 1. Quit the TUI. The desktop goes with it.
 2. `task run-stop` — or `task run-stop -- --force` if the sandbox still has agents, which stops them; it reaches the daemon of this branch's sandbox, the one the run used, and no other.
 3. `task run-all` again, which rebuilds both halves from the same commit.
 
-`DOT_AGENT_DECK_DESKTOP_ALLOW_BUILD_MISMATCH=1` would also get the desktop connected, but it is for inspecting a daemon, not for a smoke check whose point is that the two sides are the same build.
+`DOT_AGENT_DECK_DESKTOP_ALLOW_BUILD_MISMATCH=1` connects the desktop across a declared break, but it is for inspecting a daemon, not for a smoke check whose point is that the two sides are the same build.
 
 ## The trap: a pane can "test the branch" while running the installed release
 

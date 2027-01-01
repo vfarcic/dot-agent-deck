@@ -2523,7 +2523,15 @@ fn run_work_done(pane_id: String, report: String, done: bool, task_id: Option<St
             return ExitCode::FAILURE;
         }
         Gated::NotConfirmed { why, .. } => {
-            eprintln!("{}", text::NOT_CONFIRMED);
+            let late = why == dot_agent_deck::hook::GATED_NO_ANSWER;
+            eprintln!(
+                "{}",
+                if late {
+                    text::NO_ANSWER
+                } else {
+                    text::NOT_CONFIRMED
+                }
+            );
             eprintln!("({why})");
             return ExitCode::FAILURE;
         }
@@ -2675,6 +2683,12 @@ const DISPATCH_LAUNCH_UNSUPPORTED: &str = "Error: nothing was dispatched: this d
      would ignore them and start this pane's own command instead, so the dispatch was not sent. \
      Use them once the deck's daemon runs this version, or dispatch without them.";
 
+/// [`DISPATCH_LAUNCH_UNSUPPORTED`] when the daemon did not answer in time.
+const DISPATCH_LAUNCH_UNANSWERED: &str = "Error: nothing was dispatched: this deck's daemon did \
+     not answer in time whether it can start a unit with a chosen --command or --agent. It may \
+     be busy: run the same command again. If this keeps happening, the daemon may be older than \
+     this dot-agent-deck: upgrade it, or dispatch without them.";
+
 /// Issue #2172: what `dispatch` reports for a dispatch that chose its unit's
 /// command or agent, sent through
 /// [`dot_agent_deck::hook::send_dispatch_with_launch`].
@@ -2696,7 +2710,15 @@ fn report_dispatch_with_launch(sent: dot_agent_deck::hook::Gated) -> ExitCode {
             ExitCode::FAILURE
         }
         Gated::NotConfirmed { why, .. } => {
-            eprintln!("{DISPATCH_LAUNCH_UNSUPPORTED}");
+            let late = why == dot_agent_deck::hook::GATED_NO_ANSWER;
+            eprintln!(
+                "{}",
+                if late {
+                    DISPATCH_LAUNCH_UNANSWERED
+                } else {
+                    DISPATCH_LAUNCH_UNSUPPORTED
+                }
+            );
             eprintln!("({why})");
             ExitCode::FAILURE
         }
@@ -3002,6 +3024,14 @@ fn delegate_addendum_not_sent(
         return format!(
             "Error: could not reach the dot-agent-deck daemon socket, so the addendum for {roles} \
              was NOT sent."
+        );
+    }
+    if why == dot_agent_deck::hook::GATED_NO_ANSWER {
+        return format!(
+            "Error: the daemon did not answer in time whether it takes addenda, so nothing was \
+             sent to {roles}. It may be busy: run the same command again. If this keeps \
+             happening, the daemon may predate `delegate --addendum`: wait for the worker's \
+             work-done and delegate the addition as a follow-up task, restating what it needs."
         );
     }
     format!(
@@ -9158,6 +9188,12 @@ mod tests {
         );
         let gone = delegate_addendum_not_sent(&roles, None, dot_agent_deck::hook::GATED_NO_DAEMON);
         assert!(gone.contains("was NOT sent"), "{gone}");
+        let late = delegate_addendum_not_sent(&roles, None, dot_agent_deck::hook::GATED_NO_ANSWER);
+        assert!(
+            late.contains("nothing was sent") && late.contains("again"),
+            "{late}"
+        );
+        assert!(!late.contains("cannot take addenda"), "{late}");
         let refusal = ("missing_token".to_string(), "no token".to_string());
         let refused = delegate_addendum_not_sent(&roles, Some(&refusal), "x");
         assert!(refused.contains("missing_token") && refused.contains("NOT sent"));
