@@ -20,7 +20,7 @@ The two app jobs fail when the page does not show the version the build was give
 
 **They are not required checks**, and no required job may wait for them: most changes never start them, and how they behave on a runner is not measured yet.
 
-**A red on `main` turns that CI run red**, so whoever merged owns it, as for any other job, and `tag-release.yml` refuses to release that commit. One gap is left: the next merge that does not change the app starts no mobile job, so its run can be green while the app is still broken. `main-red-backstop.yml` then sees a green `main`. Fix a mobile red before you leave the merge.
+**A red on `main` turns that CI run red**, so whoever merged owns it, as for any other job, and `tag-release.yml` refuses to release that commit. The next merge that does not change the app starts no mobile job, so its run can be green while the app is still broken. `main-red-backstop.yml` therefore looks for an earlier mobile red that no later push has fixed, and messages the maintainer about it as about any other red. `tag-release.yml` does not look back like that: it releases a green commit even when the app is broken, and no release contains the app.
 
 ## Which checks cover it
 

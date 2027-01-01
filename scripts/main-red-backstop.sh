@@ -19,8 +19,17 @@
 # cites: 900a4746 on 2026-12-14 failed three attempts from 17:40 and counts as
 # red for 44 minutes, from its last attempt at 18:12 to the next green run.
 #
-# WHERE MARKS ARE READ. On every commit pushed after the newest green finished
-# run, whatever its run's state, not only on the stretch's finished runs: a
+# THE MOBILE APP. `ci.yml` starts the mobile jobs only for a push that changes
+# the app (PRD #3113), so the merge after one that broke it can be green with
+# the app still broken. When the latest finished run is green, this therefore
+# looks for the newest run whose mobile jobs failed. Until a later push passes
+# them, the app's failed runs are a stretch of their own, and only their commits
+# hold its marks: another red in the meantime has its own message. It reads the
+# jobs of each red run and, once one has a mobile red, of the other runs, so a
+# tick costs about 100 API calls at most. It starts no job.
+#
+# WHERE MARKS ARE READ for `main` itself. On every commit pushed after the
+# newest green finished run, whatever its run's state, not only on the stretch's finished runs: a
 # run being rerun drops out of the stretch, and its commit's marks must not
 # drop out with it (Greptile on #2899).
 #
@@ -55,7 +64,8 @@
 #
 #         Prints one line starting with the answer:
 #           NONE       no finished run to read
-#           GREEN      the latest finished run passed
+#           GREEN      the latest finished run passed, and the mobile app's jobs
+#                      have not failed since they last passed
 #           SENT       this stretch's message already went out
 #           GAVE_UP    an owning agent gave up and sent its own message
 #           OWNED      an agent's pending mark is younger than its lease
@@ -63,7 +73,7 @@
 #           ALERT      the message is due (with --send: sent, then the line
 #                      after it says so)
 #         Exit 0 for every answer, 1 when --send could not set every marker,
-#         2 when the runs or a commit's statuses could not be
+#         2 when the runs, their jobs or a commit's statuses could not be
 #         read (nothing is sent: the answer could be SENT).
 #
 # Env:    GH_TOKEN (actions: read; statuses: write for --send)
@@ -95,6 +105,39 @@ done
 # `main` untested or broken, which is red.
 GREEN='["success","skipped","neutral"]'
 
+# Reads, eight at a time, how the mobile jobs of the runs on stdin ended, and
+# prints "<id> red", "<id> green" or "<id> none" (none started). The names are
+# the ones GitHub gives the jobs of the workflow `ci.yml`'s `mobile` job calls.
+mobile_results() {
+  # shellcheck disable=SC2016  # expanded by the inner bash
+  repo="$repo" GREEN="$GREEN" xargs -P 8 -I '{}' bash -c '
+    gh api "repos/$repo/actions/runs/$1/jobs?per_page=100" --jq "
+      [.jobs[] | select(.name | startswith(\"mobile / \")) | .conclusion | select(. != \"skipped\")]
+      | \"$1 \" + if length == 0 then \"none\" elif all(. as \$c | $GREEN | index(\$c)) then \"green\" else \"red\" end"
+  ' _ '{}'
+}
+
+# The finished runs with an unfixed mobile red, newest first, as a JSON array.
+mobile_stretch() {
+  local ids=() id results at="" i open=()
+  while read -r id; do ids+=("$id"); done < <(jq -r '.[].id' <<<"$finished")
+  results="$(jq -r --argjson g "$GREEN" '.[] | select(.conclusion as $c | $g | index($c) | not) | .id' <<<"$finished" \
+    | mobile_results)" || return 1
+  for i in "${!ids[@]}"; do
+    if grep -qx "${ids[i]} red" <<<"$results"; then at=$i; break; fi
+  done
+  if [ -z "$at" ]; then echo '[]'; return; fi
+  # `at` is not 0: this runs only when the latest run is green.
+  results="$(printf '%s\n' "${ids[@]:0:at}" | mobile_results)" || return 1
+  if grep -q ' green$' <<<"$results"; then echo '[]'; return; fi
+  results="$(printf '%s\n' "${ids[@]:at}" | mobile_results)" || return 1
+  for i in "${ids[@]:at}"; do
+    if grep -qx "$i green" <<<"$results"; then break; fi
+    if grep -qx "$i red" <<<"$results"; then open+=("$i"); fi
+  done
+  jq -c --arg open "${open[*]}" '($open | split(" ")) as $o | map(select(.id | tostring | IN($o[])))' <<<"$finished"
+}
+
 # The newest 100 push runs on main. A red stretch longer than that is not
 # expected; if one happens, its oldest commits fall out of view, and the
 # markers on the rest still hold.
@@ -104,22 +147,29 @@ runs="$(gh api "repos/$repo/actions/workflows/ci.yml/runs?branch=main&event=push
 finished="$(jq -c '[.[] | select(.status == "completed")] | sort_by(.created_at) | reverse' <<<"$runs")"
 if [ "$(jq length <<<"$finished")" -eq 0 ]; then echo "NONE no finished run"; exit 0; fi
 
+what=main
 latest="$(jq -c '.[0]' <<<"$finished")"
 if jq -e --argjson g "$GREEN" '.conclusion as $c | $g | index($c)' <<<"$latest" >/dev/null; then
-  echo "GREEN $(jq -r '.html_url' <<<"$latest")"
-  exit 0
+  stretch="$(mobile_stretch)" || { echo "NONE could not read the jobs of main's runs"; exit 2; }
+  if [ "$(jq length <<<"$stretch")" -eq 0 ]; then
+    echo "GREEN $(jq -r '.html_url' <<<"$latest")"
+    exit 0
+  fi
+  what="the mobile app on main"
+  latest="$(jq -c '.[0]' <<<"$stretch")"
+  shas="$(jq -r '.[].head_sha' <<<"$stretch" | awk '!seen[$0]++')"
+else
+  stretch="$(jq -c --argjson g "$GREEN" '
+    reduce .[] as $r ({done: false, out: []};
+      if .done then .
+      elif ($r.conclusion as $c | $g | index($c)) then .done = true
+      else .out += [$r] end) | .out' <<<"$finished")"
+
+  # The commits whose marks count: every push after the newest green finished
+  # run, newest first, in any state.
+  green_at="$(jq -r --argjson g "$GREEN" '[.[] | select(.conclusion as $c | $g | index($c))][0].created_at // ""' <<<"$finished")"
+  shas="$(jq -r --arg g "$green_at" '[.[] | select(.created_at > $g)] | sort_by(.created_at) | reverse | .[].head_sha' <<<"$runs" | awk '!seen[$0]++')"
 fi
-
-stretch="$(jq -c --argjson g "$GREEN" '
-  reduce .[] as $r ({done: false, out: []};
-    if .done then .
-    elif ($r.conclusion as $c | $g | index($c)) then .done = true
-    else .out += [$r] end) | .out' <<<"$finished")"
-
-# The commits whose marks count: every push after the newest green finished
-# run, newest first, in any state.
-green_at="$(jq -r --argjson g "$GREEN" '[.[] | select(.conclusion as $c | $g | index($c))][0].created_at // ""' <<<"$finished")"
-shas="$(jq -r --arg g "$green_at" '[.[] | select(.created_at > $g)] | sort_by(.created_at) | reverse | .[].head_sha' <<<"$runs" | awk '!seen[$0]++')"
 owned=""; gave_up=""
 for sha in $shas; do
   statuses="$(gh api "repos/$repo/commits/$sha/status?per_page=100" --jq '.statuses[] | [.context, .state, .updated_at, .description] | @tsv')" \
@@ -162,8 +212,8 @@ title="$(jq -r '.display_title // ""' <<<"$latest" | head -n 1)"
 failed="$(gh api "repos/$repo/actions/runs/$(jq -r '.id' <<<"$latest")/jobs?per_page=100" \
   --jq "[.jobs[] | select(.conclusion != null) | select(.conclusion as \$c | $GREEN | index(\$c) | not) | .name] | join(\", \")" 2>/dev/null)" \
   || failed=""
-message="$(printf 'dot-agent-deck CI — main red for %s min, no agent owns it\ncommit: %s %s\nfailed: %s\n%s\n' \
-  "$minutes" "${sha:0:8}" "${title:-(subject unavailable)}" "${failed:-(job names unavailable)}" "$url")"
+message="$(printf 'dot-agent-deck CI — %s red for %s min, no agent owns it\ncommit: %s %s\nfailed: %s\n%s\n' \
+  "$what" "$minutes" "${sha:0:8}" "${title:-(subject unavailable)}" "${failed:-(job names unavailable)}" "$url")"
 
 echo "ALERT red for ${minutes} min, unowned $url"
 $send || exit 0
@@ -179,7 +229,7 @@ fi
 marked=0; unmarked=""
 for s in $shas; do
   if gh api -X POST "repos/$repo/statuses/$s" -f state=success -f context="$SENT_CONTEXT" \
-    -f description="Backstop message sent: main red ${minutes} min, unowned" >/dev/null; then
+    -f description="Backstop message sent: $what red ${minutes} min, unowned" >/dev/null; then
     marked=$((marked + 1))
   else
     unmarked="$unmarked ${s:0:8}"
