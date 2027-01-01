@@ -12,7 +12,11 @@
 # makes needs a look in review (docs/develop/rust-toolchain.md says at what).
 # Nothing is installed. Needs curl and nix-instantiate.
 #
-# Usage: scripts/update-rust-hashes.sh
+# A published release does not change, so a hash or date that differs from the one
+# already here for the SAME version is refused. --accept-changed-hashes overrides
+# that; use it only when you know why they differ.
+#
+# Usage: scripts/update-rust-hashes.sh [--accept-changed-hashes]
 
 set -euo pipefail
 
@@ -27,13 +31,22 @@ die() {
   exit 1
 }
 
+accept_changed=0
+case "$#:${1:-}" in
+  0:) ;;
+  1:--accept-changed-hashes) accept_changed=1 ;;
+  *) die "usage: scripts/update-rust-hashes.sh [--accept-changed-hashes]" ;;
+esac
+
 version="$(sed -nE 's/^[[:space:]]*rustVersion = "([0-9]+\.[0-9]+\.[0-9]+)";.*/\1/p' "$flake")"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "no single rustVersion = \"X.Y.Z\"; line in $flake"
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 manifest="$tmp/manifest.toml"
-curl -fsSL --proto '=https' -o "$manifest" \
+# -q, which must come first, skips ~/.curlrc: an `insecure` there would turn off
+# the certificate check that the hashes rest on.
+curl -q -fsSL --proto '=https' -o "$manifest" \
   "https://static.rust-lang.org/dist/channel-rust-$version.toml" ||
   die "could not download the manifest of Rust $version"
 
@@ -84,6 +97,27 @@ awk -v pins="$tmp/pins" '
   END { if (state != 2) exit 1 }
 ' "$flake" > "$new" ||
   die "$flake must have one '# BEGIN PINS' line and, after it, one '# END PINS' line; it is unchanged"
+
+# "<target> <component> <hash>" for each pin, and the version and date as
+# "pins version ..." and "pins date ...".
+pins_of() {
+  awk '
+    /^ *# BEGIN PINS$/ { on = 1 }
+    /^ *# END PINS$/ { on = 0 }
+    on && / = \{$/ { target = $1 }
+    on && / = "[^"]*";$/ { print target, $1, $3 }
+  ' "$1" | LC_ALL=C sort
+}
+pins_of "$flake" > "$tmp/before"
+pins_of "$new" > "$tmp/after"
+if [ "$accept_changed" = 0 ] && grep -qxF "pins version \"$version\";" "$tmp/before"; then
+  changed="$(LC_ALL=C comm -23 "$tmp/before" "$tmp/after")"
+  [ -z "$changed" ] ||
+    die "the manifest of Rust $version no longer has these pins, and a published release does not change:
+$changed
+$flake is unchanged. Find out why before you accept the new ones with --accept-changed-hashes."
+fi
+
 nix-instantiate --parse "$new" > /dev/null ||
   die "the result would not be valid Nix; $flake is unchanged"
 chmod 644 "$new"

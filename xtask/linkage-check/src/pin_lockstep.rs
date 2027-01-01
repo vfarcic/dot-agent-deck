@@ -571,9 +571,9 @@ fn renovate_reads_exactly_the_declared_msrv() {
 
 /// Issue #3123: the devbox shell's Rust version moves in the grouped Rust PR
 /// only because a customManager reads it out of rust-official/flake.nix, so this
-/// requires renovate.json to extract exactly one site there, at the version
-/// its hashes are for (which `repository_pins_are_in_lockstep` ties
-/// to the line the lockstep script reads).
+/// requires renovate.json to extract exactly that line there. The line number
+/// counts: `pins.version` holds the same version, and a bump of that one would
+/// leave the shell on its old toolchain.
 #[test]
 fn renovate_reads_exactly_the_rust_flakes_version() {
     let root = repo_root();
@@ -583,17 +583,19 @@ fn renovate_reads_exactly_the_rust_flakes_version() {
         .filter(|site| site.starts_with("rust-official/"))
         .collect();
     let flake = fs::read_to_string(root.join("rust-official/flake.nix")).expect("read the flake");
-    let hashed = flake
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("version = \"")?.strip_suffix("\";"))
-        .expect("the flake names the version its hashes are for");
-    assert!(
-        in_flake.len() == 1
-            && in_flake[0].starts_with("rust-official/flake.nix:")
-            && in_flake[0].ends_with(&format!(" {hashed}")),
-        "renovate.json must extract exactly one Rust version, {hashed}, from \
-         rust-official/flake.nix, or the devbox shell stays behind on the next Rust \
-         PR: {in_flake:?}"
+    let site = (1..)
+        .zip(flake.lines())
+        .find_map(|(number, line)| {
+            let version = line.trim().strip_prefix("rustVersion = \"")?;
+            let version = version.strip_suffix("\";")?;
+            Some(format!("rust-official/flake.nix:{number} {version}"))
+        })
+        .expect("the flake names its Rust version");
+    assert_eq!(
+        in_flake,
+        [&site],
+        "renovate.json must extract `rustVersion` and nothing else from \
+         rust-official/flake.nix, or the devbox shell stays behind on the next Rust PR"
     );
 }
 
@@ -1075,12 +1077,34 @@ fn rust_edit_fails(file: &str, from: &str, to: &str, message: &str) {
     );
 }
 
+/// The release the updater's `curl` stand-in serves: target, component and a hash
+/// no other archive has, so that one in the wrong place shows.
+#[cfg(unix)]
+fn manifest_hashes() -> Vec<(&'static str, &'static str, String)> {
+    let mut hashes = Vec::new();
+    for target in [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+    ] {
+        for component in ["rustc", "rust-std", "cargo", "clippy", "rustfmt"] {
+            hashes.push((target, component, format!("{:064x}", hashes.len() + 1)));
+        }
+    }
+    hashes
+}
+
 /// Run a copy of scripts/update-rust-hashes.sh over the repository's own flake
 /// with `edit` applied, and give back its output and the flake before and after.
-/// `curl` and `nix-instantiate` are stand-ins: the first serves a manifest whose
-/// hashes are all `f`s, the second accepts or refuses the result.
+/// `curl` and `nix-instantiate` are stand-ins: the first serves a manifest with
+/// the hashes of [`manifest_hashes`], and only when told first of all to ignore
+/// the user's configuration; the second accepts or refuses the result.
 #[cfg(unix)]
-fn run_hash_updater(edit: impl Fn(&str) -> String, nix_accepts: bool) -> (Output, String, String) {
+fn run_hash_updater(
+    args: &[&str],
+    edit: impl Fn(&str) -> String,
+    nix_accepts: bool,
+) -> (Output, String, String) {
     use std::os::unix::fs::PermissionsExt;
     let fixture = Fixture::new(&good_packages(), &good_workflows());
     fixture.rust_flake("1.98.0", RUST);
@@ -1090,23 +1114,17 @@ fn run_hash_updater(edit: impl Fn(&str) -> String, nix_accepts: bool) -> (Output
     fs::copy(repo_root().join(script), root.join(script)).expect("copy the updater");
 
     let mut manifest = String::from("date = \"2026-01-02\"\n");
-    for target in [
-        "x86_64-unknown-linux-gnu",
-        "aarch64-unknown-linux-gnu",
-        "aarch64-apple-darwin",
-    ] {
-        for component in ["rustc", "rust-std", "cargo", "clippy", "rustfmt"] {
-            manifest += &format!(
-                "xz_url = \"https://static.rust-lang.org/dist/2026-01-02/\
-                 {component}-1.98.0-{target}.tar.xz\"\nxz_hash = \"{}\"\n",
-                "f".repeat(64)
-            );
-        }
+    for (target, component, hash) in manifest_hashes() {
+        manifest += &format!(
+            "xz_url = \"https://static.rust-lang.org/dist/2026-01-02/\
+             {component}-1.98.0-{target}.tar.xz\"\nxz_hash = \"{hash}\"\n"
+        );
     }
     fs::write(root.join("manifest.toml"), manifest).expect("write the manifest");
     let bin = root.join("bin");
     fs::create_dir(&bin).expect("create bin/");
-    let curl = "while [ \"$1\" != -o ]; do shift; done; cat \"$MANIFEST\" > \"$2\"";
+    let curl = "[ \"$1\" = -q ] || { echo 'curl reads ~/.curlrc' >&2; exit 2; }
+while [ \"$1\" != -o ]; do shift; done; cat \"$MANIFEST\" > \"$2\"";
     let nix = if nix_accepts { "exit 0" } else { "exit 1" };
     for (name, body) in [("curl", curl), ("nix-instantiate", nix)] {
         let path = bin.join(name);
@@ -1120,6 +1138,7 @@ fn run_hash_updater(edit: impl Fn(&str) -> String, nix_accepts: bool) -> (Output
     let path = std::env::var("PATH").unwrap_or_default();
     let out = Command::new("bash")
         .arg(root.join(script))
+        .args(args)
         .env("PATH", format!("{}:{path}", bin.display()))
         .env("MANIFEST", root.join("manifest.toml"))
         .output()
@@ -1130,7 +1149,8 @@ fn run_hash_updater(edit: impl Fn(&str) -> String, nix_accepts: bool) -> (Output
     (out, before, after)
 }
 
-/// The updater changes the region between its markers and nothing else.
+/// The updater changes the region between its markers and nothing else, and puts
+/// each archive's hash at that archive's place.
 #[cfg(unix)]
 #[test]
 fn the_rust_hash_updater_replaces_its_region_only() {
@@ -1138,7 +1158,7 @@ fn the_rust_hash_updater_replaces_its_region_only() {
         eprintln!("SKIP: needs `bash` on PATH");
         return;
     }
-    let (out, before, after) = run_hash_updater(str::to_string, true);
+    let (out, before, after) = run_hash_updater(&[], str::to_string, true);
     assert!(out.status.success(), "{}", combined(&out));
     let split = |text: &str| -> [String; 3] {
         let (head, rest) = text.split_once("# BEGIN PINS\n").expect("a BEGIN marker");
@@ -1147,7 +1167,17 @@ fn the_rust_hash_updater_replaces_its_region_only() {
     };
     let ([head, _, tail], [new_head, pins, new_tail]) = (split(&before), split(&after));
     assert_eq!((head, tail), (new_head, new_tail));
-    assert_eq!(pins.matches(&"f".repeat(64)).count(), 15, "{pins}");
+    for (target, component, hash) in manifest_hashes() {
+        let (_, block) = pins
+            .split_once(&format!("{target} = {{\n"))
+            .expect("the target");
+        let (block, _) = block.split_once("};").expect("the target's end");
+        let pin = format!("{component} = \"{hash}\";");
+        assert!(
+            block.lines().any(|l| l.trim() == pin),
+            "{target} {pin}\n{pins}"
+        );
+    }
     assert!(pins.contains("version = \"1.98.0\";"), "{pins}");
 }
 
@@ -1177,7 +1207,7 @@ fn the_rust_hash_updater_leaves_a_flake_it_cannot_edit_alone() {
         ("a result Nix refuses", &same, false, "not be valid Nix"),
     ];
     for (name, edit, nix_accepts, message) in cases {
-        let (out, before, after) = run_hash_updater(edit, nix_accepts);
+        let (out, before, after) = run_hash_updater(&[], edit, nix_accepts);
         let text = combined(&out);
         assert!(
             !out.status.success() && text.contains(message),
@@ -1185,6 +1215,44 @@ fn the_rust_hash_updater_leaves_a_flake_it_cannot_edit_alone() {
         );
         assert_eq!(before, after, "{name}: the flake changed");
     }
+}
+
+/// A published release does not change, so the updater refuses a hash that
+/// differs from the one already pinned for the same version, unless told to take
+/// it. A second run and a component that had no hash yet are not such a change.
+#[cfg(unix)]
+#[test]
+fn the_rust_hash_updater_refuses_a_changed_hash_of_the_same_version() {
+    if !bash_present() {
+        eprintln!("SKIP: needs `bash` on PATH");
+        return;
+    }
+    let (out, _, written) = run_hash_updater(&[], str::to_string, true);
+    assert!(out.status.success(), "{}", combined(&out));
+    let (_, _, hash) = &manifest_hashes()[13];
+    let pin = format!("clippy = \"{hash}\";");
+    let changed = written.replace(hash, &"e".repeat(64));
+    let missing = written.replace(&format!("          {pin}\n"), "");
+    assert!(changed != written && missing != written, "{written}");
+
+    for (name, flake) in [("a second run", &written), ("a missing hash", &missing)] {
+        let (out, _, after) = run_hash_updater(&[], |_| flake.clone(), true);
+        assert!(out.status.success(), "{name}: {}", combined(&out));
+        assert_eq!(after, written, "{name}");
+    }
+
+    let (out, before, after) = run_hash_updater(&[], |_| changed.clone(), true);
+    let text = combined(&out);
+    assert!(
+        !out.status.success() && text.contains("aarch64-apple-darwin clippy \"eeee"),
+        "a changed hash must fail and be named:\n{text}"
+    );
+    assert_eq!(before, after, "the flake changed");
+
+    let accept = ["--accept-changed-hashes"];
+    let (out, _, after) = run_hash_updater(&accept, |_| changed.clone(), true);
+    assert!(out.status.success(), "{}", combined(&out));
+    assert_eq!(after, written);
 }
 
 /// Each component must have a hash for each system, and CI builds the shell on
@@ -1257,6 +1325,43 @@ fn a_rust_toolchain_input_outside_flake_nix_fails() {
         "      pins = {",
         "      more = builtins.readFile ./more.json;\n      pins = {",
         "reads another file",
+    );
+}
+
+/// The guard's searches stop at their first match, and a writer piping into one
+/// can then die of SIGPIPE, which `pipefail` reports as "no match". On the real
+/// flake that happened now and then. Text longer than a pipe's buffer after the
+/// match makes it happen every time.
+#[test]
+fn a_match_early_in_a_long_rust_flake_is_still_found() {
+    if !bash_present() {
+        eprintln!("SKIP: needs `bash` on PATH");
+        return;
+    }
+    let fixture = Fixture::new(&good_packages(), &good_workflows());
+    let hash = "0".repeat(64);
+    let mut long: String = (0..6000)
+        .map(|i| format!("      pad{i} = {{\n        rustc = \"{hash}\";\n      }};\n"))
+        .collect();
+    long.push_str("      targets = {");
+    fixture.edit_rust("flake.nix", "      targets = {", &long);
+    let good = fixture.run();
+    assert!(
+        good.status.success(),
+        "every component is still there:\n{}",
+        combined(&good)
+    );
+
+    fixture.edit_rust(
+        "flake.nix",
+        "      pins = {",
+        "      more = builtins.readFile ./more.json;\n      pins = {",
+    );
+    let bad = fixture.run();
+    let text = combined(&bad);
+    assert!(
+        !bad.status.success() && text.contains("reads another file"),
+        "the early `readFile` must be found:\n{text}"
     );
 }
 
@@ -1778,6 +1883,34 @@ fn a_devbox_without_the_rust_flake_entry_fails_in_object_form() {
     assert!(
         !out.status.success() && text.contains("has no \"path:rust-official#rust-toolchain\""),
         "an object-form devbox.json without the Rust flake must fail:\n{text}"
+    );
+}
+
+/// A package object may hold options and no `version`. It is an entry all the
+/// same: the flake's satisfies the check, and a second source of a Rust tool
+/// fails it.
+#[test]
+fn a_package_object_without_a_version_is_an_entry() {
+    if !bash_present() {
+        eprintln!("SKIP: needs `bash` on PATH");
+        return;
+    }
+    let entry = "\"path:rust-official#rust-toolchain\": ";
+    let packages = object_packages("0.9.143", PNPM);
+    let options = packages.replace(
+        &format!("{entry}\"\""),
+        &format!("{entry}{{ \"disable_plugin\": true }}"),
+    );
+    assert_ne!(packages, options);
+    let out = Fixture::with_packages(&options, &good_workflows()).run();
+    assert!(out.status.success(), "{}", combined(&out));
+
+    let second = options.replace(entry, &format!("\"clippy\": {{}},\n    {entry}"));
+    let out = Fixture::with_packages(&second, &good_workflows()).run();
+    let text = combined(&out);
+    assert!(
+        !out.status.success() && text.contains("lists clippy"),
+        "a Rust package with options only must be seen:\n{text}"
     );
 }
 

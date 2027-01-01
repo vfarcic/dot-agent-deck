@@ -10,11 +10,12 @@ nixpkgs builds rustc from source. The official binaries are also optimised after
 | --- | --- | --- | --- | --- |
 | main crate, library and test harness, pair 1 | 398 s | 275 s | −31 % | 11.5 and 3.6 against 21.9 and 4.0 |
 | the same, pair 2 | 444 s | 269 s | −39 % | 32.2 and 9.3 against 7.0 and 4.0 |
+| the same, pair 3 | 476 s | 268 s | −44 % | 12.3 and 8.6 against 8.2 and 4.9 |
 | main crate, release library and binary, pair 1 | 671 s | 468 s | −30 % | 7.6 and 7.2 against 6.6 and 11.4 |
 | the same, pair 2 | 715 s | 467 s | −35 % | 15.0 and 10.4 against 13.0 and 9.4 |
 | `regex-syntax` alone, mean of six | 6.60 s | 4.11 s | −38 % | about 4 throughout |
 
-Where the load was low and alike on both sides, wall time fell by about a third too: 191 s to 129 s for the harness, 144 s to 97 s for the release library. **Incremental builds are not settled**: after a one-line edit the official build used less CPU in two pairs and more in a third, which ran on a busy box.
+Where the load was low and alike on both sides, wall time fell by about a third too: 191 s to 129 s for the harness, 144 s to 97 s for the release library. **Incremental builds are not settled**: after a one-line edit the official build used less CPU in two pairs and more in two others, on a box whose load kept changing.
 
 That BOLT explains the whole difference is an inference. The two also differ in their LLVM patch version, and whether they differ in PGO or LTO was not established.
 
@@ -41,11 +42,11 @@ scripts/update-rust-hashes.sh
 
 It writes the hashes into `rust-official/flake.nix`; commit that. When it cannot do that safely it fails and leaves the file as it was. It reads them from the release's own manifest, so it needs the network and installs nothing.
 
-**New hashes are trusted because of where they come from.** The script downloads the manifest over HTTPS from `static.rust-lang.org` and does not check its signature. Once committed, a hash protects each later download, but it says nothing about whether the manifest was genuine when the script ran. CI's `dtolnay/rust-toolchain` installs from the same server, so this adds no party to trust. It does need a look in review:
+**New hashes are trusted because of where they come from.** The script downloads the manifest over HTTPS from `static.rust-lang.org` and does not check its signature. It ignores `~/.curlrc`, so a setting there cannot turn off the certificate check. Once committed, a hash protects each later download, but it says nothing about whether the manifest was genuine when the script ran. CI's `dtolnay/rust-toolchain` installs from the same server, so this adds no party to trust. It does need a look in review:
 
 - the diff changes the version, the release date and the fifteen hashes, and nothing else;
 - the release date is the one the Rust project announced;
-- a hash that changes while the version stays the same is a reason to stop, because a published release does not change;
+- a hash that changes while the version stays the same is a reason to stop, because a published release does not change. The script refuses to write one unless it is given `--accept-changed-hashes`;
 - the reviewer runs the script too, from another network where possible, and gets the same file.
 
 Renovate still offers a version only once nixpkgs carries it. This shell could follow sooner, but the root `flake.nix` builds with nixpkgs' rustc, and `rust-version` makes cargo refuse an older one.

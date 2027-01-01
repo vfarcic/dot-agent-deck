@@ -33,7 +33,7 @@ fail() {
 }
 
 want="$(sed -nE 's/^[[:space:]]*rustVersion = "([0-9.]+)";.*/\1/p' "$root/rust-official/flake.nix")"
-sysroot="$(rustc --print sysroot)"
+sysroot="$(rustc --print sysroot)" || fail "rustc does not run (the error is above)"
 # The store path and not only the version in its name: a change of the nixpkgs
 # revision or of the packaging gives a new path at the same Rust version.
 # A flake reference is a URL, so every byte of the path that means something in
@@ -104,8 +104,9 @@ if [ "$(uname -s)" = Linux ]; then
     "$(readelf -l "$1" | sed -nE 's/.*program interpreter: (.*)\]/\1/p')" --version |
       sed -nE '1s/.*version ([0-9]+\.[0-9]+).*/\1/p'
   }
-  ours="$(glibc_of "$sysroot/bin/rustc")"
-  shells="$(glibc_of ./probe)"
+  # A failure in here leaves the value empty, for the message below to report.
+  ours="$(glibc_of "$sysroot/bin/rustc")" || true
+  shells="$(glibc_of ./probe)" || true
   [ -n "$ours" ] && [ -n "$shells" ] || fail "could not read the glibc versions ('$ours', '$shells')"
   [ "$(printf '%s\n%s\n' "$ours" "$shells" | sort -V | tail -n 1)" = "$ours" ] ||
     fail "rustc runs on glibc $ours but the shell links against $shells; name a newer nixpkgs revision in rust-official/flake.nix"

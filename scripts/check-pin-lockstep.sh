@@ -558,9 +558,10 @@ devbox_pins() {
           obj_at = RLENGTH
           obj_end = close_at(body, obj_at)
           v = versionof(substr(body, obj_at, obj_end - obj_at))
-          # An object with no `version` key pins nothing, and is reported as
-          # absent by `scan_devbox` — loud, and the only honest answer.
-          if (v != "") print unquote(head) "\t" v
+          # An object with no `version` key is still an entry, and is printed
+          # with an EMPTY version: `scan_devbox` reports that as unreadable, and
+          # `scan_rust_flake` asks only whether the entry is there.
+          print unquote(head) "\t" v
           body = substr(body, obj_end)
           continue
         }
@@ -634,15 +635,18 @@ RUST_SYSTEMS=(
 scan_rust_flake() {
   local flake="rust-official/flake.nix" lock="rust-official/flake.lock"
   local entry="path:rust-official#rust-toolchain" pins name hits version="" hashed=""
-  local system target component installs revs
-  pins="$(devbox_pins)"
-  if ! printf '%s\n' "$pins" | cut -f1 | grep -qxF "$entry"; then
+  local system target component installs revs code
+  # `grep -q` stops reading at its first match. In a pipe, whatever writes to it
+  # can then die of SIGPIPE, which `pipefail` turns into "no match", now and
+  # then. So no search in this function reads from a pipe.
+  pins="$(devbox_pins | cut -f1)"
+  if ! grep -qxF "$entry" <<<"$pins"; then
     printf '%s%s\n' "$SCAN_ERR" "devbox.json has no \"$entry\" entry, so the devbox shell does not get the Rust toolchain this check compares."
   fi
   # Beside the official toolchain, a nixpkgs one of these would shadow it or be
   # shadowed by it, at a version nothing here compares.
   for name in rustc cargo clippy rustfmt rustup; do
-    if printf '%s\n' "$pins" | cut -f1 | grep -qxF "$name"; then
+    if grep -qxF "$name" <<<"$pins"; then
       printf '%s%s\n' "$SCAN_ERR" "devbox.json lists $name beside \"$entry\". The devbox shell takes all of its Rust tools from $flake; remove the package."
     fi
   done
@@ -678,7 +682,7 @@ scan_rust_flake() {
     }
   ' "$root/$flake" 2>/dev/null || true)"
   for component in "${RUST_COMPONENTS[@]}"; do
-    if ! printf '%s\n' "$installs" | grep -qxF "install $component"; then
+    if ! grep -qxF "install $component" <<<"$installs"; then
       printf '%s%s\n' "$SCAN_ERR" "$flake does not install $component: its \`components\` list must name it."
     fi
   done
@@ -688,7 +692,7 @@ scan_rust_flake() {
       printf '%s%s\n' "$SCAN_ERR" "$flake does not supply $system ($target), which the devbox shell supports."
     fi
     for component in "${RUST_COMPONENTS[@]}"; do
-      if ! printf '%s\n' "$installs" | grep -qxF "$target $component"; then
+      if ! grep -qxF "$target $component" <<<"$installs"; then
         printf '%s%s\n' "$SCAN_ERR" "$flake has no hash of $component for $target. Run scripts/update-rust-hashes.sh and commit the result."
       fi
     done
@@ -704,7 +708,8 @@ scan_rust_flake() {
   elif [ "$revs" != "$name" ]; then
     printf '%s%s\n' "$SCAN_ERR" "$lock is not at the nixpkgs revision $flake names ($name). Change the revision in flake.nix, then run \`nix flake lock path:rust-official\`."
   fi
-  if grep -vE '^[[:space:]]*#' "$root/$flake" 2>/dev/null | grep -qE 'readFile|import|[ (]\./'; then
+  code="$(grep -vE '^[[:space:]]*#' "$root/$flake" 2>/dev/null || true)"
+  if grep -qE 'readFile|import|[ (]\./' <<<"$code"; then
     printf '%s%s\n' "$SCAN_ERR" "$flake reads another file. devbox does not notice a change to that file, so existing shells would stay on the old toolchain; keep the value in flake.nix."
   fi
 }
