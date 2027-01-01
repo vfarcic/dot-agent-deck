@@ -1,0 +1,35 @@
+[package]
+name = "dot-agent-deck-phone-net"
+version = "0.0.0"
+description = "The confined process that talks to the internet for DOT Deck's paired phones"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+
+[features]
+# Parts of the lockdown on their own, and the program the tests start. Never in
+# a daemon.
+test-controls = ["dep:tokio"]
+
+[[bin]]
+name = "phone-net-probe"
+path = "probe/main.rs"
+required-features = ["test-controls"]
+test = false
+
+[dependencies]
+thiserror = "2"
+# With `signal`, as in the deck's binary: it changes what a runtime needs.
+tokio = { version = "1", features = ["io-util", "net", "rt-multi-thread", "signal", "time"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.192"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = "0.4.8"
+seccompiler = "0.5"
+
+[dev-dependencies]
+dot-agent-deck-phone-net = { path = ".", features = ["test-controls"] }
+spec = { path = "../../xtask/spec" }
+tempfile = "3"

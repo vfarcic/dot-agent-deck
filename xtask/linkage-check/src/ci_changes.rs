@@ -76,10 +76,16 @@ fn ci_changes_001_what_feeds_the_mobile_app_starts_its_jobs() {
 /// the cross-version harness too.
 #[test]
 fn ci_changes_005_a_shared_crate_feeds_the_binary() {
-    for path in ["crates/phone-contract/src/lib.rs", "src/main.rs"] {
+    for path in [
+        "crates/phone-contract/src/lib.rs",
+        "crates/phone-net/src/lib.rs",
+        "src/main.rs",
+    ] {
         assert!(answers("pull_request", path, "binary"), "{path}");
     }
     assert!(!answers("pull_request", "mobile/src/App.tsx", "binary"));
+    // The phone app does not link the network process.
+    assert!(!mobile("pull_request", "crates/phone-net/src/lib.rs"));
 }
 
 #[test]

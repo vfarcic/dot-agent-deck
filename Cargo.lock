@@ -1366,6 +1366,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "dot-agent-deck-phone-net"
+version = "0.0.0"
+dependencies = [
+ "dot-agent-deck-phone-net",
+ "landlock",
+ "libc",
+ "seccompiler",
+ "spec",
+ "tempfile",
+ "thiserror 2.0.29",
+ "tokio",
+]
+
+[[package]]
 name = "dot-agent-deck-test-harness"
 version = "0.0.0"
 dependencies = [
@@ -2724,6 +2738,17 @@ name = "lab"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bf36173d4167ed999940f804952e6b08197cae5ad5d572eb4db150ce8ad5d58f"
+
+[[package]]
+name = "landlock"
+version = "0.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03795bb5dba9d001e861618f7301289e3ad0bb146d0a8192ff5fd8b06d069087"
+dependencies = [
+ "enumflags2",
+ "libc",
+ "thiserror 2.0.29",
+]
 
 [[package]]
 name = "lazy_static"
@@ -4424,6 +4449,15 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "seccompiler"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2b2fa50ffc884"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "security-framework"
