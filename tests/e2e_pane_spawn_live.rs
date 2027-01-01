@@ -194,7 +194,8 @@ fn run_pane_spawn_reviewer(deck: &TuiDeck, orchestrator_pane_id: &str) {
 
 /// Scenario: Open a real Orchestration tab (`pane-spawn-live` fixture:
 /// `orchestrator` [start] + `coder`, both spawned the instant the tab opens)
-/// and confirm both role cards are visible on it. Mutate the RUNNING
+/// and confirm both role cards are visible on it. Leave typing with Ctrl+D, so
+/// the new role comes into view (issue #3142), then mutate the RUNNING
 /// orchestration's own `.dot-agent-deck.toml` to insert a third role,
 /// `reviewer`, between the two, then invoke the real `dot-agent-deck pane
 /// spawn reviewer` CLI subcommand. Reviewer's card must join the SAME
@@ -244,6 +245,11 @@ fn spawn_005_pane_spawn_joins_the_already_open_orchestration_tab() {
         "precondition: exactly one Dashboard tab + one orchestration tab must be \
          open before the spawn.\nTab bar row: {tab_bar_row_before:?}"
     );
+
+    // Issue #3142: while the person is typing, the new role gets a card and its
+    // pane is not shown. Leave typing, so the pane box below can be asserted.
+    deck.send_keys(b"\x04");
+    deck.wait_for_absence("[Command Mode Ctrl+D]");
 
     let (orchestrator_pane_id, orchestration_cwd) = orchestrator_pane_id_and_cwd(&deck);
     insert_reviewer_role_mid_config(&orchestration_cwd);
