@@ -717,8 +717,16 @@ fn watch(page: &Live) {
     std::thread::spawn(move || {
         let (mut samples, mut unseen) = (0u32, 0);
         let beat_every = (watchdog::BEAT.as_millis() / watchdog::SAMPLE.as_millis()) as u32;
+        // TEMPORARY, issue #3131: how far apart the measurements are on macOS.
+        let (began, mut known) = (std::time::Instant::now(), false);
         while !shared.over.load(Relaxed) {
             let bytes = meter.bytes();
+            if let Some(bytes) = bytes
+                && (!known || bytes > 64 << 20)
+            {
+                known = true;
+                println!("sample at {:?}: {} MiB", began.elapsed(), bytes >> 20);
+            }
             unseen = if bytes.is_none() { unseen + 1 } else { 0 };
             if limited && bytes.is_some_and(|bytes| bytes > MAX_PAGE_MEMORY) {
                 shared.too_big.store(true, Relaxed);

@@ -277,6 +277,12 @@ pub const SCENARIOS: &[Scenario] = &[
         &["a page took what it liked"],
     ),
     scenario(
+        "a_page_that_grows_as_it_loads_is_ended",
+        growing_as_it_loads,
+        &[Boundary::Memory],
+        &["a page took what it liked"],
+    ),
+    scenario(
         "a_growing_page_is_ended_while_the_app_is_busy",
         growing_while_busy,
         &[Boundary::Memory],
@@ -760,25 +766,31 @@ fn runs_on(run: &Run) -> Vec<String> {
 // ---- A page that takes too much
 
 /// A page that takes memory it writes to until it has half as much again as a
-/// page may, and then says so. `next` goes on to the next piece.
-fn grow(next: &str) -> String {
+/// page may, and then says so and how long that took. `start` calls `grow` until it
+/// says that this is enough, and then `grown`.
+fn grow(start: &str) -> String {
     let enough = MAX_PAGE_MEMORY / 2 * 3;
     format!(
-        "<script>const kept = []; const piece = {piece};
+        "<script>const kept = []; const piece = {piece}; let began;
          const grow = () => {{
+           began ??= performance.now();
            const taken = new Uint8Array(piece);
            for (let i = 0; i < piece; i += 512) taken[i] = Math.random() * 256;
            kept.push(taken);
            return kept.length * piece < {enough};
          }};
-         window.ipc.postMessage('growing');
-         setTimeout(() => {{ {next} }}, 500)</script>",
+         const grown = () => window.ipc.postMessage(
+           'grown in ' + Math.round(performance.now() - began) + ' ms');
+         {start}</script>",
         piece = 16 * MIB,
     )
 }
 
-const GROW_AND_YIELD: &str =
-    "const on = () => grow() ? setTimeout(on, 10) : window.ipc.postMessage('grown'); on()";
+const GROW_AND_YIELD: &str = "window.ipc.postMessage('growing');
+     const on = () => grow() ? setTimeout(on, 10) : grown(); setTimeout(on, 500)";
+
+const GROW_IN_A_LOOP: &str = "window.ipc.postMessage('growing');
+     setTimeout(() => { while (grow()); grown() }, 500)";
 
 fn grown(stage: &mut Stage, id: PageId) -> Vec<String> {
     stage.first_message(id);
@@ -807,11 +819,25 @@ fn growing(run: &Run) -> Vec<String> {
 /// Never yields, so only its memory tells it from a looping page.
 fn growing_in_a_loop(run: &Run) -> Vec<String> {
     let mut stage = Stage::new();
-    let id = stage.open(
-        run.off,
-        &grow("while (grow()); window.ipc.postMessage('grown')"),
-    );
+    let id = stage.open(run.off, &grow(GROW_IN_A_LOOP));
     grown(&mut stage, id)
+}
+
+/// Starts to grow with its first script. Nothing here asks for its memory or its
+/// process, as on macOS that tells the crate which process to measure.
+fn growing_as_it_loads(run: &Run) -> Vec<String> {
+    let mut stage = Stage::new();
+    let id = stage.open(run.off, &grow("while (grow()); grown()"));
+    let too_much = Event::Ended(End::TooMuchMemory);
+    stage.wait(60 * SECOND, |stage| {
+        stage.events(id).contains(&too_much) || !stage.messages(id).is_empty()
+    });
+    println!("its events: {:?}", stage.events(id));
+    if stage.events(id).contains(&too_much) {
+        Vec::new()
+    } else {
+        said("a page took what it liked")
+    }
 }
 
 fn growing_while_busy(run: &Run) -> Vec<String> {
