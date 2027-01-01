@@ -71,6 +71,8 @@ pub mod connect;
 pub mod daemon;
 pub mod daemon_attach;
 pub mod daemon_client;
+// Issue #2468: the bounded log `daemon serve` writes without being asked to.
+pub mod daemon_log;
 pub mod daemon_protocol;
 pub mod daemon_proxy_stdio;
 pub mod daemon_restart;
