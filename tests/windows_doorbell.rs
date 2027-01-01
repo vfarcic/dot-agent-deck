@@ -1175,7 +1175,13 @@ fn windows_doorbell_018_the_card_says_why_after_a_startup_question_was_answered(
     let body = "WINDOWS-CODEX-ASKED-FIRST-TASK-4d17";
     let message = agent.post(body);
     assert_held(&daemon, &agent.id);
-    assert_eq!(hold_cause(&daemon, &agent.id), None, "{}", agent.state());
+    // Issue #2468: the answer is something typed into a box nobody can check.
+    assert_eq!(
+        hold_cause(&daemon, &agent.id),
+        Some(HoldCause::BoxNotChecked),
+        "{}",
+        agent.state()
+    );
     assert_eq!(agent.file("keys"), "", "{}", agent.state());
     assert_eq!(agent.message(&message).state, StateName::Queued);
 

@@ -35,7 +35,7 @@ Survival is given for a TUI detach and reattach (**D**), a daemon stop, restart 
 | Inbox body spills | `.dot-agent-deck/inbox-message-<deck>-<unique>.md`, inventory in `<state_dir>/inbox-spills/` (`src/inbox_spills.rs`) | a long message body | daemon; kept 24 h after the message settles | yes / yes / yes |
 | Schedule | `schedules.toml`, keyed by the user's `name`, which cannot be renamed | the schedule; there is no run identity | `schedule` CLI | yes / yes / yes |
 | Saved session | `~/.config/dot-agent-deck/session.toml`: per pane `dir`, `name`, `command` and an optional orchestration snapshot, plus a saved focus (`[focus]`, `SavedFocus`) whose `active_pane` and `tab_panes` name pane ids (`src/config.rs`) | what the TUI re-creates on its daemon-empty restore, and where the next attach lands | TUI | yes / yes / yes; the saved pane ids are those of the daemon that was running, and pane numbering restarts with each daemon; it stores no agent, session or orchestration id |
-| Daemon output | `<state_dir>/daemon.log` for a lazily spawned daemon, and the deck's log file; the scheduler's per-fire outcome is a `[scheduler] …` line on stderr | history, as free text | daemon | yes / yes / yes; no rotation of `daemon.log` was found |
+| Daemon output | `<state_dir>/daemon.log` for a lazily spawned daemon, `<state_dir>/daemon-events.log`, or the file `DOT_AGENT_DECK_LOG` names instead of it; the scheduler's per-fire outcome is a `[scheduler] …` line on stderr | history, as free text | daemon | yes / yes / yes; `daemon-events.log` rotates at 5 MiB; no rotation of `daemon.log` was found |
 
 ### Records that live only in the daemon's memory
 

@@ -2949,10 +2949,11 @@ impl InboxHub {
         self.set_wake_hold_with_detail(pane_id, agent_id, hold, None);
     }
 
-    /// [`Self::set_wake_hold`], with why a `cannot_check` or a `cannot_type`
-    /// hold holds (`detail`, PRD #1666 part 3 Q35-27, OQ1; issue #2956): shown in the summary and the
+    /// [`Self::set_wake_hold`], with why the hold holds (`detail`, PRD #1666
+    /// part 3 Q35-27, OQ1; issues #2956, #2468): shown in the summary and the
     /// wake update while that hold is the one the card shows, and dropped
-    /// with the hold. A detail with any other hold is not kept.
+    /// with the hold. A detail with a hold that takes none
+    /// ([`crate::inbox_display::WakeHold::takes_cause`]) is not kept.
     pub fn set_wake_hold_with_detail(
         &self,
         pane_id: &str,
@@ -2962,10 +2963,7 @@ impl InboxHub {
     ) {
         let mut st = self.lock();
         let key = (pane_id.to_string(), agent_id.to_string());
-        let detail = detail.filter(|_| {
-            use crate::inbox_display::WakeHold;
-            matches!(hold, Some(WakeHold::CannotCheck | WakeHold::CannotType))
-        });
+        let detail = detail.filter(|_| hold.is_some_and(|hold| hold.takes_cause()));
         let before = st.wake_hold.get(&key).map(|(hold, _)| *hold);
         if before == hold && st.wake_hold_detail.get(&key) == detail.as_ref() {
             return;
@@ -3575,8 +3573,8 @@ fn shown_hold(st: &HubState, key: &AgentKey) -> Option<crate::inbox_display::Wak
         .or_else(|| st.wake_hold.get(key).map(|(hold, _)| *hold))
 }
 
-/// Why the hold [`shown_hold`] shows holds, when it is the episode's
-/// `cannot_check` or `cannot_type` and one was told ([`InboxHub::set_wake_hold_with_detail`]);
+/// Why the hold [`shown_hold`] shows holds, when it is the episode's and one
+/// was told ([`InboxHub::set_wake_hold_with_detail`]);
 /// never with a suspension in front of it.
 fn shown_detail(st: &HubState, key: &AgentKey) -> Option<crate::inbox_display::HoldDetail> {
     if st.wake_suspension.contains_key(key) {
@@ -5913,8 +5911,21 @@ fn consume_events(st: &mut HubState, events: Vec<InboxEvent>, verdicts: &TaskVer
             && let Some(agent) = recipient.agent_id.as_ref()
         {
             let key = (recipient.pane_id.clone(), agent.clone());
-            if st.wake_stalled.get(&key).map(String::as_str) == Some(event.message_id.as_str()) {
+            let id = event.message_id.as_str();
+            // Issue #2468: `not_woken` says why that message still waited, so
+            // it goes with it. The other holds are about the agent's box.
+            let not_woken = st.wake_hold.get(&key).is_some_and(|(hold, held)| {
+                *hold == crate::inbox_display::WakeHold::NotWoken && held == id
+            });
+            if not_woken {
+                st.wake_hold.remove(&key);
+                st.wake_hold_detail.remove(&key);
+            }
+            let stalled = st.wake_stalled.get(&key).map(String::as_str) == Some(id);
+            if stalled {
                 st.wake_stalled.remove(&key);
+            }
+            if stalled || not_woken {
                 broadcast_wake(st, &recipient.pane_id, agent, event.message_id.as_str());
             }
         }
@@ -8761,6 +8772,48 @@ mod tests {
             "the message the hold was last told against, not the one still waiting"
         );
         assert_eq!(hub.wake_hold("p", "a"), None);
+    }
+
+    /// Issue #2468: `not_woken` is about the message that waited, so taking
+    /// that message ends it at once, with a wake update, before the
+    /// doorbell's next look; told again, it is about the next message.
+    #[test]
+    fn a_not_woken_hold_goes_with_its_message() {
+        use crate::inbox_display::{HoldCause, HoldDetail, WakeHold};
+        let hub = hub();
+        let (tx, mut rx) = broadcast::channel(16);
+        hub.set_broadcast(tx);
+        let oldest = hub
+            .post_direct(Recipient::bound("p", "a"), content("first"))
+            .unwrap();
+        hub.post_direct(Recipient::bound("p", "a"), content("second"))
+            .unwrap();
+        let tell = || {
+            hub.set_wake_hold_with_detail(
+                "p",
+                "a",
+                Some(WakeHold::NotWoken),
+                Some(HoldDetail::new(HoldCause::Unanswered, None, None)),
+            )
+        };
+        tell();
+        assert_eq!(hub.summary("p", "a").wake_hold, Some(WakeHold::NotWoken));
+        while rx.try_recv().is_ok() {}
+        let hook =
+            hub.test_hook_fetch_named("p", "a", Some(oldest.as_str()), Some(InboxBudget::Chars(1)));
+        hub.test_hook_close(hook);
+        let summary = hub.summary("p", "a");
+        assert_eq!((summary.queued, summary.wake_hold), (1, None));
+        assert_eq!(summary.hold_detail, None);
+        assert!(
+            std::iter::from_fn(|| rx.try_recv().ok()).any(|msg| matches!(
+                msg,
+                BroadcastMsg::Inbox(notice) if notice.wake_update && notice.wake_hold.is_none()
+            )),
+            "clients are told"
+        );
+        tell();
+        assert_eq!(hub.summary("p", "a").wake_hold, Some(WakeHold::NotWoken));
     }
 
     /// Scenario: The doorbell holds an agent's waiting message because the deck can't check its input box, and says why: the directory the deck refused. The wake update and the summary carry that detail with the hold; the same told again sends nothing; a suspension shown in front of the hold hides it until the suspension ends; another hold drops it, and a detail told with another hold isn't kept; and the agent exiting clears it with the hold.

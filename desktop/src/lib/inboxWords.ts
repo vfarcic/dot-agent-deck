@@ -47,12 +47,84 @@ export const INBOX_WORDS = {
     cannot_check: "waiting: the deck can't check this agent's input box. Check its pane.",
     /** Issue #2389: the agent shows as busy, and its oldest message has waited the busy bound with nothing from the agent. */
     no_activity: "not taken: the agent shows as busy but has sent nothing for a while. Ask it to run dot-agent-deck inbox fetch.",
+    /** Issue #2468: nothing has woken the agent, and no hold above explains it. */
+    not_woken: "waiting: nothing has woken this agent for it. Send it a prompt.",
   } as Partial<Record<string, string>>,
-  /** Issue #2956: `cannot_type`'s words by its detail's cause; its generic words for any other. */
-  cannotTypeDetails: {
+  /** The one hold each of `holdReasons` explains, the TUI's `HoldCause::reason_hold`; beside another it is not shown. */
+  holdReasonHolds: {
+    key_binding: "cannot_type",
+    paste_as_keys: "cannot_type",
+    bindings_unreadable: "cannot_type",
+    unknown_agent: "cannot_type",
+    agent_not_supported: "cannot_type",
+    turned_off: "cannot_type",
+    unknown_release: "cannot_type",
+    release_conflict: "cannot_type",
+    scanner_geometry: "cannot_type",
+    scanner_budget: "cannot_type",
+    agent_unproven: "cannot_type",
+    input_mode_unverified: "cannot_type",
+    input_mode_cooked: "cannot_type",
+    input_mode_stale: "cannot_type",
+    input_mode_conflict: "cannot_type",
+    clock_namespace: "cannot_type",
+    attempt_exhausted: "cannot_type",
+    no_submit_route: "cannot_type",
+    notice_not_pasteable: "cannot_type",
+    box_not_checked: "cannot_type",
+    screen_not_ready: "awaiting_prompt",
+    screen_dialog: "awaiting_prompt",
+    screen_changed: "awaiting_prompt",
+    paste_mode_off: "awaiting_prompt",
+    check_refused: "cannot_check",
+    check_failing: "cannot_check",
+    settling: "not_woken",
+    after_dialog: "not_woken",
+    not_reported: "not_woken",
+    agent_error: "not_woken",
+    no_live_terminal: "not_woken",
+    integration_waiting: "not_woken",
+    press_first: "not_woken",
+    try_failed: "not_woken",
+    unanswered: "not_woken",
+  },
+  /** Issues #2956, #2468: a hold's words by its detail's cause, beside the hold it explains (`holdReasonHolds`). */
+  holdReasons: {
     key_binding: "waiting: a Codex key binding uses a letter the deck types. Send it a prompt, or change the binding and restart Codex.",
     paste_as_keys: "waiting: this console hands the deck's notice to Codex as separate keys. Send it a prompt, or restart Codex. If that does not help, update Codex and Windows.",
     bindings_unreadable: "waiting: the deck can't read this Codex's key bindings. Send it a prompt.",
+    unknown_agent: "waiting: the deck doesn't know which agent runs in this pane. Send it a prompt.",
+    agent_not_supported: "waiting: the deck types no notice into this kind of agent. Send it a prompt.",
+    turned_off: "waiting: the deck's notice is turned off for this agent. Send it a prompt.",
+    unknown_release: "waiting: the deck didn't see this agent's version when it started. Send it a prompt.",
+    release_conflict: "waiting: the deck saw two versions when this agent started. Send it a prompt.",
+    scanner_geometry: "waiting: the pane's size kept the deck from reading this agent's version when it started. Send it a prompt.",
+    scanner_budget: "waiting: the deck stopped reading this agent's start-up screen before it saw a version. Send it a prompt.",
+    agent_unproven: "waiting: the deck can't tell whether typing into this agent is safe. Send it a prompt.",
+    input_mode_unverified: "waiting: the deck can't tell how this agent's terminal takes input. Send it a prompt.",
+    input_mode_cooked: "waiting: this agent isn't reading its terminal key by key. Check its pane.",
+    input_mode_stale: "waiting: the deck's last reading of this agent's terminal is too old. Send it a prompt.",
+    input_mode_conflict: "waiting: two processes report on this agent's terminal. Send it a prompt.",
+    clock_namespace: "waiting: this agent runs on a different clock than the deck. Send it a prompt.",
+    attempt_exhausted: "waiting: the deck has used all its tries for this agent. Send it a prompt.",
+    no_submit_route: "waiting: the deck couldn't see whether this agent took its notice. Send it a prompt.",
+    notice_not_pasteable: "waiting: the deck's notice can't go into this agent as one paste. Send it a prompt.",
+    box_not_checked: "waiting: something was typed into its input, which the deck can't check. Send it a prompt.",
+    screen_not_ready: "not yet taken: the deck sees no empty input box in its pane. Check its pane.",
+    screen_dialog: "not yet taken: a dialog is open in its pane. Check its pane.",
+    screen_changed: "not yet taken: the agent hasn't redrawn its screen since the pane changed. Check its pane.",
+    paste_mode_off: "not yet taken: the agent isn't accepting a paste right now. Check its pane.",
+    check_refused: "waiting: the deck couldn't start its check of this agent's input box. Check its pane.",
+    check_failing: "waiting: the deck's last check of this agent's input box failed. Check its pane.",
+    settling: "waiting: the deck hasn't seen this agent finish starting. Check its pane.",
+    after_dialog: "waiting: a dialog was open in its pane, and the deck hasn't seen it settle since. Check its pane.",
+    not_reported: "waiting: this agent hasn't told the deck it is ready. Send it a prompt.",
+    agent_error: "waiting: this agent's last turn ended in an error. Check its pane.",
+    no_live_terminal: "waiting: this agent has no live terminal for the deck to type into.",
+    integration_waiting: "waiting for this agent's deck integration to take it. Send it a prompt.",
+    press_first: "waiting: a message you sent from the deck goes in first. Check its pane.",
+    try_failed: "waiting: the deck's last try to type its notice failed. Send it a prompt.",
+    unanswered: "not taken: the deck typed its notice and the agent didn't fetch the message. Send it a prompt.",
   } as Partial<Record<string, string>>,
   /**
    * PRD #1666 part 3 (Q35): `cannot_check`'s words with a detail; `{cause}`
@@ -240,9 +312,9 @@ function inboxHoldText(inbox: AgentInbox): string | undefined {
 /**
  * The hold's words: `cannot_check`'s with the cause, path and remedy its
  * detail names, when this build knows the cause (`holdDetailWords`),
- * `cannot_type`'s for a cause in `cannotTypeDetails`, and the hold's own words
- * otherwise; nothing for a hold with no words, which keeps
- * the stall's. The TUI's `CardInbox::hold_words` is the same.
+ * the cause's own words (`holdReasons`) beside the hold it explains, and the
+ * hold's own words otherwise; nothing for a hold with no words, which keeps
+ * the stall's. The TUI's `WakeHold::words_with` is the same.
  */
 function holdWords(inbox: AgentInbox): string | undefined {
   if (inbox.wakeHold === undefined || inbox.wakeHold === "unknown") return undefined;
@@ -250,9 +322,11 @@ function holdWords(inbox: AgentInbox): string | undefined {
     const detailed = holdDetailWords(inbox.holdDetail);
     if (detailed !== undefined) return detailed;
   }
-  if (inbox.wakeHold === "cannot_type" && inbox.holdDetail) {
-    const details: Partial<Record<string, string>> = INBOX_WORDS.cannotTypeDetails;
-    if (Object.prototype.hasOwnProperty.call(details, inbox.holdDetail.cause)) return details[inbox.holdDetail.cause];
+  if (inbox.holdDetail) {
+    const { cause } = inbox.holdDetail;
+    const holds: Partial<Record<string, string>> = INBOX_WORDS.holdReasonHolds;
+    const reasons: Partial<Record<string, string>> = INBOX_WORDS.holdReasons;
+    if (Object.prototype.hasOwnProperty.call(holds, cause) && holds[cause] === inbox.wakeHold) return reasons[cause];
   }
   const table: Partial<Record<string, string>> = INBOX_WORDS.wakeHolds;
   return Object.prototype.hasOwnProperty.call(table, inbox.wakeHold) ? table[inbox.wakeHold] : undefined;
