@@ -4,11 +4,11 @@ An orchestration is a team of agents that DOT Deck (`dot-agent-deck`) starts tog
 
 The desktop app shows an orchestration as an **ORCHESTRATION** group on its Dashboard, and the TUI opens it as an orchestration tab. It keeps running in the daemon when you close the desktop app or detach the TUI, and the workers' reports are in the orchestrator's pane when you come back. A video walkthrough of a coder → reviewer + auditor → release pipeline is at <https://youtu.be/ZIWWDDu02Ik>.
 
-This page sets one up and covers working in it. To start workers only when the orchestrator gives them a task, and run several of one role at once, see [On-demand workers](orchestration-on-demand.md), which will become the default in a later release. Every key is in [Orchestration configuration](orchestration-config.md), the commands the roles run in [Delegation and messages](orchestration-delegation.md), and how messages reach each agent in [Message delivery](orchestration-delivery.md).
+This page sets one up and covers working in it. The example uses the recommended `on_demand = true`, which starts workers only when the orchestrator gives them a task and can run several of one role at once ([On-demand workers](orchestration-on-demand.md)). Every key is in [Orchestration configuration](orchestration-config.md), the commands the roles run in [Delegation and messages](orchestration-delegation.md), and how messages reach each agent in [Message delivery](orchestration-delivery.md).
 
 ## Set up a three-role orchestration
 
-This creates an orchestrator, a `coder` and a `reviewer` for one project, starts them, and hands them a first request.
+This defines an orchestrator, a `coder` and a `reviewer` for one project, starts the orchestrator, and gives it a first request.
 
 Before you start, [install](installation.md) DOT Deck, install and sign in to the agent CLI each role runs (the example uses `claude`; the deck also recognises `opencode`, `pi`, `codex` and `agy`), and install its hooks so role cards show live status ([Getting Started](getting-started.md)).
 
@@ -19,6 +19,7 @@ Create `.dot-agent-deck.toml` in the project's root directory, the directory you
 ```toml
 [[orchestrations]]
 name = "team"
+on_demand = true
 
 [[orchestrations.roles]]
 name = "orchestrator"
@@ -30,7 +31,7 @@ You coordinate the team. You never write or review code yourself; you delegate.
 Workflow:
 1. Delegate implementation to coder.
 2. When coder reports done, delegate a review of the change to reviewer.
-3. If reviewer reports blocking issues, re-delegate to coder with the exact findings.
+3. If reviewer reports blocking issues, send the exact findings to the coder that made the change, by its name (such as coder-1).
 4. When reviewer is satisfied, summarise the result for the user and stop.
 
 Workers start with no memory of this conversation. Put everything a worker needs in the task:
@@ -67,7 +68,7 @@ The roles write files under `.dot-agent-deck/` and run `dot-agent-deck delegate`
 3. Under **Mode**, pick the `Orch: team` chip. There is no **Command** field: each role runs its own `command`.
 4. Optionally type a **Name**, then press **Activate orchestration**.
 
-The Dashboard shows an **ORCHESTRATION** group with a row per role and an **ORCHESTRATOR** badge; click a row to open that role's terminal ([New agent](desktop/new-agent.md)).
+The Dashboard shows an **ORCHESTRATION** group with the orchestrator's row, which has an **ORCHESTRATOR** badge. Each worker gets a row when it receives its first task. Click a row to open that role's terminal ([New agent](desktop/new-agent.md)).
 
 **TUI:**
 
@@ -75,11 +76,11 @@ The Dashboard shows an **ORCHESTRATION** group with a row per role and an **ORCH
 2. Use `Enter` to step into directories and `Space` to select the project directory.
 3. On the **Mode** field, press `Left`/`Right` (or `h`/`l`) until it shows `Orch: team`, then press `Enter`.
 
-A tab named after the orchestration opens with one pane per role, the role cards in the left sidebar, and the orchestrator's pane focused.
+A tab named after the orchestration opens with the orchestrator's pane focused and its card in the left sidebar. Each worker gets a card and a pane when it receives its first task.
 
 The first time, and again after its roles' commands, descriptions or prompts change, both clients show **Review project commands** before anything starts: read it, then press **Approve and start** in the desktop app or `a` in the TUI ([Approving Project Commands](project-trust.md)).
 
-**Check:** `dot-agent-deck daemon status` lists the roles as `orchestrator (orchestrator)`, `coder` and `reviewer`, with the project directory as CWD.
+**Check:** `dot-agent-deck daemon status` lists `orchestrator (orchestrator)`, with the project directory as CWD. The workers are listed once they have a task.
 
 ### 4. Give the orchestrator a request
 
@@ -87,9 +88,9 @@ Type your request into the orchestrator's pane, for example *"Add input validati
 
 **Check each hand-off:**
 
-- When the orchestrator delegates, the `coder` tile (desktop) or card (TUI) shows `✉1 queued`, then `✉ delivered` and a working status ([Delivery in the desktop app and the TUI](orchestration-delivery.md#delivery-in-the-desktop-app-and-the-tui)). A copy of the task is saved to `.dot-agent-deck/worker-task-coder.md`.
-- When the coder finishes, it runs `dot-agent-deck work-done` with the task's id. The report appears in the orchestrator's pane and is saved to `.dot-agent-deck/work-done-coder.md`.
-- The orchestrator then delegates to `reviewer`, with the same signs.
+- When the orchestrator delegates, a worker named `coder-1` starts, and its row (desktop) or card (TUI) shows `✉1 queued`, then `✉ delivered` and a working status ([Delivery in the desktop app and the TUI](orchestration-delivery.md#delivery-in-the-desktop-app-and-the-tui)). A copy of the task is saved to `.dot-agent-deck/worker-task-coder-1.md`.
+- When the coder finishes, it runs `dot-agent-deck work-done` with the task's id. The report appears in the orchestrator's pane and is saved to `.dot-agent-deck/work-done-coder-1.md`.
+- The orchestrator then delegates to `reviewer`, which starts `reviewer-1`, with the same signs.
 
 If a step does not happen, see [When something goes wrong](#when-something-goes-wrong). If a worker stops responding, the deck tells the orchestrator ([Idle Workers & Notifications](idle-workers-and-notifications.md)).
 
@@ -162,7 +163,7 @@ Where the table says no, remind it yourself: type `Read .dot-agent-deck/orchestr
 
 ## Context handoff and permissions
 
-A worker sees neither your conversation with the orchestrator nor other workers' results: a `clear = true` worker knows only the task and its `prompt_template`, and a `clear = false` worker also keeps its earlier tasks. Workers usually share the project directory, so a task can point at files another worker wrote. Use the orchestrator's `prompt_template` to say what a task must contain (files, earlier findings), and give it a tracking file, such as a spec or checklist, to keep updated so a compacted orchestrator can resume.
+A worker sees neither your conversation with the orchestrator nor other workers' results: a new on-demand worker, or a `clear = true` one, knows only the task and its `prompt_template`, and an on-demand worker given a follow-up, or a `clear = false` one, also keeps its earlier tasks. Workers usually share the project directory, so a task can point at files another worker wrote. Use the orchestrator's `prompt_template` to say what a task must contain (files, earlier findings), and give it a tracking file, such as a spec or checklist, to keep updated so a compacted orchestrator can resume.
 
 For roles launched with a restricted tool allowlist:
 
@@ -177,8 +178,8 @@ The deck keeps its hand-off files in `.dot-agent-deck/` in the orchestration's d
 | File | Contents |
 |---|---|
 | `orchestrator-context-<id>.md` | What the orchestrator is told: its `prompt_template`, the workers, how to delegate, and its task. |
-| `worker-task-<role>.md` | The role's latest task. |
-| `work-done-<role>.md` | The role's last report. |
+| `worker-task-<role>.md` | The role's latest task. With `on_demand = true`, the name is the worker's, such as `worker-task-coder-1.md`. |
+| `work-done-<role>.md` | The role's last report, named the same way. |
 | `inbox-message-*.md` | The full text of a message too long to hand over whole; the agent gets an excerpt naming the file. |
 
 When it writes an orchestrator context, the deck deletes most Markdown files there older than 14 days (`DOT_AGENT_DECK_COORDINATION_RETENTION_DAYS` changes the age; `0` turns it off), and keeps a long message's file about a day after the message is taken. Do not keep your own files there.
