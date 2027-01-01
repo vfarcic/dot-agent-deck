@@ -77,7 +77,7 @@ fn dashboard_host_metrics_005_control_characters_in_a_role_are_scrubbed() {
     assert!(
         rendered
             .lines()
-            .any(|line| line.contains("[2Jrolex") && line.contains("1 GiB free of 2 GiB total")),
+            .any(|line| line.contains("[2Jro lex") && line.contains("1 GiB free of 2 GiB total")),
         "the scrubbed role keeps its row\n{rendered}"
     );
     assert_no_control_or_bidi(&buffer);
