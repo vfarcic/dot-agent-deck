@@ -202,24 +202,25 @@ function subscribeToStack(listener: () => void) {
   return () => { stackListeners.delete(listener); };
 }
 /**
- * Where the keyboard focus is going, between leaving one element and reaching
- * the next: the browser says so as it leaves. `null` at any other time.
+ * Keeps `movingTo` at where the keyboard focus is going, between leaving one
+ * element and reaching the next: the browser says so as it leaves. `null` at
+ * any other time. Each overlay keeps its own, so that one closing during a move
+ * does not make another forget it.
  */
-let movingTo: Element | null = null;
-function followFocus() {
+function followFocus(movingTo: { current: Element | null }) {
   const left = (event: FocusEvent) => {
     const to = event.relatedTarget instanceof Element ? event.relatedTarget : null;
-    movingTo = to;
+    movingTo.current = to;
     // The move is over within the browser's own task, whether or not it arrived.
-    if (to) setTimeout(() => { if (movingTo === to) movingTo = null; }, 0);
+    if (to) setTimeout(() => { if (movingTo.current === to) movingTo.current = null; }, 0);
   };
-  const arrived = () => { movingTo = null; };
+  const arrived = () => { movingTo.current = null; };
   window.addEventListener("blur", left, true);
   window.addEventListener("focus", arrived, true);
   return () => {
     window.removeEventListener("blur", left, true);
     window.removeEventListener("focus", arrived, true);
-    movingTo = null;
+    movingTo.current = null;
   };
 }
 /** The elements the fence marked, and only those, so an element inert for some other reason keeps its own state. */
@@ -350,8 +351,9 @@ function useOverlay<T extends HTMLElement>(open: boolean, layer: number, fences:
     if (open) opener.current = document.activeElement;
   }, [open]);
 
-  /** Before the walk, which reads it. */
-  useEffect(() => (open ? followFocus() : undefined), [open]);
+  /** Where the focus is going while it moves. Followed before the walk, which reads it. */
+  const movingTo = useRef<Element | null>(null);
+  useEffect(() => (open ? followFocus(movingTo) : undefined), [open]);
 
   /**
    * Onto the stack when it opens, off it when it closes — and the fence
@@ -410,7 +412,8 @@ function useOverlay<T extends HTMLElement>(open: boolean, layer: number, fences:
     // not arrive, the pane takes it after all.
     const mayKeep = (element: Element | null) => node.contains(element) || !!element?.closest(PEER_SELECTOR);
     const keepInside = () => { if (!mayKeep(document.activeElement)) node.focus(); };
-    if (!movingTo?.isConnected || !mayKeep(movingTo)) return keepInside();
+    const target = movingTo.current;
+    if (!target?.isConnected || !mayKeep(target)) return keepInside();
     const landed = setTimeout(() => { if (node.isConnected && topmost() === entry.current) keepInside(); }, 0);
     return () => clearTimeout(landed);
   });

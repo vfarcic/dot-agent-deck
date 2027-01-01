@@ -22011,7 +22011,7 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 
 - **Layer:** desktop jsdom (`desktop/src/hooks/useInertBackground.test.tsx`).
 - **Agent:** none.
-- **Asserts:** a commit forced between the blur of one control in an overlay and the focus of the next, at `blur` and at `focusout`, leaves the focus with the next control; a move that never arrives ends with the focus on the overlay; a commit with the focus nowhere gives it to the overlay at once (issue #3136).
+- **Asserts:** a commit forced between the blur of one control in an overlay and the focus of the next, at `blur` and at `focusout`, leaves the focus with the next control, also when that commit closes another overlay (a sheet under the pane); a move that never arrives ends with the focus on the overlay; a commit with the focus nowhere gives it to the overlay at once (issue #3136).
 - **Does not assert:** what commits at that moment in the real webview; `agent_page_003` goes through the same step there.
 - **Platform coverage:** jsdom on Node.
 
