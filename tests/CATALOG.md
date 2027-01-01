@@ -21967,6 +21967,14 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 - **Does not assert:** the native view, or that a model copies the examples (`desktop/agent-page/028`).
 - **Platform coverage:** Chromium and WebKit.
 
+##### desktop/agent-page/034 — A terminal taller than its box does not move the Brief.
+
+- **Layer:** desktop browser (`desktop/e2e/agent-pane-overlay.spec.ts`, "a terminal taller than its box (issue #3136) › leaves the pane's other rows as they are").
+- **Agent:** none; the fixture deck.
+- **Asserts:** in the app's smallest window, with the terminal held at 900 px, as a grid the daemon has not yet changed after the window shrank is too tall for the pane, the pane's header, assignment, instruments, tab row, panels and footer keep their places and heights (issue #3136).
+- **Does not assert:** the daemon's resize, or the native view.
+- **Platform coverage:** Chromium and WebKit.
+
 ## Test Case Catalog — Failed tool calls (issue #1835)
 
 ##### hooks/install/024 — Claude Code's `PostToolUseFailure` hook is installed for a Claude Code that accepts it, and only then.

@@ -1644,7 +1644,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 [data-presentation="overlay"] .agent-panel { min-height: 0; height: auto; max-height: none; flex: 1 1 auto; display: flex; }
 [data-presentation="overlay"] .agent-tabs { display: flex; }
 /* PRD #3014 — the pane's two panels in one box, whose size is the same whichever tab is selected, so switching never resizes the terminal; Brief is laid over it and scrolls on its own.
-   The box takes what the window leaves and not the terminal's own height: a grid taller than the box (the window was just made smaller, or a larger client has the focus) otherwise squeezes the rows around it, and the Brief jumps when the new grid comes (#3136). The 100px are its share where the window is too small for all the rows. */
+   The box takes what the window leaves and not the terminal's own height: a grid taller than the box (the window was just made smaller, or a larger client has the focus) otherwise squeezes the rows around it, and the Brief jumps when the new grid comes (#3136). The 100px are its share where the window is too small for all the rows: in the smallest window at 200% they leave the terminal and the Brief some 60px, and a basis of 0 leaves 27px. */
 .agent-panels { position: relative; flex: 1 1 100px; min-height: 0; display: flex; flex-direction: column; }
 .agent-panel.is-behind, .agent-brief.is-behind { visibility: hidden; }
 .agent-brief { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; padding: 10px 12px 0; background: var(--canvas); color: var(--ink); }

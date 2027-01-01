@@ -215,17 +215,20 @@ test.describe("a terminal taller than its box (issue #3136)", () => {
     const overlay = page.getByTestId("agent-pane-overlay");
     const screen = overlay.locator(".xterm-screen");
     await expect(screen).toBeVisible();
-    const rows = () => overlay.evaluate((pane) => [".agent-header", ".agent-assignment", ".agent-instruments", ".agent-tabs", ".agent-panels", ".agent-footer"].map((name) => {
-      const { top, height } = pane.querySelector(name)!.getBoundingClientRect();
-      return { name, top: Math.round(top), height: Math.round(height) };
+    // The terminal's height is read with the rows, so that it is known to be in force where they are measured.
+    const measured = () => overlay.evaluate((pane) => ({
+      terminal: pane.querySelector(".xterm-screen")!.getBoundingClientRect().height,
+      rows: [".agent-header", ".agent-assignment", ".agent-instruments", ".agent-tabs", ".agent-panels", ".agent-footer"].map((name) => {
+        const { top, height } = pane.querySelector(name)!.getBoundingClientRect();
+        return { name, top: Math.round(top), height: Math.round(height) };
+      }),
     }));
     // The grid fits the box first, and the rows hold still.
     await expect.poll(async () => (await screen.boundingBox())!.height < (await overlay.locator(".agent-panels").boundingBox())!.height).toBe(true);
-    const before = await rows();
+    const { rows } = await measured();
     // A rule and not the element's own style, which xterm writes at each fit.
     await page.addStyleTag({ content: ".agent-pane-overlay .xterm-screen { height: 900px !important; }" });
-    expect((await screen.boundingBox())!.height).toBe(900);
-    expect(await rows()).toEqual(before);
+    expect(await measured()).toEqual({ terminal: 900, rows });
   });
 });
 
