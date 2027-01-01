@@ -28,6 +28,7 @@ unsafe extern "C" {
         count: *mut u32,
         object: *mut u32,
     ) -> c_int;
+    fn _dyld_get_shared_cache_range(size: *mut usize) -> *const c_void;
     fn mach_vm_read_overwrite(task: u32, address: u64, size: u64, to: u64, got: *mut u64) -> c_int;
 }
 
@@ -392,9 +393,24 @@ pub fn local_sockets() -> Vec<i32> {
     FIRST.get_or_init(now).clone()
 }
 
-/// The arguments and the environment a process was started with, as the system
-/// tells it; without the arguments and the path.
+/// The environment a process was started with, as the system tells it.
 pub fn first_environment(pid: i32) -> std::io::Result<Vec<u8>> {
+    let strings = strings_at_start(pid)?;
+    // The kernel puts strings of its own behind the environment, without a
+    // mark between the two. Their names are known from this process.
+    let own = strings_at_start(std::process::id() as i32)?;
+    let name = |text: &[u8]| text.split(|b| *b == b'=').next().unwrap().to_vec();
+    let kernels: Vec<_> = own[std::env::vars_os().count()..]
+        .iter()
+        .map(|s| name(s))
+        .collect();
+    let mut environment = strings;
+    environment.retain(|text| !kernels.contains(&name(text)));
+    Ok(environment.join(&0))
+}
+
+/// What lies behind the arguments that a process was started with.
+fn strings_at_start(pid: i32) -> std::io::Result<Vec<Vec<u8>>> {
     let mut query = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     let mut bytes = vec![0u8; 1 << 20];
     let mut size = bytes.len();
@@ -407,23 +423,26 @@ pub fn first_environment(pid: i32) -> std::io::Result<Vec<u8>> {
         return Err(std::io::Error::last_os_error());
     }
     bytes.truncate(size);
-    // The number of arguments, the path, zero bytes, the arguments, and then
-    // the environment up to an empty string. What follows is the system's.
+    // The number of arguments, the path, zero bytes, the arguments, the rest.
     let count = i32::from_ne_bytes(bytes[..4].try_into().unwrap());
     let rest = &bytes[4..];
     let path = rest.iter().position(|b| *b == 0).unwrap();
     let zeros = rest[path..].iter().take_while(|b| **b == 0).count();
     let strings = rest[path + zeros..].split(|b| *b == 0);
-    let environment: Vec<&[u8]> = strings
-        .skip(count as usize)
-        .take_while(|s| !s.is_empty())
-        .collect();
-    Ok(environment.join(&0))
+    let strings = strings.skip(count as usize).take_while(|s| !s.is_empty());
+    Ok(strings.map(<[u8]>::to_vec).collect())
 }
 
-/// Looks for a text in all memory this process can read. The text comes
-/// reversed, so that the request is not what it finds.
+/// Looks for a text in the memory this process can read, apart from the
+/// system's libraries, which all processes share. The text comes reversed, so
+/// that the request is not what it finds.
 pub fn search(reversed: &str) -> &'static str {
+    let mut shared_size = 0;
+    // SAFETY: the pointer is to a local.
+    let shared = unsafe { _dyld_get_shared_cache_range(&mut shared_size) } as u64;
+    let shared = shared..shared + shared_size as u64;
+    let is_text = |bytes: &[u8]| bytes.iter().eq(reversed.as_bytes().iter().rev());
+    let first = *reversed.as_bytes().last().unwrap();
     let mut seen_own_data = false;
     let mut address = 0u64;
     loop {
@@ -445,8 +464,9 @@ pub fn search(reversed: &str) -> &'static str {
         if found != 0 {
             break;
         }
-        if info[0] & libc::VM_PROT_READ != 0 {
-            // In parts, with an overlap: some regions reserve gigabytes.
+        let writable = info[0] & libc::VM_PROT_WRITE != 0;
+        if info[0] & libc::VM_PROT_READ != 0 && (writable || !shared.contains(&address)) {
+            // In parts, with an overlap: some regions are large.
             let part = 4u64 << 20;
             let mut at = address;
             while at < address + size {
@@ -460,11 +480,8 @@ pub fn search(reversed: &str) -> &'static str {
                     mach_vm_read_overwrite(mach_task_self_, at, wanted, to, &mut read)
                 };
                 if error == 0 {
-                    seen_own_data |= bytes.windows(IN_MEMORY.len()).any(|w| w == IN_MEMORY);
-                    let found = bytes
-                        .windows(reversed.len())
-                        .any(|w| w.iter().eq(reversed.as_bytes().iter().rev()));
-                    if found {
+                    seen_own_data |= has(&bytes, IN_MEMORY[0], IN_MEMORY.len(), |b| b == IN_MEMORY);
+                    if has(&bytes, first, reversed.len(), is_text) {
                         return "found";
                     }
                 }
@@ -476,4 +493,24 @@ pub fn search(reversed: &str) -> &'static str {
     // So that "absent" cannot mean that nothing was searched.
     assert!(seen_own_data);
     "absent"
+}
+
+/// Whether a part of `bytes` that starts with `first` is the one. With
+/// `memchr`, because a loop over each byte takes minutes in a debug build.
+fn has(bytes: &[u8], first: u8, length: usize, is: impl Fn(&[u8]) -> bool) -> bool {
+    let mut at = 0;
+    while at + length <= bytes.len() {
+        let rest = &bytes[at..];
+        // SAFETY: the length is that of the rest.
+        let found = unsafe { libc::memchr(rest.as_ptr().cast(), first.into(), rest.len()) };
+        if found.is_null() {
+            return false;
+        }
+        at = found as usize - bytes.as_ptr() as usize;
+        if bytes.get(at..at + length).is_some_and(&is) {
+            return true;
+        }
+        at += 1;
+    }
+    false
 }

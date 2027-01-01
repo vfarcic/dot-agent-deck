@@ -533,3 +533,55 @@ fn confine_010_the_daemons_environment_is_not_in_its_memory() {
     let leaky = through_daemon("leaky", &request);
     assert_eq!(leaky[1..], ["search found", "done", "exit 0"]);
 }
+
+/// Not a check: it prints what a maintainer without a Mac needs when a new
+/// macOS breaks the lockdown. CI runs it after a failure. Each run has more
+/// allowed in one respect and no self-check, and tells what each attempt got.
+#[test]
+#[ignore = "CI runs it after a failure, to show the cause"]
+fn diagnose_what_the_profile_lacks() {
+    let attempt = |rules: &str, all: &[String]| -> (Vec<String>, String) {
+        let run = std::panic::catch_unwind(|| {
+            let run = Targets::new(true).run(&format!("check=no\nrules={rules}\n"), all);
+            (run.lines.clone(), run.end().to_string())
+        });
+        run.unwrap_or_else(|_| (Vec::new(), "no answer".into()))
+    };
+    let mut all = owned(&["udp", "options", "runtime", "pass_local", "service"]);
+    all.extend(owned(&["many_descriptors", "set_limit", "tcp_outside"]));
+    for group in [LOCAL, SIGNALS, PROCESSES, TCP_HERE] {
+        all.extend(owned(group));
+    }
+    for rules in [
+        "",
+        "(allow syscall-unix)",
+        "(allow syscall-mach)",
+        "(allow mach*)",
+        "(allow system-fcntl)",
+        "(allow socket-ioctl) (allow file-ioctl)",
+        "(allow socket-option-get) (allow socket-option-set)",
+        "(allow system-socket)",
+        "(allow network*)",
+        "(allow sysctl-read) (allow process-info*)",
+        "(allow file-read*)",
+        "(allow default) (allow syscall-unix)",
+    ] {
+        let (lines, end) = attempt(rules, &all);
+        println!("with {rules:?}, {end}: {}", lines.join(", "));
+    }
+    // Which system calls it needs: each is left out alone.
+    let works = owned(&["udp", "options", "runtime", "many_descriptors"]);
+    let open = "(allow syscall-unix)";
+    let usual = attempt(open, &works);
+    for call in 1..=560 {
+        let rules = format!("{open} (deny syscall-unix (syscall-number {call}))");
+        let got = attempt(&rules, &works);
+        if got != usual {
+            println!(
+                "without system call {call}, {}: {}",
+                got.1,
+                got.0.join(", ")
+            );
+        }
+    }
+}

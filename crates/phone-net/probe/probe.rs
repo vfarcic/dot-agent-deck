@@ -77,6 +77,7 @@ fn layers(asked: &Asked) -> Option<Layers<'_>> {
     Some(Layers {
         rules: asked.get("rules")?,
         explain: |error| say(&format!("explanation {}", error.escape_debug())),
+        check: asked.get("check").is_none_or(|check| check != "no"),
     })
 }
 

@@ -29,12 +29,16 @@ pub struct Layers<'a> {
     pub rules: &'a str,
     /// Gets what the system says about a profile that it does not accept.
     pub explain: fn(&str),
+    /// False leaves out the self-check, so that the attempts can show what it
+    /// would have found.
+    pub check: bool,
 }
 
 impl Layers<'_> {
     pub(crate) const ALL: Self = Self {
         rules: "",
         explain: |_| (),
+        check: true,
     };
 }
 
@@ -223,7 +227,9 @@ pub(crate) fn confine(start: &Start, layers: Layers) -> Result<Applied, Refusal>
         None => Tcp::Refused,
         Some(_) => Tcp::RelayPort,
     };
-    selfcheck::all_refused(start, tcp, &[])?;
+    if layers.check {
+        selfcheck::all_refused(start, tcp, &[])?;
+    }
     Ok(Applied { landlock: 0, tcp })
 }
 
@@ -323,8 +329,7 @@ fn profile(relay_port: Option<u16>) -> String {
 (allow signal (target self))
 (allow system-socket (socket-domain AF_INET) (socket-domain AF_INET6))
 (allow system-fcntl (fcntl-command F_GETFD F_SETFD F_GETFL F_SETFL F_DUPFD_CLOEXEC))
-; FIONBIO
-(allow socket-ioctl (ioctl-command (_IOW \"f\" 126 4)))
+(allow socket-ioctl (ioctl-command FIONBIO FIOCLEX))
 (allow socket-option-get (socket-option-level SOL_SOCKET))
 (allow network-bind network-inbound (local udp))
 (allow network-outbound (remote udp))
@@ -446,7 +451,7 @@ mod tests {
             "(allow signal (target self))",
             "(allow system-socket (socket-domain AF_INET) (socket-domain AF_INET6))",
             "(allow system-fcntl (fcntl-command F_GETFD F_SETFD F_GETFL F_SETFL F_DUPFD_CLOEXEC))",
-            "(allow socket-ioctl (ioctl-command (_IOW \"f\" 126 4)))",
+            "(allow socket-ioctl (ioctl-command FIONBIO FIOCLEX))",
             "(allow socket-option-get (socket-option-level SOL_SOCKET))",
             "(allow network-bind network-inbound (local udp))",
             "(allow network-outbound (remote udp))",
