@@ -35,6 +35,9 @@ const COVERS = [".toast-stack", ".trust-waiting-marker"];
 /** The least width and height, in CSS pixels, a page is still of use in. */
 const LEAST_SIZE = 96;
 
+/** How long, in milliseconds, the page's place goes unlooked at while the engine draws no frame. */
+const LOOK_AGAIN_MS = 250;
+
 /** What is left of the page's place to show it in: what is taken from each side of it, and whether the rest is enough. If not, `noticed` says whether it would be without the app's notices. */
 interface Room { top: number; right: number; bottom: number; left: number; fits: boolean; noticed: boolean }
 
@@ -297,12 +300,15 @@ export function AgentPageHost({ page, visible, obscured, native, onSend, onOpen,
     if (showing) goBack.current = false;
   }, [native, open, shown, measure]);
 
-  /* Looked at in every frame: a layout can move the page's place, and a notice come over it, without any event that says so. Also while there is no room for the page, to show it again, and with no view open: a page that came meanwhile is opened once there is room. */
+  /* Looked at in every frame: a layout can move the page's place, and a notice come over it, without any event that says so. Also while there is no room for the page, to show it again, and with no view open: a page that came meanwhile is opened once there is room. The engine can stop drawing frames for a while, and the native view would then stay over a notice, so a timer looks as well. */
   useEffect(() => {
     if (!uncovered) return;
     let last: AgentPageBounds | undefined;
     let frame = 0;
+    let timer = 0;
     const look = () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
       const left = measure();
       if (shows.current.shown === true && left.fits && place.current && slot.current && open?.id !== undefined && !open.over) {
         const bounds = clearOf(place.current, left, slot.current);
@@ -312,9 +318,13 @@ export function AgentPageHost({ page, visible, obscured, native, onSend, onOpen,
         }
       }
       frame = requestAnimationFrame(look);
+      timer = window.setTimeout(look, LOOK_AGAIN_MS);
     };
     look();
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
   }, [native, open, uncovered, measure]);
 
   /** The user pressed Send. */
