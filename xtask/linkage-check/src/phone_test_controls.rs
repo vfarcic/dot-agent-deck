@@ -1,7 +1,12 @@
 //! PRD #3113: the feature `test-controls` of `dot-agent-deck-phone-net` can
-//! leave out its sandbox. This is about who switches the feature on. That a
-//! build without it has no such control is checked by the compiler, in
-//! `crates/phone-net/src/lockdown/macos.rs`.
+//! leave out its sandbox. That a build without it has no such control is
+//! checked by the compiler, in `crates/phone-net/src/lockdown/macos.rs`.
+//!
+//! Whether a build has the feature is cargo's to say:
+//! `scripts/check-release-features.sh` asks it before each release build. The
+//! search through the repository's files here is a tripwire. It sees a text
+//! that names the feature, or asks for all of them, in the kinds of file it
+//! reads, and not what else can bring it in.
 
 use std::path::{Path, PathBuf};
 
@@ -18,7 +23,7 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Whether the text asks for the feature, or for all of them.
+/// Whether the text names the feature, or asks for all of them.
 fn switches_it_on(text: &str) -> bool {
     text.lines()
         .map(str::trim_start)
@@ -58,7 +63,7 @@ fn problems(manifest: &str) -> Vec<String> {
 }
 
 #[test]
-fn nothing_but_the_crates_own_tests_switches_the_controls_on() {
+fn no_other_file_names_the_controls() {
     let root = repo_root();
     let manifest = std::fs::read_to_string(root.join(MANIFEST)).unwrap();
     assert_eq!(problems(&manifest), Vec::<String>::new());
@@ -76,9 +81,11 @@ fn nothing_but_the_crates_own_tests_switches_the_controls_on() {
             continue;
         }
         manifests += usize::from(name == "Cargo.toml");
-        // A tracked file may be gone from the working tree.
-        let Ok(text) = std::fs::read(root.join(&path)) else {
-            continue;
+        let text = match std::fs::read(root.join(&path)) {
+            Ok(text) => text,
+            // A tracked file may be gone from the working tree.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => panic!("{path}: {error}"),
         };
         for line in String::from_utf8_lossy(&text).lines() {
             if switches_it_on(line) {
@@ -128,4 +135,77 @@ fn a_manifest_that_switches_them_on_is_found() {
     ));
     assert!(switches_it_on("cargo build --release --all-features"));
     assert!(!switches_it_on("# never test-controls"));
+}
+
+/// Runs the script with cargo offline: what it needs was there to build this.
+#[cfg(unix)]
+fn release_features(arguments: &str) -> std::process::Output {
+    std::process::Command::new("bash")
+        .arg(repo_root().join("scripts/check-release-features.sh"))
+        .args(arguments.split(' '))
+        .current_dir(repo_root())
+        .env("CARGO_NET_OFFLINE", "true")
+        .output()
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn cargo_says_whether_a_build_has_the_controls() {
+    for (arguments, clean) in [
+        ("--release", true),
+        ("--release -p dot-agent-deck-phone-net", true),
+        ("--release -p dot-agent-deck-phone-net --all-targets", false),
+        (
+            "--release -p dot-agent-deck-phone-net --features test-controls",
+            false,
+        ),
+        (
+            "--release -p dot-agent-deck-phone-net --all-features",
+            false,
+        ),
+        ("--release -p no-such-package", false),
+    ] {
+        let output = release_features(arguments);
+        let text = [output.stdout, output.stderr].concat();
+        let text = String::from_utf8_lossy(&text);
+        assert_eq!(output.status.success(), clean, "{arguments}: {text}");
+        if !clean && !arguments.contains("no-such") {
+            assert!(text.contains("[test-controls]"), "{arguments}: {text}");
+        }
+    }
+}
+
+/// Each step that builds a release asks first, with the same arguments.
+#[test]
+fn each_release_build_asks_cargo_first() {
+    let root = repo_root();
+    let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
+    for (path, build, ask) in [
+        (
+            ".github/workflows/release.yml",
+            "run: cargo build --release --target \"$MATRIX_TARGET\"",
+            "run: scripts/check-release-features.sh --release --target \"$MATRIX_TARGET\"",
+        ),
+        (
+            ".github/workflows/release.yml",
+            "pnpm tauri build \"$@\"",
+            "run: scripts/check-release-features.sh --manifest-path desktop/src-tauri/Cargo.toml --target \"$MATRIX_TARGET\"",
+        ),
+        (
+            ".github/actions/cross-build/action.yml",
+            "run: cross build --release --target \"$TARGET\"",
+            "run: scripts/check-release-features.sh --release --target \"$TARGET\"",
+        ),
+        (
+            ".github/workflows/ci.yml",
+            "- run: cargo build --release\n",
+            "- run: scripts/check-release-features.sh --release\n",
+        ),
+    ] {
+        let text = read(path);
+        assert_eq!(text.matches(build).count(), 1, "{path}: {build}");
+        assert_eq!(text.matches(ask).count(), 1, "{path}: {ask}");
+        assert!(text.find(ask) < text.find(build), "{path}: {ask}");
+    }
 }

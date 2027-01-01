@@ -3,11 +3,12 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, ErrorKind, PipeWriter, Read, Write};
-use std::net::TcpListener;
+use std::io::{BufRead, BufReader, ErrorKind, PipeReader, PipeWriter, Read, Write};
+use std::net::{IpAddr, TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use dot_agent_deck_phone_net::{Pipe, Refusal};
@@ -140,23 +141,88 @@ impl Run {
     }
 }
 
-/// A TCP service on this computer that sends back what it gets.
-pub fn echo_service(address: &str) -> u16 {
-    let listener = TcpListener::bind(address).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
-            std::thread::spawn(move || {
-                let mut bytes = [0; 64];
-                while let Ok(count @ 1..) = stream.read(&mut bytes) {
-                    if stream.write_all(&bytes[..count]).is_err() {
-                        break;
-                    }
-                }
-            });
+/// A TCP service on this computer that sends back what it gets, at one port of
+/// each of the addresses. It ends with the value.
+pub struct Service {
+    pub port: u16,
+    stop: Option<PipeWriter>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Service {
+    pub fn new(addresses: &[IpAddr]) -> Self {
+        // The port that the first gets can be taken at another.
+        let bound = (0..50).find_map(|_| {
+            let first = TcpListener::bind((addresses[0], 0)).unwrap();
+            let port = first.local_addr().unwrap().port();
+            let others = addresses[1..].iter().map(|a| TcpListener::bind((*a, port)));
+            let others: std::io::Result<Vec<_>> = others.collect();
+            Some((
+                port,
+                std::iter::once(first)
+                    .chain(others.ok()?)
+                    .collect::<Vec<_>>(),
+            ))
+        });
+        let (port, listeners) = bound.expect("a port that is free at each address");
+        let (stopped, stop) = std::io::pipe().unwrap();
+        let thread = std::thread::spawn(move || echo(&listeners, &stopped));
+        Self {
+            port,
+            stop: Some(stop),
+            thread: Some(thread),
         }
-    });
-    port
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        let _ = self.thread.take().unwrap().join();
+    }
+}
+
+/// Until the other end of `stopped` is closed.
+fn echo(listeners: &[TcpListener], stopped: &PipeReader) {
+    const MOST: usize = 16;
+    let mut streams: Vec<TcpStream> = Vec::new();
+    loop {
+        let all = [stopped.as_raw_fd()]
+            .into_iter()
+            .chain(listeners.iter().map(AsRawFd::as_raw_fd))
+            .chain(streams.iter().map(AsRawFd::as_raw_fd));
+        let mut waits: Vec<_> = all
+            .map(|fd| libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            })
+            .collect();
+        // SAFETY: the list and its length.
+        unsafe { libc::poll(waits.as_mut_ptr(), waits.len() as _, -1) };
+        let ready: Vec<_> = waits.iter().map(|wait| wait.revents != 0).collect();
+        if ready[0] {
+            return;
+        }
+        let mut of_streams = ready[1 + listeners.len()..].iter();
+        streams.retain_mut(|stream| {
+            let mut bytes = [0; 64];
+            !of_streams.next().unwrap()
+                || matches!(stream.read(&mut bytes), Ok(count @ 1..)
+                    if stream.write_all(&bytes[..count]).is_ok())
+        });
+        for (listener, _) in listeners
+            .iter()
+            .zip(&ready[1..])
+            .filter(|(_, ready)| **ready)
+        {
+            if let Ok((stream, _)) = listener.accept()
+                && streams.len() < MOST
+            {
+                streams.push(stream);
+            }
+        }
+    }
 }
 
 pub fn owned(names: &[&str]) -> Vec<String> {

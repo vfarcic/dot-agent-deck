@@ -54,7 +54,8 @@ mod process {
     /// Which TCP connections the process can still make.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Tcp {
-        /// None: it cannot make a TCP socket.
+        /// None. On Linux it cannot make a TCP socket, and on macOS the
+        /// connection is refused.
         Refused,
         /// To the relay's port: on Linux at any address, this computer's own
         /// included, and on macOS not on this computer.

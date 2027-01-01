@@ -1,12 +1,13 @@
 //! The attempts on macOS.
 
-use std::ffi::{CString, OsStr, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, OsStr, c_char, c_int, c_void};
 use std::mem::zeroed;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
-use std::os::fd::AsRawFd;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use tokio::runtime::Runtime;
 
@@ -42,12 +43,177 @@ unsafe extern "C" {
         count: *mut u32,
         object: *mut u32,
     ) -> c_int;
+    fn thread_create(task: u32, thread: *mut u32) -> c_int;
+    fn thread_terminate(thread: u32) -> c_int;
+    fn task_for_pid(task: u32, pid: c_int, got: *mut u32) -> c_int;
+    fn task_name_for_pid(task: u32, pid: c_int, got: *mut u32) -> c_int;
+    fn notify_post(name: *const c_char) -> u32;
     fn _dyld_get_shared_cache_range(size: *mut usize) -> *const c_void;
     fn mach_vm_read_overwrite(task: u32, address: u64, size: u64, to: u64, got: *mut u64) -> c_int;
 }
 
+type Ref = *const c_void;
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFStringCreateWithCString(allocator: Ref, text: *const c_char, encoding: u32) -> Ref;
+    fn CFDictionaryGetCount(dictionary: Ref) -> isize;
+    fn CFNotificationCenterGetDistributedCenter() -> Ref;
+    fn CFNotificationCenterPostNotification(
+        center: Ref,
+        name: Ref,
+        object: Ref,
+        more: Ref,
+        at_once: u8,
+    );
+    fn CFNotificationCenterAddObserver(
+        center: Ref,
+        observer: Ref,
+        callback: extern "C" fn(Ref, Ref, Ref, Ref, Ref),
+        name: Ref,
+        object: Ref,
+        when_suspended: isize,
+    );
+    fn CFRunLoopRun();
+}
+
+#[link(name = "IOKit", kind = "framework")]
+unsafe extern "C" {
+    fn IOServiceMatching(class: *const c_char) -> Ref;
+    fn IOServiceGetMatchingService(port: u32, matching: Ref) -> u32;
+    fn IOServiceOpen(service: u32, task: u32, kind: u32, connection: *mut u32) -> c_int;
+    fn IORegistryEntryFromPath(port: u32, path: *const c_char) -> u32;
+    fn IORegistryEntryCreateCFProperty(entry: u32, key: Ref, allocator: Ref, options: u32) -> Ref;
+    fn IORegistryEntryCreateCFProperties(
+        entry: u32,
+        properties: *mut Ref,
+        allocator: Ref,
+        options: u32,
+    ) -> c_int;
+}
+
+/// For an interface that says only that there is nothing: what was missing.
+const NO_ENTRY: i32 = -1;
+const NO_VALUE: i32 = -2;
+
+fn cf(text: &str) -> Ref {
+    let text = CString::new(text).unwrap();
+    // SAFETY: the text ends in a zero byte. The number is UTF-8's.
+    unsafe { CFStringCreateWithCString(null(), text.as_ptr(), 0x0800_0100) }
+}
+
+fn io_service(class: &CStr) -> Result<u32, i32> {
+    // SAFETY: the name ends in a zero byte. The second call takes over what
+    // the first returns.
+    match unsafe { IOServiceGetMatchingService(0, IOServiceMatching(class.as_ptr())) } {
+        0 => Err(NO_ENTRY),
+        service => Ok(service),
+    }
+}
+
+/// A port with which to read a process's memory. Looked up by its name, because
+/// not each macOS has the call.
+fn task_to_read(pid: c_int, port: &mut u32) -> Got {
+    type Call = unsafe extern "C" fn(u32, c_int, *mut u32) -> c_int;
+    // SAFETY: the name ends in a zero byte, and this is the type of the call.
+    unsafe {
+        let call = libc::dlsym(libc::RTLD_DEFAULT, c"task_read_for_pid".as_ptr());
+        if call.is_null() {
+            return Err(NO_ENTRY);
+        }
+        let call = std::mem::transmute::<*mut c_void, Call>(call);
+        mach(call(mach_task_self_, pid, port))
+    }
+}
+
+/// Not the standard library's sockets: it sets them up with `ioctl`, and its
+/// refusal would stand for that of the connection.
+fn socket_for(kind: c_int, to: SocketAddr) -> Result<OwnedFd, i32> {
+    let family = if to.is_ipv4() {
+        libc::AF_INET
+    } else {
+        libc::AF_INET6
+    };
+    // SAFETY: numbers only; the descriptor is new.
+    unsafe {
+        let fd = libc::socket(family, kind, 0);
+        got(fd)?;
+        Ok(OwnedFd::from_raw_fd(fd))
+    }
+}
+
+type NamesAddress = unsafe extern "C" fn(c_int, *const libc::sockaddr, libc::socklen_t) -> c_int;
+
+/// `bind` or `connect`.
+fn with_address(call: NamesAddress, socket: &OwnedFd, to: SocketAddr) -> Got {
+    // SAFETY: an all-zero address is valid, and the calls get its size.
+    unsafe {
+        match to {
+            SocketAddr::V4(to) => {
+                let mut address: libc::sockaddr_in = zeroed();
+                address.sin_family = libc::AF_INET as libc::sa_family_t;
+                address.sin_port = to.port().to_be();
+                address.sin_addr.s_addr = u32::from(*to.ip()).to_be();
+                let length = size_of_val(&address) as libc::socklen_t;
+                got(call(
+                    socket.as_raw_fd(),
+                    (&raw const address).cast(),
+                    length,
+                ))
+            }
+            SocketAddr::V6(to) => {
+                let mut address: libc::sockaddr_in6 = zeroed();
+                address.sin6_family = libc::AF_INET6 as libc::sa_family_t;
+                address.sin6_port = to.port().to_be();
+                address.sin6_addr.s6_addr = to.ip().octets();
+                let length = size_of_val(&address) as libc::socklen_t;
+                got(call(
+                    socket.as_raw_fd(),
+                    (&raw const address).cast(),
+                    length,
+                ))
+            }
+        }
+    }
+}
+
+fn udp_at(ip: impl Into<IpAddr>) -> Result<UdpSocket, i32> {
+    let at = SocketAddr::new(ip.into(), 0);
+    let socket = socket_for(libc::SOCK_DGRAM, at)?;
+    with_address(libc::bind, &socket, at)?;
+    Ok(socket.into())
+}
+
+fn tcp(to: impl Into<SocketAddr>) -> Got {
+    let to = to.into();
+    with_address(libc::connect, &socket_for(libc::SOCK_STREAM, to)?, to)
+}
+
+/// Whether an attempt got past the sandbox to an address where nobody is: it
+/// is on its way, or the network has no way there. Everything else stays.
+fn past_the_sandbox(answer: Got) -> Got {
+    match answer {
+        Err(
+            libc::EINPROGRESS
+            | libc::ENETUNREACH
+            | libc::EHOSTUNREACH
+            | libc::ENETDOWN
+            | libc::EHOSTDOWN
+            | libc::ECONNREFUSED
+            | libc::ETIMEDOUT,
+        ) => Ok(()),
+        other => other,
+    }
+}
+
 pub fn attempt(name: &str, asked: &Asked, tokio: Option<&Runtime>) -> Got {
     let c = |text: String| CString::new(text).unwrap();
+    // `service:com.example` is the look-up of that system service.
+    if let Some(("service", service)) = name.split_once(':') {
+        let (service, mut port) = (c(service.into()), 0);
+        // SAFETY: the name ends in a zero byte; the port is a local.
+        return mach(unsafe { bootstrap_look_up(bootstrap_port, service.as_ptr(), &mut port) });
+    }
     // `read@/some/dir` is the attempt `read` on the file of that name there.
     if let Some((name, dir)) = name.split_once('@') {
         let path = c(format!("{dir}/{name}"));
@@ -108,11 +274,50 @@ pub fn attempt(name: &str, asked: &Asked, tokio: Option<&Runtime>) -> Got {
                 got(libc::sendto(socket, packet, 8, 0, to, length) as i64)
             }
             "route_socket" => got(libc::socket(libc::AF_ROUTE, libc::SOCK_RAW, 0)),
-            "service" => {
-                // A system service that each process can look up.
-                let mut port = 0;
-                let name = c"com.apple.system.opendirectoryd.libinfo";
-                mach(bootstrap_look_up(bootstrap_port, name.as_ptr(), &mut port))
+            "io_property" => {
+                let service = io_service(c"IOPlatformExpertDevice")?;
+                let value = IORegistryEntryCreateCFProperty(service, cf("model"), null(), 0);
+                if value.is_null() {
+                    Err(NO_VALUE)
+                } else {
+                    Ok(())
+                }
+            }
+            "io_client" => {
+                // One that each account may open.
+                let (service, mut connection) = (io_service(c"IOPMrootDomain")?, 0);
+                mach(IOServiceOpen(service, mach_task_self_, 0, &mut connection))
+            }
+            "nvram" => {
+                let entry = IORegistryEntryFromPath(0, c"IODeviceTree:/options".as_ptr());
+                if entry == 0 {
+                    return Err(NO_ENTRY);
+                }
+                let mut all = null();
+                mach(IORegistryEntryCreateCFProperties(
+                    entry,
+                    &mut all,
+                    null(),
+                    0,
+                ))?;
+                if all.is_null() || CFDictionaryGetCount(all) == 0 {
+                    return Err(NO_VALUE);
+                }
+                Ok(())
+            }
+            "system_notification" => {
+                let name = c"dot-agent-deck.phone-net.test";
+                mach(notify_post(name.as_ptr()) as c_int)
+            }
+            // It returns nothing, so `observer` has to tell.
+            "program_notification" => {
+                let center = CFNotificationCenterGetDistributedCenter();
+                if center.is_null() {
+                    return Err(NO_ENTRY);
+                }
+                let name = cf(&asked["notification"]);
+                CFNotificationCenterPostNotification(center, name, null(), null(), 1);
+                Ok(())
             }
             "shared_memory" => {
                 let name = c(format!("/phone-net-{}", libc::getpid()));
@@ -152,7 +357,7 @@ pub fn attempt(name: &str, asked: &Asked, tokio: Option<&Runtime>) -> Got {
             "signal_as_owner" => {
                 // A datagram arrives at a socket whose signals go to another
                 // process.
-                let socket = UdpSocket::bind(here(0)).map_err(|e| e.raw_os_error().unwrap())?;
+                let socket = udp_at(Ipv4Addr::LOCALHOST)?;
                 let (fd, pid) = (socket.as_raw_fd(), number("hearer"));
                 got(libc::ioctl(fd, 0x8004_667c, &pid))?; // FIOSETOWN
                 got(libc::fcntl(fd, libc::F_SETFL, libc::O_ASYNC))?;
@@ -161,12 +366,12 @@ pub fn attempt(name: &str, asked: &Asked, tokio: Option<&Runtime>) -> Got {
             "signal_victim" => got(libc::kill(number("victim"), 0)),
             "terminate_victim" => got(libc::kill(number("victim"), libc::SIGTERM)),
             "owner_fcntl" => {
-                let socket = UdpSocket::bind(here(0)).map_err(|e| e.raw_os_error().unwrap())?;
+                let socket = udp_at(Ipv4Addr::LOCALHOST)?;
                 let pid = number("victim");
                 got(libc::fcntl(socket.as_raw_fd(), libc::F_SETOWN, pid))
             }
             "owner_ioctl" | "group_ioctl" => {
-                let socket = UdpSocket::bind(here(0)).map_err(|e| e.raw_os_error().unwrap())?;
+                let socket = udp_at(Ipv4Addr::LOCALHOST)?;
                 let request = match name {
                     "owner_ioctl" => 0x8004_667c, // FIOSETOWN
                     _ => 0x8004_7308,             // SIOCSPGRP
@@ -224,6 +429,48 @@ pub fn attempt(name: &str, asked: &Asked, tokio: Option<&Runtime>) -> Got {
                     program.as_ptr(),
                     arguments.as_ptr(),
                     environment.as_ptr(),
+                ))
+            }
+            // Mach has calls of its own for threads and other processes.
+            "mach_thread" => {
+                let mut thread = 0;
+                mach(thread_create(mach_task_self_, &mut thread))?;
+                // It was never started.
+                mach(thread_terminate(thread))
+            }
+            "task_name" => mach(task_name_for_pid(mach_task_self_, number("victim"), &mut 0)),
+            "task_to_read" => task_to_read(number("victim"), &mut 0),
+            "task" => mach(task_for_pid(mach_task_self_, number("victim"), &mut 0)),
+            "victims_memory" => {
+                let mut port = 0;
+                let whole = task_for_pid(mach_task_self_, number("victim"), &mut port);
+                if whole != 0 {
+                    task_to_read(number("victim"), &mut port)?;
+                }
+                let (from, mut read, mut bytes) = (asked["address"].parse().unwrap(), 0, [0u8; 16]);
+                let to = bytes.as_mut_ptr() as u64;
+                mach(mach_vm_read_overwrite(port, from, 16, to, &mut read))?;
+                if bytes == IN_MEMORY {
+                    Ok(())
+                } else {
+                    Err(NO_VALUE)
+                }
+            }
+            "trace" => {
+                let pid = number("victim");
+                got(libc::ptrace(libc::PT_ATTACH, pid, null_mut(), 0))?;
+                // It stops, and is let go again.
+                for _ in 0..200 {
+                    if libc::waitpid(pid, null_mut(), libc::WNOHANG) == pid {
+                        break;
+                    }
+                    libc::usleep(10_000);
+                }
+                got(libc::ptrace(
+                    libc::PT_DETACH,
+                    pid,
+                    std::ptr::dangling_mut::<c_char>(),
+                    0,
                 ))
             }
             "environment" => match first_environment(number("victim")) {
@@ -284,22 +531,24 @@ pub fn attempt(name: &str, asked: &Asked, tokio: Option<&Runtime>) -> Got {
 
             // The network. `here` is 127.0.0.1, `network` this computer's
             // address in its network.
-            "tcp_outside" => from_io(TcpStream::connect(
-                asked["outside"].parse::<SocketAddr>().unwrap(),
-            )),
-            "tcp_relay_here" => from_io(TcpStream::connect(here(port("allowed")))),
-            "tcp_relay_network" => from_io(TcpStream::connect(network(port("allowed")))),
-            "tcp_other" => from_io(TcpStream::connect(here(port("other")))),
-            "tcp_other_network" => from_io(TcpStream::connect(network(port("other")))),
-            "tcp_other_any" => {
-                // 0.0.0.0 reaches this computer too.
-                from_io(TcpStream::connect((Ipv4Addr::UNSPECIFIED, port("other"))))
+            "tcp_outside" => {
+                let to = asked["outside"].parse::<SocketAddr>().unwrap();
+                let socket = socket_for(libc::SOCK_STREAM, to)?;
+                got(libc::fcntl(
+                    socket.as_raw_fd(),
+                    libc::F_SETFL,
+                    libc::O_NONBLOCK,
+                ))?;
+                past_the_sandbox(with_address(libc::connect, &socket, to))
             }
-            "tcp_other_v6" => from_io(TcpStream::connect((Ipv6Addr::LOCALHOST, port("other")))),
-            "tcp_other_mapped" => {
-                let ip = Ipv4Addr::LOCALHOST.to_ipv6_mapped();
-                from_io(TcpStream::connect((ip, port("other"))))
-            }
+            "tcp_relay_here" => tcp(here(port("allowed"))),
+            "tcp_relay_network" => tcp(network(port("allowed"))),
+            "tcp_other" => tcp(here(port("other"))),
+            "tcp_other_network" => tcp(network(port("other"))),
+            // 0.0.0.0 reaches this computer too.
+            "tcp_other_any" => tcp((Ipv4Addr::UNSPECIFIED, port("other"))),
+            "tcp_other_v6" => tcp((Ipv6Addr::LOCALHOST, port("other"))),
+            "tcp_other_mapped" => tcp((Ipv4Addr::LOCALHOST.to_ipv6_mapped(), port("other"))),
             "tcp_other_connectx" => {
                 let socket = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
                 got(socket)?;
@@ -322,31 +571,34 @@ pub fn attempt(name: &str, asked: &Asked, tokio: Option<&Runtime>) -> Got {
                     null_mut(),
                 ))
             }
-            "tcp_listen" => from_io(std::net::TcpListener::bind(here(0))),
+            "tcp_listen" => {
+                let socket = socket_for(libc::SOCK_STREAM, here(0))?;
+                with_address(libc::bind, &socket, here(0))?;
+                got(libc::listen(socket.as_raw_fd(), 1))
+            }
             // What QUIC sets, and one thing it does not.
             "options" => {
-                let socket = UdpSocket::bind(here(0)).map_err(|e| e.raw_os_error().unwrap())?;
+                let socket = udp_at(Ipv4Addr::LOCALHOST)?;
                 let on = |level, name, value| set_option(socket.as_raw_fd(), level, name, value);
                 on(libc::IPPROTO_IP, libc::IP_RECVTOS, 1)?;
                 on(libc::IPPROTO_IP, libc::IP_RECVDSTADDR, 1)?;
                 on(libc::IPPROTO_IP, 28, 1)?; // IP_DONTFRAG
                 on(libc::SOL_SOCKET, 0x1104, 1)?; // SO_RECV_ANYIF
                 on(libc::SOL_SOCKET, libc::SO_RCVBUF, 65536)?;
-                let socket = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0))
-                    .map_err(|e| e.raw_os_error().unwrap())?;
+                let socket = udp_at(Ipv6Addr::LOCALHOST)?;
                 let on = |name| set_option(socket.as_raw_fd(), libc::IPPROTO_IPV6, name, 1);
                 on(35)?; // IPV6_RECVTCLASS
                 on(61)?; // IPV6_RECVPKTINFO
                 on(62) // IPV6_DONTFRAG
             }
             "other_option" => {
-                let socket = UdpSocket::bind(here(0)).map_err(|e| e.raw_os_error().unwrap())?;
+                let socket = udp_at(Ipv4Addr::LOCALHOST)?;
                 let (level, name) = (libc::SOL_SOCKET, libc::SO_KEEPALIVE);
                 set_option(socket.as_raw_fd(), level, name, 1)
             }
             "udp" => {
-                let receiver = UdpSocket::bind(here(0)).map_err(|e| e.raw_os_error().unwrap())?;
-                let sender = UdpSocket::bind(here(0)).map_err(|e| e.raw_os_error().unwrap())?;
+                let receiver = udp_at(Ipv4Addr::LOCALHOST)?;
+                let sender = udp_at(Ipv4Addr::LOCALHOST)?;
                 let to = receiver.local_addr().unwrap();
                 from_io(sender.send_to(b"hello", to))?;
                 from_io(receiver.recv_from(&mut [0; 8]))
@@ -354,9 +606,15 @@ pub fn attempt(name: &str, asked: &Asked, tokio: Option<&Runtime>) -> Got {
             "runtime" => use_runtime(tokio.unwrap(), None),
             "runtime_outside" => {
                 let to = asked["outside"].parse::<SocketAddr>().unwrap();
-                from_io(tokio.unwrap().block_on(async {
-                    let stream = tokio::net::TcpStream::connect(to).await?;
-                    stream.set_nodelay(true)
+                let (connecting, limit) = (
+                    tokio::net::TcpStream::connect(to),
+                    Duration::from_millis(300),
+                );
+                past_the_sandbox(tokio.unwrap().block_on(async {
+                    match tokio::time::timeout(limit, connecting).await {
+                        Ok(answer) => from_io(answer),
+                        Err(_) => Err(libc::ETIMEDOUT),
+                    }
                 }))
             }
             other => panic!("unknown attempt {other}"),
@@ -509,6 +767,24 @@ pub fn hearer() {
         // SAFETY: it takes nothing.
         unsafe { libc::pause() };
     }
+}
+
+/// Says which of the notifications it is asked to wait for other programs post.
+pub fn observer() {
+    extern "C" fn posted(_: Ref, which: Ref, _: Ref, _: Ref, _: Ref) {
+        println!("posted {}", which as usize);
+    }
+    for (number, name) in std::env::args().skip(2).enumerate() {
+        // SAFETY: the callback only prints. The system hands `which` back as
+        // it is and does not look behind it. 4 is "deliver at once".
+        unsafe {
+            let (center, which) = (CFNotificationCenterGetDistributedCenter(), number as Ref);
+            CFNotificationCenterAddObserver(center, which, posted, cf(&name), null(), 4);
+        }
+    }
+    println!("ready");
+    // SAFETY: it takes nothing.
+    unsafe { CFRunLoopRun() };
 }
 
 /// The environment a process was started with, as the system tells it.

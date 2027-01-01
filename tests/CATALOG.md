@@ -22188,7 +22188,7 @@ The types and byte formats that the daemon and the phone app share, and both end
 - **Agent:** none.
 - **Asserts:** connecting to a stream socket file, a datagram socket file and an abstract socket, making a socket pair or a netlink socket, and giving the local sockets that tokio holds an abstract name, copying them or passing them on, work without the lockdown and answer `EPERM` with it.
 - **Does not assert:** the deck's own socket, for which a listening socket stands in.
-- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS there are no abstract and netlink sockets; kernel, route and virtual machine sockets, shared memory, semaphores and the lookup of a system service are tried in their place.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS there are no abstract and netlink sockets; kernel, route and virtual machine sockets, shared memory and semaphores are tried in their place, and the lookup of the services for the keychain, the pasteboard, preferences, opening programs and notifications, a property of the hardware, the variables of the firmware, opening a driver and posting a notification to another program.
 
 ##### phone/confine/004 — The confined process signals no other process.
 
@@ -22196,7 +22196,7 @@ The types and byte formats that the daemon and the phone app share, and both end
 - **Agent:** none.
 - **Asserts:** fourteen ways to signal its parent, everybody or another process, or to read or change that process's limits, priority and processors, work without the lockdown and are refused with it. Two of them, `kill` and a datagram that makes the kernel send SIGKILL, end the other processes without the lockdown and leave them running with it.
 - **Does not assert:** a real daemon as the parent.
-- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS the other process says which signals reach it, and none does that the process sends to everybody, to a group or to it alone; making it the receiver of a socket's signals may send it SIGIO and nothing else.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS the other process says which signals reach it, and none does that the process sends to a group, to it alone or through a socket whose signals it is to receive. A signal to everybody is tried only where `DOT_AGENT_DECK_DISPOSABLE_MACHINE` is 1, as in that job, which fails when it was not tried; elsewhere the test says that it was left out.
 
 ##### phone/confine/005 — The confined process starts no program and sees into no other process.
 
@@ -22204,7 +22204,7 @@ The types and byte formats that the daemon and the phone app share, and both end
 - **Agent:** none.
 - **Asserts:** a thread, fork by `clone` and `clone3`, `posix_spawn`, `execve` and `execveat`, tracing another process and reading its memory, environment and descriptors, and `unshare`, `memfd_create`, `add_key`, `personality` and `prctl`, work without the lockdown and are refused with it; a system call in the 32-bit convention ends the process. Calls that some systems switch off themselves, such as `io_uring` and `bpf`, are checked to be missing from the filter's list.
 - **Does not assert:** attacks on the kernel through the calls that are open.
-- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS the calls that only Linux has are left out, and three harmless calls show that the profile's list of system calls is applied.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS the calls that only Linux has are left out, and three harmless calls show that the profile's list of system calls is applied. Another process's task port, its memory through that and tracing it are refused; where the system refuses these without the lockdown too, the test says that it did not show what refused them. A thread made with Mach's own call is tried by a test without an entry here.
 
 ##### phone/confine/006 — The process starts with an empty environment and holds only its two pipes.
 
@@ -22228,15 +22228,15 @@ The types and byte formats that the daemon and the phone app share, and both end
 - **Agent:** none.
 - **Asserts:** when a step of the lockdown fails, or claims to work and does nothing, or the filter leaves one of six calls open, or it runs as root or with capabilities (the system's answers are faked), the process ends with the reason as its exit code, before it reports `ready` and before it opens a network socket; so it does with a second thread, a local socket or the wrong end in the place of a pipe, or no state directory to check with.
 - **Does not assert:** what the clients show for the reason; a real start as root. Where the kernel's Landlock has no rule for TCP ports (below level 4), the failure of that rule is not tried, and the test says so.
-- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS the holes are rules added to the profile, or no sandbox at all, with which each part of the self-check is also run by itself, and what the self-check makes in `/tmp` is gone afterwards; root is not tried.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS the holes are rules added to the profile, or no sandbox at all, with which each part of the self-check is also run by itself, and what the self-check makes in `/private/tmp` is gone afterwards, also when the process that removes it cannot be started; root is not tried.
 
 ##### phone/confine/009 — The process reaches no TCP service but the relay's port.
 
 - **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`, on macOS `confinement_macos.rs`): a real process, started as the daemon will start it.
 - **Agent:** none.
-- **Asserts:** with a relay, TCP to its port, UDP, a tokio runtime and the socket options of QUIC work, another option is refused, and another port is refused (below Landlock level 4 only over MPTCP and Fast Open) over IPv4, an IPv6 socket, MPTCP and TCP Fast Open; without a relay no TCP socket can be made. At each Landlock level the kernel has, the attempts of `phone/confine/001`–`005` are refused, except `execve`, `execveat`, ending the other processes, the 32-bit call and the questions about missing files, which are not made there; the other port is refused from level 4. Each half of the lockdown refuses something the other does not.
+- **Asserts:** with a relay, TCP to its port, UDP, a tokio runtime and the socket options of QUIC work, another option is refused, and another port is refused (below Landlock level 4 only over MPTCP and Fast Open) over IPv4, an IPv6 socket, MPTCP and TCP Fast Open; without a relay no TCP socket can be made (on macOS no TCP connection). At each Landlock level the kernel has, the attempts of `phone/confine/001`–`005` are refused, except `execve`, `execveat`, ending the other processes, the 32-bit call and the questions about missing files, which are not made there; the other port is refused from level 4. Each half of the lockdown refuses something the other does not.
 - **Does not assert:** UDP to services on this computer and TCP to the relay's port there, which stay open; iroh itself (step S3).
-- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS the services on this computer are refused also at the relay's port, and a public address, `1.1.1.1:443`, stands in for the relay.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS the services on this computer are refused also at the relay's port, and the relay is an address kept for documentation, where nobody answers: a connection to its port is on its way, and to another is refused.
 
 ##### phone/confine/010 — The parent's environment is not in the process's memory.
 

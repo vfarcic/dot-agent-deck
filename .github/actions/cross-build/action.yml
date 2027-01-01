@@ -27,6 +27,12 @@ inputs:
 runs:
   using: composite
   steps:
+    # PRD #3113: with the arguments of the build that follows.
+    - name: No test controls in this build
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: scripts/check-release-features.sh --release --target "$TARGET"
     - name: Build with cross, forwarding DAD_VERSION into the container
       shell: bash
       env:

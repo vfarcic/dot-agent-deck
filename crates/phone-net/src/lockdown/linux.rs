@@ -142,6 +142,7 @@ pub(crate) fn confine(start: &Start, layers: Layers) -> Result<Applied, Refusal>
     one_thread()?;
     // While `/proc` can still be read. Nothing opens another one below.
     let local = local_sockets().map_err(|_| Refusal::Descriptors)?;
+    let parent = selfcheck::parent()?;
     limits()?;
     let level = landlock_level(layers)?;
     if level > 0 {
@@ -161,7 +162,7 @@ pub(crate) fn confine(start: &Start, layers: Layers) -> Result<Applied, Refusal>
     if layers.seccomp {
         seccomp::apply(start.relay_port.is_some(), &local, layers.hole)
             .map_err(|_| Refusal::Seccomp)?;
-        selfcheck::all_refused(start, tcp, &local)?;
+        selfcheck::all_refused(start, parent, tcp, &local)?;
     }
     Ok(Applied {
         landlock: level,

@@ -18,6 +18,8 @@ pub fn main() {
         Some("victim") => victim(),
         #[cfg(target_os = "macos")]
         Some("hearer") => system::hearer(),
+        #[cfg(target_os = "macos")]
+        Some("observer") => system::observer(),
         Some("daemon") => daemon(),
         // What the attempts to start a program start.
         Some("started") => say("started"),
@@ -48,6 +50,11 @@ fn phone_net() {
             libc::dup2(60, TO_DAEMON);
         }
     }
+    // A process group of the test, so that a signal to it stays there.
+    if let Some(group) = asked.get("group") {
+        // SAFETY: numbers only.
+        assert_eq!(0, unsafe { libc::setpgid(0, group.parse().unwrap()) });
+    }
     // SAFETY: the process was started for this. What ran before owns nothing.
     let prepared = unsafe { prepare() }.unwrap_or_else(|refusal| refusal.exit());
     // As the real process will, so that its sockets are there to attack.
@@ -58,6 +65,14 @@ fn phone_net() {
     if text("mode") == "bare" {
         attempts::run(&asked, runtime.as_ref());
         return finish();
+    }
+    if text("mode") == "no-fork" {
+        let none = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: the value is a local.
+        assert_eq!(0, unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &none) });
     }
     let state_dir = PathBuf::from(text("state_dir"));
     let start = Start {

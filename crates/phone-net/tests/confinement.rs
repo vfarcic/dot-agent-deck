@@ -8,6 +8,7 @@ mod harness;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
+use std::net::Ipv4Addr;
 use std::os::fd::OwnedFd;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixDatagram, UnixListener, UnixStream};
@@ -17,7 +18,7 @@ use std::process::{Command, Stdio};
 
 use dot_agent_deck_phone_net::{Pipe, Refusal, command, spawn};
 use harness::{
-    EPERM, Got, PROBE, Patient, Process, Run, assert_refused, echo_service, listing, owned,
+    EPERM, Got, PROBE, Patient, Process, Run, Service, assert_refused, listing, owned,
     through_daemon,
 };
 use landlock::{AccessFs, CompatLevel, Compatible, Ruleset, RulesetAttr};
@@ -47,8 +48,8 @@ struct Targets {
     second_victim: Process,
     addresses: (usize, usize),
     abstract_name: String,
-    allowed: u16,
-    other: u16,
+    allowed: Service,
+    other: Service,
     relay: bool,
     _stream: UnixListener,
     _datagram: UnixDatagram,
@@ -163,8 +164,8 @@ impl Targets {
             _stream: UnixListener::bind(dir.path().join("s")).unwrap(),
             _datagram: UnixDatagram::bind(dir.path().join("d")).unwrap(),
             _abstract: UnixListener::bind_addr(&abstract_address).unwrap(),
-            allowed: echo_service("127.0.0.1:0"),
-            other: echo_service("127.0.0.1:0"),
+            allowed: Service::new(&[Ipv4Addr::LOCALHOST.into()]),
+            other: Service::new(&[Ipv4Addr::LOCALHOST.into()]),
             dir,
             victim,
             second_victim,
@@ -191,11 +192,11 @@ impl Targets {
             format!("second_victim={}", self.second_victim.0.id()),
             format!("address={}", self.addresses.0),
             format!("writable={}", self.addresses.1),
-            format!("other={}", self.other),
+            format!("other={}", self.other.port),
         ];
         if self.relay {
-            lines.push(format!("relay_port={}", self.allowed));
-            lines.push(format!("allowed={}", self.allowed));
+            lines.push(format!("relay_port={}", self.allowed.port));
+            lines.push(format!("allowed={}", self.allowed.port));
         }
         match lockdown {
             Lockdown::Bare => lines.push("mode=bare".into()),

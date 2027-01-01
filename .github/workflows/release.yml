@@ -482,6 +482,12 @@ jobs:
       # The native legs get DAD_VERSION straight from this step's `env:` with
       # no boundary to lose it at. An empty value degrades safely: `build.rs`
       # treats blank as "not injected" and falls back to git.
+      # PRD #3113: with the arguments of each leg's build.
+      - name: No test controls in this build
+        shell: bash
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
+        run: scripts/check-release-features.sh --release --target "$MATRIX_TARGET"
       - name: Build
         if: ${{ !matrix.use_cross }}
         env:
@@ -794,6 +800,10 @@ jobs:
         # pnpm-installed tree, which works only because node_modules/.bin is
         # already populated. So this must happen before `tauri build`.
         run: pnpm install --frozen-lockfile
+      - name: No test controls in this build
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
+        run: scripts/check-release-features.sh --manifest-path desktop/src-tauri/Cargo.toml --target "$MATRIX_TARGET"
       - name: Build the bundle
         working-directory: desktop
         env:

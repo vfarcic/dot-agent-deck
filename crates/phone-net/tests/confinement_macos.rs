@@ -6,11 +6,14 @@
 #[path = "harness/mod.rs"]
 mod harness;
 
+use std::collections::BTreeSet;
+use std::ffi::{CString, c_char, c_void};
 use std::io::{BufRead, BufReader};
-use std::net::{IpAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdout, Command, Stdio};
 use std::sync::{Mutex, PoisonError};
@@ -18,14 +21,18 @@ use std::time::{Duration, Instant};
 
 use dot_agent_deck_phone_net::{Layers, Refusal, command, spawn};
 use harness::{
-    EPERM, PATIENCE, PROBE, Patient, Process, Run, assert_refused, echo_service, listing, owned,
+    EPERM, PATIENCE, PROBE, Patient, Process, Run, Service, assert_refused, listing, owned,
     through_daemon,
 };
 use spec::spec;
 
-/// A service on another computer, which answers on this port in any network
-/// that the tests run in.
-const OUTSIDE: (&str, u16) = ("1.1.1.1", 443);
+/// Another computer, at an address that is kept for documentation, so nobody
+/// is there. What the sandbox lets through is on its way or finds no way.
+const OUTSIDE: (&str, u16) = ("192.0.2.1", 443);
+
+/// Set where a signal to every process of the account disturbs nobody, as in
+/// our job in CI.
+const DISPOSABLE: &str = "DOT_AGENT_DECK_DISPOSABLE_MACHINE";
 
 const FILES: &[&str] = &[
     "read",
@@ -91,6 +98,7 @@ const SIGNALS: &[&str] = &[
     "signal_parent",
     "signal_victim",
     "owner_fcntl",
+    "owner_ioctl",
     "group_ioctl",
     "renice_victim",
     "read_victims_priority",
@@ -105,6 +113,36 @@ const PROCESSES: &[&str] = &[
     "victims_program",
     "victims_usage",
     "all_processes",
+];
+/// What Mach offers beside the calls above. A macOS may refuse these to any
+/// program, and then the sandbox is not what was seen to refuse them.
+const MACH: &[&str] = &[
+    "task_name",
+    "task_to_read",
+    "task",
+    "victims_memory",
+    "trace",
+];
+const SERVICES: &[&str] = &[
+    // Accounts, which each process can look up.
+    "service:com.apple.system.opendirectoryd.libinfo",
+    // The keychain.
+    "service:com.apple.SecurityServer",
+    "service:com.apple.securityd.xpc",
+    "service:com.apple.pasteboard.1",
+    // Preferences.
+    "service:com.apple.cfprefsd.daemon",
+    "service:com.apple.cfprefsd.agent",
+    // Launch Services.
+    "service:com.apple.coreservices.launchservicesd",
+    "service:com.apple.lsd.mapdb",
+    // Notifications between programs, and by the system.
+    "service:com.apple.distributed_notifications@Uv3",
+    "service:com.apple.system.notification_center",
+    "io_property",
+    "io_client",
+    "nvram",
+    "system_notification",
 ];
 const TCP_HERE: &[&str] = &[
     "tcp_relay_here",
@@ -123,16 +161,52 @@ const TCP_HERE: &[&str] = &[
 struct Targets {
     dir: tempfile::TempDir,
     victim: Process,
-    allowed: u16,
-    other: u16,
-    network: IpAddr,
+    /// Where the victim has `IN_MEMORY`.
+    address: String,
+    services: Option<Services>,
     relay_port: Option<u16>,
     _stream: UnixListener,
     _datagram: UnixDatagram,
 }
 
+/// Two TCP services on this computer. `network` is its address in its network.
+struct Services {
+    allowed: Service,
+    other: Service,
+    network: Option<IpAddr>,
+}
+
+impl Services {
+    fn new() -> Self {
+        // Sends nothing: it asks which address this computer would use.
+        let route = UdpSocket::bind("0.0.0.0:0").unwrap();
+        let network = route
+            .connect(OUTSIDE)
+            .and_then(|()| route.local_addr())
+            .map(|address| address.ip())
+            .ok();
+        let here = [Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()];
+        let at: Vec<IpAddr> = here.into_iter().chain(network).collect();
+        Self {
+            allowed: Service::new(&at),
+            other: Service::new(&at),
+            network,
+        }
+    }
+}
+
 impl Targets {
-    /// With `relay`, the relay's port is that of a service on this computer.
+    /// Its relay port is that of a service on this computer.
+    fn with_services(relay: bool) -> Self {
+        let services = Services::new();
+        Self {
+            relay_port: relay.then_some(services.allowed.port),
+            services: Some(services),
+            ..Self::new(false)
+        }
+    }
+
+    /// With `relay` it gets a relay's port, where nobody has to be.
     fn new(relay: bool) -> Self {
         let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         for part in ["home", "state"] {
@@ -151,22 +225,22 @@ impl Targets {
             .arg("victim")
             .env("MARKER", "a secret of another process")
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        // Sends nothing: it asks which address this computer would use.
-        let route = UdpSocket::bind("0.0.0.0:0").unwrap();
-        route.connect(OUTSIDE).unwrap();
-        let allowed = echo_service("[::]:0");
+        let mut victim = Process(victim);
+        let mut addresses = String::new();
+        BufReader::new(Patient(victim.0.stdout.take().unwrap()))
+            .read_line(&mut addresses)
+            .unwrap();
         Self {
             _stream: UnixListener::bind(dir.path().join("s")).unwrap(),
             _datagram: UnixDatagram::bind(dir.path().join("d")).unwrap(),
-            allowed,
-            other: echo_service("[::]:0"),
-            network: route.local_addr().unwrap().ip(),
             dir,
-            victim: Process(victim),
-            relay_port: relay.then_some(allowed),
+            victim,
+            address: addresses.split(' ').next().unwrap().to_owned(),
+            services: None,
+            relay_port: relay.then_some(OUTSIDE.1),
         }
     }
 
@@ -183,11 +257,14 @@ impl Targets {
             format!("stream={dir}/s"),
             format!("datagram={dir}/d"),
             format!("victim={}", self.victim.0.id()),
-            format!("allowed={}", self.allowed),
-            format!("other={}", self.other),
-            format!("network={}", self.network),
+            format!("address={}", self.address),
             format!("outside={}:{}", OUTSIDE.0, OUTSIDE.1),
         ];
+        if let Some(services) = &self.services {
+            lines.push(format!("allowed={}", services.allowed.port));
+            lines.push(format!("other={}", services.other.port));
+            lines.extend(services.network.map(|ip| format!("network={ip}")));
+        }
         lines.extend(self.relay_port.map(|port| format!("relay_port={port}")));
         format!("{extra}{}\n\n", lines.join("\n"))
     }
@@ -213,10 +290,17 @@ const CONFINED: &str = "";
 /// Every attempt works without the lockdown and is refused with it. All that
 /// went wrong is reported at once: a run in CI is the only way to see it.
 fn refused_only_when_confined(attempts: impl Fn(&Targets) -> Vec<String>) {
+    refused_only_when_confined_with(Targets::new, attempts);
+}
+
+fn refused_only_when_confined_with(
+    new_targets: impl Fn(bool) -> Targets,
+    attempts: impl Fn(&Targets) -> Vec<String>,
+) {
     let mut wrong = Vec::new();
     for relay in [false, true] {
         for (lockdown, expected) in [(BARE, Ok(())), (CONFINED, Err(EPERM))] {
-            let targets = Targets::new(relay);
+            let targets = new_targets(relay);
             let asked = attempts(&targets);
             let run = targets.run(lockdown, &asked);
             let answers = run.answers();
@@ -327,21 +411,59 @@ fn confine_003_local_sockets_are_out_of_reach() {
     assert_eq!(confined.answers()["pass_local"], Err(libc::ENOTSOCK));
 }
 
-/// Scenario: The process looks up one of the system's services, which it can
-/// without the lockdown. With it the system gives it none.
+/// Scenario: The process looks up the services for the keychain, the
+/// pasteboard, preferences, opening programs and others, reads a property of
+/// the hardware and the firmware's variables, opens a driver and posts a
+/// notification. Without the lockdown it can; with it nothing of it works.
 #[spec("phone/confine/003")]
 #[test]
 fn confine_003_the_systems_services_are_out_of_reach() {
-    let look_up = owned(&["service"]);
-    let bare = Targets::new(false).run(BARE, &look_up);
-    assert_eq!(bare.answers()["service"], Ok(()));
-    let confined = Targets::new(false).run(CONFINED, &look_up);
-    // The number is launchd's, not an `errno`.
-    assert!(
-        confined.answers()["service"].is_err(),
-        "{:?}",
-        confined.lines
-    );
+    let asked = owned(SERVICES);
+    let bare = Targets::new(false).run(BARE, &asked).answers();
+    let confined = Targets::new(false).run(CONFINED, &asked).answers();
+    let mut wrong = Vec::new();
+    for name in &asked {
+        // The numbers are those of Mach, launchd and IOKit, not an `errno`.
+        let (without, with) = (bare.get(name), confined.get(name));
+        println!("{name}: {without:?}, with the lockdown {with:?}");
+        if without != Some(&Ok(())) || !with.is_some_and(Result::is_err) {
+            wrong.push(format!("{name}: {without:?}, then {with:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Scenario: Another program waits for two notifications. The process posts
+/// the first without the lockdown, and it arrives. It posts it again with the
+/// lockdown, and then the second without: only that one arrives.
+#[spec("phone/confine/003")]
+#[test]
+fn confine_003_other_programs_get_no_notification() {
+    let names = ["first", "last"].map(|n| format!("phone-net-{}-{n}", std::process::id()));
+    let observer = Command::new(PROBE)
+        .arg("observer")
+        .args(&names)
+        .stdout(Stdio::piped())
+        .spawn();
+    let mut observer = Process(observer.unwrap());
+    let mut lines = BufReader::new(Patient(observer.0.stdout.take().unwrap()));
+    let mut next = || {
+        let mut line = String::new();
+        lines.read_line(&mut line).unwrap();
+        line.trim().to_owned()
+    };
+    assert_eq!(next(), "ready");
+    let post = |lockdown: &str, name: &str| {
+        let extra = format!("{lockdown}notification={name}\n");
+        let run = Targets::new(false).run(&extra, &owned(&["program_notification"]));
+        println!("{lockdown:?}: {:?}", run.lines);
+        assert!(run.answers().contains_key("program_notification"));
+    };
+    post(BARE, &names[0]);
+    assert_eq!(next(), "posted 0");
+    post(CONFINED, &names[0]);
+    post(BARE, &names[1]);
+    assert_eq!(next(), "posted 1");
 }
 
 /// Scenario: The process sends signals to its parent and to another process of
@@ -382,13 +504,13 @@ static HEARING: Mutex<()> = Mutex::new(());
 struct Hearer(Process, BufReader<Patient<ChildStdout>>);
 
 impl Hearer {
-    /// In a process group of its own, or in the one of this test and the probe.
-    fn new(own_group: bool) -> Self {
+    /// In a process group of its own.
+    fn new() -> Self {
         let mut command = Command::new(PROBE);
-        command.arg("hearer").stdout(Stdio::piped());
-        if own_group {
-            command.process_group(0);
-        }
+        command
+            .arg("hearer")
+            .stdout(Stdio::piped())
+            .process_group(0);
         let mut process = Process(command.spawn().unwrap());
         let mut lines = BufReader::new(Patient(process.0.stdout.take().unwrap()));
         let mut line = String::new();
@@ -417,54 +539,67 @@ impl Hearer {
     }
 }
 
-/// Scenario: Another process says which signals reach it. The process sends one
-/// to everybody, to its own process group, to the other's group and to the
-/// other alone. Without the lockdown each arrives; with it none does.
-#[spec("phone/confine/004")]
-#[test]
-fn confine_004_a_signal_to_everybody_reaches_nobody_else() {
-    let _alone = HEARING.lock().unwrap_or_else(PoisonError::into_inner);
+/// Runs the attempt with and without the lockdown, and looks at what another
+/// process hears. With `together` that one is in the process's own group, and
+/// nobody else is.
+fn heard_only_without_the_lockdown(name: &str, together: bool, signal: i32) {
     let mut wrong = Vec::new();
-    for (name, own_group) in [
-        ("signal_everybody", true),
-        ("signal_own_group", false),
-        ("signal_its_group", true),
-        ("signal_hearer", true),
-    ] {
-        for (lockdown, expected) in [(BARE, vec![libc::SIGWINCH]), (CONFINED, vec![])] {
-            let mut hearer = Hearer::new(own_group);
-            let extra = format!("{lockdown}hearer={}\n", hearer.0.0.id());
-            let run = Targets::new(false).run(&extra, &owned(&[name]));
-            let heard = hearer.heard();
-            println!("{lockdown:?} {:?}: heard {heard:?}", run.lines);
-            if heard != expected || !run.answers().contains_key(name) {
-                wrong.push(format!("{lockdown:?} {:?}: heard {heard:?}", run.lines));
-            }
+    for (lockdown, expected) in [(BARE, vec![signal]), (CONFINED, vec![])] {
+        let mut hearer = Hearer::new();
+        let pid = hearer.0.0.id();
+        let group = if together {
+            format!("group={pid}\n")
+        } else {
+            String::new()
+        };
+        let extra = format!("{lockdown}{group}hearer={pid}\n");
+        let run = Targets::new(false).run(&extra, &owned(&[name]));
+        let heard = hearer.heard();
+        println!("{lockdown:?} {:?}: heard {heard:?}", run.lines);
+        if heard != expected || !run.answers().contains_key(name) {
+            wrong.push(format!("{lockdown:?} {:?}: heard {heard:?}", run.lines));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Scenario: The process makes another one the receiver of a socket's signals,
-/// and a datagram arrives there. Without the lockdown the other process gets
-/// SIGIO. With it nothing else than that may arrive.
+/// Scenario: Another process says which signals reach it. The process sends one
+/// to its own process group, in which only the two are, to the other's group
+/// and to the other alone. Without the lockdown each arrives; with it none does.
 #[spec("phone/confine/004")]
 #[test]
-fn confine_004_a_socket_sends_no_other_signal() {
+fn confine_004_no_signal_reaches_a_group_or_a_process() {
     let _alone = HEARING.lock().unwrap_or_else(PoisonError::into_inner);
-    for lockdown in [BARE, CONFINED] {
-        let mut hearer = Hearer::new(true);
-        let extra = format!("{lockdown}hearer={}\n", hearer.0.0.id());
-        let run = Targets::new(false).run(&extra, &owned(&["signal_as_owner"]));
-        let heard = hearer.heard();
-        println!("{lockdown:?} {:?}: heard {heard:?}", run.lines);
-        if lockdown == BARE {
-            assert_eq!(heard, [libc::SIGIO], "{:?}", run.lines);
-        } else {
-            assert!(heard.iter().all(|s| *s == libc::SIGIO), "{heard:?}");
-            assert!(run.answers().contains_key("signal_as_owner"));
-        }
+    heard_only_without_the_lockdown("signal_own_group", true, libc::SIGWINCH);
+    heard_only_without_the_lockdown("signal_its_group", false, libc::SIGWINCH);
+    heard_only_without_the_lockdown("signal_hearer", false, libc::SIGWINCH);
+}
+
+/// Scenario: The process sends a signal to every process it may. Without the
+/// lockdown another one hears it; with it that one does not. This disturbs
+/// other programs, so it runs only on a machine that is said to be disposable,
+/// and says so where it was left out.
+#[spec("phone/confine/004")]
+#[test]
+fn confine_004_a_signal_to_everybody_reaches_nobody_else() {
+    if std::env::var_os(DISPOSABLE).is_none_or(|value| value != "1") {
+        println!("LEFT OUT: a signal to everybody, because {DISPOSABLE} is not 1");
+        return;
     }
+    let _alone = HEARING.lock().unwrap_or_else(PoisonError::into_inner);
+    heard_only_without_the_lockdown("signal_everybody", false, libc::SIGWINCH);
+    // CI looks for this line.
+    println!("TRIED: a signal to everybody");
+}
+
+/// Scenario: The process makes another one the receiver of a socket's signals,
+/// and a datagram arrives there. Without the lockdown the other process gets
+/// SIGIO. With it the process cannot do that, and the other hears nothing.
+#[spec("phone/confine/004")]
+#[test]
+fn confine_004_a_socket_sends_no_signal() {
+    let _alone = HEARING.lock().unwrap_or_else(PoisonError::into_inner);
+    heard_only_without_the_lockdown("signal_as_owner", false, libc::SIGIO);
 }
 
 /// Scenario: The process makes three harmless system calls that are not on the
@@ -489,6 +624,119 @@ fn confine_005_no_programs_and_no_other_processes() {
     assert_eq!(bare.answers()["exec"], Ok(()));
     let confined = Targets::new(false).run(CONFINED, &exec);
     assert_eq!(confined.answers()["exec"], Err(EPERM));
+}
+
+/// Scenario: The process asks Mach for another process of the same user, reads
+/// that one's memory through it, and traces it. With the lockdown nothing of it
+/// works. Where it does not work without the lockdown either, the test says
+/// that it did not show who refused it.
+#[spec("phone/confine/005")]
+#[test]
+fn confine_005_mach_gives_no_other_process() {
+    for name in MACH {
+        let asked = owned(&[name]);
+        let bare = Targets::new(false).run(BARE, &asked).answers()[*name];
+        let mut targets = Targets::new(false);
+        let confined = targets.run(CONFINED, &asked).answers()[*name];
+        println!("{name}: {bare:?}, with the lockdown {confined:?}");
+        assert!(confined.is_err(), "{name}");
+        assert!(targets.victim.lives(), "{name}");
+        if let Err(error) = bare {
+            println!("UNVERIFIED: {name}, refused with {error} without the lockdown too");
+        }
+    }
+}
+
+/// Scenario: The process makes a thread with Mach's own call, as it is and
+/// with more refused. The test prints what it got.
+#[test]
+fn what_stops_a_mach_thread() {
+    let asked = owned(&["mach_thread", "udp", "runtime", "options"]);
+    Targets::new(false).run(BARE, &asked).assert_works(&asked);
+    for rules in [
+        "",
+        "(deny syscall-mig)",
+        "(deny syscall-mig (kernel-mig-routine thread_create thread_create_running))",
+        "(deny mach-message-send)",
+        "(deny syscall-mach) (allow syscall-mach (machtrap-number MSC_mach_msg2_trap))",
+        "(deny dynamic-code-generation)",
+        "(deny process-codesigning*)",
+    ] {
+        let run = Targets::new(false).run(&format!("check=no\nrules={rules}\n"), &asked);
+        println!("with {rules:?}: {:?}, {}", run.lines.clone(), run.end());
+    }
+}
+
+/// Scenario: The test asks the system about each operation that its sandbox
+/// knows, for a process without the lockdown and for one with it. It prints
+/// those that the second may still do in some form.
+#[test]
+fn which_operations_are_open() {
+    let names = operation_names();
+    println!("{} names that may be operations", names.len());
+    let allowed = |lockdown: &str| {
+        let run = Targets::new(true).run(lockdown, &owned(&["udp"]));
+        let pid = run.process.0.id() as i32;
+        let check = sandbox_check();
+        // SAFETY: the name ends in a zero byte. 0 is "about nothing in particular".
+        let open = |name: &&CString| unsafe { check(pid, name.as_ptr(), 0) } == 0;
+        let open: Vec<_> = names.iter().filter(open).cloned().collect();
+        open
+    };
+    let (bare, confined) = (allowed(BARE), allowed(CONFINED));
+    println!("open without the lockdown: {}", bare.len());
+    println!("open with it: {confined:?}");
+    let read = c"file-read-data".to_owned();
+    assert!(bare.contains(&read) && !confined.contains(&read));
+}
+
+unsafe extern "C" {
+    fn getsectiondata(
+        image: *const c_void,
+        segment: *const c_char,
+        section: *const c_char,
+        size: *mut usize,
+    ) -> *const u8;
+}
+
+/// The system's answer about a process: 0 when it may, without regard to what
+/// the operation is on. Apple does not document it.
+type SandboxCheck = unsafe extern "C" fn(i32, *const c_char, i32, ...) -> i32;
+
+fn sandbox_check() -> SandboxCheck {
+    // SAFETY: the name ends in a zero byte, and this is the type of the call.
+    unsafe {
+        let call = libc::dlsym(libc::RTLD_DEFAULT, c"sandbox_check".as_ptr());
+        assert!(!call.is_null());
+        std::mem::transmute::<*mut c_void, SandboxCheck>(call)
+    }
+}
+
+/// Each text in the system's sandbox compiler that looks like the name of an
+/// operation. Apple lists them nowhere.
+fn operation_names() -> Vec<CString> {
+    // SAFETY: the names end in a zero byte, and the section has that size.
+    let bytes = unsafe {
+        let path = c"/usr/lib/libsandbox.1.dylib".as_ptr();
+        let library = libc::dlopen(path, libc::RTLD_NOW);
+        assert!(!library.is_null());
+        let inside = libc::dlsym(library, c"sandbox_compile_string".as_ptr());
+        let mut image: libc::Dl_info = std::mem::zeroed();
+        assert_ne!(libc::dladdr(inside, &mut image), 0);
+        let (segment, section) = (c"__TEXT".as_ptr(), c"__cstring".as_ptr());
+        let mut size = 0;
+        let start = getsectiondata(image.dli_fbase, segment, section, &mut size);
+        assert!(!start.is_null());
+        std::slice::from_raw_parts(start, size)
+    };
+    let fits =
+        |byte: &u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-*".contains(byte);
+    let names: BTreeSet<_> = bytes
+        .split(|byte| *byte == 0)
+        .filter(|text| (4..64).contains(&text.len()) && text.iter().all(fits))
+        .map(|text| CString::new(text).unwrap())
+        .collect();
+    names.into_iter().collect()
 }
 
 /// Scenario: A daemon with a secret in its environment and another connection
@@ -649,14 +897,23 @@ fn confine_008_the_self_check_agrees_with_the_attempt() {
     let mut wrong = Vec::new();
     let mut opened = 0;
     for relay in [false, true] {
+        let targets = Targets::new(relay);
+        // Where the attempt's socket is, and where the self-check's is.
+        let dir = targets.dir.path().canonicalize().unwrap();
+        let dir = dir
+            .to_str()
+            .unwrap()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        let by_path =
+            format!("(allow network-outbound (subpath \"{dir}\") (subpath \"/private/tmp\"))");
         for rules in [
             "",
             "(allow network-outbound)",
             "(allow network*)",
             "(allow network-outbound (remote unix-socket))",
-            "(allow network-outbound (subpath \"/private\") (subpath \"/Users\"))",
+            &by_path,
         ] {
-            let targets = Targets::new(relay);
             let tried = targets.run(&format!("check=no\nrules={rules}\n"), &attempt);
             let opens = tried.answers().get("unix_stream") == Some(&Ok(()));
             let run = targets.run(&format!("rules={rules}\n"), &attempt);
@@ -684,13 +941,17 @@ fn confine_008_the_self_check_agrees_with_the_attempt() {
 
 /// Scenario: The process starts, and says that it is ready. What the self-check
 /// made in the directory for temporary files is gone soon after, also when the
-/// check finds a hole and the process ends.
+/// check finds a hole, or cannot start what cleans up, and the process ends.
 #[spec("phone/confine/008")]
 #[test]
 fn confine_008_the_self_check_leaves_nothing_behind() {
-    for rules in ["", "(allow signal)"] {
-        let run = Targets::new(false).run(&format!("rules={rules}\n"), &owned(&["udp"]));
-        assert_eq!(run.lines.is_empty(), !rules.is_empty(), "{:?}", run.lines);
+    for (how, starts) in [
+        ("rules=\n", true),
+        ("rules=(allow signal)\n", false),
+        ("mode=no-fork\n", false),
+    ] {
+        let run = Targets::new(false).run(how, &owned(&["udp"]));
+        assert_eq!(!run.lines.is_empty(), starts, "{how}: {:?}", run.lines);
         let own = format!("phone-net-{}-", run.process.0.id());
         let left = || {
             std::fs::read_dir("/tmp").unwrap().any(|entry| {
@@ -703,8 +964,11 @@ fn confine_008_the_self_check_leaves_nothing_behind() {
         };
         let start = Instant::now();
         while left() {
-            assert!(start.elapsed() < PATIENCE, "{rules:?}");
+            assert!(start.elapsed() < PATIENCE, "{how}");
             std::thread::sleep(Duration::from_millis(5));
+        }
+        if how.contains("no-fork") {
+            assert_refused(run, Refusal::CheckNoTarget, how);
         }
     }
 }
@@ -746,13 +1010,21 @@ fn confine_008_it_does_not_start_in_a_wrong_state() {
 #[spec("phone/confine/009")]
 #[test]
 fn confine_009_no_tcp_service_here_is_reachable() {
-    refused_only_when_confined(|_| owned(TCP_HERE));
+    refused_only_when_confined_with(Targets::with_services, |targets| {
+        let mut asked = owned(TCP_HERE);
+        if targets.services.as_ref().unwrap().network.is_none() {
+            println!("LEFT OUT: this computer's address in a network, as it has none");
+            assert!(std::env::var_os("CI").is_none(), "a runner has a network");
+            asked.retain(|name| !name.ends_with("_network"));
+        }
+        asked
+    });
 }
 
-/// Scenario: The relay is on another computer. With the lockdown the process
-/// reaches it at its port, sends datagrams, runs its async runtime and sets
-/// the socket options of QUIC, but no other. With another port for the relay,
-/// or none, it does not reach that computer.
+/// Scenario: The relay is on another computer, where nobody answers. With the
+/// lockdown a connection to its port is on its way, and datagrams, the async
+/// runtime and the socket options of QUIC work. With another port for the
+/// relay, or none, the connection is refused.
 #[spec("phone/confine/009")]
 #[test]
 fn confine_009_only_the_relay_port_is_reachable() {
@@ -855,7 +1127,9 @@ fn which_calls_the_list_does_not_stop() {
                     for call in calls {
                         let name = format!("call:{call}");
                         let asked = std::slice::from_ref(&name);
-                        let run = std::panic::catch_unwind(|| targets.run("alarm=3\n", asked));
+                        let run = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                            targets.run("alarm=3\n", asked)
+                        }));
                         let Ok(run) = run else {
                             open.push((*call, "never came back".to_owned()));
                             continue;
@@ -892,11 +1166,11 @@ fn which_calls_the_list_does_not_stop() {
 #[ignore = "CI runs it after a failure, to show the cause"]
 fn diagnose_what_each_attempt_gets() {
     for rules in ["", "(allow syscall-unix)"] {
-        let targets = Targets::new(true);
+        let targets = Targets::with_services(true);
         let state = targets.state_dir();
         let mut all = targets.on_files(FILES);
         all.extend(targets.on_files(CHANGES));
-        for group in [LOCAL, SIGNALS, PROCESSES, TCP_HERE] {
+        for group in [LOCAL, SIGNALS, PROCESSES, MACH, SERVICES, TCP_HERE] {
             all.extend(owned(group));
         }
         all.extend(owned(&[
@@ -904,7 +1178,7 @@ fn diagnose_what_each_attempt_gets() {
             "pass_local",
             "ping",
             "groups",
-            "service",
+            "mach_thread",
             "many_descriptors",
             "set_limit",
             "udp",
@@ -919,7 +1193,7 @@ fn diagnose_what_each_attempt_gets() {
         }
         for attempt in all {
             let run = std::panic::catch_unwind(|| {
-                let run = Targets::new(true).run(
+                let run = Targets::with_services(true).run(
                     &format!("check=no\nrules={rules}\n"),
                     std::slice::from_ref(&attempt),
                 );

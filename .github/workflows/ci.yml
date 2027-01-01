@@ -938,6 +938,7 @@ jobs:
         with:
           cache-name: desktop-build
           packages: ${{ env.DESKTOP_BUILD_DEBS }}
+      - run: scripts/check-release-features.sh --release
       - run: cargo build --release
       # CLAUDE.md rule 7 has always SAID this runs in CI ("CI's linkage-check
       # rule 7 fails the build if the Scenario comment is missing or the
@@ -1509,13 +1510,26 @@ jobs:
           cargo build -p dot-agent-deck-phone-net --features test-controls
           built=$(otool -l target/debug/phone-net-probe | awk '/LC_BUILD_VERSION/ { found = 1 } found && $1 == "sdk" { print $2; exit }')
           echo "built with the macOS SDK $built"
+          if ! [[ "$built" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+            echo "::error::the program does not say which SDK it was built with"
+            exit 1
+          fi
           if [ "${built%%.*}" -lt 27 ]; then
             echo "::error::the lockdown has to be shown with SDK 27 or later, and this is $built"
             exit 1
           fi
       - name: The lockdown, and each attempt without it
         if: ${{ !cancelled() }}
-        run: cargo test -p dot-agent-deck-phone-net --no-fail-fast -- --nocapture
+        env:
+          # One test signals every process of the account.
+          DOT_AGENT_DECK_DISPOSABLE_MACHINE: "1"
+        run: |
+          set -euo pipefail
+          cargo test -p dot-agent-deck-phone-net --no-fail-fast -- --nocapture 2>&1 | tee "$RUNNER_TEMP/confinement.log"
+          if ! grep -q "TRIED: a signal to everybody" "$RUNNER_TEMP/confinement.log"; then
+            echo "::error::the test that signals everybody did not run"
+            exit 1
+          fi
       # For whoever has no Mac at hand when a new macOS breaks the lockdown.
       - name: After a failure, what each attempt gets and what the system refused
         if: ${{ failure() }}

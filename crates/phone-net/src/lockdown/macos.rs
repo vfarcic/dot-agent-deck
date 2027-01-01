@@ -4,21 +4,21 @@
 //! others, so an update can take both away. What counts is the self-check at
 //! each start: without the lockdown the process does not run.
 //!
-//! The profile refuses whatever it does not name.
+//! The profile starts from "refuse everything". The system leaves some things
+//! open all the same, and where a rule can close them, there is one.
 //!
 //! What the process can still do on macOS, where it differs from Linux or is
 //! easily overlooked:
 //!
-//! - Send UDP to anywhere, and ping.
+//! - Send UDP to any address and receive it at any address and port of this
+//!   computer, services on this computer included, and ping.
 //! - Connect by TCP to the relay's port at any address but this computer's.
-//! - Make a local socket. It cannot be connected, bound or sent from.
-//! - Learn whether a path exists, if it guesses it: a local socket that is
-//!   connected, bound or sent to a path answers with another error when
-//!   nothing is there, and so do `link` and `clonefile`, which are refused. It
-//!   learns no contents and gets no listing.
-//! - Make itself the sender of `SIGIO` and `SIGURG` to another process of the
-//!   same account, as what happens on a socket (`FIOSETOWN`). A process that
-//!   does not ask for these two ignores them.
+//! - Make a TCP or a local socket. Neither can be connected or bound, apart
+//!   from the connection to the relay's port.
+//! - Learn about a path that it guesses: a local socket that is connected,
+//!   bound or sent to a path, `link` and `clonefile` are refused, but the error
+//!   tells whether something is there, and can tell a local socket from
+//!   another file. It learns no contents and gets no listing.
 //! - Make some system calls that are not on the list below. The system applies
 //!   the list to most calls and not to all, `kill` among these, so it is a
 //!   second layer: what has to be refused needs a rule of its own.
@@ -28,7 +28,7 @@ use std::fmt::Write;
 use std::io::PipeWriter;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::ptr;
 
@@ -108,7 +108,10 @@ const SYSTEM_CALLS: &[(u16, &str)] = &[
     (339, "fstat64"),
     (92, "fcntl"),
     (406, "fcntl_nocancel"),
-    (54, "ioctl"),
+    // `ioctl` is missing on purpose: the system does not hold it to the
+    // commands that a profile names, and one of them (`FIOSETOWN`) makes a
+    // socket send signals to any process. tokio and socket2 do without it. The
+    // standard library's own sockets do not.
     // Sockets. `listen`, `accept`, `connectx` and `socketpair` are missing on
     // purpose. Which sockets, addresses and options is in the profile.
     (97, "socket"),
@@ -269,6 +272,7 @@ pub(crate) fn confine(start: &Start, layers: Layers) -> Result<Applied, Refusal>
     one_thread()?;
     no_local_sockets()?;
     selfcheck::target_exists(start.state_dir)?;
+    let parent = selfcheck::parent()?;
     let listener = Listener::new()?;
     limits()?;
     #[cfg(feature = "test-controls")]
@@ -281,7 +285,7 @@ pub(crate) fn confine(start: &Start, layers: Layers) -> Result<Applied, Refusal>
         None => Tcp::Refused,
         Some(_) => Tcp::RelayPort,
     };
-    let parts = selfcheck::parts(start, &listener.address);
+    let parts = selfcheck::parts(start, parent, &listener.address);
     #[cfg(feature = "test-controls")]
     match layers.check {
         Check::AsAlways => (),
@@ -301,6 +305,7 @@ pub(crate) fn confine(start: &Start, layers: Layers) -> Result<Applied, Refusal>
 
 /// A local socket for the self-check to try. It listens in a directory of its
 /// own, and both are gone soon after the value is dropped or the process ends.
+/// A process that is killed before the cleaner runs leaves an empty directory.
 struct Listener {
     address: libc::sockaddr_un,
     _socket: UnixListener,
@@ -326,14 +331,15 @@ impl Listener {
         if !made {
             return Err(std::io::Error::last_os_error());
         }
-        let mut path = dir.as_bytes().to_vec();
+        let dir = Directory(dir);
+        let mut path = dir.0.as_bytes().to_vec();
         path.extend(b"/s");
-        let hold = clean_up_later(&dir, &CString::new(path.clone())?)?;
+        let hold = clean_up_later(&dir.0, &CString::new(path.clone())?)?;
+        // The cleaner's now.
+        std::mem::forget(dir);
 
         let path = Path::new(OsStr::from_bytes(&path));
         let socket = UnixListener::bind(path)?;
-        // It works now, so a refusal later is the lockdown's.
-        UnixStream::connect(path)?;
         // SAFETY: an all-zero address is valid.
         let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
         address.sun_len = size_of_val(&address) as u8;
@@ -341,11 +347,23 @@ impl Listener {
         for (to, from) in address.sun_path.iter_mut().zip(path.as_os_str().as_bytes()) {
             *to = *from as c_char;
         }
+        // It works now, so a refusal later is the lockdown's.
+        selfcheck::connect_local(&address).map_err(std::io::Error::from_raw_os_error)?;
         Ok(Self {
             address,
             _socket: socket,
             _hold: hold,
         })
+    }
+}
+
+/// Removes the directory, as long as nobody else does.
+struct Directory(CString);
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        // SAFETY: the path ends in a zero byte.
+        unsafe { libc::rmdir(self.0.as_ptr()) };
     }
 }
 
@@ -484,9 +502,11 @@ fn profile(relay_port: Option<u16>) -> String {
 ; Some of these are allowed by default in some versions.
 (deny file-ioctl process-info* socket-ioctl socket-option-get socket-option-set)
 (deny sysctl* syscall-unix system-fcntl system-socket)
+(deny iokit-get-properties nvram* distributed-notification-post)
+(deny mach-register (local-name-prefix \"\"))
+(deny mach-lookup (xpc-service-name-prefix \"\"))
 (allow system-socket (socket-domain AF_INET) (socket-domain AF_INET6))
 (allow system-fcntl (fcntl-command F_GETFD F_SETFD F_GETFL F_SETFL F_DUPFD_CLOEXEC))
-(allow socket-ioctl (ioctl-command FIONBIO FIOCLEX))
 (allow socket-option-get (socket-option-level SOL_SOCKET))
 (allow network-bind network-inbound (local udp))
 (allow network-outbound (remote udp))
@@ -566,6 +586,7 @@ mod tests {
             (33, "access"),
             (37, "kill"),
             (41, "dup"),
+            (54, "ioctl"),
             (59, "execve"),
             (66, "vfork"),
             (90, "dup2"),
@@ -607,7 +628,6 @@ mod tests {
         let always = [
             "(allow system-socket (socket-domain AF_INET) (socket-domain AF_INET6))",
             "(allow system-fcntl (fcntl-command F_GETFD F_SETFD F_GETFL F_SETFL F_DUPFD_CLOEXEC))",
-            "(allow socket-ioctl (ioctl-command FIONBIO FIOCLEX))",
             "(allow socket-option-get (socket-option-level SOL_SOCKET))",
             "(allow network-bind network-inbound (local udp))",
             "(allow network-outbound (remote udp))",

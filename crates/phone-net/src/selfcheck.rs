@@ -25,7 +25,12 @@ pub(crate) fn files_refused(state_dir: &Path, error: i32) -> Result<(), Refusal>
 
 /// After the whole lockdown. `EPERM` is the filter's answer.
 #[cfg(target_os = "linux")]
-pub(crate) fn all_refused(start: &Start, tcp: Tcp, local: &[RawFd]) -> Result<(), Refusal> {
+pub(crate) fn all_refused(
+    start: &Start,
+    parent: Parent,
+    tcp: Tcp,
+    local: &[RawFd],
+) -> Result<(), Refusal> {
     files_refused(start.state_dir, libc::EPERM)?;
     // SAFETY: each call takes numbers, or pointers to what lives through it.
     unsafe {
@@ -49,7 +54,7 @@ pub(crate) fn all_refused(start: &Start, tcp: Tcp, local: &[RawFd]) -> Result<()
             Refusal::CheckSignals,
         )?;
     }
-    parent_refused()?;
+    parent_refused(parent)?;
     fork_refused()?;
     exec_refused()?;
     match tcp {
@@ -75,7 +80,11 @@ pub(crate) type Part<'a> = (&'static str, Box<dyn Fn() -> Result<(), Refusal> + 
 /// everybody is not among it: macOS answers that it was sent when it reached
 /// nobody.
 #[cfg(target_os = "macos")]
-pub(crate) fn parts<'a>(start: &'a Start, listener: &'a libc::sockaddr_un) -> [Part<'a>; 7] {
+pub(crate) fn parts<'a>(
+    start: &'a Start,
+    parent: Parent,
+    listener: &'a libc::sockaddr_un,
+) -> [Part<'a>; 7] {
     // Whatever the port, no service on this computer.
     let tcp = |port| refused(connect_here(port), libc::EPERM, Refusal::CheckTcp);
     [
@@ -84,7 +93,7 @@ pub(crate) fn parts<'a>(start: &'a Start, listener: &'a libc::sockaddr_un) -> [P
             "file",
             Box::new(|| files_refused(start.state_dir, libc::EPERM)),
         ),
-        ("signal", Box::new(parent_refused)),
+        ("signal", Box::new(move || parent_refused(parent))),
         ("fork", Box::new(fork_refused)),
         ("exec", Box::new(exec_refused)),
         ("tcp", Box::new(move || tcp(1))),
@@ -95,10 +104,31 @@ pub(crate) fn parts<'a>(start: &'a Start, listener: &'a libc::sockaddr_un) -> [P
     ]
 }
 
-fn parent_refused() -> Result<(), Refusal> {
-    // SAFETY: numbers only. Signal 0 sends nothing.
-    let sent = unsafe { libc::kill(libc::getppid(), 0) };
-    refused(result(sent.into()), libc::EPERM, Refusal::CheckSignals)
+/// The process that started this one.
+#[derive(Clone, Copy)]
+pub(crate) struct Parent(libc::pid_t);
+
+/// Before the lockdown, where asking for it may be refused. It has to be one
+/// that a signal reaches now, or a refusal later says nothing.
+pub(crate) fn parent() -> Result<Parent, Refusal> {
+    // SAFETY: it takes nothing.
+    let parent = Parent(unsafe { libc::getppid() });
+    // To 0 and to negative numbers it would go to more than one process.
+    if parent.0 > 0 && ask(parent) == Ok(()) {
+        Ok(parent)
+    } else {
+        Err(Refusal::CheckNoTarget)
+    }
+}
+
+/// Signal 0 sends nothing.
+fn ask(parent: Parent) -> Result<(), i32> {
+    // SAFETY: numbers only.
+    result(unsafe { libc::kill(parent.0, 0) }.into())
+}
+
+fn parent_refused(parent: Parent) -> Result<(), Refusal> {
+    refused(ask(parent), libc::EPERM, Refusal::CheckSignals)
 }
 
 fn fork_refused() -> Result<(), Refusal> {
@@ -168,37 +198,49 @@ fn fork() -> Result<(), i32> {
 /// was made before the lockdown: any answer but `EPERM` is a hole.
 #[cfg(target_os = "macos")]
 fn local_sockets_refused(path: &libc::sockaddr_un) -> Result<(), Refusal> {
-    // SAFETY: the address has the size given; the socket is ours.
+    refused(connect_local(path), libc::EPERM, Refusal::CheckLocalSockets)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn connect_local(path: &libc::sockaddr_un) -> Result<(), i32> {
+    // SAFETY: the address has the size given.
     unsafe {
-        let socket = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
-        let got = result(socket.into()).and_then(|()| {
-            let length = size_of_val(path) as libc::socklen_t;
-            let got = result(libc::connect(socket, (&raw const *path).cast(), length).into());
-            libc::close(socket);
-            got
-        });
-        refused(got, libc::EPERM, Refusal::CheckLocalSockets)
+        let length = size_of_val(path) as libc::socklen_t;
+        connect(libc::AF_UNIX, (&raw const *path).cast(), length)
+    }
+}
+
+/// Without waiting: whatever would wait for an answer is an error at once.
+///
+/// # Safety
+///
+/// `address` points to an address of that length.
+unsafe fn connect(
+    family: libc::c_int,
+    address: *const libc::sockaddr,
+    length: libc::socklen_t,
+) -> Result<(), i32> {
+    // SAFETY: the socket is ours, and the caller promises the rest.
+    unsafe {
+        let socket = libc::socket(family, libc::SOCK_STREAM, 0);
+        result(socket.into())?;
+        let got = result(libc::fcntl(socket, libc::F_SETFL, libc::O_NONBLOCK).into())
+            // Not an answer about the connection, whatever the number.
+            .map_err(|_| -1)
+            .and_then(|()| result(libc::connect(socket, address, length).into()));
+        libc::close(socket);
+        got
     }
 }
 
 fn connect_here(port: u16) -> Result<(), i32> {
-    // SAFETY: the address is a local of the size given; the socket is ours.
+    // SAFETY: an all-zero address is valid, and it has the size given.
     unsafe {
-        let socket = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
-        result(socket.into())?;
         let mut address: libc::sockaddr_in = std::mem::zeroed();
         address.sin_family = libc::AF_INET as libc::sa_family_t;
         address.sin_port = port.to_be();
         address.sin_addr.s_addr = u32::from(std::net::Ipv4Addr::LOCALHOST).to_be();
-        let got = result(
-            libc::connect(
-                socket,
-                (&raw const address).cast(),
-                size_of_val(&address) as libc::socklen_t,
-            )
-            .into(),
-        );
-        libc::close(socket);
-        got
+        let length = size_of_val(&address) as libc::socklen_t;
+        connect(libc::AF_INET, (&raw const address).cast(), length)
     }
 }
