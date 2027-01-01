@@ -13,7 +13,7 @@ kubectl --context prod --namespace agent-decks logs dot-agent-deck-<id>-0
 kubectl --context prod --namespace agent-decks logs dot-agent-deck-<id>-0 --previous   # before its last restart
 ```
 
-DOT Deck hides what looks like a credential in the agents' reports it logs. Anyone who may read the pod's logs can read this one.
+This is the full log. The deck keeps no copy of it on its volume, so it goes back as far as the cluster keeps a pod's output. DOT Deck hides what looks like a credential in the agents' reports it logs. Anyone who may read the pod's logs can read this one.
 
 ## When an agent does not start
 
@@ -57,6 +57,16 @@ Its card or row says whether its sandbox was kept. Nothing can read a kept sandb
 ## When an agent does not wake
 
 `Substrate · wake failed` means the deck could not wake a sleeping agent; its pane's last line says why, often that the cluster has no room. Close another agent, then type in the pane to try again. Mail for it tries again on its own.
+
+## When messages wait for an agent
+
+Its card, or its tile in the desktop app, says why: the deck is still starting it, reconnecting to it or waking it, or could not wake it. It gets its messages once the deck reaches it. To see why messages waited earlier, look in the deck's log, where `cause=` names the reason:
+
+```bash
+kubectl --context prod --namespace agent-decks logs dot-agent-deck-<id>-0 | grep 'doorbell hold'
+```
+
+[Why a message is waiting](orchestration-delivery.md#why-a-message-is-waiting) lists the other reasons. An agent in a cluster whose input box you typed into waits for a prompt from you, as the deck cannot check its box.
 
 ## When a deck is not ready
 

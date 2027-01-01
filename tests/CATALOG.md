@@ -23080,6 +23080,13 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 - **Does not assert:** the TUI's card and pane for it (the PTY-attached `substrate/sleep/009`), the mail-retry backoff (`substrate/sleep/003`), or a real cluster's refusal (`substrate/kind/003`).
 - **Platform coverage:** linux (lane 1); not run on macOS.
 
+##### substrate/sleep/033 — Mail for an agent the deck can't reach now says why it waits.
+- **Layer:** L2 headless daemon with an attached viewer, lane 1 (`tests/e2e_substrate_sleep.rs`), as `substrate/sleep/008`, with the host's `e2e-drop-link` and the stand-in's `e2e-resume-fail` files and a 300 ms stall window; fast units (`src/doorbell.rs` `a_sandbox_out_of_reach_is_the_reason_shown`; `src/inbox_hub.rs` for the overdue notice).
+- **Agent:** none (shell stand-in on the direct host).
+- **Asserts:** while the link is down the one line under the table of `daemon status` and `--json` say `not_woken/sandbox_reconnecting` in the shared words, in place of what the terminal last read as; taking the message clears it; a wake the cluster refuses says `not_woken/sandbox_wake_failed`; `daemon-events.log` names both causes and holds no message text.
+- **Does not assert:** the card and the tile (each renders every cause of the shared fixture: `inbox/status/047`, `desktop/src/lib/inboxWords.test.ts`), or the starting and waking causes end to end (the unit tests them).
+- **Platform coverage:** linux (lane 1); not run on macOS.
+
 ##### substrate/sleep/012 — The desktop shows the daemon which terminals are on screen, and shows the sleep badges.
 - **Layer:** fast unit (`src/daemon_client.rs`: a shown update to a deck that cannot be reached fails, so the desktop sends it again), desktop unit (`desktop/src-tauri/src/terminal.rs`: a hide the deck never answers does not hold back the next show) and vitest (`desktop/src/lib/bridge.test.ts` "tells the daemon which attached terminals are on screen" and "tells the daemon a terminal that went warm while attaching is hidden"); the asleep badge in the Playwright docs scene `substrate-team-asleep` (`desktop/screenshots/desktop.shot.ts`).
 - **Agent:** none.

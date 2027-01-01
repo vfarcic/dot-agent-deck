@@ -22002,6 +22002,32 @@ impl AgentPtyRegistry {
         }
     }
 
+    /// PRD #2662: why agent `id`'s messages wait while the deck can't reach
+    /// its sandbox, for its card and `daemon status`; `None` for an agent the
+    /// deck reaches and for one on this machine. A sleeping agent reads as
+    /// being woken: the doorbell asks for that before it asks this.
+    pub(crate) fn sandbox_hold(&self, id: &str) -> Option<crate::inbox_display::HoldCause> {
+        #[cfg(unix)]
+        {
+            use crate::agent_link::remote_pty::LinkState;
+            use crate::inbox_display::HoldCause;
+            match self.remote_launch_of(id)?.link_state() {
+                LinkState::Connected => None,
+                LinkState::Starting => Some(HoldCause::SandboxStarting),
+                LinkState::Reconnecting => Some(HoldCause::SandboxReconnecting),
+                LinkState::Asleep | LinkState::Waking => Some(HoldCause::SandboxWaking),
+                LinkState::WakeFailed => Some(HoldCause::SandboxWakeFailed),
+                // Its exit ends its messages in a moment.
+                LinkState::Failed | LinkState::StartFailed => Some(HoldCause::NoLiveTerminal),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = id;
+            None
+        }
+    }
+
     /// PRD #2662 M4: the agent host agent `id` runs on, if it runs on one.
     #[cfg(unix)]
     pub fn remote_launch_of(

@@ -89,19 +89,27 @@ done
 "#;
 
 fn spawn_daemon() -> common::DaemonProc {
+    spawn_daemon_with(&[])
+}
+
+fn spawn_daemon_with(more: &[(&str, &str)]) -> common::DaemonProc {
     common::spawn_daemon_serve_with_env(
         None,
         "0",
         &[
-            ("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1"),
-            ("PATH", &directory::path(None)),
-            ("DOT_AGENT_DECK_E2E_SUBSTRATE_SLEEP", "1"),
-            (
-                "DOT_AGENT_DECK_E2E_SLEEP_AFTER_MS",
-                &SLEEP_AFTER_MS.to_string(),
-            ),
-            ("DOT_AGENT_DECK_E2E_SLEEP_TICK_MS", "200"),
-        ],
+            more,
+            &[
+                ("DOT_AGENT_DECK_E2E_SUBSTRATE_DIRECT", "1"),
+                ("PATH", &directory::path(None)),
+                ("DOT_AGENT_DECK_E2E_SUBSTRATE_SLEEP", "1"),
+                (
+                    "DOT_AGENT_DECK_E2E_SLEEP_AFTER_MS",
+                    &SLEEP_AFTER_MS.to_string(),
+                ),
+                ("DOT_AGENT_DECK_E2E_SLEEP_TICK_MS", "200"),
+            ],
+        ]
+        .concat(),
     )
 }
 
@@ -387,6 +395,135 @@ fn sleep_011_a_failed_wake_says_why_and_typing_tries_again() {
         None,
         "the reason goes with the failure"
     );
+    rt.block_on(client.stop_agent(&id)).unwrap();
+}
+
+/// What `daemon status` prints for `pane` under its table, and the same hold
+/// in `--json` as `hold/cause`.
+fn held(daemon: &common::DaemonProc, pane: &str) -> (Vec<String>, String) {
+    let run = |args: &[&str]| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_dot-agent-deck"))
+            .args(["daemon", "status"])
+            .args(args)
+            .env("DOT_AGENT_DECK_ATTACH_SOCKET", &daemon.attach_socket)
+            .env("DOT_AGENT_DECK_SOCKET", &daemon.hook_socket)
+            .output()
+            .expect("run `daemon status`");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let json: serde_json::Value = serde_json::from_str(&run(&["--json"])).unwrap();
+    let inbox = json["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["pane_id"] == pane)
+        .map(|agent| agent["inbox"].clone())
+        .unwrap_or_default();
+    let codes = format!(
+        "{}/{}",
+        inbox["wake_hold"].as_str().unwrap_or("-"),
+        inbox["hold_detail"]["cause"].as_str().unwrap_or("-")
+    );
+    let lines = run(&[])
+        .lines()
+        .filter(|line| line.contains("messages held"))
+        .map(str::to_string)
+        .collect();
+    (lines, codes)
+}
+
+/// Scenario: Start a shell agent in Substrate that reports itself idle, on a daemon with no `DOT_AGENT_DECK_LOG`, and hold its link down while mail waits for it: `daemon status` says under its table, and in `--json`, that the deck is reconnecting to it, and nothing else about why it waits. With the link back and the mail fetched the line goes. Once the agent sleeps and the cluster refuses to wake it for more mail, the line says the deck could not wake it. The daemon's own log names both causes and holds neither message's text.
+#[spec("substrate/sleep/033")]
+#[test]
+fn sleep_033_mail_for_an_agent_out_of_reach_says_why_it_waits() {
+    let words: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/inbox-display.json")).unwrap();
+    let fixture = common::harness_tempdir().unwrap();
+    let daemon = spawn_daemon_with(&[("DOT_AGENT_DECK_INBOX_WAKE_STALL_AFTER_MS", "300")]);
+    let pane = "substrate-sleep-033";
+    let id = start(&daemon, fixture.path(), pane);
+    let host = host_dir(&daemon.home, pane);
+    let _host_log = HostLogOnPanic(host.clone());
+    let rt = runtime();
+    let client = DaemonClient::new(daemon.attach_socket.clone())
+        .with_client_id(dot_agent_deck::daemon_client::generate_client_id());
+    // Shown, so the agent does not sleep before its link is cut.
+    let mut viewer = rt
+        .block_on(client.attach_as_viewer_shown(&id, PANE_SIZE, true))
+        .expect("attach, showing the pane");
+    let token = viewer.viewer().expect("a viewer").to_string();
+    let mut output = String::new();
+    read_until(&rt, &mut viewer, &mut output, "READY");
+
+    let says = |cause: &str| {
+        let line = format!(
+            "{pane}: messages held (not_woken/{cause}): {}",
+            words["holdReasons"][cause].as_str().unwrap()
+        );
+        let codes = format!("not_woken/{cause}");
+        assert!(
+            common::wait_until(LIMIT, || held(&daemon, pane)
+                == (vec![line.clone()], codes.clone())),
+            "{line}\n{:?}",
+            held(&daemon, pane)
+        );
+    };
+    let post = |body: &str| {
+        rt.block_on(client.post_message(pane, None, "work", body, None, PostOrigin::Seed))
+            .expect("post mail");
+    };
+
+    let cut = host.join(dot_agent_deck::agent_host::E2E_DROP_LINK_FILE);
+    std::fs::write(&cut, "held").unwrap();
+    assert!(
+        common::wait_until(LIMIT, || link_of(&record(&rt, &client, &id))
+            == Some(LinkView::Reconnecting)),
+        "the link is down: {:?}",
+        record(&rt, &client, &id).placement
+    );
+    post("sleep-033-first-body");
+    says("sandbox_reconnecting");
+
+    std::fs::remove_file(&cut).unwrap();
+    assert!(
+        common::wait_until(LIMIT, || link_of(&record(&rt, &client, &id))
+            == Some(LinkView::Connected)),
+        "the link is back: {:?}",
+        record(&rt, &client, &id).placement
+    );
+    rt.block_on(viewer.write_input(b"fetch\n")).unwrap();
+    read_until(&rt, &mut viewer, &mut output, "sleep-033-first-body");
+    let nothing = (Vec::new(), "-/-".to_string());
+    assert!(
+        common::wait_until(LIMIT, || held(&daemon, pane) == nothing),
+        "taking the message clears the reason: {:?}",
+        held(&daemon, pane)
+    );
+
+    std::fs::write(host.join(RESUME_FAIL_FILE), "the cluster has no room").unwrap();
+    rt.block_on(client.set_viewer_shown(&id, &token, false))
+        .unwrap();
+    wait_sleep_state(&host, "suspended", LIMIT, "an idle, unviewed agent sleeps");
+    post("sleep-033-second-body");
+    says("sandbox_wake_failed");
+
+    let log = daemon
+        .home
+        .parent()
+        .unwrap()
+        .join("state")
+        .join(dot_agent_deck::daemon_log::FILE_NAME);
+    let log = std::fs::read_to_string(log).unwrap();
+    for cause in ["SandboxReconnecting", "SandboxWakeFailed"] {
+        assert!(
+            log.lines().any(|line| line.contains("doorbell hold")
+                && line.contains(&format!("cause=Some({cause})"))),
+            "{cause}:\n{log}"
+        );
+    }
+    assert!(!log.contains("-body"), "{log}");
+    std::fs::remove_file(host.join(RESUME_FAIL_FILE)).unwrap();
     rt.block_on(client.stop_agent(&id)).unwrap();
 }
 

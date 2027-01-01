@@ -1196,8 +1196,8 @@ impl AgentPtyRegistry {
     /// deck refused the agent's export directory (Q35-27); otherwise the
     /// route that still delivers the message, which no notice of the deck's
     /// can now: a Claude generation's own fetch (`needs_fetch`: no native
-    /// waiter is armed for it, or the doorbell would not be asked), and every
-    /// other agent's prompt or turn-end hand-over (`cannot_type`).
+    /// waiter is armed for it, or the doorbell would not be asked), and for
+    /// one in a sandbox and every other agent a prompt or turn-end hand-over (`cannot_type`).
     pub fn doorbell_unchecked_hold(
         &self,
         pane_id: &str,
@@ -1214,11 +1214,14 @@ impl AgentPtyRegistry {
         ) {
             return WakeHold::CannotCheck;
         }
-        let agent = self
-            .doorbell_generation(pane_id, agent_id)
-            .and_then(|generation| generation.agent);
-        match agent {
-            Some(AgentType::ClaudeCode) => WakeHold::NeedsFetch,
+        let generation = self.doorbell_generation(pane_id, agent_id);
+        // PRD #2662: `needs_fetch` says to reinstall the integration, which
+        // gives an agent in a sandbox no check of its box either.
+        let sandboxed = generation
+            .as_ref()
+            .is_some_and(|generation| generation.doorbell.remote().is_some());
+        match generation.and_then(|generation| generation.agent) {
+            Some(AgentType::ClaudeCode) if !sandboxed => WakeHold::NeedsFetch,
             _ => WakeHold::CannotType,
         }
     }

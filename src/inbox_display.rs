@@ -664,6 +664,15 @@ impl WakeHold {
         }
     }
 
+    /// [`Self::notice_clause`] with `detail`: for an agent whose sandbox the
+    /// deck can't reach now (PRD #2662), that instead of a prompt to send.
+    pub fn notice_clause_with(self, detail: Option<&HoldDetail>) -> Option<&'static str> {
+        detail
+            .filter(|detail| detail.cause.reason_hold() == Some(self))
+            .and_then(|detail| detail.cause.sandbox_clause())
+            .or_else(|| self.notice_clause())
+    }
+
     /// Whether a [`HoldDetail`] beside this hold says why it holds. Beside any
     /// other hold a detail is a stale one: it is neither kept nor shown.
     pub fn takes_cause(self) -> bool {
@@ -941,6 +950,15 @@ pub enum HoldCause {
     TryFailed,
     /// Issue #2468: Beside [`WakeHold::NotWoken`]: the deck typed its notice, and the agent has not fetched the message.
     Unanswered,
+    /// PRD #2662: Beside [`WakeHold::NotWoken`], as the three after it: the
+    /// agent's sandbox is not up yet.
+    SandboxStarting,
+    /// PRD #2662: the link to the agent's sandbox dropped and is being made again.
+    SandboxReconnecting,
+    /// PRD #2662: the agent sleeps, and the deck is waking it for its messages.
+    SandboxWaking,
+    /// PRD #2662: the deck could not wake the agent; it tries again by itself.
+    SandboxWakeFailed,
     /// A cause a newer deck names: a client shows its generic words.
     #[serde(other)]
     Unknown,
@@ -1070,6 +1088,18 @@ impl HoldCause {
             HoldCause::Unanswered => {
                 "not taken: the deck typed its notice and the agent didn't fetch the message. Send it a prompt."
             }
+            HoldCause::SandboxStarting => {
+                "waiting: the deck is still starting this agent. It gets the message once it runs."
+            }
+            HoldCause::SandboxReconnecting => {
+                "waiting: the deck lost its connection to this agent and is reconnecting. It gets the message after that."
+            }
+            HoldCause::SandboxWaking => {
+                "waiting: the deck is waking this agent. It gets the message once it is awake."
+            }
+            HoldCause::SandboxWakeFailed => {
+                "waiting: the deck couldn't wake this agent, and tries again on its own. Check its pane."
+            }
             HoldCause::Filesystem
             | HoldCause::WritableDirectory
             | HoldCause::ForeignOwner
@@ -1078,6 +1108,26 @@ impl HoldCause {
             | HoldCause::Io
             | HoldCause::Unknown => return None,
         })
+    }
+
+    /// PRD #2662: what the overdue notice says of a worker whose sandbox the
+    /// deck can't reach now; `None` for every other cause.
+    fn sandbox_clause(self) -> Option<&'static str> {
+        match self {
+            HoldCause::SandboxStarting => {
+                Some("the deck is still starting the worker, which gets its messages once it runs")
+            }
+            HoldCause::SandboxReconnecting => Some(
+                "the deck lost its connection to the worker and is reconnecting; the worker gets its messages after that",
+            ),
+            HoldCause::SandboxWaking => Some(
+                "the worker was asleep and the deck is waking it; it gets its messages once it is awake",
+            ),
+            HoldCause::SandboxWakeFailed => Some(
+                "the worker is asleep and the deck couldn't wake it; the deck tries again on its own, and the worker's pane says why",
+            ),
+            _ => None,
+        }
     }
 
     /// The one hold a cause with [`Self::reason_words`] explains. Beside
@@ -1099,7 +1149,11 @@ impl HoldCause {
             | HoldCause::IntegrationWaiting
             | HoldCause::PressFirst
             | HoldCause::TryFailed
-            | HoldCause::Unanswered => WakeHold::NotWoken,
+            | HoldCause::Unanswered
+            | HoldCause::SandboxStarting
+            | HoldCause::SandboxReconnecting
+            | HoldCause::SandboxWaking
+            | HoldCause::SandboxWakeFailed => WakeHold::NotWoken,
             _ => WakeHold::CannotType,
         })
     }
@@ -2068,7 +2122,7 @@ mod tests {
                 "{value}"
             );
         }
-        assert_eq!(reasons.len(), 35, "every reason with words of its own");
+        assert_eq!(reasons.len(), 39, "every reason with words of its own");
         assert_eq!(words["holdPathUnnamed"], HOLD_PATH_UNNAMED);
         assert_eq!(words["holdFilesystemUnnamed"], HOLD_FILESYSTEM_UNNAMED);
         for (value, cause, remedy) in [

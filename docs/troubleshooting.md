@@ -36,7 +36,7 @@ DOT_AGENT_DECK_LOG=1 dot-agent-deck
 
 #### The daemon's own log
 
-Without `DOT_AGENT_DECK_LOG`, a daemon writes `daemon-events.log` in its state directory (`~/.local/state/dot-agent-deck/` by default, `%LOCALAPPDATA%\dot-agent-deck\` on Windows), however it was started. There is nothing to turn on. To see why messages waited for an agent:
+Without `DOT_AGENT_DECK_LOG`, a daemon writes `daemon-events.log` in its state directory (`~/.local/state/dot-agent-deck/` by default, `%LOCALAPPDATA%\dot-agent-deck\` on Windows), however it was started. There is nothing to turn on. A deck in a Kubernetes cluster has `DOT_AGENT_DECK_LOG` set, so it writes no such file: [read its log with `kubectl logs`](remote-kubernetes-troubleshooting.md#read-the-decks-log). To see why messages waited for an agent:
 
 ```bash
 grep 'doorbell hold' ~/.local/state/dot-agent-deck/daemon-events.log | tail -20

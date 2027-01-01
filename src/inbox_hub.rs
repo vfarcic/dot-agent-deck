@@ -2708,7 +2708,8 @@ impl InboxHub {
             // PRD #1666 part 3, round 5-wake (plan §5.3): why the doorbell
             // holds, as it stands when the notice is composed. The notice is
             // composed once, so a later change is not sent.
-            let hold = shown_hold(st, &key);
+            let holding = shown_hold(st, &key)
+                .and_then(|hold| hold.notice_clause_with(shown_detail(st, &key).as_ref()));
             let (subject, body) = match watch.addendum_of.as_deref() {
                 // Issue #1784: an addendum's own wording, which never sends
                 // the orchestrator to `--supersede` (that replaces the task).
@@ -2725,7 +2726,7 @@ impl InboxHub {
                         wake,
                         typed_refused,
                         rings,
-                        hold,
+                        holding,
                     ),
                 ),
             };
@@ -6988,7 +6989,7 @@ pub fn compose_undelivered_notice(
     wake: WakePath,
     typed_refused: bool,
     rings: u32,
-    hold: Option<crate::inbox_display::WakeHold>,
+    holding: Option<&str>,
 ) -> String {
     let path = match (wake, typed_refused) {
         (WakePath::Native, _) => {
@@ -7007,8 +7008,7 @@ pub fn compose_undelivered_notice(
             "nothing is armed for the worker, so the deck rings the doorbell whenever it reports idle"
         }
     };
-    let holding = hold
-        .and_then(crate::inbox_display::WakeHold::notice_clause)
+    let holding = holding
         .map(|clause| format!(" The deck is holding the doorbell now: {clause}."))
         .unwrap_or_default();
     format!(
@@ -9228,6 +9228,37 @@ mod tests {
             "the reason it was composed with: {}",
             bodies[0]
         );
+    }
+
+    /// PRD #2662: the overdue notice of a worker whose sandbox the deck can't
+    /// reach says that, and not that the worker waits for a prompt, which would
+    /// not reach it either; any other cause keeps the hold's own clause.
+    #[test]
+    fn an_overdue_notice_says_a_workers_sandbox_is_out_of_reach() {
+        use crate::inbox_display::{HoldCause, HoldDetail, WakeHold};
+        for (cause, said, unsaid) in [
+            (HoldCause::SandboxStarting, "is still starting", "a prompt"),
+            (HoldCause::SandboxReconnecting, "reconnecting", "a prompt"),
+            (HoldCause::SandboxWaking, "is waking it", "a prompt"),
+            (HoldCause::SandboxWakeFailed, "couldn't wake it", "a prompt"),
+            (HoldCause::Unanswered, "sent a prompt", "sandbox"),
+        ] {
+            let mut hub = hub();
+            hub.undelivered_after = Duration::ZERO;
+            delegate(&hub, "TASK-SANDBOX");
+            let detail = HoldDetail::new(cause, None, None);
+            hub.set_wake_hold_with_detail("w", "wa", Some(WakeHold::NotWoken), Some(detail));
+            hub.tick();
+            let notice = hub
+                .list_with_bodies(Some("o"))
+                .into_iter()
+                .find(|m| m.subject == UNDELIVERED_SUBJECT)
+                .and_then(|m| m.text)
+                .expect("the orchestrator is told");
+            let (_, holding) = notice.split_once("holding the doorbell now: ").unwrap();
+            assert!(holding.contains(said), "{notice}");
+            assert!(!holding.contains(unsaid), "{notice}");
+        }
     }
 
     /// Scenario: A worker's task goes overdue under each wake route and typed-fallback verdict: nothing armed with the fallback refused and available, a native waiter armed, a turn-end announcement with the fallback refused and available, a verdict that changes after a notice went, and a generation that exits and is followed by another in its pane. The snapshot's wake and the overdue notice the hub posts name the same route every time; a refused fallback reads none with no promise of the doorbell, a working native or turn-end route still shows, an announced notice keeps the route it was told, and the verdict goes with its generation.

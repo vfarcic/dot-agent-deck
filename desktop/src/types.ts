@@ -162,6 +162,10 @@ export type HoldCause = "filesystem" | "writable_directory" | "foreign_owner" | 
   | "press_first"
   | "try_failed"
   | "unanswered"
+  | "sandbox_starting"
+  | "sandbox_reconnecting"
+  | "sandbox_waking"
+  | "sandbox_wake_failed"
   | "unknown";
 /** PRD #1666 part 3 (Q35, core §7): the daemon's `InputHeldCause` wire values. */
 export type InputHeldCause =
