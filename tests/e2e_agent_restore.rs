@@ -410,8 +410,21 @@ impl Decks {
         );
         let worker = self.wait_start(&string(&worker.into_inner(), "pane"));
         self.wait_journaled(&string(&worker, "agent"), &worker);
+        let task_id = task_id.into_inner().unwrap();
+        // The worker's conversation can be on disk from a task before this
+        // one: a daemon stopped before this task's own lines are can lose
+        // them, and the restore then carries the older task.
+        journal::wait_for(&self.state, "the delegated task's own lines", |lines| {
+            let opened = journal::find(lines, "opened", |line| {
+                line["refs"]["task_id"] == task_id.as_str()
+            })?;
+            journal::find(lines, "attempt_started", |line| {
+                line["work"] == opened["work"]
+            })
+            .cloned()
+        });
         exit(&self.actor(&worker, &["inbox", "fetch"]), 0);
-        (task_id.into_inner().unwrap(), worker)
+        (task_id, worker)
     }
 
     fn dispatch_from(&self, dispatcher: &Value, name: &str) -> (Value, String) {
@@ -1266,6 +1279,11 @@ fn journal_restore_196_an_orphaned_unit_keeps_its_terminal_report() {
         "a unit whose dispatcher did not return must keep its terminal report: {}",
         text(&reported)
     );
+    // The list and the report are read from the journal, whose line can be
+    // written after the command has its answer.
+    journal::wait_for(&decks.state, "the orphan's report", |lines| {
+        journal::find(lines, "reported", |line| line["work"] == item["id"]).cloned()
+    });
     let listed = decks.list();
     assert!(
         listed["items"]
