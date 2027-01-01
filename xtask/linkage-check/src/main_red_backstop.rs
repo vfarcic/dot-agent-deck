@@ -725,6 +725,11 @@ fn main_red_backstop_017_a_check_stays_within_its_api_budget() {
     // failed jobs, which reads the newest red a second time.
     assert_eq!(calls(), (101, 100), "unowned");
 
+    // What the schedule runs: the same, and a mark on each of the 49 commits.
+    assert_eq!(fake.run(&["--send"]).status.code(), Some(0));
+    assert_eq!(fake.file("posts").lines().count(), 49);
+    assert_eq!(calls(), (150, 149), "unowned, and the message is sent");
+
     fake.statuses("s99", &[("main-red/owner", "pending", 10, "fixing")]);
     assert_eq!(first_word(&fake.run(&[])), "OWNED");
     assert_eq!(calls(), (100, 100), "owned");

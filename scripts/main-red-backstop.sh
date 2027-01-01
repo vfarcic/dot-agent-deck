@@ -30,7 +30,9 @@
 # all workflows of the repository. So it looks at the newest MOBILE_WINDOW runs,
 # reads the jobs of a run once and stops when it has its answer. With no mobile
 # red, a check reads the jobs of the red runs among them and nothing else. The
-# worst case, every older run a mobile red, is 101 calls, 404 an hour.
+# worst case, every older run a mobile red, is 101 reads, and the check that
+# sends the message adds 49 writes to mark the commits: 150 calls. That is 600 an
+# hour even if no mark could be written and each check sent the message again.
 #
 # WHERE MARKS ARE READ for `main` itself. On every commit pushed after the
 # newest green finished run, whatever its run's state, not only on the
