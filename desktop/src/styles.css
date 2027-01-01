@@ -1961,7 +1961,8 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .fleet-delivery.is-queued .fleet-delivery-state { color: var(--ink-soft); }
 /* PRD #2737 — a page the dispatcher designed: a frame as wide as the view and as tall as its page, then the frame's dock (a press's progress and the message box), kept in view while the page scrolls. */
 .fleet-page { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.fleet-page-frame { display: block; width: 100%; height: 480px; min-height: 120px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); color-scheme: normal; }
+/* Issue #3151 — the script sets the height of the page itself, so the border goes around it: inside that height it would leave the page taller than what the frame shows, and the first scroll over it would move the page by the difference and not the Brief. */
+.fleet-page-frame { display: block; box-sizing: content-box; width: calc(100% - 2px); height: 480px; min-height: 120px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); color-scheme: normal; }
 .fleet-dock { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .fleet-dock.has-page { position: sticky; bottom: 0; z-index: 2; margin: 0 -4px; padding: 8px 4px 4px; border-top: 1px solid var(--line); background: var(--canvas); box-shadow: 0 -10px 14px -12px rgb(var(--scrim-rgb) / .35); }
 /* PR #2759 review — however many outcomes the dock keeps, its receipts scroll in their own area of at most a share of the window, opened at the newest (the foot), so the dock never covers the page and the message box below them stays in view. */

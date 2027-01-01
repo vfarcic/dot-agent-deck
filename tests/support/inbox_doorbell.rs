@@ -130,6 +130,27 @@ pub fn wait_budget() -> Duration {
     })
 }
 
+/// How many times [`wait_budget`] one read of the answer to `start-agent` may
+/// take, up to [`START_ANSWER_MAX`]: a minute on an idle machine. The product
+/// sets no bound on that answer: the client waits for it without one, and the
+/// daemon's first installed spawn copies its own binary (240 MB in a debug
+/// build) before it answers, so it takes as long as the disk does. In the run
+/// that failed, `io full` was 53% and the copy had not finished at 10 s.
+const START_ANSWER_WAITS: u32 = 6;
+/// Under nextest's 180 s, so a start that never answers still fails here.
+const START_ANSWER_MAX: Duration = Duration::from_secs(120);
+
+/// The ceiling on one read of the answer to `req`, given `wait`, the
+/// [`wait_budget`] now.
+pub fn answer_budget(req: &Value, wait: Duration) -> Duration {
+    let interleaved = INTERLEAVE_DEADLINE.with(|cell| cell.get().is_some());
+    if req["op"] == "start-agent" && !interleaved {
+        (wait * START_ANSWER_WAITS).min(START_ANSWER_MAX)
+    } else {
+        wait
+    }
+}
+
 /// Refresh a socket's timeout. macOS refuses `SO_RCVTIMEO`/`SO_SNDTIMEO` with
 /// EINVAL once the peer has closed the connection, while what it sent is still
 /// buffered to read; the read or write that follows reports the end itself.
@@ -140,9 +161,13 @@ fn refresh_timeout(set: std::io::Result<()>) -> std::io::Result<()> {
     }
 }
 
-fn read_exact_budgeted(socket: &mut UnixStream, mut bytes: &mut [u8]) -> std::io::Result<()> {
+fn read_exact_budgeted(
+    socket: &mut UnixStream,
+    mut bytes: &mut [u8],
+    budget: impl Fn() -> Duration,
+) -> std::io::Result<()> {
     while !bytes.is_empty() {
-        refresh_timeout(socket.set_read_timeout(Some(wait_budget())))?;
+        refresh_timeout(socket.set_read_timeout(Some(budget())))?;
         let read = socket.read(bytes)?;
         if read == 0 {
             return Err(std::io::ErrorKind::UnexpectedEof.into());
@@ -249,7 +274,10 @@ pub fn attach(daemon: &impl Endpoint, req: Value) -> Value {
     write_all_budgeted(&mut socket, &(bytes.len() as u32).to_be_bytes()).unwrap();
     write_all_budgeted(&mut socket, &bytes).unwrap();
     let mut header = [0; 5];
-    read_exact_budgeted(&mut socket, &mut header).unwrap_or_else(|error| {
+    read_exact_budgeted(&mut socket, &mut header, || {
+        answer_budget(&req, wait_budget())
+    })
+    .unwrap_or_else(|error| {
         panic!(
             "attach op {} must answer (missing inbox seam): {error}",
             req["op"]
@@ -259,7 +287,7 @@ pub fn attach(daemon: &impl Endpoint, req: Value) -> Value {
     let len = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
     assert!(len < 1024 * 1024);
     let mut bytes = vec![0; len];
-    read_exact_budgeted(&mut socket, &mut bytes).unwrap();
+    read_exact_budgeted(&mut socket, &mut bytes, wait_budget).unwrap();
     serde_json::from_slice(&bytes).unwrap()
 }
 
@@ -924,12 +952,45 @@ pub fn is_ring_line(line: &str, id: &str) -> bool {
     })
 }
 
+/// Whether `line` is a whole token-led doorbell line for some message: an id of
+/// one word, and one shell word as the command, which a path with a space in it
+/// is once the deck has quoted it.
+fn is_whole_ring_line(line: &str) -> bool {
+    let whole = format!(
+        r"^\([a-z]{{6}}\){}\S+{}$",
+        regex::escape(PREFIX),
+        dot_agent_deck::doorbell::line_tail_pattern()
+    );
+    regex::Regex::new(&whole).unwrap().is_match(line)
+}
+
 /// The doorbell line `line` carries after its ring token, if it has one.
 pub fn token_led(line: &str) -> Option<&str> {
     let rest = line.strip_prefix('(')?;
     let (token, rest) = rest.split_at_checked(6)?;
     let rest = rest.strip_prefix(')')?;
     (token.bytes().all(|b| b.is_ascii_lowercase()) && rest.starts_with(PREFIX)).then_some(rest)
+}
+
+/// `input` without the deletes the deck sent after an Enter the agent was late
+/// to take. The deck then takes its line back with one delete per character,
+/// which wait behind the Enter and find an empty box
+/// (`docs/develop/doorbell-admission.md`, "The Enter of a late agent"). Only
+/// exactly that many, right after a whole doorbell line, are left out: any other
+/// delete stays in the text for the caller to refuse.
+pub fn without_late_withdrawals(input: &str) -> String {
+    let mut previous = "";
+    let mut kept = Vec::new();
+    for line in input.split('\r') {
+        let typed = line.trim_start_matches('\u{7f}');
+        let deletes = line.len() - typed.len();
+        let withdrawn =
+            deletes > 0 && is_whole_ring_line(previous) && deletes == previous.chars().count();
+        let line = if withdrawn { typed } else { line };
+        kept.push(line);
+        previous = line;
+    }
+    kept.join("\r")
 }
 
 /// Whether `line` is the start of a token-led doorbell line naming `id`, as
@@ -1003,11 +1064,13 @@ pub fn screen(daemon: &impl Endpoint, pane: &Pane) -> String {
         let mut snapshot = Vec::new();
         loop {
             let mut header = [0; 5];
-            read_exact_budgeted(&mut socket, &mut header).expect("budgeted snapshot header");
+            read_exact_budgeted(&mut socket, &mut header, wait_budget)
+                .expect("budgeted snapshot header");
             let len = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
             assert!(len < 1024 * 1024, "fixture snapshot frame exceeds budget");
             let mut payload = vec![0; len];
-            read_exact_budgeted(&mut socket, &mut payload).expect("budgeted snapshot payload");
+            read_exact_budgeted(&mut socket, &mut payload, wait_budget)
+                .expect("budgeted snapshot payload");
             match header[0] {
                 KIND_STREAM_OUT => snapshot.extend_from_slice(&payload),
                 KIND_STREAM_END => break,

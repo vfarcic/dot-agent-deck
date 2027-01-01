@@ -304,6 +304,10 @@ pub mod terminal_widget;
 // space in the OS temp dir — the RAM-backed `/tmp` the issue is about.
 #[cfg(test)]
 mod test_temp;
+// Test-only: what every git fixture starts from, shared with `tests/` and
+// `xtask/` by `#[path]`.
+#[cfg(test)]
+mod test_git;
 // Test-only, like `test_temp`.
 #[cfg(test)]
 mod test_links;
