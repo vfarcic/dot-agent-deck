@@ -2798,6 +2798,68 @@ fn docs_screenshot_codex_untrusted_hooks() {
     write_page("codex-untrusted-hooks", &page);
 }
 
+/// Scenario: Start a Claude Code stand-in that prints no version, report it
+/// idle and queue a message for it. The deck types nothing, and the card says it saw no
+/// version. Capture that card.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_hold_cause() {
+    html_dir();
+    let cwd = tempfile::Builder::new()
+        .prefix("dad-docs")
+        .rand_bytes(4)
+        .tempdir_in("/tmp")
+        .expect("create the scene's working folder");
+    let cwd_text = cwd.path().to_str().expect("UTF-8 path").to_string();
+    let cwd_name = cwd.path().file_name().unwrap().to_str().unwrap();
+    assert_eq!(cwd_name.len(), INBOX_ATTENTION_DISPLAY_DIR.len());
+    let deck =
+        launch_with(|builder| builder.with_env("DOT_AGENT_DECK_INBOX_WAKE_STALL_AFTER_MS", "2000"));
+    deck.wait_for_string("No active agents");
+    let request = |json: serde_json::Value| {
+        let request: dot_agent_deck::daemon_protocol::AttachRequest =
+            serde_json::from_value(json).expect("an attach request");
+        let reply = common::attach_request_on(deck.attach_socket_path(), &request)
+            .expect("the scene's daemon answers");
+        assert!(reply.ok, "{:?}", reply.error);
+        reply
+    };
+    let started = request(serde_json::json!({"op":"start-agent",
+        "command": common::capability_export_command("exec cat"),
+        "agent_type": "claude_code", "cwd": cwd_text, "rows": 40, "cols": 140,
+        "env": [["DOT_AGENT_DECK_PANE_ID","claude-builder"]],
+        "display_name": "builder"}));
+    let agent = started.id.expect("the agent's id");
+    let token = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(common::recorded_hook_capability(cwd.path(), &agent))
+        .expect("the stand-in's hook capability");
+    for event in ["session_start", "idle"] {
+        send(
+            &deck,
+            serde_json::json!({"session_id": "docs-hold-cause", "agent_type": "claude_code",
+                "event_type": event, "timestamp": Utc::now().to_rfc3339(),
+                "cwd": cwd_text, "pane_id": "claude-builder", "agent_id": agent,
+                "token": token, "deck_build": inbox::SYNTHETIC_DECK_BUILD}),
+        );
+    }
+    request(
+        serde_json::json!({"op":"post-message","pane_id":"claude-builder",
+        "expected_agent_id": agent,
+        "subject":"task","body":"Implement the checkout retry flow.","origin":"seed"}),
+    );
+    let page = deck.capture_screen_when("hold-cause", |screen| {
+        let grid = screen.contents();
+        (grid.contains("builder") && grid.contains("waiting: the deck didn't see this agent's"))
+            .then(|| render_page(screen, "hold-cause (TUI)", &RenderOptions::default()))
+    });
+    let page = page.replace(cwd_name, INBOX_ATTENTION_DISPLAY_DIR);
+    for leak in ["/tmp/", "/var/tmp", "dad-tests-", "dad-e2e-", "dad-docs"] {
+        assert!(!page.contains(leak), "{leak} reaches the image");
+    }
+    write_page("hold-cause", &page);
+}
+
 /// Scenario: Start the scripted Codex screen with a `config.toml` that binds
 /// `b` to accept a list row, and queue a message for it. The deck types
 /// nothing, and the card says a Codex key binding uses a letter the deck

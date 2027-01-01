@@ -264,6 +264,25 @@ fn blocked_cell(a: &StatusAgent) -> String {
     crate::agent_pty::blocked_names(a.blocked.as_deref()).unwrap_or_else(|| DASH.to_string())
 }
 
+/// `inbox`'s hold as its codes (`cannot_type/scanner_geometry`) and its words,
+/// while messages wait behind it.
+fn held_reason(inbox: &InboxSummary) -> Option<(String, String)> {
+    let hold = inbox.wake_hold.filter(|_| inbox.queued > 0)?;
+    let words = hold.words_with(inbox.hold_detail.as_ref())?;
+    let code = |value: serde_json::Result<serde_json::Value>| {
+        value.ok().and_then(|v| v.as_str().map(str::to_string))
+    };
+    let mut codes = code(serde_json::to_value(hold))?;
+    if let Some(cause) = inbox
+        .hold_detail
+        .as_ref()
+        .and_then(|detail| code(serde_json::to_value(detail.cause)))
+    {
+        codes = format!("{codes}/{cause}");
+    }
+    Some((codes, words))
+}
+
 /// Render the concise, one-row-per-agent human table. Never includes prompt
 /// text or scrollback (see the module docs for why) — only the diagnostic
 /// fields on [`StatusAgent`] are candidates for a column here, and the TOOL
@@ -311,6 +330,17 @@ pub fn format_human(agents: &[StatusAgent]) -> String {
             cell(&a.label),
             crate::platform::paths::without_verbatim_prefix(cell(&a.cwd))
         ));
+    }
+    // Issue #2468: why the deck holds an agent's messages, one line each below
+    // the table: the sentence the clients' cards show, and the codes `--json`
+    // carries.
+    for a in agents {
+        if let Some((codes, words)) = a.inbox.as_ref().and_then(held_reason) {
+            out.push_str(&format!(
+                "{}: messages held ({codes}): {words}\n",
+                cell(&a.pane_id)
+            ));
+        }
     }
     for a in agents.iter().filter(|a| a.restore_waiting) {
         out.push_str(&format!(
@@ -489,6 +519,52 @@ mod tests {
             assert!(table.ends_with(&format!("\t{named}\n")), "{table}");
             assert_eq!(agents[0].cwd.as_deref(), Some(recorded));
         }
+    }
+
+    /// Scenario: one agent holds a queued message for a reason with a cause,
+    /// one for a reason without, and one has nothing queued. The table is
+    /// followed by a line for each of the first two, with the codes `--json`
+    /// carries and the card's words, and by none for the third.
+    #[test]
+    fn the_table_says_why_a_message_is_held() {
+        use crate::inbox_display::{HoldCause, HoldDetail, WakeHold};
+        let summary = |queued, hold, cause: Option<HoldCause>| InboxSummary {
+            queued,
+            fetched: 0,
+            claimed: 0,
+            undeliverable: 0,
+            last_acked_at: None,
+            wake: crate::inbox_hub::WakePath::Doorbell,
+            component: None,
+            wake_stalled: true,
+            wake_hold: Some(hold),
+            hold_detail: cause.map(|cause| HoldDetail::new(cause, None, None)),
+            notices: Default::default(),
+        };
+        let mut records = vec![
+            record("1", "caused", None),
+            record("2", "plain", None),
+            record("3", "empty", None),
+        ];
+        let cause = HoldCause::ScannerGeometry;
+        records[0].inbox = Some(summary(1, WakeHold::CannotType, Some(cause)));
+        records[1].inbox = Some(summary(1, WakeHold::NotTaken, None));
+        records[2].inbox = Some(summary(0, WakeHold::CannotType, Some(cause)));
+        let table = format_human(&build_status_agents(records));
+        let below: Vec<&str> = table.lines().skip(4).collect();
+        assert_eq!(
+            below,
+            [
+                format!(
+                    "caused: messages held (cannot_type/scanner_geometry): {}",
+                    cause.reason_words().unwrap()
+                ),
+                format!(
+                    "plain: messages held (not_taken): {}",
+                    WakeHold::NotTaken.words().unwrap()
+                ),
+            ]
+        );
     }
 
     /// Scenario: a status row built from a live snapshot carrying a seeded

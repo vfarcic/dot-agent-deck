@@ -197,7 +197,8 @@ fn doorbell_056_a_turned_off_claude_doorbell_is_held_visibly_and_a_prompt_recove
     deck.click(col, row);
     assert!(
         deck.wait_for_grid_string_within(
-            dot_agent_deck::inbox_display::WAKE_HOLD_CANNOT_TYPE,
+            // As much of the reason as the card's first row holds.
+            "waiting: the deck's notice is turned off for this agent.",
             WAIT
         ),
         "the card on the screen shows the words: {}",
@@ -299,7 +300,8 @@ fn doorbell_062_a_config_link_whose_target_is_missing_holds_a_started_claude_off
     );
     assert!(
         deck.wait_for_grid_string_within(
-            dot_agent_deck::inbox_display::WAKE_HOLD_CANNOT_TYPE,
+            // As much of the reason as the card's first row holds.
+            "waiting: the deck's notice is turned off for this agent.",
             WAIT
         ),
         "the card on the screen shows the words: {}",
@@ -403,7 +405,8 @@ fn doorbell_064_a_config_folder_link_whose_target_is_missing_holds_a_started_cla
     );
     assert!(
         deck.wait_for_grid_string_within(
-            dot_agent_deck::inbox_display::WAKE_HOLD_CANNOT_TYPE,
+            // As much of the reason as the card's first row holds.
+            "waiting: the deck's notice is turned off for this agent.",
             WAIT
         ),
         "the card on the screen shows the words: {}",

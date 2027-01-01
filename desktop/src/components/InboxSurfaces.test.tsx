@@ -179,7 +179,7 @@ describe("inbox cards and hand-offs (S13)", () => {
   it("inbox/probe/018: a key-binding hold says what to change", async () => {
     const tileText = () => screen.getByRole("article", { name: "test / Coder" }).textContent;
     const generic = `${words.glyph}1 ${words.wakeHolds.cannot_type}`;
-    const binding = `${words.glyph}1 ${words.cannotTypeDetails.key_binding}`;
+    const binding = `${words.glyph}1 ${words.holdReasons.key_binding}`;
     const held = (holdDetail?: object) => {
       const dto = snapshot(1);
       Object.assign(dto.agents[0].inbox!, { wakeHold: "cannot_type", holdDetail });
@@ -213,7 +213,7 @@ describe("inbox cards and hand-offs (S13)", () => {
     Object.assign(dto.agents[0].inbox!, { wakeHold: "cannot_type", holdDetail: { cause } });
     render(card(mapDesktopSnapshot(dto).agents[0]));
     const tile = screen.getByRole("article", { name: "test / Coder" });
-    expect(tile).toHaveTextContent(`${words.glyph}1 ${words.cannotTypeDetails[cause]}`);
+    expect(tile).toHaveTextContent(`${words.glyph}1 ${words.holdReasons[cause]}`);
     expect(tile).not.toHaveTextContent(words.wakeHolds.cannot_type);
   });
 

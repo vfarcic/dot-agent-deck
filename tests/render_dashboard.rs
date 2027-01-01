@@ -1092,6 +1092,69 @@ fn probe_card_updates(updates: &[(serde_json::Value, serde_json::Value)]) -> Vec
         .collect()
 }
 
+/// Scenario: Render a card with one message waiting, held for each cause the shared words name, and then the card of a pane whose agent the deck does not know. Each card opens the row with the glyph, the count and the cause's own words, the "No agent" one included, and that one shows no such row once nothing is held.
+#[spec("inbox/status/047")]
+#[test]
+fn status_047_every_cause_has_its_words_on_the_card() {
+    let words = inbox_display_words();
+    let glyph = words["glyph"].as_str().unwrap();
+    // The first words: a card row is narrower than most of the sentences.
+    let opening = |cause: &str| -> String {
+        let said = words["holdReasons"][cause].as_str().unwrap();
+        format!(
+            "{glyph}1 {}",
+            said.split(' ').take(6).collect::<Vec<_>>().join(" ")
+        )
+    };
+    for (cause, hold) in words["holdReasonHolds"].as_object().unwrap() {
+        let rendered = probe_card_updates(&[(
+            serde_json::json!({}),
+            serde_json::json!({"wake_hold": hold, "hold_detail": {"cause": cause}}),
+        )])
+        .remove(0);
+        assert!(rendered.contains(&opening(cause)), "{cause}:\n{rendered}");
+    }
+
+    let mut session = card_stats_session("/home/dev/api-svc");
+    session.agent_type = dot_agent_deck::event::AgentType::None;
+    let mut state = AppState::default();
+    state.register_pane("pane-card-stats".into());
+    state
+        .sessions
+        .insert(session.session_id.clone(), session.clone());
+    let mut card = |inbox: serde_json::Value| {
+        let record = serde_json::from_value(serde_json::json!({
+            "id": "agent-card-stats", "pane_id_env": "pane-card-stats",
+            "live": session.live_snapshot(), "inbox": inbox
+        }))
+        .unwrap();
+        state.resync_after_event_gap(&[record]);
+        buffer_to_text(&render_card_to_buffer(
+            &state.sessions["sess-card-stats"],
+            Some("api-svc"),
+            Some(1),
+            CardDensityKind::Normal,
+            0,
+            render_now(),
+            false,
+            100,
+            CardDensityKind::Normal.rendered_height(),
+        ))
+    };
+    let mail = |hold: serde_json::Value| {
+        let mut inbox = serde_json::json!({"queued": 1, "fetched": 0, "undeliverable": 0,
+            "wake": "doorbell", "component": null});
+        inbox["wake_hold"] = hold;
+        inbox["hold_detail"] = serde_json::json!({"cause": "unknown_agent"});
+        inbox
+    };
+    let held = card(mail("cannot_type".into()));
+    assert!(held.contains("No agent"), "precondition:\n{held}");
+    assert!(held.contains(&opening("unknown_agent")), "{held}");
+    let free = card(mail(serde_json::Value::Null));
+    assert!(!free.contains(glyph), "{free}");
+}
+
 /// A card with one message waiting and its doorbell held because the agent
 /// cannot be woken (`needs_fetch`, what a Codex that does not trust the deck's
 /// hooks shows), rendered `width` columns wide at Normal density, as its lines
@@ -1343,7 +1406,7 @@ fn probe_017_a_key_binding_hold_says_what_to_change() {
         assert!(!rendered.contains("do-not-inherit"), "{rendered}");
     }
     let binding = "waiting: a Codex key binding uses a letter the deck types. Send it a prompt, or change the binding and restart Codex.";
-    assert_eq!(words["cannotTypeDetails"]["key_binding"], binding);
+    assert_eq!(words["holdReasons"]["key_binding"], binding);
     let rendered = card(serde_json::json!({"cause": "key_binding"}));
     assert!(
         rendered.contains(&format!("{glyph}1 {binding}")),
@@ -1365,7 +1428,7 @@ fn probe_017_a_windows_codex_hold_says_why_nothing_is_typed() {
             serde_json::json!({"wake_hold": "cannot_type", "hold_detail": {"cause": cause}}),
         )])
         .remove(0);
-        let said = words["cannotTypeDetails"][cause].as_str().unwrap();
+        let said = words["holdReasons"][cause].as_str().unwrap();
         assert!(
             rendered.contains(&format!("{glyph}1 {said}")),
             "{cause}:\n{rendered}"

@@ -1220,7 +1220,8 @@ pub struct DesktopInbox {
 pub struct DesktopHoldDetail {
     /// `filesystem`, `writable_directory`, `foreign_owner`, `acl`,
     /// `export_file`, `io`, `key_binding`, `paste_as_keys`,
-    /// `bindings_unreadable` or `unknown`.
+    /// `bindings_unreadable`, one of the reasons `holdReasons` in
+    /// `inboxWords.ts` lists (issue #2468), or `unknown`.
     pub cause: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path_component: Option<String>,

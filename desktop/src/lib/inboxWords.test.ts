@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentInbox, AgentSession, WakeHold } from "../types";
+import displayWords from "../../../tests/fixtures/inbox-display.json";
 import cardCases from "../../../tests/fixtures/inbox-card-cases.json";
 import { deckAttentionText, heldAgents, holdDetailText, holdDetailWords, inboxAttentionWords, inboxBadge, inboxNotice, inputHeldText, INBOX_WORDS, MAX_HOLD_DETAIL_CHARS } from "./inboxWords";
 
@@ -94,6 +95,23 @@ describe("cannot-check detail words", () => {
     expect(inboxBadge({ ...base, wakeHold: "cannot_check" })).toBe(`${INBOX_WORDS.glyph}1`);
     expect(inputHeldText("queue_full")).toBe(INBOX_WORDS.inputHeld.queue_full);
     expect(inputHeldText(undefined)).toBeUndefined();
+  });
+});
+
+/// Scenario: issue #2468 — a hold whose detail names a cause says that cause's words, for every cause in the fixture the TUI reads too; the same cause beside another hold, and a cause this build does not know, keep the hold's own words.
+describe("the cause beside a hold", () => {
+  const held = (wakeHold: string, cause: string): AgentInbox => ({ ...inbox(1, wakeHold as WakeHold), holdDetail: { cause: cause as "unknown" } });
+  it("has the words and the holds the TUI has", () => {
+    expect(INBOX_WORDS.holdReasons).toEqual(displayWords.holdReasons);
+    expect(INBOX_WORDS.holdReasonHolds).toEqual(displayWords.holdReasonHolds);
+  });
+  it.each(Object.entries(displayWords.holdReasonHolds))("%s explains %s alone", (cause, hold) => {
+    const reasons: Partial<Record<string, string>> = displayWords.holdReasons;
+    const own: Partial<Record<string, string>> = displayWords.wakeHolds;
+    expect(inboxNotice(held(hold, cause))).toBe(`${INBOX_WORDS.glyph}1 ${reasons[cause]}`);
+    expect(inboxNotice(held(hold, "unknown"))).toBe(`${INBOX_WORDS.glyph}1 ${own[hold]}`);
+    const other = hold === "not_woken" ? "cannot_type" : "not_woken";
+    expect(inboxNotice(held(other, cause))).toBe(`${INBOX_WORDS.glyph}1 ${own[other]}`);
   });
 });
 

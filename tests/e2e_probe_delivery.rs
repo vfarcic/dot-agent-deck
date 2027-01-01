@@ -658,22 +658,40 @@ fn probe_032_native_query_hazard_projects_cannot_check_on_the_card() {
     f.expect(b"\x07");
     let id = f.enqueue();
     wait_hold(&f, "cannot_check");
+    card_says_the_hold(&f, &tui);
+    f.stable(b"\x07");
+    assert!(mail_turns(&f, &id).is_empty());
+}
+
+/// The attached card shows the hold's words: its cause's own where the daemon
+/// names one that explains it (issue #2468), else the hold's.
+fn card_says_the_hold(f: &Fixture, tui: &common::TuiDeck) {
     let words: Value = serde_json::from_str(include_str!("fixtures/inbox-display.json")).unwrap();
     // Sidebar cards truncate notice rows. Check the diagnostic prefix here;
     // status/030 and the desktop card tests cover the full shared wording.
-    let expected: String = words["wakeHolds"]["cannot_check"]
-        .as_str()
-        .unwrap()
-        .chars()
-        .take(40)
-        .collect();
+    let expected = || -> String {
+        let inbox = &f.snapshot()["inbox"];
+        let hold = inbox["wake_hold"].as_str().unwrap_or_default();
+        let cause = inbox["hold_detail"]["cause"].as_str().unwrap_or_default();
+        let own = &words["wakeHolds"][hold];
+        let shown = if words["holdReasonHolds"][cause] == hold {
+            &words["holdReasons"][cause]
+        } else {
+            own
+        };
+        shown
+            .as_str()
+            .expect("the hold's words")
+            .chars()
+            .take(40)
+            .collect()
+    };
     assert!(
-        common::wait_until(WAIT, || tui.snapshot_grid().contains(&expected)),
-        "{}",
+        common::wait_until(WAIT, || tui.snapshot_grid().contains(&expected())),
+        "{} in\n{}",
+        expected(),
         tui.snapshot_grid()
     );
-    f.stable(b"\x07");
-    assert!(mail_turns(&f, &id).is_empty());
 }
 
 /// A deck whose panes' shell is bash with `BASH_ENV` naming a start-up file
@@ -703,18 +721,7 @@ fn probe_097_a_codex_whose_shell_sets_visual_is_held_without_a_check() {
     touched_empty(&f);
     let id = f.enqueue();
     wait_hold(&f, "cannot_check");
-    let words: Value = serde_json::from_str(include_str!("fixtures/inbox-display.json")).unwrap();
-    let expected: String = words["wakeHolds"]["cannot_check"]
-        .as_str()
-        .unwrap()
-        .chars()
-        .take(40)
-        .collect();
-    assert!(
-        common::wait_until(WAIT, || tui.snapshot_grid().contains(&expected)),
-        "{}",
-        tui.snapshot_grid()
-    );
+    card_says_the_hold(&f, &tui);
     assert!(
         common::wait_until(WAIT, || f.log_text().contains("Keymap(Editor)")),
         "the hold names the editor: {}",
@@ -849,18 +856,7 @@ fn held_for_the_codex_home(f: &Fixture) {
     touched_empty(f);
     let id = f.enqueue();
     wait_hold(f, "cannot_check");
-    let words: Value = serde_json::from_str(include_str!("fixtures/inbox-display.json")).unwrap();
-    let expected: String = words["wakeHolds"]["cannot_check"]
-        .as_str()
-        .unwrap()
-        .chars()
-        .take(40)
-        .collect();
-    assert!(
-        common::wait_until(WAIT, || tui.snapshot_grid().contains(&expected)),
-        "{}",
-        tui.snapshot_grid()
-    );
+    card_says_the_hold(f, &tui);
     assert!(
         common::wait_until(WAIT, || f.log_text().contains("Keymap(CodexHome)")),
         "the hold names Codex's home: {}",
@@ -898,19 +894,7 @@ fn held_for_the_editor(f: &Fixture, tui: bool) {
     let id = f.enqueue();
     wait_hold(f, "cannot_check");
     if let Some(tui) = tui {
-        let words: Value =
-            serde_json::from_str(include_str!("fixtures/inbox-display.json")).unwrap();
-        let expected: String = words["wakeHolds"]["cannot_check"]
-            .as_str()
-            .unwrap()
-            .chars()
-            .take(40)
-            .collect();
-        assert!(
-            common::wait_until(WAIT, || tui.snapshot_grid().contains(&expected)),
-            "{}",
-            tui.snapshot_grid()
-        );
+        card_says_the_hold(f, &tui);
     }
     assert!(
         common::wait_until(WAIT, || f.log_text().contains("Keymap(Editor)")),
@@ -1069,18 +1053,7 @@ fn absent_holds(f: Fixture, reason: &str) {
     touched_empty(&f);
     let id = f.enqueue();
     wait_hold(&f, reason);
-    let words: Value = serde_json::from_str(include_str!("fixtures/inbox-display.json")).unwrap();
-    let expected: String = words["wakeHolds"][reason]
-        .as_str()
-        .unwrap()
-        .chars()
-        .take(40)
-        .collect();
-    assert!(
-        common::wait_until(WAIT, || tui.snapshot_grid().contains(&expected)),
-        "{}",
-        tui.snapshot_grid()
-    );
+    card_says_the_hold(&f, &tui);
     let mut human = f.connect();
     human.write("\x15");
     f.expect(b"x\x7f\x15");

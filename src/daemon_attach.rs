@@ -127,16 +127,15 @@ pub enum AttachError {
     // "never became available" rather than "never appeared": on Windows the
     // endpoint is a named pipe with no filesystem presence, so what timed out is
     // the connect-probe, not a file materializing (PRD #163 M4).
-    // The log pointer has to disclaim itself: `daemon.log` only receives
-    // anything when the daemon was started with `DOT_AGENT_DECK_LOG` set, so on
-    // a default install this path is a 0-byte file. The bare "check the log"
-    // wording sent you looking at an empty file and implied the daemon never
-    // started, when the actual failure mode is a daemon that started fine and
-    // bound *after* the deadline.
+    // Both files are named with what each holds: `daemon.log` takes only what
+    // the daemon prints, so an empty one says nothing about whether it ran,
+    // and the daemon that bound *after* the deadline is the usual case. Its
+    // own log ([`crate::daemon_log`], issue #2468) opens before anything slow.
     #[error(
         "daemon failed to start within {timeout_ms}ms: endpoint {path} never became available. \
-         For daemon stderr see {log_path} — but note it stays empty unless the daemon was started \
-         with DOT_AGENT_DECK_LOG set, so an empty log is not evidence the daemon never ran."
+         {log_path} holds what the daemon printed, and is empty when it printed nothing. \
+         {events} says when it started, unless DOT_AGENT_DECK_LOG sends its log elsewhere.",
+        events = .log_path.with_file_name(crate::daemon_log::FILE_NAME).display()
     )]
     DaemonStartTimeout {
         path: PathBuf,

@@ -1035,6 +1035,14 @@ desktopScenario("codex-untrusted-hooks", async (page) => {
   await expect(pane.getByTestId("inbox-notice-1")).toContainText("waiting: ask the agent to run dot-agent-deck inbox fetch; reinstall the deck integration");
 });
 
+desktopScenario("hold-cause", async (page) => {
+  await overview(page, "docs", "&messaging=hold-cause");
+  await page.getByRole("row", { name: "Open builder agent" }).click({ position: { x: 4, y: 4 } });
+  const pane = page.getByTestId("agent-pane-overlay");
+  await expect(pane).toBeVisible();
+  await expect(pane.getByText("waiting: the deck didn't see this agent's version when it started.").first()).toBeVisible();
+});
+
 desktopScenario("key-binding-hold", async (page) => {
   await overview(page, "docs", "&messaging=key-binding");
   await page.getByRole("row", { name: "Open builder agent" }).click({ position: { x: 4, y: 4 } });

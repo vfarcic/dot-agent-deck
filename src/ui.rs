@@ -33986,8 +33986,13 @@ fn render_session_card(
     // the doorbell, which can say two things to do (Codex's untrusted hooks:
     // run `inbox fetch`, reinstall the integration); the other notices keep
     // one row.
+    // Issue #2468: a pane whose agent the deck doesn't know shows the row too
+    // while the deck holds a message for it, beside the `held` it already
+    // carries.
     let mut wrapped_hold: Option<usize> = None;
-    if !is_placeholder && let Some(notice) = session.inbox_notice() {
+    if (!is_placeholder || held_marker.is_some())
+        && let Some(notice) = session.inbox_notice()
+    {
         let is_agent_notice = session
             .card_inbox()
             .and_then(|inbox| inbox.agent_notice)

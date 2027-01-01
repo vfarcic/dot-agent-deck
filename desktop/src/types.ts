@@ -112,12 +112,14 @@ export type WakeHold =
   | "needs_fetch"
   | "cannot_check"
   | "no_activity"
+  | "not_woken"
   | "unknown";
 /**
  * PRD #1666 part 3 (Q35): the daemon's `HoldDetail` — what stopped the check
  * of an agent's input box, or, with `cannot_type`, why the deck types nothing
  * (`key_binding`, issue #2956; on Windows also `paste_as_keys` and
- * `bindings_unreadable`). `pathComponent` and `filesystem` are display text
+ * `bindings_unreadable`), or what the deck's last look found (issue #2468).
+ * `pathComponent` and `filesystem` are display text
  * from the daemon, shown escaped and never run; `unknown` for a cause a newer
  * deck names.
  */
@@ -127,7 +129,40 @@ export type HoldDetail = {
   filesystem?: string;
 };
 /** PRD #1666 part 3 (Q35): the daemon's `HoldCause` wire values. */
-export type HoldCause = "filesystem" | "writable_directory" | "foreign_owner" | "acl" | "export_file" | "io" | "key_binding" | "paste_as_keys" | "bindings_unreadable" | "unknown";
+export type HoldCause = "filesystem" | "writable_directory" | "foreign_owner" | "acl" | "export_file" | "io" | "key_binding" | "paste_as_keys" | "bindings_unreadable"
+  | "unknown_agent"
+  | "agent_not_supported"
+  | "turned_off"
+  | "unknown_release"
+  | "release_conflict"
+  | "scanner_geometry"
+  | "scanner_budget"
+  | "agent_unproven"
+  | "input_mode_unverified"
+  | "input_mode_cooked"
+  | "input_mode_stale"
+  | "input_mode_conflict"
+  | "clock_namespace"
+  | "attempt_exhausted"
+  | "no_submit_route"
+  | "notice_not_pasteable"
+  | "box_not_checked"
+  | "screen_not_ready"
+  | "screen_dialog"
+  | "screen_changed"
+  | "paste_mode_off"
+  | "check_refused"
+  | "check_failing"
+  | "settling"
+  | "after_dialog"
+  | "not_reported"
+  | "agent_error"
+  | "no_live_terminal"
+  | "integration_waiting"
+  | "press_first"
+  | "try_failed"
+  | "unanswered"
+  | "unknown";
 /** PRD #1666 part 3 (Q35, core §7): the daemon's `InputHeldCause` wire values. */
 export type InputHeldCause =
   | "checking"

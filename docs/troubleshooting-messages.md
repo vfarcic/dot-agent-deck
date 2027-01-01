@@ -150,7 +150,7 @@ This is the doorbell: a message waits and native wake is unavailable. It is expe
 
 The deck is not typing the doorbell into this agent. **Type a prompt in the agent's own pane**: a working integration hands over the messages at that turn; otherwise ask the agent to run `dot-agent-deck inbox fetch`. Sending another message or delegating again waits the same way. **Let the agent take its messages before restarting it**: a restart does not hand them to its replacement.
 
-The cause is in the [deck log](troubleshooting.md#enabling-debug-logs)'s latest `doorbell off` line for the agent (or its `doorbell hold` line):
+Run `dot-agent-deck daemon status`: a line under the table names the cause, for example `2: messages held (cannot_type/unknown_release): …`, and `--json` has it in `inbox.hold_detail.cause`. The daemon also writes each change of cause to [its log](troubleshooting.md#the-daemons-own-log) in a `doorbell hold` line, so you can look it up later. The table's `pane release` lines are in that log too.
 
 | Cause | What to do |
 | --- | --- |
@@ -158,16 +158,17 @@ The cause is in the [deck log](troubleshooting.md#enabling-debug-logs)'s latest 
 | `agent_not_supported` (OpenCode, Pi) | They take messages through their own integration. |
 | `unknown_agent` | Send the agent a prompt. |
 | `unknown_release`, `pane release` says `closed at first prompt` | The agent was resumed or started outside the deck. Start it afresh from the deck; if it persists, update the deck. (`unknown_release` at start, followed by a `pane release` line naming a version, is normal.) |
-| `unknown_release`, `pane release` says `closed at byte limit` | The launcher printed a lot first (Devbox or Nix installing). Restart the agent once installed. |
+| `unknown_release`, `pane release` says `closed at byte limit` | The launcher printed a lot first (Devbox or Nix installing). Once installed, send the agent a prompt so it takes its messages, then restart it. |
+| `agent_unproven` | Update the deck. |
 | `scanner_geometry`, `scanner_budget` | The pane was very large. Make the window smaller and start the agent afresh. |
-| `release_conflict`, `input_mode_conflict` | Restart the agent from the deck. |
-| `doorbell hold` names `CannotType` after `unchecked` (Codex) | Something was typed into a Codex whose box the deck can't check (a shell pane, a launcher not naming Codex, macOS or Windows). Your answer to a question Codex asks as it starts, such as whether to trust the folder, counts. For a launcher, add `agent = "codex"` beside the role's `command` ([Declaring the agent behind a launcher command](orchestration-config.md#declaring-the-agent-behind-a-launcher-command)) and restart the agent. |
+| `release_conflict`, `input_mode_conflict`, `attempt_exhausted` | Send the agent a prompt so it takes its messages, then restart it from the deck. |
+| `box_not_checked` (Codex) | Something was typed into a Codex whose box the deck can't check (a shell pane, a launcher not naming Codex, macOS or Windows). Your answer to a question Codex asks as it starts, such as whether to trust the folder, counts. For a launcher, add `agent = "codex"` beside the role's `command` ([Declaring the agent behind a launcher command](orchestration-config.md#declaring-the-agent-behind-a-launcher-command)) and restart the agent. |
 | `key_binding` (Codex) | [A key binding uses a letter the deck types](#a-codex-card-says-a-key-binding-uses-a-letter-the-deck-types). |
 | `paste_as_keys` (Codex on Windows) | [The deck can't type its notice](#a-codex-card-on-windows-says-the-deck-cant-type-its-notice). |
-| `keymap_unreadable` (Codex) | The deck couldn't read Codex's key bindings: Codex was just starting, one of its `config.toml` files is broken or can't be opened, or its disk is slow to answer. Fix the file if one is broken; the deck tries again on its own. On Linux, a Codex started with no environment variables at all (`env -i codex`), or with more than 1 MiB of them, gets no notice until you restart it with a normal environment. On Windows, see [the deck can't type its notice](#a-codex-card-on-windows-says-the-deck-cant-type-its-notice). |
+| `bindings_unreadable` (Codex) | The deck couldn't read Codex's key bindings: Codex was just starting, one of its `config.toml` files is broken or can't be opened, or its disk is slow to answer. Fix the file if one is broken; the deck tries again on its own. On Linux, a Codex started with no environment variables at all (`env -i codex`), or with more than 1 MiB of them, gets no notice until you restart it with a normal environment. On Windows, see [the deck can't type its notice](#a-codex-card-on-windows-says-the-deck-cant-type-its-notice). |
 | `input_mode_unverified` | The deck has not yet confirmed how the pane reads its input. On a busy machine this clears by itself, usually within a minute; if it stays, the pane runs an older `dot-agent-deck`, so restart the agent. |
 
-**A broken `config.toml` holds the doorbell off** for Claude Code, Codex and Antigravity, and the log names it (`invalid config at` or `config at`). `dot-agent-deck config get doorbell.claude` prints `Invalid config at <path>: <error>` or `Failed to read config at <path>: …`. Fix the file by hand, then restart the agent.
+**A broken `config.toml` holds the doorbell off** for Claude Code, Codex and Antigravity, and a [debug log](troubleshooting.md#enabling-debug-logs) names it (`invalid config at` or `config at`). `dot-agent-deck config get doorbell.claude` prints `Invalid config at <path>: <error>` or `Failed to read config at <path>: …`. Fix the file by hand, then restart the agent.
 
 ### A Codex card says a key binding uses a letter the deck types
 
