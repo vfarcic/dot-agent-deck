@@ -80,6 +80,8 @@ struct RotatingFile {
 /// How long a line waits for other daemons' to be written, in all its turns.
 const LOCK_WAIT: Duration = Duration::from_millis(50);
 
+/// Open the log at `path`, made if it is not there, for this user alone. A
+/// link, and a file that cannot be kept from other accounts, are refused.
 fn open(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     // Read as well: Windows does not lock a file opened only to append.
@@ -94,11 +96,54 @@ fn open(path: &Path) -> io::Result<File> {
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_WRITE_DATA,
+            WRITE_DAC,
+        };
+        // What `append` and `read` ask for, and the right `keep_private` needs.
+        // Without `FILE_WRITE_DATA`, which would put a line where this handle
+        // stands and not at the end, over another daemon's.
+        options
+            .access_mode(FILE_GENERIC_READ | (FILE_GENERIC_WRITE & !FILE_WRITE_DATA) | WRITE_DAC)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
     let file = options.open(path)?;
-    if !file.metadata()?.is_file() {
+    let meta = file.metadata()?;
+    if !meta.is_file() {
         return Err(io::Error::other("not a regular file"));
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::Error::other("a link, not a regular file"));
+        }
+        keep_private(&file)?;
+    }
     Ok(file)
+}
+
+/// Leave `file` to this user alone, or refuse it. A new one takes the state
+/// directory's entry, but one that was there can have permissions of its own,
+/// which that directory's do not replace.
+///
+/// One the computer's administrators own is this user's too: a daemon that ran
+/// as administrator made it.
+#[cfg(windows)]
+fn keep_private(file: &File) -> io::Result<()> {
+    use crate::platform::fsperm;
+    use std::os::windows::io::AsRawHandle;
+    let handle = file.as_raw_handle();
+    fsperm::verify_owner_is_user_or_administrators(handle).map_err(io::Error::other)?;
+    if fsperm::verify_dacl_owner_only(handle).is_err() {
+        fsperm::set_file_owner_only(file)?;
+        fsperm::verify_dacl_owner_only(handle).map_err(io::Error::other)?;
+    }
+    Ok(())
 }
 
 /// What tells a file from another that took its name.
@@ -114,7 +159,8 @@ fn identity(file: &File) -> Option<(u64, u64)> {
     }
 }
 
-/// [`identity`] of the file at `path`, which is not made by asking.
+/// [`identity`] of the file at `path`, which is not made by asking. Of a link
+/// it is the link's own, so never that of a file [`open`] accepted.
 fn named(path: &Path) -> Option<(u64, u64)> {
     #[cfg(unix)]
     {
@@ -124,7 +170,13 @@ fn named(path: &Path) -> Option<(u64, u64)> {
     }
     #[cfg(windows)]
     {
-        identity(&File::open(path).ok()?)
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        let mut options = OpenOptions::new();
+        options
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        identity(&options.open(path).ok()?)
     }
 }
 
@@ -471,6 +523,85 @@ mod tests {
         assert!(log.path.is_absolute(), "{}", log.path.display());
         log.line(b"kept\n").unwrap();
         assert_eq!(read(&path_in(dir.path())), "kept\n");
+    }
+
+    /// A link where the log should be is refused, both when a daemon starts
+    /// and when the link takes the log's place later: nothing is written to
+    /// the file it leads to, and whoever logs is told of no failure.
+    #[test]
+    fn a_link_at_the_path_is_refused_and_its_target_left_alone() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let path = path_in(dir.path());
+        let target = dir.path().join("target");
+        std::fs::write(&target, "mine\n").unwrap();
+        if !crate::test_links::symlink_file(&target, &path) {
+            return;
+        }
+        assert!(layer::<tracing_subscriber::Registry>(path.clone()).is_err());
+
+        std::fs::remove_file(&path).unwrap();
+        let file = RotatingFile::open(path.clone(), MAX_BYTES).unwrap();
+        let mut log = Log(Arc::new(Mutex::new(file)));
+        log.write_all(b"kept\n").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(crate::test_links::symlink_file(&target, &path));
+        log.write_all(b"dropped\n").unwrap();
+        assert_eq!(read(&target), "mine\n");
+
+        std::fs::remove_file(&path).unwrap();
+        log.write_all(b"again\n").unwrap();
+        assert_eq!(read(&path), "again\n");
+    }
+
+    /// A log that other accounts may read, by permissions of its own, is taken
+    /// from them before a line is written, also when it takes the log's place
+    /// while the daemon runs. What it held stays.
+    #[cfg(windows)]
+    #[test]
+    fn a_log_others_may_read_is_made_private_before_it_is_written() {
+        let others = |path: &Path| {
+            crate::platform::fsperm::others_can_open(&File::open(path).expect("open the log"))
+        };
+        let shared = |path: &Path, text: &str| {
+            std::fs::write(path, text).unwrap();
+            let icacls = crate::platform::exe_lookup::system_program("icacls.exe").unwrap();
+            // Everyone who may log on can read it, and it takes nothing from
+            // its folder any more.
+            for change in [["/grant", "*S-1-5-32-545:(R)"], ["/inheritance:d", "/q"]] {
+                let out = std::process::Command::new(&icacls)
+                    .arg(path)
+                    .args(change)
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "{out:?}");
+            }
+            let why = others(path).expect("others can read it");
+            assert!(why.contains("grants access to"), "{why}");
+        };
+        let dir = crate::test_temp::tempdir().unwrap();
+        let path = path_in(dir.path());
+        shared(&path, "old\n");
+        let mut log = RotatingFile::open(path.clone(), MAX_BYTES).unwrap();
+        assert_eq!(others(&path), None, "before the first line");
+        log.line(b"new\n").unwrap();
+        assert_eq!(read(&path), "old\nnew\n");
+
+        std::fs::remove_file(&path).unwrap();
+        log.line(b"made again\n").unwrap();
+        assert_eq!(others(&path), None, "a new file");
+
+        let other = dir.path().join("other");
+        shared(&other, "put here\n");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        log.line(b"later\n").unwrap();
+        assert_eq!(others(&path), None, "opened again");
+        assert_eq!(read(&path), "put here\nlater\n");
+
+        let mut small = RotatingFile::open(path.clone(), 20).unwrap();
+        small.line(b"after a rotation\n").unwrap();
+        assert_eq!(others(&path), None, "rotated");
+        assert_eq!(read(&path), "after a rotation\n");
     }
 
     /// A pipe or a folder where the log should be is refused at once.
