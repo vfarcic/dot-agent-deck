@@ -307,7 +307,7 @@ enum Commands {
             long,
             conflicts_with_all = [
                 "name", "task", "task_file", "single", "orchestration", "command", "agent",
-                "cpu", "memory"
+                "cpu", "memory", "image"
             ]
         )]
         list_targets: bool,
@@ -8290,6 +8290,9 @@ mod tests {
             vec!["--orchestration=review"],
             vec!["--command", "opencode"],
             vec!["--agent", "opencode"],
+            vec!["--cpu", "4"],
+            vec!["--memory", "16Gi"],
+            vec!["--image", "registry.example.com/tools@sha256:0"],
         ] {
             let mut argv = vec!["dot-agent-deck", "dispatch", "--list-targets"];
             argv.extend(extra.iter().copied());

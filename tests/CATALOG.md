@@ -23938,7 +23938,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/branches/004 — Only a team started from a repository is told git steps.
 - **Layer:** fast unit (`src/state.rs`).
 - **Agent:** none.
-- **Asserts:** the task and the report of a team on a machine or over SSH, byte for byte; for a team from a repository, what to fetch, to commit and push before `work-done`, and how to merge and delete.
+- **Asserts:** the task and the report of a team on a machine or over SSH, byte for byte; for a team from a repository, what to fetch, to stash and never delete what an earlier task left in the way, to commit and push before `work-done`, and how to merge and delete.
 - **Does not assert:** that the commands work (`substrate/branches/007`).
 - **Platform coverage:** mac+linux.
 
@@ -24520,7 +24520,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/start/037 — A start waits for a slow image, and says why its sandbox crashed.
 - **Layer:** fast unit (`src/substrate/actors.rs`), on a stand-in for Substrate's control plane with a paused clock.
 - **Agent:** none.
-- **Asserts:** a call that runs out of time is made again for the same actor until it runs; a crash says the reason Substrate gives, at once and after a first call that ran out of time; a start ends at its limit; no room, a refusal and an unreachable control plane are told after one call.
+- **Asserts:** a call that runs out of time is made again for the same actor until it runs; a crash says the reason Substrate gives, at once, after a first call that ran out of time, and when the next call is refused because of it; a start ends at its limit; no room, a refusal and an unreachable control plane are told after one call.
 - **Does not assert:** a real cluster's image fetch.
 - **Platform coverage:** mac+linux.
 

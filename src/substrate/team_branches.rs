@@ -306,8 +306,9 @@ impl WorkerBranches {
              ```\n\n\
              `origin/{base}` is the orchestrator's branch, with the work this task builds on. What \
              `git status` lists before you start was left in this clone by an earlier task and \
-             never handed over: keep it out of your commits, and move or delete what stops one of \
-             these commands, unless the task says otherwise.\n\n\
+             never handed over: keep it out of your commits. If it stops one of these commands, \
+             set it aside with `git stash push -u` and say so in your report. Never delete it: it \
+             may be the only copy.\n\n\
              Before you run `work-done`, commit your work and push it:\n\n\
              ```bash\n\
              git push -u origin {own}\n\

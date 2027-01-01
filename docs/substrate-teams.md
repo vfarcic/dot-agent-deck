@@ -127,7 +127,7 @@ To be asked less, give each role a plain command, such as `claude --model sonnet
 
 ## Between tasks, and after a restart
 
-**A worker keeps its sandbox and its clone between tasks**, one with `clear = true` too: its conversation starts fresh, and its next task is fetched into the same clone. With on-demand workers, a follow-up sent to a running worker, such as `coder-1`, continues its conversation in the same clone, and a task sent to the role `coder` starts a new worker with a sandbox and a clone of its own. Files an earlier task left uncommitted are still there. The worker is told to leave them out of its commits, and that it may move or delete one that is in the way.
+**A worker keeps its sandbox and its clone between tasks**, one with `clear = true` too: its conversation starts fresh, and its next task is fetched into the same clone. With on-demand workers, a follow-up sent to a running worker, such as `coder-1`, continues its conversation in the same clone, and a task sent to the role `coder` starts a new worker with a sandbox and a clone of its own. Files an earlier task left uncommitted are still there. The worker is told to leave them out of its commits, and, when they are in the way, to set them aside with `git stash push -u`, to say so in its report, and never to delete them. `git stash list` in its clone shows them.
 
 **When the deck restarts**, the team keeps running, and each agent keeps its role, its task and its clone. The orchestrator may be told `a task may not have arrived`: that task was sent just before the restart and is not sent again, so the orchestrator checks and decides whether to repeat it. See [When the deck restarts](substrate.md#when-the-deck-restarts).
 

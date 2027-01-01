@@ -728,7 +728,10 @@ async fn run_actor(
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 continue;
             }
-            if super::control::substrate_answered(not.code) {
+            // An actor that crashed since the last call is refused with
+            // `FailedPrecondition`.
+            let may_have_crashed = not.code == Code::FailedPrecondition;
+            if super::control::substrate_answered(not.code) && !may_have_crashed {
                 return Err(not.error.into());
             }
             // Why it crashed is in its state; the call says little of it.
@@ -1916,6 +1919,17 @@ mod tests {
             Duration::from_secs(20),
         );
         assert_eq!(run(&mut bad_late).await.unwrap_err().why, crashed);
+        // It fails between two calls, and the second one is refused for it.
+        let mut refused = slow(
+            &[
+                (Some(Code::Cancelled), call),
+                (Some(Code::FailedPrecondition), at_once),
+            ],
+            pulls,
+            call + Duration::from_millis(100),
+        );
+        assert_eq!(run(&mut refused).await.unwrap_err().why, crashed);
+        assert_eq!(refused.asked, 2);
 
         let started = tokio::time::Instant::now();
         let mut never = slow(&[(Some(Code::Cancelled), call)], resuming, at_once);
@@ -1930,6 +1944,7 @@ mod tests {
             Code::ResourceExhausted,
             Code::PermissionDenied,
             Code::NotFound,
+            Code::FailedPrecondition,
             Code::Internal,
             Code::Unavailable,
         ] {

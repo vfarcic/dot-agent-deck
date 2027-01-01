@@ -19969,7 +19969,7 @@ mod tests {
         );
     }
 
-    /// Scenario: A deck delegates a task to a worker of a team with no branches of its own, as on a machine or over SSH: the task and the report hold what they always did, byte for byte. For a worker of a team started from a repository, the task says what to fetch before it and to commit and push before `work-done`, between the task and the last section, and the report how to merge the branch and delete it.
+    /// Scenario: A deck delegates a task to a worker of a team with no branches of its own, as on a machine or over SSH: the task and the report hold what they always did, byte for byte. For a worker of a team started from a repository, the task says what to fetch before it, to stash and never to remove what an earlier task left in the way, and to commit and push before `work-done`, between the task and the last section, and the report how to merge the branch and delete it.
     #[spec("substrate/branches/004")]
     #[tokio::test]
     async fn branches_004_only_a_team_from_a_repository_is_told_git_steps() {
@@ -20003,6 +20003,10 @@ mod tests {
             at("## When done"),
         ];
         assert!(order.is_sorted(), "{order:?}");
+        // What an earlier task left may be work nobody else has.
+        at("git stash push -u");
+        at("Never delete it");
+        assert!(!told.contains("move or delete"), "{told}");
 
         let report = async |branches: Option<WorkerBranches>| {
             let post = ReportPost::Task {
