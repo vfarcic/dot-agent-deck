@@ -389,24 +389,74 @@ fn sandbox(relay_port: Option<u16>, layers: Layers) -> Result<(), Refusal> {
 mod tests {
     use super::*;
 
+    /// Also the calls that an attempt reaches only behind another one.
     #[test]
-    fn no_listed_call_takes_a_path_or_makes_a_process() {
-        // open, link, unlink, chdir, chmod, access, ptrace, kill, dup, fork,
-        // execve, dup2, socketpair, stat, posix_spawn, stat64, bsdthread_create,
-        // openat and connectx.
-        for call in [
-            5, 9, 10, 12, 15, 33, 26, 37, 41, 2, 59, 90, 135, 188, 244, 338, 360, 463, 447,
+    fn no_listed_call_takes_a_path_or_reaches_another_process() {
+        for (call, name) in [
+            (2, "fork"),
+            (5, "open"),
+            (9, "link"),
+            (10, "unlink"),
+            (12, "chdir"),
+            (15, "chmod"),
+            (26, "ptrace"),
+            (30, "accept"),
+            (33, "access"),
+            (37, "kill"),
+            (41, "dup"),
+            (59, "execve"),
+            (66, "vfork"),
+            (90, "dup2"),
+            (96, "setpriority"),
+            (100, "getpriority"),
+            (106, "listen"),
+            (135, "socketpair"),
+            (188, "stat"),
+            (195, "setrlimit"),
+            (202, "sysctl"),
+            (244, "posix_spawn"),
+            (266, "shm_open"),
+            (268, "sem_open"),
+            (336, "proc_info"),
+            (338, "stat64"),
+            (360, "bsdthread_create"),
+            (398, "open_nocancel"),
+            (447, "connectx"),
+            (463, "openat"),
         ] {
-            assert!(
-                !SYSTEM_CALLS.iter().any(|(number, _)| *number == call),
-                "{call}"
-            );
+            let listed = SYSTEM_CALLS.iter().any(|(number, _)| *number == call);
+            assert!(!listed, "{name}");
         }
     }
 
+    /// Every rule that allows something, so that no change to one passes
+    /// unseen where another refuses the attempt first.
     #[test]
-    fn only_a_relay_opens_tcp() {
-        assert!(!profile(None).contains("tcp"));
-        assert!(profile(Some(443)).contains("\"*:443\""));
+    fn nothing_else_is_allowed() {
+        let allowed = |relay_port| {
+            let all: Vec<String> = profile(relay_port)
+                .lines()
+                .filter(|line| line.starts_with("(allow"))
+                .filter(|line| !line.contains("syscall-number") && !line.contains("option-set"))
+                .map(str::to_owned)
+                .collect();
+            all
+        };
+        let always = [
+            "(allow signal (target self))",
+            "(allow system-socket (socket-domain AF_INET) (socket-domain AF_INET6))",
+            "(allow system-fcntl (fcntl-command F_GETFD F_SETFD F_GETFL F_SETFL F_DUPFD_CLOEXEC))",
+            "(allow socket-ioctl (ioctl-command (_IOW \"f\" 126 4)))",
+            "(allow socket-option-get (socket-option-level SOL_SOCKET))",
+            "(allow network-bind network-inbound (local udp))",
+            "(allow network-outbound (remote udp))",
+        ];
+        assert_eq!(allowed(None), always);
+        let relay = "(allow network-outbound (remote tcp \"*:443\"))";
+        assert_eq!(allowed(Some(443)), [&always[..], &[relay]].concat());
+        // The last rule that matches counts, and this one comes after it.
+        let profile = profile(Some(443));
+        let here = "(deny network-outbound (remote tcp \"localhost:*\"))";
+        assert!(profile.find(relay).unwrap() < profile.find(here).unwrap());
     }
 }

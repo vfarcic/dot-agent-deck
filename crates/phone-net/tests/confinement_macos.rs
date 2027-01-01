@@ -404,11 +404,7 @@ fn confine_006_it_starts_with_the_pipes_and_nothing_else() {
 fn confine_007_open_files_are_limited() {
     let attempts = owned(&["many_descriptors", "set_limit"]);
     let bare = Targets::new(false).run(BARE, &attempts);
-    assert!(
-        bare.answers().values().all(Result::is_ok),
-        "{:?}",
-        bare.lines
-    );
+    bare.assert_works(&attempts);
     let confined = Targets::new(false).run(CONFINED, &attempts);
     assert_eq!(
         confined.answers()["many_descriptors"],
@@ -507,11 +503,7 @@ fn confine_009_only_the_relay_port_is_reachable() {
     let outside = owned(&["tcp_outside", "runtime_outside"]);
     let all = [here.clone(), outside.clone(), owned(&["other_option"])].concat();
     let bare = Targets::new(false).run(BARE, &all);
-    assert!(
-        bare.answers().values().all(Result::is_ok),
-        "{:?}",
-        bare.lines
-    );
+    bare.assert_works(&all);
     for (port, reached) in [(Some(OUTSIDE.1), true), (Some(444), false), (None, false)] {
         let mut targets = Targets::new(false);
         targets.relay_port = port;

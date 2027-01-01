@@ -3,7 +3,7 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, PipeWriter, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, PipeWriter, Read, Write};
 use std::net::TcpListener;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
@@ -24,15 +24,24 @@ pub struct Patient<T>(pub T);
 
 impl<T: Read + AsRawFd> Read for Patient<T> {
     fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
-        let mut waits = libc::pollfd {
-            fd: self.0.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: one entry, which is a local.
-        match unsafe { libc::poll(&mut waits, 1, PATIENCE.as_millis() as i32) } {
-            0 => panic!("the process said nothing for {PATIENCE:?}"),
-            _ => self.0.read(bytes),
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let mut waits = libc::pollfd {
+                fd: self.0.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one entry, which is a local.
+            match unsafe { libc::poll(&mut waits, 1, left.as_millis() as i32) } {
+                0 => panic!("the process said nothing for {PATIENCE:?}"),
+                1 => return self.0.read(bytes),
+                _ => {
+                    // A signal: wait for what is left.
+                    let error = std::io::Error::last_os_error();
+                    assert_eq!(error.kind(), ErrorKind::Interrupted, "{error}");
+                }
+            }
         }
     }
 }
@@ -114,6 +123,15 @@ impl Run {
             answers.insert(name.to_owned(), got);
         }
         answers
+    }
+
+    /// Each of these was tried and worked. An answer that is missing counts
+    /// as one that did not.
+    pub fn assert_works(&self, names: &[String]) {
+        let answers = self.answers();
+        for name in names {
+            assert_eq!(answers.get(name), Some(&Ok(())), "{name}: {:?}", self.lines);
+        }
     }
 
     pub fn end(mut self) -> ExitStatus {

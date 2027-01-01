@@ -331,7 +331,8 @@ fn is_missing_here(name: &str) -> bool {
                     libc::close(socket);
                     return false;
                 }
-                return true;
+                let error = std::io::Error::last_os_error();
+                return says_no_mptcp(error.raw_os_error().unwrap());
             }
             "trace" | "read_memory" | "write_memory" | "memory_file" => {
                 let call = match name {
@@ -364,6 +365,25 @@ fn is_missing_here(name: &str) -> bool {
     };
     let error = std::io::Error::last_os_error().raw_os_error().unwrap();
     returned < 0 && error != if_there && [libc::ENOSYS, EPERM, EACCES].contains(&error)
+}
+
+/// Any other error, such as too many open files, is no answer.
+fn says_no_mptcp(error: i32) -> bool {
+    match error {
+        // Not built in, switched off, or refused from outside.
+        libc::EINVAL | libc::EPROTONOSUPPORT | libc::ENOPROTOOPT | EPERM | EACCES => true,
+        error => panic!("asking for MPTCP failed with {error}"),
+    }
+}
+
+/// Scenario: The system has no MPTCP, or it has no descriptors left. Only the
+/// first counts as a missing feature.
+#[test]
+fn a_lack_of_resources_is_not_a_missing_feature() {
+    assert!(says_no_mptcp(libc::EPROTONOSUPPORT));
+    for error in [libc::EMFILE, libc::ENFILE, libc::ENOMEM] {
+        assert!(std::panic::catch_unwind(|| says_no_mptcp(error)).is_err());
+    }
 }
 
 /// Scenario: This computer's `clone3` is switched off from outside, as some
@@ -559,11 +579,7 @@ fn confine_007_memory_and_open_files_are_limited() {
     let targets = Targets::new(false);
     let attempts = owned(&["memory", "many_descriptors", "set_limit"]);
     let bare = targets.run(Lockdown::Bare, &attempts);
-    assert!(
-        bare.answers().values().all(Result::is_ok),
-        "{:?}",
-        bare.lines
-    );
+    bare.assert_works(&attempts);
     let confined = targets.run(Lockdown::Full, &attempts);
     assert_eq!(confined.answers()["memory"], Err(libc::ENOMEM));
     assert_eq!(confined.answers()["many_descriptors"], Err(libc::EMFILE));
@@ -868,6 +884,10 @@ fn still_work(targets: &Targets, lockdown: Lockdown) -> Vec<String> {
 #[spec("phone/confine/009")]
 #[test]
 fn confine_009_what_each_landlock_level_refuses() {
+    println!(
+        "the Landlock level of this kernel, 9 at most: {}",
+        kernel_level()
+    );
     for level in 1..=kernel_level() {
         for relay in [false, true] {
             let work = still_work(&Targets::new(relay), Lockdown::Part(level, true));

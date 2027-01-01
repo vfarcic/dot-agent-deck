@@ -100,14 +100,17 @@ pub(super) fn apply(
 ) -> Result<(), seccompiler::Error> {
     let mut rules = rules(tcp, std::process::id(), local)?;
     rules.extend(hole.map(|call| (call, vec![])));
-    let filter: BpfProgram = SeccompFilter::new(
+    seccompiler::apply_filter_all_threads(&filter(rules)?)
+}
+
+fn filter(rules: Rules) -> Result<BpfProgram, BackendError> {
+    SeccompFilter::new(
         rules,
         SeccompAction::Errno(libc::EPERM as u32),
         SeccompAction::Allow,
         std::env::consts::ARCH.try_into()?,
     )?
-    .try_into()?;
-    seccompiler::apply_filter_all_threads(&filter)
+    .try_into()
 }
 
 fn rules(tcp: bool, own_pid: u32, local: &[RawFd]) -> Result<Rules, BackendError> {
@@ -262,6 +265,193 @@ mod tests {
             libc::SYS_clone3,
         ] {
             assert!(!rules.contains_key(&call), "system call {call} is open");
+        }
+    }
+
+    /// What the filter answers to one call: true is "allowed". Runs the
+    /// compiled program as the kernel would, so that a call is tried alone,
+    /// without one before it that is refused first, and without a system that
+    /// refuses it in the filter's place.
+    fn allows(filter: &BpfProgram, call: c_long, arguments: &[i64]) -> bool {
+        // `struct seccomp_data`: the call, the architecture, the instruction
+        // pointer and six arguments.
+        let mut data = [0u8; 64];
+        data[..4].copy_from_slice(&(call as u32).to_ne_bytes());
+        let arch: u32 = if cfg!(target_arch = "x86_64") {
+            0xc000_003e
+        } else {
+            0xc000_00b7
+        };
+        data[4..8].copy_from_slice(&arch.to_ne_bytes());
+        for (index, argument) in arguments.iter().enumerate() {
+            data[16 + 8 * index..][..8].copy_from_slice(&argument.to_ne_bytes());
+        }
+        let (mut at, mut accumulator) = (0, 0u32);
+        loop {
+            let step = &filter[at];
+            at += 1;
+            let jump = |holds: bool| usize::from(if holds { step.jt } else { step.jf });
+            match step.code {
+                // A word of the data.
+                0x20 => {
+                    let word = &data[step.k as usize..][..4];
+                    accumulator = u32::from_ne_bytes(word.try_into().unwrap());
+                }
+                0x54 => accumulator &= step.k,
+                0x05 => at += step.k as usize,
+                0x15 => at += jump(accumulator == step.k),
+                0x25 => at += jump(accumulator > step.k),
+                0x35 => at += jump(accumulator >= step.k),
+                0x06 if step.k == libc::SECCOMP_RET_ALLOW => return true,
+                0x06 => {
+                    let refused = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
+                    assert_eq!(step.k, refused, "system call {call}");
+                    return false;
+                }
+                code => panic!("unknown instruction {code:#x}"),
+            }
+        }
+    }
+
+    /// Calls that the attempts reach only behind another one, or that some
+    /// systems refuse themselves.
+    #[test]
+    fn each_call_is_refused_on_its_own() {
+        const LOCAL: i64 = 7;
+        const OTHER: i64 = 9;
+        let own = 42;
+        let filter = filter(rules(true, own, &[LOCAL as RawFd]).unwrap()).unwrap();
+        for (name, call) in [
+            ("add_key", libc::SYS_add_key),
+            ("request_key", libc::SYS_request_key),
+            ("ptrace", libc::SYS_ptrace),
+            ("process_vm_readv", libc::SYS_process_vm_readv),
+            ("process_vm_writev", libc::SYS_process_vm_writev),
+            ("pidfd_open", libc::SYS_pidfd_open),
+            ("pidfd_getfd", libc::SYS_pidfd_getfd),
+            ("pidfd_send_signal", libc::SYS_pidfd_send_signal),
+            ("sched_getaffinity", libc::SYS_sched_getaffinity),
+            ("sched_setaffinity", libc::SYS_sched_setaffinity),
+            ("sched_setattr", libc::SYS_sched_setattr),
+            ("setpriority", libc::SYS_setpriority),
+            ("setrlimit", libc::SYS_setrlimit),
+            ("kill", libc::SYS_kill),
+            ("tkill", libc::SYS_tkill),
+            ("rt_sigqueueinfo", libc::SYS_rt_sigqueueinfo),
+            ("rt_tgsigqueueinfo", libc::SYS_rt_tgsigqueueinfo),
+            ("clone", libc::SYS_clone),
+            ("clone3", libc::SYS_clone3),
+            ("unshare", libc::SYS_unshare),
+            ("memfd_create", libc::SYS_memfd_create),
+            ("personality", libc::SYS_personality),
+            ("socketpair", libc::SYS_socketpair),
+            ("listen", libc::SYS_listen),
+            ("accept4", libc::SYS_accept4),
+            ("dup", libc::SYS_dup),
+            ("dup3", libc::SYS_dup3),
+        ] {
+            assert!(!allows(&filter, call, &[0; 6]), "{name}");
+        }
+
+        let pid = i64::from(own);
+        let number = i64::from;
+        for (name, call, arguments, allowed) in [
+            // One descriptor for the tests that the filter lets anything by.
+            ("read", libc::SYS_read, &[OTHER, 0, 0][..], true),
+            ("F_GETFL", libc::SYS_fcntl, &[OTHER, 3], true),
+            ("F_SETOWN", libc::SYS_fcntl, &[OTHER, 8, 1], false),
+            ("F_SETSIG", libc::SYS_fcntl, &[OTHER, 10, 9], false),
+            ("F_SETOWN_EX", libc::SYS_fcntl, &[OTHER, 15, 0], false),
+            ("F_NOTIFY", libc::SYS_fcntl, &[OTHER, 1026, 1], false),
+            ("F_DUPFD", libc::SYS_fcntl, &[OTHER, 0, 0], false),
+            ("copy", libc::SYS_fcntl, &[OTHER, 1030, 0], true),
+            ("copy local", libc::SYS_fcntl, &[LOCAL, 1030, 0], false),
+            // The kernel looks at the lower half of a descriptor only.
+            (
+                "copy local, long",
+                libc::SYS_fcntl,
+                &[LOCAL | 1 << 32, 1030, 0],
+                false,
+            ),
+            ("FIONBIO", libc::SYS_ioctl, &[OTHER, 0x5421, 0], true),
+            ("FIOSETOWN", libc::SYS_ioctl, &[OTHER, 0x8901, 0], false),
+            ("SIOCSPGRP", libc::SYS_ioctl, &[OTHER, 0x8902, 0], false),
+            ("read a limit", libc::SYS_prlimit64, &[0, 7, 0, 1], true),
+            ("set a limit", libc::SYS_prlimit64, &[0, 7, 1, 0], false),
+            (
+                "set a limit, high",
+                libc::SYS_prlimit64,
+                &[0, 7, 1 << 32, 0],
+                false,
+            ),
+            (
+                "read another's limit",
+                libc::SYS_prlimit64,
+                &[1, 7, 0, 1],
+                false,
+            ),
+            (
+                "set another's limit",
+                libc::SYS_prlimit64,
+                &[1, 7, 1, 0],
+                false,
+            ),
+            ("signal itself", libc::SYS_tgkill, &[pid, pid, 6], true),
+            ("tgkill", libc::SYS_tgkill, &[1, 1, 6], false),
+            ("bind", libc::SYS_bind, &[OTHER, 1, 16], true),
+            ("bind local", libc::SYS_bind, &[LOCAL, 1, 16], false),
+            ("connect", libc::SYS_connect, &[OTHER, 1, 16], true),
+            ("connect local", libc::SYS_connect, &[LOCAL, 1, 16], false),
+            ("recvmsg", libc::SYS_recvmsg, &[OTHER, 1, 0], true),
+            ("recvmsg local", libc::SYS_recvmsg, &[LOCAL, 1, 0], false),
+            (
+                "recvmmsg local",
+                libc::SYS_recvmmsg,
+                &[LOCAL, 1, 1, 0],
+                false,
+            ),
+            ("sendmsg", libc::SYS_sendmsg, &[OTHER, 1, 0], true),
+            ("sendmsg local", libc::SYS_sendmsg, &[LOCAL, 1, 0], false),
+            (
+                "sendmmsg local",
+                libc::SYS_sendmmsg,
+                &[LOCAL, 1, 1, 0],
+                false,
+            ),
+            ("sendto local", libc::SYS_sendto, &[LOCAL, 1, 1, 0], false),
+            (
+                "fast open",
+                libc::SYS_sendto,
+                &[OTHER, 1, 1, number(libc::MSG_FASTOPEN)],
+                false,
+            ),
+            (
+                "fast open by message",
+                libc::SYS_sendmsg,
+                &[OTHER, 1, number(libc::MSG_FASTOPEN | libc::MSG_NOSIGNAL)],
+                false,
+            ),
+            ("TCP_NODELAY", libc::SYS_setsockopt, &[OTHER, 6, 1], true),
+            (
+                "TCP_NODELAY local",
+                libc::SYS_setsockopt,
+                &[LOCAL, 6, 1],
+                false,
+            ),
+            (
+                "IPT_SO_SET_REPLACE",
+                libc::SYS_setsockopt,
+                &[OTHER, 0, 64],
+                false,
+            ),
+            ("a datagram socket", libc::SYS_socket, &[2, 2, 0], true),
+            ("a stream socket", libc::SYS_socket, &[2, 1, 0], true),
+            ("MPTCP", libc::SYS_socket, &[2, 1, 262], false),
+            ("a raw socket", libc::SYS_socket, &[2, 3, 0], false),
+            ("a local socket", libc::SYS_socket, &[1, 1, 0], false),
+            ("netlink", libc::SYS_socket, &[16, 3, 0], false),
+        ] {
+            assert_eq!(allows(&filter, call, arguments), allowed, "{name}");
         }
     }
 }
