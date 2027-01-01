@@ -21,3 +21,51 @@ fn dispatch_waiting_001_single_unit_waiting_for_the_user_tells_its_dispatcher_on
 fn dispatch_waiting_002_orchestration_unit_waiting_for_the_user_tells_its_dispatcher_once() {
     route::dispatch_waiting(2);
 }
+
+/// The deletes of a line the deck took back late are left out of what it
+/// typed; a delete that is not exactly that stays and is refused.
+#[test]
+fn only_a_late_withdrawals_own_deletes_are_left_out() {
+    let ring = "(fzggfm) dot-agent-deck: message m-1 waiting, run: deck inbox fetch";
+    let deletes = |n| "\u{7f}".repeat(n);
+    let n = ring.chars().count();
+    assert_eq!(
+        inbox::without_late_withdrawals(&format!("{ring}\r{}{ring}\r", deletes(n))),
+        format!("{ring}\r{ring}\r")
+    );
+    // The deck quotes its own path when that has a space in it.
+    let quoted = "(fzggfm) dot-agent-deck: message m-1 waiting, run: '/opt/my deck/dot-agent-deck' inbox fetch";
+    assert_eq!(
+        inbox::without_late_withdrawals(&format!("{quoted}\r{}", deletes(quoted.chars().count()))),
+        format!("{quoted}\r")
+    );
+    for unexpected in [
+        format!("{ring}\r{}", deletes(n - 1)),
+        format!("{ring}\r{}", deletes(n + 1)),
+        format!("typed by nobody\r{}", deletes(15)),
+        format!("{ring}\r{}\r{}", deletes(n), deletes(n)),
+        deletes(n),
+    ] {
+        assert!(
+            inbox::without_late_withdrawals(&unexpected).contains('\u{7f}'),
+            "{unexpected:?}"
+        );
+    }
+    // Led by a token like a doorbell line, and not one.
+    for malformed in [
+        "(fzggfm) dot-agent-deck: message m-1 waiting",
+        "(fzggfm) dot-agent-deck: message m-1 waiting, run: deck inbox",
+        "(fzggfm) dot-agent-deck: message m-1 waiting, run: deck inbox fetch and more",
+        "(fzggfm) dot-agent-deck: message m-1 waiting, run: deck and more inbox fetch",
+        "(fzggfm) dot-agent-deck: message m-1 waiting, run: '/opt/my deck inbox fetch",
+        "(fzggfm) dot-agent-deck: message  waiting, run: deck inbox fetch",
+        "(fzggfm) dot-agent-deck: message typed by nobody waiting, run: deck inbox fetch",
+    ] {
+        let input = format!("{malformed}\r{}", deletes(malformed.chars().count()));
+        assert_eq!(
+            inbox::without_late_withdrawals(&input),
+            input,
+            "{malformed:?}"
+        );
+    }
+}

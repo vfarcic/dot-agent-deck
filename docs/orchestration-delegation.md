@@ -39,6 +39,7 @@ These commands work only in a pane the deck started; anywhere else `delegate`, `
 | `Error: nothing was reported: …` | non-zero | Refused, with the reason: unknown, replaced or ended task, or a report the deck cannot save or that is too large. |
 | `Error: nothing new was reported: … Run the same command again in a moment …` | non-zero | An earlier `work-done` for the task is still being saved. |
 | `The report may have been accepted; its result is unconfirmed. …` | non-zero | No answer came back. Repeating the same report is safe. |
+| `Error: this deck daemon did not confirm in time that it takes task work-done reports; …` | non-zero | The daemon is busy. Nothing was sent, so the worker can run the same command again. |
 | `Error: this deck daemon did not confirm it supports task work-done reports; …` | non-zero | The daemon is older than this `dot-agent-deck`. |
 
 [`work-done` is refused, pending or unconfirmed](troubleshooting-orchestration.md#work-done-is-refused-pending-or-unconfirmed) explains each refusal. With OpenCode workers, `--task-id` is not yet verified: if `<role> completed task <id>` does not reach the orchestrator, have the worker run `work-done` again with its task's id.
