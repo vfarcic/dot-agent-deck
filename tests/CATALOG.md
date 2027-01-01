@@ -22210,7 +22210,7 @@ The types and byte formats that the daemon and the phone app share, and both end
 - **Agent:** none.
 - **Asserts:** when a step of the lockdown fails, or claims to work and does nothing, or the filter leaves one of six calls open, or it runs as root or with capabilities (the system's answers are faked), the process ends with the reason as its exit code, before it reports `ready` and before it opens a network socket; so it does with a second thread, a local socket or the wrong end in the place of a pipe, or no state directory to check with.
 - **Does not assert:** what the clients show for the reason; a real start as root. Where the kernel's Landlock has no rule for TCP ports (below level 4), the failure of that rule is not tried, and the test says so.
-- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS the holes are rules added to the profile, and what the self-check makes in `/tmp` is gone afterwards; root is not tried.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS the holes are rules added to the profile, or no sandbox at all, with which each part of the self-check is also run by itself, and what the self-check makes in `/tmp` is gone afterwards; root is not tried.
 
 ##### phone/confine/009 — The process reaches no TCP service but the relay's port.
 

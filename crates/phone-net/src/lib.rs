@@ -16,6 +16,8 @@ mod selfcheck;
 #[cfg(unix)]
 mod spawn;
 
+#[cfg(all(feature = "test-controls", target_os = "macos"))]
+pub use lockdown::Check;
 #[cfg(all(
     feature = "test-controls",
     any(target_os = "linux", target_os = "macos")

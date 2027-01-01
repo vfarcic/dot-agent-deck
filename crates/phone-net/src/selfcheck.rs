@@ -3,13 +3,16 @@
 //! as a missing file, proves nothing.
 
 use std::ffi::{CStr, CString};
+#[cfg(target_os = "linux")]
 use std::os::fd::RawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use libc::c_long;
 
-use crate::{Refusal, Start, Tcp};
+#[cfg(target_os = "linux")]
+use crate::Tcp;
+use crate::{Refusal, Start};
 
 /// Before the lockdown: the file check needs something that can be opened.
 pub(crate) fn target_exists(state_dir: &Path) -> Result<(), Refusal> {
@@ -21,11 +24,11 @@ pub(crate) fn files_refused(state_dir: &Path, error: i32) -> Result<(), Refusal>
 }
 
 /// After the whole lockdown. `EPERM` is the filter's answer.
+#[cfg(target_os = "linux")]
 pub(crate) fn all_refused(start: &Start, tcp: Tcp, local: &[RawFd]) -> Result<(), Refusal> {
     files_refused(start.state_dir, libc::EPERM)?;
     // SAFETY: each call takes numbers, or pointers to what lives through it.
     unsafe {
-        #[cfg(target_os = "linux")]
         refused(
             result(libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0).into()),
             libc::EPERM,
@@ -39,51 +42,76 @@ pub(crate) fn all_refused(start: &Start, tcp: Tcp, local: &[RawFd]) -> Result<()
             )?;
         }
         // -1 is every process of this account, the daemon among them. Signal
-        // 0 only asks whether it could be sent. macOS counts a process that
-        // has ended already, so its answer says nothing there.
-        #[cfg(target_os = "linux")]
+        // 0 only asks whether it could be sent.
         refused(
             result(libc::kill(-1, 0).into()),
             libc::EPERM,
             Refusal::CheckSignals,
         )?;
-        refused(
-            result(libc::kill(libc::getppid(), 0).into()),
-            libc::EPERM,
-            Refusal::CheckSignals,
-        )?;
-        refused(fork(), libc::EPERM, Refusal::CheckPrograms)?;
-        // An empty name starts nothing anywhere, and answers ENOENT without
-        // the lockdown.
-        let none: [*const libc::c_char; 1] = [std::ptr::null()];
-        refused(
-            result(libc::execve(c"".as_ptr(), none.as_ptr(), none.as_ptr()).into()),
-            libc::EPERM,
-            Refusal::CheckPrograms,
-        )?;
-        #[cfg(target_os = "macos")]
-        {
-            // Whatever the port, no service on this computer.
-            let _ = tcp;
-            for port in [1, start.relay_port.unwrap_or(2)] {
-                refused(connect_here(port), libc::EPERM, Refusal::CheckTcp)?;
-            }
-            Ok(())
+    }
+    parent_refused()?;
+    fork_refused()?;
+    exec_refused()?;
+    match tcp {
+        Tcp::Refused => {
+            // A socket, should there be one, ends with the process.
+            // SAFETY: numbers only.
+            let stream = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
+            refused(result(stream.into()), libc::EPERM, Refusal::CheckTcp)
         }
-        #[cfg(target_os = "linux")]
-        match tcp {
-            Tcp::Refused => {
-                // A socket, should there be one, ends with the process.
-                let stream = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
-                refused(result(stream.into()), libc::EPERM, Refusal::CheckTcp)
-            }
-            Tcp::AnyPort => Ok(()),
-            Tcp::RelayPort => {
-                let other = if start.relay_port == Some(1) { 2 } else { 1 };
-                refused(connect_here(other), libc::EACCES, Refusal::CheckTcp)
-            }
+        Tcp::AnyPort => Ok(()),
+        Tcp::RelayPort => {
+            let other = if start.relay_port == Some(1) { 2 } else { 1 };
+            refused(connect_here(other), libc::EACCES, Refusal::CheckTcp)
         }
     }
+}
+
+/// One attempt of the self-check, and its name.
+#[cfg(target_os = "macos")]
+pub(crate) type Part<'a> = (&'static str, Box<dyn Fn() -> Result<(), Refusal> + 'a>);
+
+/// What has to be refused after the whole lockdown, in this order. A signal to
+/// everybody is not among it: macOS answers that it was sent when it reached
+/// nobody.
+#[cfg(target_os = "macos")]
+pub(crate) fn parts<'a>(start: &'a Start, listener: &'a libc::sockaddr_un) -> [Part<'a>; 7] {
+    // Whatever the port, no service on this computer.
+    let tcp = |port| refused(connect_here(port), libc::EPERM, Refusal::CheckTcp);
+    [
+        ("socket", Box::new(|| local_sockets_refused(listener))),
+        (
+            "file",
+            Box::new(|| files_refused(start.state_dir, libc::EPERM)),
+        ),
+        ("signal", Box::new(parent_refused)),
+        ("fork", Box::new(fork_refused)),
+        ("exec", Box::new(exec_refused)),
+        ("tcp", Box::new(move || tcp(1))),
+        (
+            "relay-port",
+            Box::new(move || tcp(start.relay_port.unwrap_or(2))),
+        ),
+    ]
+}
+
+fn parent_refused() -> Result<(), Refusal> {
+    // SAFETY: numbers only. Signal 0 sends nothing.
+    let sent = unsafe { libc::kill(libc::getppid(), 0) };
+    refused(result(sent.into()), libc::EPERM, Refusal::CheckSignals)
+}
+
+fn fork_refused() -> Result<(), Refusal> {
+    refused(fork(), libc::EPERM, Refusal::CheckPrograms)
+}
+
+/// An empty name starts nothing anywhere, and answers `ENOENT` without the
+/// lockdown.
+fn exec_refused() -> Result<(), Refusal> {
+    let none: [*const libc::c_char; 1] = [std::ptr::null()];
+    // SAFETY: the name ends in a zero byte, and the lists end with null.
+    let started = unsafe { libc::execve(c"".as_ptr(), none.as_ptr(), none.as_ptr()) };
+    refused(result(started.into()), libc::EPERM, Refusal::CheckPrograms)
 }
 
 fn refused(got: Result<(), i32>, error: i32, otherwise: Refusal) -> Result<(), Refusal> {
@@ -139,7 +167,7 @@ fn fork() -> Result<(), i32> {
 /// has to be refused is its use. Something listens at `path`, and a connection
 /// was made before the lockdown: any answer but `EPERM` is a hole.
 #[cfg(target_os = "macos")]
-pub(crate) fn local_sockets_refused(path: &libc::sockaddr_un) -> Result<(), Refusal> {
+fn local_sockets_refused(path: &libc::sockaddr_un) -> Result<(), Refusal> {
     // SAFETY: the address has the size given; the socket is ours.
     unsafe {
         let socket = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);

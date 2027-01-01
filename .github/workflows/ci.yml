@@ -1504,6 +1504,8 @@ jobs:
           set -euo pipefail
           sw_vers
           xcodebuild -version
+          # As the deck will have it, without the test controls.
+          cargo build -p dot-agent-deck-phone-net --lib
           cargo build -p dot-agent-deck-phone-net --features test-controls
           built=$(otool -l target/debug/phone-net-probe | awk '/LC_BUILD_VERSION/ { found = 1 } found && $1 == "sdk" { print $2; exit }')
           echo "built with the macOS SDK $built"

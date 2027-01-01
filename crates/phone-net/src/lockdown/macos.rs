@@ -37,24 +37,49 @@ use crate::{Applied, FROM_DAEMON, Refusal, Start, TO_DAEMON, Tcp, selfcheck};
 
 const MAX_DESCRIPTORS: u64 = 256;
 
-/// The lockdown with more allowed, so that tests can open a hole.
+/// The lockdown with more allowed, so that tests can open a hole. The two that
+/// switch something off exist only in a build with the test controls.
 #[derive(Clone, Copy, Debug)]
 pub struct Layers<'a> {
-    /// Added at the end of the profile, where a rule counts more than those
-    /// before it.
+    /// Added at the end of the profile.
     pub rules: &'a str,
     /// Gets what the system says about a profile that it does not accept.
     pub explain: fn(&str),
-    /// False leaves out the self-check, so that the attempts can show what it
-    /// would have found.
-    pub check: bool,
+    #[cfg(feature = "test-controls")]
+    pub check: Check,
+    /// False leaves out the sandbox, as if the call did nothing.
+    #[cfg(feature = "test-controls")]
+    pub sandbox: bool,
+}
+
+/// A build without the test controls has nothing else in `Layers`: this names
+/// all of its fields, so it does not compile when there is another one.
+#[cfg(not(feature = "test-controls"))]
+const _: () = {
+    let Layers { rules, explain: _ } = Layers::ALL;
+    assert!(rules.is_empty());
+};
+
+/// What a test does with the self-check.
+#[cfg(feature = "test-controls")]
+#[derive(Clone, Copy, Debug)]
+pub enum Check {
+    AsAlways,
+    /// So that the attempts can show what it would have found.
+    LeftOut,
+    /// Each part runs, whatever the others found, and `explain` gets its name
+    /// and its result.
+    Reported,
 }
 
 impl Layers<'_> {
     pub(crate) const ALL: Self = Self {
         rules: "",
         explain: |_| (),
-        check: true,
+        #[cfg(feature = "test-controls")]
+        check: Check::AsAlways,
+        #[cfg(feature = "test-controls")]
+        sandbox: true,
     };
 
     /// The numbers on the list of system calls.
@@ -246,16 +271,31 @@ pub(crate) fn confine(start: &Start, layers: Layers) -> Result<Applied, Refusal>
     selfcheck::target_exists(start.state_dir)?;
     let listener = Listener::new()?;
     limits()?;
+    #[cfg(feature = "test-controls")]
+    if layers.sandbox {
+        sandbox(start.relay_port, layers)?;
+    }
+    #[cfg(not(feature = "test-controls"))]
     sandbox(start.relay_port, layers)?;
     let tcp = match start.relay_port {
         None => Tcp::Refused,
         Some(_) => Tcp::RelayPort,
     };
-    if layers.check {
-        selfcheck::local_sockets_refused(&listener.address)?;
-        selfcheck::all_refused(start, tcp, &[])?;
+    let parts = selfcheck::parts(start, &listener.address);
+    #[cfg(feature = "test-controls")]
+    match layers.check {
+        Check::AsAlways => (),
+        Check::LeftOut => return Ok(Applied { landlock: 0, tcp }),
+        Check::Reported => {
+            for (name, part) in &parts {
+                (layers.explain)(&format!("{name} {:?}", part()));
+            }
+            return Ok(Applied { landlock: 0, tcp });
+        }
     }
-    drop(listener);
+    for (_, part) in &parts {
+        part()?;
+    }
     Ok(Applied { landlock: 0, tcp })
 }
 

@@ -4,6 +4,8 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 
+#[cfg(target_os = "macos")]
+use dot_agent_deck_phone_net::Check;
 use dot_agent_deck_phone_net::{FROM_DAEMON, Layers, Start, TO_DAEMON, command, prepare, spawn};
 
 use crate::{attempts, system};
@@ -87,7 +89,13 @@ fn layers(asked: &Asked) -> Option<Layers<'_>> {
     Some(Layers {
         rules: asked.get("rules")?,
         explain: |error| say(&format!("explanation {}", error.escape_debug())),
-        check: asked.get("check").is_none_or(|check| check != "no"),
+        check: match asked.get("check").map(String::as_str) {
+            None => Check::AsAlways,
+            Some("no") => Check::LeftOut,
+            Some("report") => Check::Reported,
+            other => panic!("unknown check {other:?}"),
+        },
+        sandbox: asked.get("sandbox").is_none_or(|sandbox| sandbox != "no"),
     })
 }
 

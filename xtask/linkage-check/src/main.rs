@@ -235,6 +235,10 @@ mod merge_overlap_check;
 /// repo-relative string out of a directory walk and print it next to
 /// forward-slashed literals.
 mod paths;
+/// PRD #3113: nothing but the tests of `crates/phone-net` switches on the
+/// feature that can leave out its sandbox. Tests only.
+#[cfg(test)]
+mod phone_test_controls;
 /// Issue #648: the toolchain pins duplicated between `devbox.json` and
 /// `.github/workflows/`. Tests only, and Unix only — the rule itself lives in
 /// `scripts/check-pin-lockstep.sh`, which CI's `devbox` job also runs directly.

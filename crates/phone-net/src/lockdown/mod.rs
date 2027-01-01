@@ -13,6 +13,8 @@ mod seccomp;
 pub use linux::Layers;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::{confine, prepare};
+#[cfg(all(feature = "test-controls", target_os = "macos"))]
+pub use macos::Check;
 #[cfg(target_os = "macos")]
 pub use macos::Layers;
 #[cfg(target_os = "macos")]

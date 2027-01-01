@@ -545,44 +545,137 @@ fn confine_007_open_files_are_limited() {
     assert_eq!(confined.answers()["set_limit"], Err(EPERM));
 }
 
-/// Scenario: The profile gets one more rule that opens a hole, or one that the
-/// system does not accept. Each time the process ends with the reason, before
-/// it says that it is ready.
+/// Scenario: The sandbox is left out, or the profile gets one more rule that
+/// opens a hole, or one that the system does not accept. Each time the process
+/// ends with the reason, before it says that it is ready.
 #[spec("phone/confine/008")]
 #[test]
 fn confine_008_the_self_check_finds_a_hole() {
-    let targets = Targets::new(true);
-    for (rules, refusal) in [
+    let targets = Targets::new(false);
+    let udp = owned(&["udp"]);
+    let mut wrong = Vec::new();
+    for (hole, refusal) in [
+        ("sandbox=no\nrules=", Refusal::CheckLocalSockets),
         (
-            "(allow file-read*) (allow syscall-unix (syscall-number 5 398))",
+            "rules=(allow file-read*) (allow syscall-unix (syscall-number 5 398))",
             Refusal::CheckFiles,
         ),
-        ("(allow network-outbound)", Refusal::CheckLocalSockets),
+        ("rules=(allow signal)", Refusal::CheckSignals),
         (
-            "(allow signal) (allow syscall-unix (syscall-number 37))",
-            Refusal::CheckSignals,
-        ),
-        (
-            "(allow process-fork) (allow syscall-unix (syscall-number 2))",
+            "rules=(allow process-fork) (allow syscall-unix (syscall-number 2))",
             Refusal::CheckPrograms,
         ),
         (
-            "(allow process-exec*) (allow syscall-unix (syscall-number 59))",
+            "rules=(allow process-exec*) (allow syscall-unix (syscall-number 59))",
             Refusal::CheckPrograms,
         ),
-        ("(allow network-outbound (remote tcp))", Refusal::CheckTcp),
         (
-            "(allow default) (allow syscall-unix)",
-            Refusal::CheckLocalSockets,
+            "rules=(allow network-outbound (remote tcp))",
+            Refusal::CheckTcp,
         ),
     ] {
-        let run = targets.run(&format!("rules={rules}\n"), &owned(&["udp"]));
-        assert_refused(run, refusal, rules);
+        let run = targets.run(&format!("{hole}\n"), &udp);
+        let lines = run.lines.clone();
+        let code = run.end().code();
+        if !lines.is_empty() || code != Some(refusal.exit_code()) {
+            wrong.push(format!("{hole}: {lines:?}, {code:?}"));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+
     // The system says what is wrong with this one.
-    let mut run = targets.run("rules=(allow no-such-operation)\n", &owned(&["udp"]));
+    let mut run = targets.run("rules=(allow no-such-operation)\n", &udp);
     assert!(run.lines.remove(0).starts_with("explanation "));
     assert_refused(run, Refusal::Seatbelt, "a rule that is none");
+}
+
+/// Scenario: The sandbox is left out, and each part of the self-check runs
+/// whatever the others found. Each notices by itself that what it tries is not
+/// refused. With the sandbox none of them finds anything.
+#[spec("phone/confine/008")]
+#[test]
+fn confine_008_each_part_of_the_self_check_finds_its_hole() {
+    for relay in [false, true] {
+        let targets = Targets::new(relay);
+        for (sandbox, expected) in [
+            (
+                "sandbox=no\n",
+                [
+                    "socket Err(CheckLocalSockets)",
+                    "file Err(CheckFiles)",
+                    "signal Err(CheckSignals)",
+                    "fork Err(CheckPrograms)",
+                    "exec Err(CheckPrograms)",
+                    "tcp Err(CheckTcp)",
+                    "relay-port Err(CheckTcp)",
+                ],
+            ),
+            (
+                "",
+                [
+                    "socket Ok(())",
+                    "file Ok(())",
+                    "signal Ok(())",
+                    "fork Ok(())",
+                    "exec Ok(())",
+                    "tcp Ok(())",
+                    "relay-port Ok(())",
+                ],
+            ),
+        ] {
+            let extra = format!("{sandbox}check=report\nrules=\n");
+            let run = targets.run(&extra, &owned(&["udp"]));
+            let parts: Vec<_> = run
+                .lines
+                .iter()
+                .filter_map(|line| line.strip_prefix("explanation "))
+                .collect();
+            assert_eq!(parts, expected, "{sandbox:?} relay {relay}");
+        }
+    }
+}
+
+/// Scenario: The profile gets one more rule that may open local sockets. A
+/// process without the self-check finds out whether it does. Where it does, and
+/// only there, one with the self-check ends for that reason.
+#[spec("phone/confine/008")]
+#[test]
+fn confine_008_the_self_check_agrees_with_the_attempt() {
+    let attempt = owned(&["unix_stream"]);
+    let mut wrong = Vec::new();
+    let mut opened = 0;
+    for relay in [false, true] {
+        for rules in [
+            "",
+            "(allow network-outbound)",
+            "(allow network*)",
+            "(allow network-outbound (remote unix-socket))",
+            "(allow network-outbound (subpath \"/private\") (subpath \"/Users\"))",
+        ] {
+            let targets = Targets::new(relay);
+            let tried = targets.run(&format!("check=no\nrules={rules}\n"), &attempt);
+            let opens = tried.answers().get("unix_stream") == Some(&Ok(()));
+            let run = targets.run(&format!("rules={rules}\n"), &attempt);
+            let started = run.lines.clone();
+            let code = run.end().code();
+            // Another reason, such as open TCP ports, is not about this.
+            let found = started.is_empty() && code == Some(Refusal::CheckLocalSockets.exit_code());
+            let line = format!(
+                "relay {relay}, {rules:?}: {:?}, then {started:?}, {code:?}",
+                tried.lines
+            );
+            println!("{line}");
+            opened += i32::from(opens);
+            if found != opens {
+                wrong.push(line);
+            }
+        }
+    }
+    if opened == 0 {
+        // Then only the test before this one shows that it finds the hole.
+        println!("NO RULE HERE OPENS LOCAL SOCKETS: this test shows nothing about the self-check");
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// Scenario: The process starts, and says that it is ready. What the self-check
