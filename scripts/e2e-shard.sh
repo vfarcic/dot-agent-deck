@@ -45,7 +45,7 @@ shard=$1
 shift
 
 version='test(=version_001_injected_build_env_reaches_the_binary)'
-lane1='binary(/^e2e_/) | (package(dot-agent-deck) & test(/(^|::)e2e_only[a-z0-9_]*::/))'
+lane1='binary(/^e2e_/) | ((package(dot-agent-deck) | package(dot-agent-deck-core)) & test(/(^|::)e2e_only[a-z0-9_]*::/))'
 
 case "$shard" in
   version)

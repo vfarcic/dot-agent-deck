@@ -3518,6 +3518,8 @@ fn the_crossbuild_check_and_the_release_share_the_cross_build_step() {
         VERIFY_BAKED_VERSION,
         "build.rs",
         "build_version_resolve.rs",
+        "build_version_emit.rs",
+        "src/build.rs",
     ] {
         assert!(
             code(&check).contains(&format!("- \"{path}\"")),

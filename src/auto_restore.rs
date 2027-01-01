@@ -3362,7 +3362,7 @@ fn would_be_raised(record: &LaunchRecord, elevated: Option<bool>) -> bool {
 /// run as this one does. Unit tests plan from records that name no deck, and
 /// run elevated on the build machines.
 fn this_deck_is_elevated() -> Option<bool> {
-    if cfg!(test) {
+    if crate::unit_test_process::is_unit_test() {
         return None;
     }
     crate::launch_records::deck_is_elevated()

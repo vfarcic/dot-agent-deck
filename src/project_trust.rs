@@ -755,14 +755,11 @@ impl TrustStore {
         if let Some(dir) = PROCESS_STATE_DIR.get() {
             return TrustStore::at(dir.clone());
         }
-        #[cfg(test)]
-        {
-            TrustStore::at(test_state_dir())
+        #[cfg(any(test, feature = "test-support"))]
+        if crate::unit_test_process::is_unit_test() {
+            return TrustStore::at(test_state_dir());
         }
-        #[cfg(not(test))]
-        {
-            TrustStore::at(crate::config::state_dir())
-        }
+        TrustStore::at(crate::config::state_dir())
     }
 
     /// Point [`Self::default_location`] — and [`crate::schedule_outcome`]'s
@@ -917,7 +914,7 @@ pub(crate) fn lock_named(dir: &TrustedDir, name: &str) -> io::Result<std::fs::Fi
     Ok(file)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_state_dir() -> PathBuf {
     static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
     DIR.get_or_init(|| crate::test_temp::tempdir().expect("a private trust-store directory"))

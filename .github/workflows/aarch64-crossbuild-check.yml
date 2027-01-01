@@ -76,6 +76,8 @@ on:
       - ".github/scripts/verify-baked-version.sh"
       - "build.rs"
       - "build_version_resolve.rs"
+      - "build_version_emit.rs"
+      - "src/build.rs"
       - ".github/workflows/aarch64-crossbuild-check.yml"
 
 permissions:

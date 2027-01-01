@@ -35,4 +35,4 @@ If you edit the validation in `prepare` or `tag-release.yml`, keep two propertie
 
 ## Where the code is
 
-The resolution is in `build_version_resolve.rs` at the repository root, as pure functions that both `build.rs` and `tests/build_version.rs` compile, because `cargo test` cannot reach code inside a build script. Keep it a module and not an `include!`: rustfmt does not follow `include!`, so the file would escape the format check. `lifecycle/version/001` (`tests/e2e_version_injection.rs`) rebuilds the binary with the variables set.
+The resolution is in `build_version_resolve.rs` at the repository root, as pure functions that both `build.rs` and `tests/build_version.rs` compile, because `cargo test` cannot reach code inside a build script. The git commands and the `cargo:` lines are in `build_version_emit.rs`, which `build.rs` and core's `src/build.rs` share, so that both library crates carry the same values. Keep it a module and not an `include!`: rustfmt does not follow `include!`, so the file would escape the format check. `lifecycle/version/001` (`tests/e2e_version_injection.rs`) rebuilds the binary with the variables set.

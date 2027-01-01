@@ -31,8 +31,8 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 pub use crate::self_upgrade::check::{RunResult, UpgradeCheck, is_this_tui};
 use crate::self_upgrade::{
-    CopyKind, Outcome, PlanAction, PlanLine, PlanOptions, ReleaseSource, SystemHost, UpgradeError,
-    UpgradePlan, detect, discover, plan,
+    CopyKind, PlanLine, PlanOptions, ReleaseSource, SystemHost, UpgradeError, UpgradePlan, detect,
+    discover, plan,
 };
 use crate::state::SharedState;
 
@@ -1085,7 +1085,9 @@ mod tests {
     #[test]
     fn a_brew_upgrade_that_did_not_move_is_not_installed() {
         use crate::self_upgrade::detect::{InstallMethod, Installation, Platform, Tools};
-        use crate::self_upgrade::{CopyKind, HomebrewFormula, PlanOptions, ProvenanceCheck};
+        use crate::self_upgrade::{
+            CopyKind, HomebrewFormula, Outcome, PlanOptions, ProvenanceCheck,
+        };
         let installation = Installation {
             copy: CopyKind::Cli,
             executable: "/opt/homebrew/Cellar/dot-agent-deck/0.46.0/bin/dot-agent-deck".into(),

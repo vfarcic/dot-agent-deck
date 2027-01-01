@@ -116,7 +116,7 @@ gh run view <run-id> --log-failed         # what actually failed
 Pass `--e2e` only when CI's run is missing, or for one test under `--filter`. First tell the user that it spawns real binaries and PTYs and takes tens of minutes. When you do run it, the **`e2e-real-coverage`** row matters more than the `e2e` row: a test that cannot run prints `SKIP: <reason>` and counts as **passed**. The skips are in `e2e-skips.txt`. If one covers the surface this PR changes, rerun it with skips turned into failures, and if it still cannot run, that surface is **UNVERIFIED**:
 
 ```bash
-cd <worktree> && DOT_AGENT_DECK_REQUIRE_REAL_E2E=1 cargo nextest run --features e2e <test-filter>
+cd <worktree> && DOT_AGENT_DECK_REQUIRE_REAL_E2E=1 cargo nextest run --workspace --features e2e <test-filter>
 # add `,e2e-live` to the feature list only if the filter names a lane-2 test AND you have your own agent credentials
 ```
 

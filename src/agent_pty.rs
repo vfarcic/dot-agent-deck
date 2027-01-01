@@ -17558,8 +17558,10 @@ impl AgentPtyRegistry {
     /// developer's real agent configs.
     fn repair_hooks_before_spawn(&self, agent: crate::event::AgentType) {
         #[cfg(test)]
-        self.hook_repairs.lock().unwrap().push(agent);
-        #[cfg(not(test))]
+        self.hook_repairs.lock().unwrap().push(agent.clone());
+        if crate::unit_test_process::is_unit_test() {
+            return;
+        }
         crate::inbox_hub::off_the_executor(move || {
             crate::hooks_refresh::repair_before_spawn(&agent);
         });
@@ -26884,24 +26886,33 @@ mod spawn_tests {
         ));
         assert!(spawn_dirs(None, None).is_empty());
 
-        // `src` exists relative to the test's working directory, the crate root.
+        // `platform` exists relative to the test's working directory, the crate
+        // root, which is the repository's `src/`.
         let registry = Arc::new(AgentPtyRegistry::new());
         let id = registry
             .spawn_agent(SpawnOptions {
                 command: Some("sleep 30"),
-                cwd: Some("src"),
+                cwd: Some("platform"),
                 ..SpawnOptions::default()
             })
             .expect("spawn in a relative directory");
-        assert!(registry.dir_in_use(&here.join("src")));
-        assert!(registry.hold_dir_for_removal(&here.join("src")).is_none());
+        assert!(registry.dir_in_use(&here.join("platform")));
+        assert!(
+            registry
+                .hold_dir_for_removal(&here.join("platform"))
+                .is_none()
+        );
 
         // A relative cwd learned after the spawn is resolved the same way.
         registry
-            .set_agent_label(&id, None, Some("tests".to_string()))
+            .set_agent_label(&id, None, Some("telemetry".to_string()))
             .unwrap();
-        assert!(registry.dir_in_use(&here.join("tests")));
-        assert!(registry.hold_dir_for_removal(&here.join("tests")).is_none());
+        assert!(registry.dir_in_use(&here.join("telemetry")));
+        assert!(
+            registry
+                .hold_dir_for_removal(&here.join("telemetry"))
+                .is_none()
+        );
         registry.close_agent_confirmed(&id).unwrap();
         registry.shutdown_all();
     }

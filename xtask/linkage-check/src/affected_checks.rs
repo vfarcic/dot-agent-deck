@@ -88,6 +88,8 @@ pub(crate) const XTASK_TESTS: &[&str] = &[
     "--exclude",
     "dot-agent-deck-test-harness",
     "--exclude",
+    "dot-agent-deck-core",
+    "--exclude",
     "agent-page",
 ];
 
@@ -1029,7 +1031,7 @@ mod tests {
         assert_eq!(
             xtask(),
             "cargo nextest run --workspace --exclude dot-agent-deck --exclude dot-agent-deck-desktop \
-             --exclude dot-agent-deck-test-harness --exclude agent-page"
+             --exclude dot-agent-deck-test-harness --exclude dot-agent-deck-core --exclude agent-page"
         );
     }
 
@@ -1097,8 +1099,12 @@ mod tests {
     /// (manifest dir, package name). The test harness crate (issue #2083)
     /// sits there, and it resolves every checkout path from the checkout root
     /// (`checkout_root()`), not from its own manifest dir, so its literals are
-    /// read against the root exactly as the root package's are.
-    const ROOT_SCANNED_CRATES: &[(&str, &str)] = &[("tests/common", "dot-agent-deck-test-harness")];
+    /// read against the root exactly as the root package's are. Core (issue
+    /// #3123) sits in `src/` and reads the checkout through `DAD_REPO_ROOT`.
+    const ROOT_SCANNED_CRATES: &[(&str, &str)] = &[
+        ("tests/common", "dot-agent-deck-test-harness"),
+        ("src", "dot-agent-deck-core"),
+    ];
 
     /// A literal in a scanned crate that names a narrowed path but is not a
     /// read of THIS checkout, with the reason. Each entry must still match
@@ -1165,6 +1171,8 @@ mod tests {
             .strip_prefix("src/")
             .and_then(|f| f.strip_suffix(".rs"))
             .map(|m| m.strip_suffix("/mod").unwrap_or(m))
+            // The upper crate's root is `src/app`, so that is no part of its paths.
+            .map(|m| m.strip_prefix("app/").unwrap_or(m))
             .filter(|m| *m != "lib" && *m != "main")
         {
             return Reader::RootLib(module.replace('/', "::"));
@@ -1188,6 +1196,8 @@ mod tests {
     fn reaches_the_checkout(source: &str) -> bool {
         [
             "CARGO_MANIFEST_DIR",
+            // Issue #3123: what core reads instead; its manifest dir is `src`.
+            "DAD_REPO_ROOT",
             // Issue #2083: the test harness crate's manifest dir is
             // `tests/common`, so its sources reach the checkout through this
             // helper, which resolves the checkout root, instead.
@@ -1525,7 +1535,7 @@ mod tests {
         for class in TEXT_CLASSES {
             for module in class.root_lib_modules {
                 let rel = module.replace("::", "/");
-                let source = [format!("src/{rel}.rs"), format!("src/{rel}/mod.rs")]
+                let source = [format!("src/app/{rel}.rs"), format!("src/app/{rel}/mod.rs")]
                     .iter()
                     .find_map(|f| std::fs::read_to_string(root.join(f)).ok())
                     .unwrap_or_else(|| {

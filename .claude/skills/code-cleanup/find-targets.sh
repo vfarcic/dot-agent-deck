@@ -163,6 +163,9 @@ case "$cmd" in
     mkdir -p "$out" || die "cannot create $out"
     args=(--in-place --test-tool nextest --no-shuffle -f "$file" -o "$out")
     [ -n "$re" ] && args+=(-F "$re")
+    # A mutant runs the tests of its own package alone, and those that cover a
+    # file of core (`src/Cargo.toml`) can be the root package's.
+    case "$file" in src/*) args+=(--test-package "dot-agent-deck,dot-agent-deck-core") ;; esac
     cargo mutants "${args[@]}" -- "$@" >"$tmp/mutants.log" 2>&1
     status=$?
     git diff --quiet HEAD -- "$file" \

@@ -183,7 +183,7 @@ Measured on 2026-10-26 on the development machine (16 cores) with an optimised b
 PRD #633's measurement of the Codex reader, which the generic reader keeps unchanged, was a median of 14 µs per poll and 7.5 µs idle ([Overhead](execution-accounting.md#overhead)). These are one reader's own costs, timed per poll after each appended line. The driver is `overhead_over_a_directory_of_claude_transcripts` in `src/telemetry/accounting.rs`, which prints aggregates only and does nothing unless its variable names a directory. `cargo test --release --lib` does not build on this branch (a test in `src/lock_rank.rs` uses a debug-only static), so it runs under an optimised profile that keeps debug assertions:
 
 ```sh
-DAD_ACCOUNTING_BENCH_CLAUDE_DIR=~/.claude/projects cargo test --config 'profile.accbench.inherits="release"' --config 'profile.accbench.debug-assertions=true' --profile accbench --lib telemetry::accounting::tests::overhead_over_a_directory_of_claude_transcripts -- --exact --nocapture
+DAD_ACCOUNTING_BENCH_CLAUDE_DIR=~/.claude/projects cargo test --config 'profile.accbench.inherits="release"' --config 'profile.accbench.debug-assertions=true' --profile accbench -p dot-agent-deck-core --lib telemetry::accounting::tests::overhead_over_a_directory_of_claude_transcripts -- --exact --nocapture
 ```
 
 #### A busy deck
@@ -215,7 +215,7 @@ One way to bring the backlog polls into microseconds was considered and not take
 The driver is `overhead_of_polling_a_busy_deck` in `src/telemetry/accounting/run_usage.rs`, which writes its records into a scratch directory under the test temp root, prints aggregates only and does nothing unless its variable is set:
 
 ```sh
-DAD_ACCOUNTING_BENCH_BUSY_DECK=1 cargo test --config 'profile.accbench.inherits="release"' --config 'profile.accbench.debug-assertions=true' --profile accbench --lib telemetry::accounting::run_usage::tests::busy_deck::overhead_of_polling_a_busy_deck -- --exact --nocapture
+DAD_ACCOUNTING_BENCH_BUSY_DECK=1 cargo test --config 'profile.accbench.inherits="release"' --config 'profile.accbench.debug-assertions=true' --profile accbench -p dot-agent-deck-core --lib telemetry::accounting::run_usage::tests::busy_deck::overhead_of_polling_a_busy_deck -- --exact --nocapture
 ```
 
 The deterministic half — an idle poll reads and parses nothing, an appended line is read once — is the unit test `an_idle_poll_reads_nothing_and_an_append_is_read_once`.

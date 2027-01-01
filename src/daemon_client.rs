@@ -6294,6 +6294,15 @@ pub(crate) async fn shutdown_over<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     }
 }
 
+/// Mirror the harness lock from `tests/daemon_protocol.rs`: `bind_socket`
+/// flips the process-global umask while binding, and a tempdir created
+/// inside that window inherits 0o600, breaking later binds. Hold this
+/// across tempdir+bind for any in-process attach server.
+#[cfg(all(any(test, feature = "test-support"), unix))]
+static BIND_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+// The scripted daemons below are offered to the upper crate's tests too.
+#[allow(clippy::items_after_test_module)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6482,13 +6491,6 @@ mod tests {
     use crate::daemon_protocol::{bind_attach_listener, serve_attach};
     #[cfg(unix)]
     use tokio::sync::broadcast;
-
-    /// Mirror the harness lock from `tests/daemon_protocol.rs`: `bind_socket`
-    /// flips the process-global umask while binding, and a tempdir created
-    /// inside that window inherits 0o600, breaking later binds. Hold this
-    /// across tempdir+bind for any in-process attach server.
-    #[cfg(unix)]
-    pub(super) static BIND_LOCK: Mutex<()> = Mutex::new(());
 
     #[cfg(unix)]
     async fn spawn_test_server() -> (TempDir, PathBuf, Arc<AgentPtyRegistry>) {
@@ -11669,9 +11671,7 @@ pub mod gate_fixture {
         /// `pane_id_env` of `pane` so a lookup by pane finds an agent.
         pub fn spawn(plan: impl Fn(usize) -> GateHello + Send + Sync + 'static) -> Self {
             let (dir, path, listener) = {
-                let _g = super::tests::BIND_LOCK
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
+                let _g = super::BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
                 let dir = tempfile::tempdir().unwrap();
                 let path = dir.path().join("gate.sock");
                 let listener = bind_attach_listener(&path).expect("bind the scripted daemon");
@@ -12326,9 +12326,7 @@ pub mod restart_fixture {
         /// tokio runtime.
         pub fn spawn(first: &'static str) -> Self {
             let (dir, path, listener) = {
-                let _g = super::tests::BIND_LOCK
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
+                let _g = super::BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
                 let dir = tempfile::tempdir().unwrap();
                 let path = dir.path().join("restart.sock");
                 let listener = bind_attach_listener(&path).expect("bind the scripted daemon");
