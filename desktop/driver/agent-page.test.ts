@@ -14,7 +14,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { type Deck, waitFor, withDeck } from "./harness.ts";
-import { answerQuestion, BRIEF, focusPage, newAgent, PANE, questionText, shellQuote, TERMINAL } from "./brief-page.ts";
+import { answerQuestion, BRIEF, focusPage, newAgent, PANE, questionText, shellQuote, steady, TERMINAL } from "./brief-page.ts";
 import { ENTER } from "./webdriver.ts";
 
 const PLACE = { left: 200, top: 200, width: 400, height: 300 };
@@ -275,15 +275,8 @@ test("agent_page_005 the native page stays inside a small, zoomed Brief (desktop
       return { slot, seen: { left: Math.max(0, seen.left), top: Math.max(0, seen.top), right: Math.min(innerWidth, seen.right), bottom: Math.min(innerHeight, seen.bottom) },
         shown: document.querySelector('.agent-page-enter') !== null, says: document.querySelector('.agent-page-slot').textContent };`);
     type Box = { left: number; top: number; right: number; bottom: number };
-    /** {@link layout}, once it has held still for a second: what is above the page can still change its height some two seconds after the page came. */
-    const settled = async () => {
-      let last = await layout(), since = Date.now();
-      return waitFor("the Brief's layout to hold still", async () => {
-        const now = await layout();
-        if (JSON.stringify(now) !== JSON.stringify(last)) [last, since] = [now, Date.now()];
-        return Date.now() - since >= 1_000 && now;
-      });
-    };
+    /** {@link layout}, once it held still for a second: what is above the page can still change its height some two seconds after the page came, and the page's view is placed a moment after the document. */
+    const settled = () => steady("the Brief's layout", layout, 1_000);
 
     await deck.session.setWindowRect({ width: 1024, height: 680 });
     const window = await deck.session.windowRect();

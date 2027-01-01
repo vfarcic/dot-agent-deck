@@ -29,11 +29,11 @@ export async function questionText(deck: Deck): Promise<string> {
   return deck.session.execute<string>("return document.querySelector(arguments[0]).textContent", [`${QUESTION} .agent-page-question-text`]);
 }
 
-/** What `measure` finds, once two readings half a second apart agree. For a place to press that is not in the app's own document: the Brief's layout can still move it after the page is there. Press right after it. */
-export async function steady<T>(description: string, measure: () => Promise<T>): Promise<T> {
+/** What `measure` finds, once two readings `apart` milliseconds apart agree. For a place to press that is not in the app's own document: the Brief's layout can still move it after the page is there. Press right after it. */
+export async function steady<T>(description: string, measure: () => Promise<T>, apart = 500): Promise<T> {
   let last = await measure();
   const { found } = await waitFor(`${description} to hold still`, async () => {
-    await new Promise((settle) => setTimeout(settle, 500));
+    await new Promise((settle) => setTimeout(settle, apart));
     const before = last;
     last = await measure();
     return JSON.stringify(last) === JSON.stringify(before) && { found: last };
