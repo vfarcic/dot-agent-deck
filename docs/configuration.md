@@ -140,7 +140,7 @@ cd your-project
 dot-agent-deck init              # or: dot-agent-deck init --path <dir>
 ```
 
-`init` writes a commented two-role orchestration (`orchestrator` and `worker`, both running `claude`) and prints `Created ./.dot-agent-deck.toml`. In a git repository it also adds `.dot-agent-deck/` to `.git/info/exclude`. It refuses to overwrite a file (`<path> already exists`, exit `1`).
+`init` writes a commented two-role orchestration (`orchestrator` and `worker`, both running `claude`) with the recommended `on_demand = true` ([On-demand workers](orchestration-on-demand.md)), and prints `Created ./.dot-agent-deck.toml`. In a git repository it also adds `.dot-agent-deck/` to `.git/info/exclude`. It refuses to overwrite a file (`<path> already exists`, exit `1`).
 
 ### Check it
 

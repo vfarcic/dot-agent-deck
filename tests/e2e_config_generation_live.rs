@@ -141,7 +141,7 @@ const WRITE_SETTLE: Duration = Duration::from_secs(30);
 /// hook is the end of a turn, and this rides out a status flicker around it.
 const IDLE_HOLD: Duration = Duration::from_secs(6);
 
-/// Scenario: Launch the deck in a two-file project without a config and start an interactive Haiku agent there. Open its pane with `1`, return to command mode with Ctrl+D, press `g` and confirm Yes; the agent receives the request and proposes without writing until approval is typed into its pane. Verify the written config passes `dot-agent-deck validate` and the agent names the project's uniquely named launcher in its proposal or file.
+/// Scenario: Launch the deck in a two-file project without a config and start an interactive Haiku agent there. Open its pane with `1`, return to command mode with Ctrl+D, press `g` and confirm Yes; the agent receives the request and proposes without writing until approval is typed into its pane. Verify the written config passes `dot-agent-deck validate`, sets `on_demand = true`, and the agent names the project's uniquely named launcher in its proposal or file.
 #[spec("dashboard/config-gen/003")]
 #[test]
 fn config_gen_003_a_real_agent_generates_a_valid_config_after_approval() {
@@ -152,7 +152,7 @@ fn config_gen_003_a_real_agent_generates_a_valid_config_after_approval() {
     run_config_request("config-gen-live", false);
 }
 
-/// Scenario: Start an interactive Haiku agent in a project with a valid user-written config, open its pane, press `g` in command mode and confirm Yes. Verify the received request names the existing file and the agent waits for approval before editing it; approve in the pane while requesting a uniquely named tester role. Check that the written config validates, adds that role to the existing orchestration, and preserves the original roles, their commands and the reviewer's description.
+/// Scenario: Start an interactive Haiku agent in a project with a valid user-written config, open its pane, press `g` in command mode and confirm Yes. Verify the received request names the existing file and the agent waits for approval before editing it; approve in the pane while requesting a uniquely named tester role. Check that the written config validates, adds that role to the existing orchestration without adding `on_demand` to it, and preserves the original roles, their commands and the reviewer's description.
 #[spec("dashboard/config-gen/004")]
 #[test]
 fn config_gen_004_a_real_agent_updates_a_config_preserving_user_content() {
@@ -366,6 +366,7 @@ fn run_config_request(fixture: &str, existing: bool) {
 
     // ---- 5. The deck accepts the file.
     validate_config(&deck, &workdir, &config);
+    assert_on_demand(&config, existing, &evidence(&deck, &socket, &agent_id));
     if existing {
         // Include the pane output if a real agent drops user-owned content:
         // that is evidence about the update request, not a reason to weaken it.
@@ -414,6 +415,31 @@ fn validate_config(deck: &TuiDeck, workdir: &Path, config: &str) {
         String::from_utf8_lossy(&validate.stdout),
         String::from_utf8_lossy(&validate.stderr)
     );
+}
+
+/// Issue #2774: a new orchestration states the recommended `on_demand = true`,
+/// and an existing one that does not set it is left without it.
+fn assert_on_demand(config: &str, existing: bool, evidence: &str) {
+    let parsed: toml::Value = toml::from_str(config).expect("config must be valid TOML");
+    let orchestrations = parsed
+        .get("orchestrations")
+        .and_then(toml::Value::as_array)
+        .expect("the config defines orchestrations");
+    for orchestration in orchestrations {
+        let name = orchestration.get("name").and_then(toml::Value::as_str);
+        let on_demand = orchestration
+            .get("on_demand")
+            .and_then(toml::Value::as_bool);
+        let expected = if existing && name == Some(USER_ORCHESTRATION) {
+            None
+        } else {
+            Some(true)
+        };
+        assert_eq!(
+            on_demand, expected,
+            "on_demand of orchestration {name:?}; config:\n{config}\n{evidence}"
+        );
+    }
 }
 
 fn assert_user_content(config: &str, evidence: &str) {

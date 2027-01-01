@@ -971,6 +971,42 @@ mod tests {
         assert_eq!(CONFIG_GEN_PROMPT_TEMPLATE.matches(WRITE_STEP).count(), 1);
     }
 
+    /// Issue #2774: every request that can add an orchestration recommends
+    /// `on_demand = true` for the ones it adds, says to leave an existing
+    /// orchestration's setting alone, and shows it in each example that is a
+    /// whole orchestration.
+    #[test]
+    fn request_recommends_on_demand_for_new_orchestrations_only() {
+        for existing in [
+            ExistingConfig::Absent,
+            ExistingConfig::File,
+            ExistingConfig::Symlink { dangling: false },
+            ExistingConfig::Unknown,
+        ] {
+            let request = config_gen_prompt_for("/home/user/my-project", &existing);
+            for needed in [
+                "**Set `on_demand = true` on every orchestration you add.** This is the recommended setting",
+                "An orchestration already in the file keeps its `on_demand` setting, or its lack of one, unless the user asks you to change it.",
+            ] {
+                assert!(request.contains(needed), "{existing:?} must say {needed:?}");
+            }
+            let examples: Vec<crate::project_config::ProjectConfig> = request
+                .split("```toml\n")
+                .skip(1)
+                .map(|rest| rest.split("```").next().unwrap())
+                .map(|example| toml::from_str(example).expect("the example parses"))
+                .collect();
+            assert_eq!(examples.len(), 2, "{existing:?}");
+            for example in examples {
+                assert!(!example.orchestrations.is_empty(), "{existing:?}");
+                assert!(
+                    example.orchestrations.iter().all(|o| o.on_demand),
+                    "{existing:?}: every example sets on_demand = true"
+                );
+            }
+        }
+    }
+
     /// The sentences of the create request that contradict an update: create
     /// a file, write the whole thing, write a fresh config, "Config created!".
     fn create_instructions(dir: &str) -> Vec<String> {
