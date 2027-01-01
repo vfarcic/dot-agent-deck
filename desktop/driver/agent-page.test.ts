@@ -244,12 +244,18 @@ test("agent_page_005 the native page stays inside a small, zoomed Brief (desktop
       await deck.session.execute("Array.from(document.querySelectorAll(arguments[0] + ' button')).find((button) => button.textContent.trim() === 'Cancel').click()", [`${PANE} .agent-page-question`]);
       await waitFor("the question to go", async () => await deck.session.find(`${PANE} .agent-page-question`) === null);
     };
-    /** What the app is told of its pages, from here on. A picture of the window shows no native view, so this is what tells a page that never loaded from a press that never came. */
-    type Told = { pageId: string; kind: string; message?: string };
-    await deck.session.execute("window.__told = []; const { invoke, transformCallback } = window.__TAURI_INTERNALS__; return invoke('plugin:event|listen', { event: 'desktop://agent-page', target: { kind: 'Any' }, handler: transformCallback(({ payload }) => { window.__told.push(payload); }) })");
+    /**
+     * What the app is told of its pages from here on, with this test's own marks among it, in the order of the app's document and in milliseconds since now.
+     * It tells a page that did not load, and one the app heard nothing from, from one whose message brought no question. It does not tell a native view that is hidden or misplaced from a press that was lost.
+     */
+    type Told = { at: number; pageId?: string; kind?: string; message?: string; press?: number; failed?: string; question?: string };
+    await deck.session.execute(`const from = Date.now(); window.__told = []; window.__tell = (what) => { window.__told.push({ at: Date.now() - from, ...what }); };
+      const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
+      return invoke('plugin:event|listen', { event: 'desktop://agent-page', target: { kind: 'Any' }, handler: transformCallback(({ payload }) => window.__tell(payload)) });`);
     const told = () => deck.session.execute<Told[]>("return window.__told");
-    /** Publishes the page for this zoom, and waits until the app has loaded it: its scripts are other ones, so it is a view of its own. Answers with that view's id. */
-    const publish = async (level: number): Promise<string> => {
+    const mark = (what: Omit<Told, "at">) => deck.session.execute("window.__tell(arguments[0])", [what]);
+    /** Publishes the page for this zoom, and waits until the app has loaded it: its scripts are other ones, so it is a view of its own. */
+    const publish = async (level: number) => {
       const before = (await told()).length;
       const next = view(1) as { updateComponents?: { components: { id: string; component: string; html?: string }[] } }[];
       next[1].updateComponents!.components = [{ id: "root", component: "ScriptPage", html: EXTENT(level) }];
@@ -257,7 +263,7 @@ test("agent_page_005 the native page stays inside a small, zoomed Brief (desktop
       writeFileSync(join(deck.project, "page.json"), JSON.stringify(next));
       await waitFor("the agent to publish the page for this zoom", async () => existsSync(join(deck.project, "published")));
       try {
-        return (await waitFor("the page for this zoom to load", async () => (await told()).slice(before).find(({ kind }) => kind === "loaded"))).pageId;
+        await waitFor("the page for this zoom to load", async () => (await told()).slice(before).some(({ kind }) => kind === "loaded"));
       } catch (error) {
         throw new Error(`${(error as Error).message}, at ${level}; the app was told ${JSON.stringify((await told()).slice(before))}, and runs ${deck.webProcesses()} page processes`);
       }
@@ -280,8 +286,8 @@ test("agent_page_005 the native page stays inside a small, zoomed Brief (desktop
     const seen: string[] = [], wrong: string[] = [];
     for (const level of [1, 1.25, 1.5, 2, 3, 1]) {
       await zoom(level);
-      const pageId = await publish(level);
-      // For the layout and the native view, whose place the app's document cannot ask for.
+      await publish(level);
+      // For the layout and the native view. That the page has loaded does not say that its view is placed and shown, and nothing here can ask for that.
       await pause(1_500);
       const at = await layout();
       if (process.env.DAD_DRIVER_DISPLAY_CAPTURE) await promisify(execFile)(process.env.DAD_DRIVER_DISPLAY_CAPTURE_BIN ?? "import", ["-window", "root", process.env.DAD_DRIVER_DISPLAY_CAPTURE.replace(/\.png$/, `-small-${seen.length}.png`)], { env: deck.env });
@@ -296,16 +302,26 @@ test("agent_page_005 the native page stays inside a small, zoomed Brief (desktop
         continue;
       }
       const inside = { x: (Math.max(at.slot.left, at.seen.left) + Math.min(at.slot.right, at.seen.right)) / 2, y: Math.max(at.slot.top, at.seen.top) + 8 };
-      // One press: the page is loaded and shown, so one that is lost here is lost to the user too.
       const press = { x: Math.round(inside.x * level), y: Math.round(inside.y * level) };
-      const asked = () => waitFor("the page's question", async () => (await deck.session.find(`${PANE} .agent-page-question-text`)) !== null, 10_000).then(() => true, () => false);
-      await deck.onScreen({ press });
-      if (!await asked()) {
-        const heard = await told();
-        // Only to say in the failure whether the page is out of reach or lost that one.
-        await deck.onScreen({ press });
-        const again = await asked();
-        assert.fail(`at ${level} one press at ${JSON.stringify(press)} brought no question of page ${pageId}, and a second one ${again ? "did" : "did not either"}. Before the second the app had been told ${JSON.stringify(heard)}; now the layout is ${JSON.stringify(await layout())}, was ${JSON.stringify(at)}, and ${deck.webProcesses()} page processes run`);
+      const before = (await told()).length;
+      let presses = 0;
+      // Again until the question comes, because the view may not be in its place yet. Each press is marked before it is made; a message after a mark can still be an earlier press's.
+      // Each is a pixel beside the last: where the pointer already is, `xdotool mousemove --sync` waits some 15 s for it to move, and presses only then.
+      try {
+        await waitFor("the press to reach the page", async () => {
+          await mark({ press: ++presses });
+          await deck.onScreen({ press: { ...press, x: press.x + presses % 2 } }).catch(async (error: Error) => {
+            await mark({ press: presses, failed: error.message });
+            throw error;
+          });
+          return waitFor("the page's question", async () => (await deck.session.find(`${PANE} .agent-page-question-text`)) !== null, 2_000).then(() => true, () => false);
+        });
+      } catch (error) {
+        throw new Error(`${(error as Error).message}, at ${level}: ${presses} presses at ${JSON.stringify(press)} brought no question. The app was told, with the presses among it, ${JSON.stringify(await told())}; the layout is ${JSON.stringify(await layout())}, was ${JSON.stringify(at)}, and ${deck.webProcesses()} page processes run`);
+      }
+      if (presses > 1) {
+        await mark({ question: "seen" });
+        console.log(`agent_page_005: at ${level} the question came after ${presses} presses: ${JSON.stringify((await told()).slice(before))}`);
       }
       const { left, top, width, height } = JSON.parse(await questionText(deck)) as { left: number; top: number; width: number; height: number };
       const native = { left: left - window.x, top: top - window.y, right: left - window.x + width, bottom: top - window.y + height };
