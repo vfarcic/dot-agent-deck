@@ -2132,19 +2132,21 @@ mod real_git {
     ///
     /// Every *fixture* command runs with the ambient git environment switched
     /// off, in three groups, because the claim below needs all three and used
-    /// to rest on only the first (issue #834):
+    /// to rest on only the first (issue #834). `test_git::isolate`, which
+    /// clears every inherited `GIT_*` variable, does most of it:
     ///
     /// - **Configuration** — `GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM` pointed
-    ///   at a path that does not exist, `HOME` and `XDG_CONFIG_HOME` inside
-    ///   the sandbox, an empty template dir so no system hook is installed,
+    ///   at a path that does not exist, an inherited `GIT_CONFIG` cleared,
+    ///   `HOME` and `XDG_CONFIG_HOME` inside the sandbox, no template dir, so
+    ///   that no hook is installed,
     ///   and the commit identity supplied by environment rather than config.
     /// - **Location** — every variable in [`AMBIENT_LOCATION_VARS`] cleared,
     ///   plus [`Sandbox::ceiling`] bounding the upward walk at the sandbox
     ///   root. Without this the `current_dir` each fixture command passes is
     ///   merely a suggestion: `GIT_DIR` overrides it outright, so an ambient
     ///   one made these fixtures read *and write* the repository it named.
-    /// - **New-repository format** — `GIT_DEFAULT_HASH` and
-    ///   `GIT_DEFAULT_REF_FORMAT` cleared, which is what the
+    /// - **New-repository format** — `GIT_DEFAULT_HASH` cleared and
+    ///   `GIT_DEFAULT_REF_FORMAT` set to `files`, which is what the
     ///   byte-identical claim below actually needs: ambient
     ///   `GIT_DEFAULT_HASH=sha256` builds SHA-256 fixtures on a developer's
     ///   machine against SHA-1 on a bare runner (measured, as is
@@ -2193,7 +2195,6 @@ mod real_git {
             );
             let root = dir.path().canonicalize().expect("canonicalize tempdir");
             fs::create_dir_all(root.join("home")).expect("mkdir home");
-            fs::create_dir_all(root.join("empty-template")).expect("mkdir template");
             Sandbox { _dir: dir, root }
         }
 
@@ -2242,28 +2243,17 @@ mod real_git {
         /// wrapper cannot express that.
         fn try_git(&self, cwd: &Path, args: &[&str]) -> Output {
             let mut cmd = Command::new("git");
+            crate::test_git::isolate(&mut cmd, &self.root);
             cmd.args(args)
                 .current_dir(cwd)
-                // Ambient configuration.
                 .env("HOME", self.at("home"))
                 .env("XDG_CONFIG_HOME", self.at("home/.config"))
-                .env("GIT_CONFIG_GLOBAL", self.at("no-such-gitconfig"))
-                .env("GIT_CONFIG_SYSTEM", self.at("no-such-gitconfig"))
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_TEMPLATE_DIR", self.at("empty-template"))
-                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GIT_TEMPLATE_DIR", "")
                 .env("GIT_AUTHOR_NAME", "linkage-check tests")
                 .env("GIT_AUTHOR_EMAIL", "tests@example.invalid")
                 .env("GIT_COMMITTER_NAME", "linkage-check tests")
                 .env("GIT_COMMITTER_EMAIL", "tests@example.invalid")
-                // Ambient new-repository format.
-                .env_remove("GIT_DEFAULT_HASH")
-                .env_remove("GIT_DEFAULT_REF_FORMAT")
-                // Ambient location discovery, which outranks `current_dir`.
                 .env("GIT_CEILING_DIRECTORIES", self.ceiling());
-            for var in AMBIENT_LOCATION_VARS {
-                cmd.env_remove(var);
-            }
             cmd.output()
                 .unwrap_or_else(|e| panic!("failed to invoke `git {}`: {e}", args.join(" ")))
         }

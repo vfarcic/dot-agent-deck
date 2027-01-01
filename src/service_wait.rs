@@ -36,6 +36,10 @@ pub enum Phase {
     Starting,
     /// It is stopped, failed, not installed, or serves other sockets.
     Settled,
+    /// systemd had not answered in time, so this says nothing about the
+    /// service. It is not [`Phase::Settled`]: on a starved machine that
+    /// started a daemon beside a service systemd was still stopping.
+    Unanswered,
 }
 
 /// How long a start waits for the service before it goes ahead anyway.
@@ -47,16 +51,47 @@ pub struct Bounds {
     /// is "starting" again every `RestartSec`, so this is what ends the wait
     /// for one that never comes up.
     pub starting: Duration,
+    /// While systemd has never said what the service is doing. [`ServiceWait`]
+    /// counts it from the first question that came back unanswered, and
+    /// [`leave_to_service`] from the start of its wait, so that the time of
+    /// that question counts too. This is what lets a daemon start on a machine
+    /// whose systemd never answers.
+    pub unanswered: Duration,
 }
 
 /// `total` covers systemd's default 90 s stop, which units installed before
 /// `TimeoutStopSec` was written into them have, plus the restart. `starting`
 /// covers `RestartSec` and the work a daemon does before it listens.
+/// `unanswered` is three or four questions ([`QUESTION_TIMEOUT`]), and with the
+/// login shell a daemon then reads it stays within what a client gives a remote
+/// deck's start ([`crate::daemon_start::REMOTE_START_WAIT`]).
 pub const BOUNDS: Bounds = Bounds {
     total: Duration::from_secs(120),
     starting: crate::daemon_attach::DAEMON_START_POLL_TIMEOUT
         .saturating_add(Duration::from_secs(5)),
+    unanswered: Duration::from_secs(10),
 };
+
+/// How long one question to systemd may take.
+const QUESTION_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The time [`wait_for_service`] runs on, so that its tests need not wait.
+trait Clock {
+    fn now(&self) -> Instant;
+    fn sleep(&self, time: Duration);
+}
+
+struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn sleep(&self, time: Duration) {
+        std::thread::sleep(time);
+    }
+}
 
 /// One wait for the service, bounded by [`Bounds`].
 #[derive(Debug)]
@@ -64,31 +99,71 @@ pub struct ServiceWait {
     bounds: Bounds,
     began: Instant,
     starting_since: Option<Instant>,
+    unanswered_since: Option<Instant>,
+    /// What systemd last said, when that was a reason to wait.
+    last: Option<Phase>,
 }
 
 impl ServiceWait {
     pub fn new(bounds: Bounds) -> Self {
+        Self::new_at(bounds, Instant::now())
+    }
+
+    fn new_at(bounds: Bounds, now: Instant) -> Self {
         Self {
             bounds,
-            began: Instant::now(),
+            began: now,
             starting_since: None,
+            unanswered_since: None,
+            last: None,
         }
     }
 
     /// Whether to go on waiting, given that nothing answers at the sockets and
-    /// the service is in `phase`.
+    /// the service is in `phase`. While systemd does not answer, what it last
+    /// said stands, under that phase's own bounds.
     pub fn goes_on(&mut self, phase: Phase) -> bool {
+        self.goes_on_at(phase, Instant::now())
+    }
+
+    fn goes_on_at(&mut self, phase: Phase, now: Instant) -> bool {
+        let phase = match (phase, self.last) {
+            (Phase::Unanswered, Some(last)) => last,
+            (said, _) => said,
+        };
         match phase {
             Phase::Settled => return false,
+            Phase::Unanswered => {
+                let since = *self.unanswered_since.get_or_insert(now);
+                if now.duration_since(since) >= self.bounds.unanswered {
+                    return false;
+                }
+            }
             Phase::Stopping => {}
             Phase::Starting => {
-                let since = *self.starting_since.get_or_insert_with(Instant::now);
-                if since.elapsed() >= self.bounds.starting {
+                let since = *self.starting_since.get_or_insert(now);
+                if now.duration_since(since) >= self.bounds.starting {
                     return false;
                 }
             }
         }
-        self.began.elapsed() < self.bounds.total
+        if phase != Phase::Unanswered {
+            self.last = Some(phase);
+        }
+        now.duration_since(self.began) < self.bounds.total
+    }
+
+    /// How much of the wait is left at `now` if systemd says nothing more.
+    fn left_at(&self, now: Instant) -> Duration {
+        let left = |since: Option<Instant>, bound: Duration| {
+            bound.saturating_sub(since.map_or(Duration::ZERO, |since| now.duration_since(since)))
+        };
+        let phase = match self.last {
+            None => left(self.unanswered_since, self.bounds.unanswered),
+            Some(Phase::Starting) => left(self.starting_since, self.bounds.starting),
+            Some(_) => Duration::MAX,
+        };
+        phase.min(left(Some(self.began), self.bounds.total))
     }
 }
 
@@ -96,27 +171,41 @@ impl ServiceWait {
 /// up meanwhile, so there is nothing left to start; `false` when the caller
 /// should start a daemon. A daemon that already answers before the wait begins
 /// is the caller's conflict to report, not a service to wait for.
+///
+/// `phase` is told how long its question may take. Questions and pauses both
+/// end with the wait, so a systemd that does not answer cannot stretch it.
 fn wait_for_service(
     bounds: Bounds,
     poll: Duration,
-    mut phase: impl FnMut() -> Phase,
+    clock: &impl Clock,
+    mut phase: impl FnMut(Duration) -> Phase,
     mut serving: impl FnMut() -> bool,
 ) -> bool {
     if serving() {
         return false;
     }
-    let mut wait = ServiceWait::new(bounds);
+    let began = clock.now();
+    let mut wait = ServiceWait::new_at(bounds, began);
+    wait.unanswered_since = Some(began);
     let mut told = false;
-    while wait.goes_on(phase()) {
+    loop {
+        let left = wait.left_at(clock.now());
+        if left.is_zero() {
+            break;
+        }
+        let said = phase(left.min(QUESTION_TIMEOUT));
+        if !wait.goes_on_at(said, clock.now()) {
+            break;
+        }
         if !told {
             told = true;
             tracing::info!(
                 unit = crate::daemon_service::SYSTEMD_UNIT,
-                "systemd is still stopping or starting the deck's service; waiting for its \
-                 daemon instead of starting one beside it (issue #2861)"
+                "systemd is still stopping or starting the deck's service, or has not answered; \
+                 waiting for its daemon instead of starting one beside it (issue #2861)"
             );
         }
-        std::thread::sleep(poll);
+        clock.sleep(poll.min(wait.left_at(clock.now())));
         if serving() {
             return true;
         }
@@ -124,7 +213,7 @@ fn wait_for_service(
     if told {
         tracing::warn!(
             unit = crate::daemon_service::SYSTEMD_UNIT,
-            waited_secs = wait.began.elapsed().as_secs(),
+            waited_secs = clock.now().duration_since(began).as_secs(),
             "the deck's service did not bring its daemon up; starting one without it"
         );
     }
@@ -142,7 +231,8 @@ pub fn leave_to_service() -> bool {
     wait_for_service(
         BOUNDS,
         Duration::from_millis(250),
-        || phase_at(&socket),
+        &SystemClock,
+        |within| phase_within(&socket, within),
         || listening(&socket),
     )
 }
@@ -156,23 +246,32 @@ pub fn under_service_manager() -> bool {
 
 /// The service's [`Phase`], for a deck whose hook or attach socket is
 /// `socket`. [`Phase::Settled`] when the service's daemon listens elsewhere,
-/// and when systemd cannot be asked: a start must not depend on it. Blocks on
-/// `systemctl` for up to three seconds.
+/// and when systemd cannot be asked: a start must not depend on it.
+/// [`Phase::Unanswered`] when it was asked and had not answered after
+/// [`QUESTION_TIMEOUT`], which is how long this waits for it.
 pub fn phase_at(socket: &Path) -> Phase {
+    phase_within(socket, QUESTION_TIMEOUT)
+}
+
+/// [`phase_at`], with `within` for the answer.
+fn phase_within(socket: &Path, within: Duration) -> Phase {
     #[cfg(target_os = "linux")]
     {
-        let Ok(shown) = crate::run_cgroup::systemctl_show(
-            crate::run_cgroup::Manager::User,
+        use crate::run_cgroup::{Manager, ShowError, systemctl_show};
+        match systemctl_show(
+            Manager::User,
             crate::daemon_service::SYSTEMD_UNIT,
             &["ActiveState", "Environment", "EnvironmentFiles"],
-        ) else {
-            return Phase::Settled;
-        };
-        phase_from(&shown, socket, crate::platform::paths::current_uid())
+            within,
+        ) {
+            Ok(shown) => phase_from(&shown, socket, crate::platform::paths::current_uid()),
+            Err(ShowError::TimedOut) => Phase::Unanswered,
+            Err(ShowError::Failed(_)) => Phase::Settled,
+        }
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = socket;
+        let _ = (socket, within);
         Phase::Settled
     }
 }
@@ -249,10 +348,24 @@ mod tests {
 
     const POLL: Duration = Duration::from_millis(1);
 
+    /// A clock that moves only when something waits on it.
+    struct TestClock(Cell<Instant>);
+
+    impl Clock for TestClock {
+        fn now(&self) -> Instant {
+            self.0.get()
+        }
+
+        fn sleep(&self, time: Duration) {
+            self.0.set(self.0.get() + time);
+        }
+    }
+
     fn bounds(total: u64, starting: u64) -> Bounds {
         Bounds {
             total: Duration::from_millis(total),
             starting: Duration::from_millis(starting),
+            unanswered: Duration::from_millis(30),
         }
     }
 
@@ -264,7 +377,8 @@ mod tests {
         let came_up = wait_for_service(
             bounds(60_000, 60_000),
             POLL,
-            || {
+            &SystemClock,
+            |_| {
                 asked.set(asked.get() + 1);
                 if asked.get() < 20 {
                     Phase::Stopping
@@ -287,24 +401,153 @@ mod tests {
             (Phase::Starting, bounds(60_000, 30)),
         ] {
             let began = Instant::now();
-            assert!(!wait_for_service(bounds, POLL, || phase, || false));
+            assert!(!wait_for_service(
+                bounds,
+                POLL,
+                &SystemClock,
+                |_| phase,
+                || false
+            ));
             let waited = began.elapsed();
             assert!(waited >= Duration::from_millis(30), "{phase:?}: {waited:?}");
             assert!(waited < Duration::from_secs(30), "{phase:?}: {waited:?}");
         }
     }
 
+    /// A systemd that answers late, as on a starved machine, has not said that
+    /// the service is gone: the wait goes on under what it said before, past
+    /// the bound for one that never answered, and ends with the service's
+    /// daemon.
+    #[test]
+    fn a_late_systemd_does_not_end_the_wait_for_a_stopping_service() {
+        let asked = Cell::new(0);
+        let came_up = wait_for_service(
+            bounds(60_000, 60_000),
+            Duration::from_millis(5),
+            &SystemClock,
+            |_| {
+                asked.set(asked.get() + 1);
+                match asked.get() {
+                    1 => Phase::Stopping,
+                    _ => Phase::Unanswered,
+                }
+            },
+            || asked.get() >= 20,
+        );
+        assert!(came_up, "gave up after {} questions", asked.get());
+    }
+
+    /// One late answer at the start does not end the wait either, and a
+    /// systemd that never answers does not leave the user without a daemon.
+    #[test]
+    fn a_systemd_that_has_not_answered_yet_is_asked_again_for_a_while() {
+        let asked = Cell::new(0);
+        assert!(wait_for_service(
+            Bounds {
+                unanswered: Duration::from_secs(60),
+                ..bounds(60_000, 60_000)
+            },
+            POLL,
+            &SystemClock,
+            |_| {
+                asked.set(asked.get() + 1);
+                match asked.get() {
+                    1 => Phase::Unanswered,
+                    _ => Phase::Stopping,
+                }
+            },
+            || asked.get() >= 5,
+        ));
+
+        let began = Instant::now();
+        assert!(!wait_for_service(
+            bounds(60_000, 60_000),
+            POLL,
+            &SystemClock,
+            |_| Phase::Unanswered,
+            || false
+        ));
+        let waited = began.elapsed();
+        assert!(waited >= Duration::from_millis(30), "{waited:?}");
+        assert!(waited < Duration::from_secs(30), "{waited:?}");
+    }
+
+    /// The time systemd takes not to answer counts too, however long the
+    /// questions take. A first answer that names a phase comes at once here, so
+    /// each bound is the whole wait; a slow one would start the bound for a
+    /// starting service later.
+    #[test]
+    fn a_question_that_is_not_answered_does_not_stretch_the_wait() {
+        for (said, bound) in [
+            (None, BOUNDS.unanswered),
+            (Some(Phase::Starting), BOUNDS.starting),
+            (Some(Phase::Stopping), BOUNDS.total),
+        ] {
+            let clock = TestClock(Cell::new(Instant::now()));
+            let began = clock.now();
+            let mut asked = Vec::new();
+            assert!(!wait_for_service(
+                BOUNDS,
+                Duration::from_millis(250),
+                &clock,
+                |within| {
+                    asked.push(within);
+                    match said {
+                        Some(said) if asked.len() == 1 => said,
+                        _ => {
+                            clock.sleep(within);
+                            Phase::Unanswered
+                        }
+                    }
+                },
+                || false,
+            ));
+            assert_eq!(
+                clock.now().duration_since(began),
+                bound,
+                "{said:?}: {asked:?}"
+            );
+            assert_eq!(asked[0], QUESTION_TIMEOUT, "{said:?}");
+            assert!(asked.len() > 3, "{said:?}: {asked:?}");
+            assert!(
+                asked
+                    .iter()
+                    .all(|within| !within.is_zero() && *within <= QUESTION_TIMEOUT),
+                "{said:?}: {asked:?}"
+            );
+        }
+    }
+
+    /// The bound for a systemd that has not answered runs inside the one for
+    /// the whole wait, and does not extend it.
+    #[test]
+    fn an_unanswered_question_does_not_outlast_the_whole_wait() {
+        let mut over = ServiceWait::new(Bounds {
+            unanswered: Duration::from_secs(60),
+            ..bounds(0, 60_000)
+        });
+        assert!(!over.goes_on(Phase::Unanswered));
+    }
+
     #[test]
     fn nothing_waits_for_a_settled_service_or_beside_a_daemon_that_already_answers() {
-        let wait =
-            |phase, serving| wait_for_service(bounds(60_000, 60_000), POLL, || phase, || serving);
+        let wait = |phase, serving| {
+            wait_for_service(
+                bounds(60_000, 60_000),
+                POLL,
+                &SystemClock,
+                |_| phase,
+                || serving,
+            )
+        };
         assert!(!wait(Phase::Settled, false));
         assert!(!wait(Phase::Starting, true), "a conflict is still reported");
     }
 
     /// The bounds cover the stop of a unit installed before `TimeoutStopSec`
     /// was written into it, and the work a started daemon does before it
-    /// listens.
+    /// listens. A daemon that waited for a systemd that never answers still
+    /// comes up within a client's wait for a remote deck's start.
     #[test]
     fn the_bounds_cover_systemds_default_stop_and_a_daemons_start() {
         let restart = Duration::from_secs(2);
@@ -315,6 +558,10 @@ mod tests {
                     + crate::daemon_attach::DAEMON_START_POLL_TIMEOUT
         );
         assert!(BOUNDS.starting > restart + crate::daemon_attach::DAEMON_START_POLL_TIMEOUT);
+        assert!(
+            BOUNDS.unanswered + crate::login_shell::CAPTURE_TIMEOUT
+                < crate::daemon_start::REMOTE_START_WAIT
+        );
     }
 
     #[cfg(target_os = "linux")]

@@ -14,7 +14,8 @@
 // The split exists because `cargo test` cannot reach code that lives inside a
 // build script: `build.rs` is compiled as its own binary and the test crate
 // cannot import from it. So everything worth testing lives here, as pure
-// functions taking their inputs as parameters, and everything impure (running
+// functions taking their inputs as parameters (`git_watch_paths` also asks the
+// file system which paths exist), and everything else impure (running
 // `git`, reading the process environment, `println!("cargo:…")`) stays in
 // `build.rs`.
 //
@@ -25,6 +26,8 @@
 //
 // Keep this file dependent only on `std` + `semver` — `semver` is listed in
 // both `[dependencies]` and `[build-dependencies]` so both units can see it.
+
+use std::path::PathBuf;
 
 use semver::Version;
 
@@ -241,36 +244,94 @@ pub fn build_needs_git(version_source: VersionSource, injected_build_id: Option<
 }
 
 /// The git-internal files (names for `git rev-parse --git-path`) whose change
-/// can move the composed build id, in emission order (PRD #103 M1.0, issue
-/// #2072).
+/// can move the composed build id, in emission order (PRD #103 M1.0, issues
+/// #2072 and #3123).
 ///
 /// `HEAD` catches a branch switch or a detached-HEAD move; the branch's ref
 /// file (`head_ref`, from `git symbolic-ref`) catches a commit on that branch;
-/// `packed-refs` catches a ref that lives only there; `logs/HEAD`, the
-/// worktree's HEAD reflog, is appended on every commit, checkout and reset, so
-/// it still catches a commit on a branch whose loose ref file did not exist
-/// when the build last ran; `index` catches a staged dirty/clean flip.
+/// `logs/HEAD`, the worktree's HEAD reflog, is appended on every commit,
+/// checkout and reset, so it still catches a commit on a branch whose loose ref
+/// file did not exist when the build last ran; `index` catches a staged
+/// dirty/clean flip. `reftable/tables.list` exists only in a repository with the
+/// `reftable` ref format, which has neither a branch ref file nor `logs/HEAD`.
 ///
-/// `build.rs` emits only the ones that exist: cargo treats a missing
-/// `rerun-if-changed` path as changed on *every* build, so a clone without
-/// `packed-refs` rebuilt the root crate on every command.
-/// A missing branch ref file is the one exception: `build.rs` watches the
-/// nearest existing directory of [`ref_ancestor_dirs`], so its creation by a
-/// commit or a reset is caught even without a reflog.
-pub fn git_watch_names(head_ref: Option<&str>) -> Vec<String> {
-    let mut names: Vec<String> = ["HEAD", "logs/HEAD", "index", "packed-refs"]
-        .into_iter()
-        .map(String::from)
+/// `packed-refs` is shared by every worktree, and deleting any packed branch or
+/// tag rewrites it, so it is watched only when `caught` is false: the branch has
+/// neither a ref file of its own nor a HEAD reflog to show its next commit.
+pub fn git_watch_names(head_ref: Option<&str>, caught: bool) -> Vec<String> {
+    let mut names = vec!["HEAD", "logs/HEAD", "index", "reftable/tables.list"];
+    if head_ref.is_some() && !caught {
+        names.push("packed-refs");
+    }
+    names.extend(head_ref);
+    names.into_iter().map(String::from).collect()
+}
+
+/// The paths `build.rs` watches: the [`git_watch_names`] that exist, found
+/// through `resolve` (`git rev-parse --git-path` in a build).
+///
+/// A missing path is left out, because cargo treats a missing
+/// `rerun-if-changed` path as changed on *every* build (issue #2072), so a clone
+/// without `packed-refs` rebuilt the root crate on every command.
+/// A branch with neither a ref file nor a HEAD reflog is the one exception: the
+/// nearest existing directory of [`ref_ancestor_dirs`] stands in for the ref
+/// file, so its creation by a commit or a reset is caught. That directory is
+/// shared with other worktrees' branches, and their commits change it too, so it
+/// is not watched while the reflog catches this worktree's own.
+///
+/// What that gives up, each until the next change to a watched path:
+///
+/// - **A tag change that reaches only `packed-refs`**, with no commit or switch
+///   after it: deleting a packed tag, or adding or moving one and packing it
+///   while this branch is packed already. `DAD_VERSION` stays old. Release
+///   builds do not depend on this, because they inject the version.
+/// - **Moving a packed branch from outside its worktree**, with `git update-ref`
+///   in another one or a push into it. The build id stays old while the sources
+///   are new, so the TUI's handshake can take a daemon with the older code for
+///   its own build.
+///
+/// One limit is older than this list: in a `reftable` repository with the HEAD
+/// reflog off, a linked worktree's commit moves only the shared tables, and the
+/// list found here is the worktree's own. A commit that leaves the index alone,
+/// such as an empty one, is then missed, with the same effect on the handshake.
+pub fn git_watch_paths(
+    head_ref: Option<&str>,
+    resolve: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Vec<PathBuf> {
+    // A file: packing a branch can leave an empty directory under its name.
+    let existing = |name: &str| resolve(name).filter(|path| path.is_file());
+    // Each of these two is looked for once: git can pack the branch between two
+    // looks, and neither its file nor the fallback below would be watched. One
+    // that has gone since makes cargo run the script again, which is safe.
+    let ref_file = head_ref.and_then(existing);
+    let reflog = existing("logs/HEAD");
+    let caught = ref_file.is_some() || reflog.is_some();
+    let mut paths: Vec<PathBuf> = git_watch_names(head_ref, caught)
+        .iter()
+        .filter_map(|name| match name.as_str() {
+            "logs/HEAD" => reflog.clone(),
+            name if Some(name) == head_ref => ref_file.clone(),
+            name => existing(name),
+        })
         .collect();
-    names.extend(head_ref.map(String::from));
-    names
+    // A branch with no ref file of its own gets one on its next commit or reset,
+    // creating any missing directories on the way.
+    if let Some(name) = head_ref.filter(|_| !caught) {
+        paths.extend(
+            ref_ancestor_dirs(name)
+                .iter()
+                .filter_map(|dir| resolve(dir))
+                .find(|dir| dir.is_dir()),
+        );
+    }
+    paths
 }
 
 /// The directories a missing loose ref file `ref_path` (`refs/heads/a/b`)
 /// would be created in, nearest first, down to and including its namespace
-/// (`refs/heads`), never above it: `build.rs` watches the first that exists
-/// (issue #2072), and a directory above the namespace would be `refs/` or the
-/// git dir itself, whose scan reaches every ref or every object.
+/// (`refs/heads`), never above it: [`git_watch_paths`] picks the first
+/// that exists (issue #2072), and a directory above the namespace would be
+/// `refs/` or the git dir itself, whose scan reaches every ref or every object.
 pub fn ref_ancestor_dirs(ref_path: &str) -> Vec<String> {
     let parts: Vec<&str> = ref_path.split('/').filter(|p| !p.is_empty()).collect();
     (2..parts.len())

@@ -3255,23 +3255,29 @@ pub fn send_gated_at_within(
     // a time stretches the exchange past it by no more than the one write
     // under way when it passes (`write_gated`).
     let question_deadline = std::time::Instant::now() + question_wait;
-    let Ok(mut client) = crate::platform::ipc::IpcClient::connect_timeout(path, question_wait)
-    else {
-        return not_confirmed(GATED_NO_DAEMON);
+    // A wait that ran out is told apart from a daemon that answered, closed or
+    // is not there: a starved daemon is none of those.
+    let unless_late = |error: std::io::Error, why| {
+        not_confirmed(match error.kind() {
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => GATED_NO_ANSWER,
+            _ => why,
+        })
     };
-    if write_gated(
+    let mut client = match crate::platform::ipc::IpcClient::connect_timeout(path, question_wait) {
+        Ok(client) => client,
+        Err(e) => return unless_late(e, GATED_NO_DAEMON),
+    };
+    if let Err(e) = write_gated(
         &mut client,
         format!("{question}\n").as_bytes(),
         question_deadline,
-    )
-    .is_err()
-    {
-        return not_confirmed("the question could not be sent");
+    ) {
+        return unless_late(e, "the question could not be sent");
     }
     let answer = match read_gated_line(&mut client, question_deadline) {
         Ok(Some(line)) => line,
         Ok(None) => return not_confirmed("the daemon closed the connection unanswered"),
-        Err(_) => return not_confirmed("no answer within the wait"),
+        Err(e) => return unless_late(e, "the daemon's answer could not be read"),
     };
     if let Err(refusal) = confirms(&answer) {
         return Gated::NotConfirmed {
@@ -3280,9 +3286,11 @@ pub fn send_gated_at_within(
         };
     }
     let reply_deadline = std::time::Instant::now() + reply_wait;
-    if arm_gated(&client, reply_deadline).is_err() {
-        return not_confirmed("the connection could not be bounded");
+    if let Err(e) = arm_gated(&client, reply_deadline) {
+        return unless_late(e, "the connection could not be bounded");
     }
+    // From here on part of the mutation may have been sent, so nothing below
+    // is `NotConfirmed`.
     if write_gated(
         &mut client,
         format!("{mutation}\n").as_bytes(),
@@ -3645,6 +3653,12 @@ pub fn send_delegate_addendum(signal: &crate::event::DelegateAddendumSignal) -> 
 /// The `why` of a [`Gated::NotConfirmed`] when nothing answered at the hook
 /// socket at all: no daemon is running.
 pub const GATED_NO_DAEMON: &str = "no daemon answered";
+
+/// The `why` of a [`Gated::NotConfirmed`] when the time ran out before anything
+/// but the question was sent. Nothing was sent, so trying again is safe. It does
+/// not say that the daemon is too old: a busy one is late too, and only one
+/// older than the question itself never answers it.
+pub const GATED_NO_ANSWER: &str = "no answer within the wait";
 
 /// PRD #2374: publish an agent card, only on a connection whose capabilities
 /// answer named [`crate::event::AGENT_CARD`], so an older daemon is never sent
@@ -9010,7 +9024,14 @@ mod gated_send_tests {
                 };
                 let record = |line: &str| seen.lock().unwrap()[index].push(line.trim().to_string());
                 match script.clone() {
-                    Script::Silent => std::thread::sleep(Duration::from_secs(2)),
+                    // Until the sender hangs up, so that however late it is
+                    // scheduled it meets no end of file.
+                    Script::Silent => {
+                        let mut more = String::new();
+                        if reader.read_line(&mut more).unwrap_or(0) > 0 {
+                            record(&more);
+                        }
+                    }
                     Script::Close => {}
                     Script::Answer(answer, delay) => {
                         std::thread::sleep(delay);
@@ -9083,13 +9104,17 @@ mod gated_send_tests {
     }
 
     fn send(stub: &Stub) -> Gated {
+        send_within(stub, Duration::from_millis(300), Duration::from_millis(500))
+    }
+
+    fn send_within(stub: &Stub, question_wait: Duration, reply_wait: Duration) -> Gated {
         send_gated_at(
             &stub.path,
             r#"{"message_type":"hook_capabilities","pane_id":"p"}"#,
             r#"{"message_type":"work_done_task","pane_id":"p","mode":{"kind":"uncorrelated"},"report":"r","timestamp":"2026-01-01T00:00:00Z"}"#,
             confirms_task_scoped_completion,
-            Duration::from_millis(300),
-            Duration::from_millis(500),
+            question_wait,
+            reply_wait,
         )
     }
 
@@ -9109,7 +9134,11 @@ mod gated_send_tests {
     #[test]
     fn protocol_024_a_silent_daemon_gets_no_report() {
         let stub = stub(Script::Silent);
-        assert!(matches!(send(&stub), Gated::NotConfirmed { .. }));
+        let sent = send(&stub);
+        assert!(
+            matches!(&sent, Gated::NotConfirmed { refusal: None, why } if *why == GATED_NO_ANSWER),
+            "{sent:?}"
+        );
         assert_eq!(mutations(&stub), 0);
     }
 
@@ -9181,12 +9210,28 @@ mod gated_send_tests {
             r#"{"task_scoped_completion":null}"#,
         ] {
             let stub = stub(Script::Answer(answer, Duration::ZERO));
+            // The stub answers at once, so the wait is only for a machine that
+            // is slow to run it.
+            let sent = send_within(&stub, Duration::from_secs(60), Duration::from_secs(60));
             assert!(
-                matches!(send(&stub), Gated::NotConfirmed { .. }),
-                "{answer}"
+                matches!(&sent, Gated::NotConfirmed { why, .. } if *why != GATED_NO_ANSWER),
+                "{answer}: {sent:?}"
             );
             assert_eq!(mutations(&stub), 0, "{answer}");
         }
+    }
+
+    /// A sender whose time for the report is over before it wrote any of it
+    /// sent nothing, and does not call the daemon that confirmed too old.
+    #[test]
+    fn a_report_with_no_time_left_to_send_it_is_not_sent() {
+        let stub = stub(Script::Confirm(None));
+        let sent = send_within(&stub, Duration::from_secs(60), Duration::ZERO);
+        assert!(
+            matches!(&sent, Gated::NotConfirmed { refusal: None, why } if *why == GATED_NO_ANSWER),
+            "{sent:?}"
+        );
+        assert_eq!(mutations(&stub), 0);
     }
 
     /// Scenario: A malformed answer, a closed connection, and an answer that arrives after the wait each withhold the report; nothing is sent after them.
