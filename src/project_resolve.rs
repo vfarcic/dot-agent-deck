@@ -961,7 +961,8 @@ pub fn capture_daemon_startup_cwd() {
 /// runs, and that a client takes from its own folder when they are relative.
 ///
 /// Not here, because the move changes nothing for them: the endpoints, which
-/// are pipe names on Windows; `DOT_AGENT_DECK_LOG`, opened before the move;
+/// are pipe names on Windows; `DOT_AGENT_DECK_LOG`, opened before the move, as
+/// is the daemon's own log, which makes its path absolute (`daemon_log`);
 /// `DOT_AGENT_DECK_BIN`, `XDG_CONFIG_HOME` and `OPENCODE_CONFIG_DIR`, whose
 /// relative values are ignored. An agent's own `CODEX_HOME`,
 /// `CLAUDE_CONFIG_DIR` and `PI_CODING_AGENT_DIR` are not here either: the agent

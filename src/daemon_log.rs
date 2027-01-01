@@ -145,6 +145,10 @@ fn lock(file: &File, deadline: Instant) -> bool {
 
 impl RotatingFile {
     fn open(path: PathBuf, max: u64) -> io::Result<Self> {
+        // The path is looked up again for each line, and a Windows daemon
+        // leaves the folder it was started in once this is open
+        // (`project_resolve::leave_startup_folder`).
+        let path = std::path::absolute(path)?;
         let file = open(&path)?;
         Ok(RotatingFile { path, max, file })
     }
@@ -451,6 +455,22 @@ mod tests {
         });
         assert!(std::fs::metadata(&path).unwrap().len() <= MAX);
         assert!(read(&archive).lines().all(|line| line.len() == 99));
+    }
+
+    /// A relative state directory: the log keeps to the file it opened when the
+    /// daemon goes on to work in another folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_relative_path_is_fixed_when_the_log_is_opened() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let here = std::env::current_dir().unwrap();
+        let mut relative: PathBuf = here.components().skip(1).map(|_| "..").collect();
+        relative.push(path_in(dir.path()).strip_prefix("/").unwrap());
+        assert!(relative.is_relative());
+        let mut log = RotatingFile::open(relative, 20).unwrap();
+        assert!(log.path.is_absolute(), "{}", log.path.display());
+        log.line(b"kept\n").unwrap();
+        assert_eq!(read(&path_in(dir.path())), "kept\n");
     }
 
     /// A pipe or a folder where the log should be is refused at once.
