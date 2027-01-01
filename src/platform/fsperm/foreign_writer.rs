@@ -148,6 +148,17 @@ pub(crate) enum Foreign {
 /// A deny ACE is not credited against an allow: that can refuse an object the
 /// deny would have saved, never accept one it would not.
 pub(crate) fn foreign_writer(security: &Security, role: Role, ours: &str) -> Option<Foreign> {
+    foreign_writer_except(security, role, ours, |_| false)
+}
+
+/// [`foreign_writer`] without the entries `harmless` says give nobody access.
+/// It is asked only about one that would be the answer.
+pub(crate) fn foreign_writer_except(
+    security: &Security,
+    role: Role,
+    ours: &str,
+    harmless: impl Fn(&AclEntry) -> bool,
+) -> Option<Foreign> {
     if !is_trusted(&security.owner, ours) {
         return Some(Foreign::Owner(security.owner.clone()));
     }
@@ -159,7 +170,8 @@ pub(crate) fn foreign_writer(security: &Security, role: Role, ours: &str) -> Opt
         .find_map(|ace| match ace.kind {
             super::ACE_ALLOWED | ACE_ALLOWED_CALLBACK => (ace.mask & role.dangerous() != 0
                 && !is_trusted(&ace.sid, ours)
-                && !OWNER_STAND_INS.contains(&ace.sid.as_str()))
+                && !OWNER_STAND_INS.contains(&ace.sid.as_str())
+                && !harmless(ace))
             .then(|| Foreign::Writer(ace.sid.clone())),
             kind if DENY_KINDS.contains(&kind) => None,
             kind => Some(Foreign::UnknownAce(kind)),

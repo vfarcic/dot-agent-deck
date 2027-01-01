@@ -14,6 +14,9 @@
 //! [`tests::every_permission_site_has_a_windows_counterpart_or_a_justification`]
 //! fails the build if any row claims a Windows no-op without saying why.
 
+/// Issue #3108: which entry of a folder Codex's own sandbox made.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod codex_sandbox;
 /// PRD #164: who besides the user could change a Windows object.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod foreign_writer;
@@ -101,6 +104,10 @@ pub(crate) use windows::{refuse_untrusted_file, set_open_without_following};
 // link that takes no privilege to create.
 #[cfg(all(windows, test))]
 pub(crate) use windows::tests::{grant_users, junction};
+
+// Issue #3108: what a restore test may expect depends on it.
+#[cfg(all(windows, test))]
+pub(crate) use windows::knows_every_account;
 
 /// An access-allowed ACE (`ACCESS_ALLOWED_ACE_TYPE`).
 #[cfg_attr(not(windows), allow(dead_code))]

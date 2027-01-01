@@ -1896,22 +1896,39 @@ fn verified_folder(
 /// What is started there without anybody asking would do what they wrote, such
 /// as the hooks of the project. On Unix [`verified_folder`] refuses such a
 /// folder for everybody. Blocking.
+///
+/// Codex's own sandbox leaves an entry on the folder that looks like another
+/// account's and is not (issue #3108). It is told from one by the record in the
+/// Codex home the daemon's agents use; an agent started with another home stays
+/// a person's to restore.
 fn folder_open_to_others(dir: &crate::project_resolve::VerifiedProjectDir) -> Option<String> {
     #[cfg(windows)]
     {
-        let path = dir.path().to_string_lossy();
-        let path = crate::platform::paths::without_verbatim_prefix(&path);
-        if matches!(dir.keeps_permissions(), Ok(false)) {
-            return Some(crate::interrupted_work::folder_unprotected_sentence(&path));
-        }
-        crate::platform::fsperm::untrusted_folder_writer(Path::new(&*path))
-            .map(|who| crate::interrupted_work::folder_open_sentence(&who))
+        folder_open_with(
+            dir,
+            crate::codex_hooks_manage::active_codex_home().as_deref(),
+        )
     }
     #[cfg(not(windows))]
     {
         let _ = dir;
         None
     }
+}
+
+/// [`folder_open_to_others`], with Codex's home at `codex_home`.
+#[cfg(windows)]
+fn folder_open_with(
+    dir: &crate::project_resolve::VerifiedProjectDir,
+    codex_home: Option<&Path>,
+) -> Option<String> {
+    let path = dir.path().to_string_lossy();
+    let path = crate::platform::paths::without_verbatim_prefix(&path);
+    if matches!(dir.keeps_permissions(), Ok(false)) {
+        return Some(crate::interrupted_work::folder_unprotected_sentence(&path));
+    }
+    crate::platform::fsperm::untrusted_folder_writer(Path::new(&*path), codex_home)
+        .map(|who| crate::interrupted_work::folder_open_sentence(&who))
 }
 
 /// `work`'s saved task in the verified folder `dir`

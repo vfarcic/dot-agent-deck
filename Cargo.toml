@@ -344,6 +344,9 @@ windows-sys = { version = "0.101", features = [
     # PRD #2828: `JOB_OBJECT_QUERY`, with which a later daemon asks for an
     # agent's job.
     "Win32_System_SystemServices",
+    # Issue #3108: whether the computer is in a domain, whose accounts it cannot
+    # know by itself (`platform::fsperm`).
+    "Win32_NetworkManagement_NetManagement",
     # PRD #2828: the command line the launch shim got (`telemetry::shim`).
     "Win32_System_Environment",
     # PRD #2828: whether a started process has opened its working folder
