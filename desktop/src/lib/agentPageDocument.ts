@@ -112,7 +112,7 @@ export const AGENT_PAGE_BRIDGE = fleetPageBridge({
   }
   var old = null;`,
   /* A link is the page's own until its scripts had the click: one that stopped it wanted something else. A link to a part of the page, or to a script, does what it does in a browser. */
-  link: `    if (!declared(el)) {
+  link: `    if (!declared(el) && opening(el) === null) {
       var address = web(hrefOf(el));
       if (address !== null) setTimeout(function () { if (!event.defaultPrevented) post({ type: "${FLEET_PAGE_ACTION}", kind: "open", url: address }); });
       return;

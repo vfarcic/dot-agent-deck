@@ -15,8 +15,9 @@ function bridgePage(html: string) {
   doc.documentElement.setAttribute("data-fleet-component", "page");
   doc.body.innerHTML = html;
   const postMessage = vi.fn();
-  new Function("document", "window", "parent", "Element", "getComputedStyle", "ResizeObserver", FLEET_PAGE_BRIDGE)(doc, win, { postMessage }, win.Element, win.getComputedStyle.bind(win), undefined);
-  return { doc, win, postMessage, remove: () => iframe.remove() };
+  const parent = { postMessage };
+  new Function("document", "window", "parent", "Element", "getComputedStyle", "ResizeObserver", FLEET_PAGE_BRIDGE)(doc, win, parent, win.Element, win.getComputedStyle.bind(win), undefined);
+  return { doc, win, parent, postMessage, remove: () => iframe.remove() };
 }
 
 describe("desktop/fleet-view — the page frame's document (PRD #2737)", () => {
@@ -49,6 +50,71 @@ describe("desktop/fleet-view — the page frame's document (PRD #2737)", () => {
       link.dispatchEvent(click);
       expect(click.defaultPrevented).toBe(true);
       expect(page.postMessage, "a rejected link must reach the frame's refusal handler").toHaveBeenCalledWith(expect.objectContaining({ type: FLEET_PAGE_ACTION, kind: "open", url }), "*");
+    } finally { page.remove(); }
+  });
+
+  const BADGE = { text: "#41 · open", tone: "info", title: "Pull request #41" };
+  /** The deck's marks with these badges, said to a page of {@link bridgePage} by its parent. */
+  const fill = (page: ReturnType<typeof bridgePage>, refs: Record<string, typeof BADGE>) =>
+    page.win.dispatchEvent(new page.win.MessageEvent("message", { data: { type: FLEET_PAGE_MARKS, componentId: "page", stages: [], holds: [], refs }, source: page.parent as unknown as Window }));
+  const presses = (page: ReturnType<typeof bridgePage>) => page.postMessage.mock.calls.map(([message]) => message).filter((message) => message.type === FLEET_PAGE_ACTION);
+
+  /// Scenario: the deck fills a badge, and the user presses it with the pointer, then with Enter. Each press opens the badge's target. A key held down, or Enter with Ctrl, opens nothing more. When the deck can no longer check the target, the badge is the page's own text again, out of the keyboard's reach, and a press of it opens nothing.
+  it("desktop/fleet-view/066: a filled badge is pressed with the pointer and the keyboard", () => {
+    const page = bridgePage('<p>PR <span id="badge" title="Mine" data-fleet-ref="pr:41">#41</span></p>');
+    try {
+      const badge = page.doc.getElementById("badge")!;
+      const enter = (init: KeyboardEventInit = {}) => badge.dispatchEvent(new page.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init }));
+      badge.click();
+      expect(presses(page), "a badge the deck has not filled in opens nothing").toEqual([]);
+      fill(page, { "pr:41": BADGE });
+      expect(badge).toHaveAttribute("role", "link");
+      expect(badge.tabIndex).toBe(0);
+      badge.focus();
+      fill(page, { "pr:41": { ...BADGE, text: "#41 · merged" } });
+      expect(page.doc.activeElement, "a badge that changes keeps the focus").toBe(badge);
+      badge.click();
+      enter();
+      enter({ repeat: true });
+      enter({ ctrlKey: true });
+      expect(presses(page)).toEqual([1, 2].map(() => expect.objectContaining({ kind: "open", url: "pr:41" })));
+      fill(page, {});
+      badge.click();
+      expect(presses(page)).toHaveLength(2);
+      expect(badge.outerHTML).toBe('<span id="badge" title="Mine" data-fleet-ref="pr:41">#41</span>');
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: a page puts a badge in a button that sends a prompt, in a deck link, in a web link, in an ordinary button, in the summary of a section, in the label of a checkbox, and in an element the page says is a button. Pressing a badge there does what the element around it does: the section opens and the box is ticked. The badge opens nothing and is no stop of its own for the keyboard.
+  it("desktop/fleet-view/066: a badge inside something pressed leaves the press to it", () => {
+    const badge = (id: string) => `<span id="${id}" data-fleet-ref="pr:41"></span>`;
+    const page = bridgePage(`<button data-fleet-prompt="Merge #41">${badge("sends")}</button><div data-fleet-open="issue:7">${badge("opens")}</div><a href="https://example.com/">${badge("links")}</a><button>${badge("plain")}</button><details><summary>${badge("summary")}</summary>More</details><label><input type="checkbox">${badge("label")}</label><div role="button" tabindex="0">${badge("role")}</div>`);
+    try {
+      fill(page, { "pr:41": BADGE });
+      for (const id of ["sends", "opens", "links", "plain", "summary", "label", "role"]) {
+        const el = page.doc.getElementById(id)!;
+        expect(el, id).toHaveTextContent("#41");
+        expect(el.hasAttribute("tabindex"), id).toBe(false);
+        expect(el.hasAttribute("data-deck-opens"), id).toBe(false);
+        el.click();
+      }
+      expect(presses(page).map(({ kind, text, url }) => [kind, text ?? url])).toEqual([["prompt", "Merge #41"], ["open", "issue:7"], ["open", "https://example.com/"]]);
+      expect(page.doc.querySelector("details")!.open).toBe(true);
+      expect(page.doc.querySelector("input")!.checked).toBe(true);
+    } finally { page.remove(); }
+  });
+
+  /// Scenario: a page puts `data-fleet-open` on a card and on a table row, neither of which the keyboard reaches by itself. Both take the focus and open their target on Enter; the row stays a row to a screen reader, and a button, which the browser presses for Enter, is left as the page wrote it.
+  it("desktop/fleet-view/066: any element that opens something is reached with the keyboard", () => {
+    const page = bridgePage('<div id="card" data-fleet-open="pr:41">Card</div><table><tbody><tr id="row" data-fleet-open="https://example.com/"><td>Row</td></tr></tbody></table><button id="button" data-fleet-open="issue:7">Issue</button>');
+    try {
+      fill(page, {});
+      const [card, row, button] = ["card", "row", "button"].map((id) => page.doc.getElementById(id)!);
+      for (const el of [card, row, button]) el.dispatchEvent(new page.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      expect(presses(page).map(({ url }) => url)).toEqual(["pr:41", "https://example.com/"]);
+      expect([card.tabIndex, row.tabIndex]).toEqual([0, 0]);
+      expect([card, row, button].map((el) => el.getAttribute("role"))).toEqual(["link", null, null]);
+      expect(button.hasAttribute("tabindex")).toBe(false);
     } finally { page.remove(); }
   });
 

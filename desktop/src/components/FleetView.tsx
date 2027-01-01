@@ -9,7 +9,7 @@ import { DISPLAY_LIMITS, clampAfter, clampText, codePointPrefix, displayActivity
 import { agentPageNeedsNative, agentPageOwnPress, agentPageSend, type AgentPagePlace, type AgentPageSendCallback } from "../lib/agentPage";
 import { appAgentPageNative } from "../lib/agentPageApp";
 import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, FLEET_TOO_LONG, fleetLeadingCommandProblem, fleetProse, fleetTypedProblem } from "../lib/fleetLimits";
-import { FLEET_PAGE_MAX_DECISION, FLEET_PAGE_MAX_TEXT, FLEET_PAGE_PREVIEW, fleetPageButtons, fleetPageMessage, fleetPageChoiceButton, fleetPagePressed, fleetPageSends, fleetPageTarget, fleetPageTargetKey, fleetPageTargetKeyValid, fleetPageTooLarge, isFleetPage, type FleetPageButton, type FleetPageButtonAt, type FleetPageChoice } from "../lib/fleetPage";
+import { FLEET_PAGE_MAX_DECISION, FLEET_PAGE_MAX_TEXT, FLEET_PAGE_PREVIEW, fleetPageButtons, fleetPageMessage, fleetPageChoiceButton, fleetPageOpenTitle, fleetPagePressed, fleetPageSends, fleetPageTarget, fleetPageTargetKey, fleetPageTargetKeyValid, fleetPageTooLarge, isFleetPage, type FleetPageButton, type FleetPageButtonAt, type FleetPageChoice } from "../lib/fleetPage";
 import { FLEET_REFUSED_STALE_VIEW, newFleetRequestId } from "../lib/bridge";
 import type { FleetForgotten, FleetLostPress } from "../lib/fleetPresses";
 import { fleetDispatcherBlocked, fleetDispatcherBusy, fleetListedUnconfirmed, fleetListedWaiting, fleetPageDeliveredPast } from "../lib/fleetPageAnswer";
@@ -1640,8 +1640,9 @@ interface FleetPageReview {
  * button marked `data-fleet-review` sends only once the user confirms its
  * text in the deck's own step under the page. A link button opens its web
  * page in the user's browser, or a deck target (`agent:`, `pr:`, `issue:`)
- * in the app; `data-fleet-ref` elements are filled with the deck's badge for
- * their target. The full record of each press is the frame's, in the dock
+ * from the deck's own fact; `data-fleet-ref` elements are filled with the
+ * deck's badge for their target, and pressing one opens that target the same
+ * way. The full record of each press is the frame's, in the dock
  * under the view ({@link PageProgress}); a link that did not open says why
  * here.
  */
@@ -2365,6 +2366,8 @@ function PagePreview({ node, ctx }: { node: Component; ctx: DrawContext }) {
       {reason !== undefined && <span className="fleet-page-hover-stage" data-testid={`fleet-view-page-hover-stage-${domIdentity(node.id)}`}>{reason}</span>}
       {hovered.kind === "prompt"
         ? <><span className="fleet-page-hover-label">Sends to {name}:</span><span className="fleet-delivery-text"><ExactText text={hovered.text} /></span></>
+        : fleetPageTarget(hovered.url) !== undefined
+        ? <span className="fleet-page-hover-label">{displayText(fleetPageOpenTitle(fleetPageTargetKey(hovered.url)), DISPLAY_LIMITS.message)}</span>
         : <><span className="fleet-page-hover-label">Opens in your browser:</span><span className="fleet-delivery-text">{displayText(hovered.url, FLEET_LIMITS.sentText)}</span></>}
       {more && <span className="fleet-page-hover-more" data-testid={`fleet-view-page-hover-more-${domIdentity(node.id)}`}>Longer than this box: scroll it, or press Page Down and Page Up while the button has focus.</span>}
     </div>
