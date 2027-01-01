@@ -19,17 +19,20 @@ test = false
 
 [dependencies]
 thiserror = "2"
-# With `signal`, as in the deck's binary: it changes what a runtime needs.
-tokio = { version = "1", features = ["io-util", "net", "rt", "signal", "time"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.192"
+
+# Each dependency only where its code is: `build-windows` fails on an unused one.
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+# With `signal`, as in the deck's binary: it changes what a runtime needs.
+tokio = { version = "1", features = ["io-util", "net", "rt", "signal", "time"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "0.4.8"
 seccompiler = "0.5"
 
-[dev-dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 dot-agent-deck-phone-net = { path = ".", features = ["test-controls"] }
 spec = { path = "../../xtask/spec" }
 tempfile = "3"
