@@ -77,7 +77,7 @@ struct RotatingFile {
     file: File,
 }
 
-/// How long a line waits for another daemon's to be written.
+/// How long a line waits for other daemons' to be written, in all its turns.
 const LOCK_WAIT: Duration = Duration::from_millis(50);
 
 fn open(path: &Path) -> io::Result<File> {
@@ -129,10 +129,9 @@ fn named(path: &Path) -> Option<(u64, u64)> {
 }
 
 /// Lock `file` against the other daemons on this state directory. Not for
-/// longer than [`LOCK_WAIT`], so a stopped one never stops this one: `false`
+/// longer than until `deadline`, so a stopped one never stops this one: `false`
 /// then. A filesystem without locks counts as locked.
-fn lock(file: &File) -> bool {
-    let deadline = Instant::now() + LOCK_WAIT;
+fn lock(file: &File, deadline: Instant) -> bool {
     loop {
         match file.try_lock() {
             Ok(()) | Err(TryLockError::Error(_)) => return true,
@@ -165,8 +164,9 @@ impl RotatingFile {
             line
         };
         // A few turns are enough, as each needs another rotation.
+        let deadline = Instant::now() + LOCK_WAIT;
         for _ in 0..4 {
-            if self.turn(line)? {
+            if self.turn(line, deadline)? {
                 return Ok(());
             }
         }
@@ -177,8 +177,8 @@ impl RotatingFile {
     /// is not when the file is no longer the one at the path, or was full and
     /// has been rotated. The one at the path is open then, and not locked, so
     /// another daemon may fill it first: it takes a turn of its own.
-    fn turn(&mut self, line: &[u8]) -> io::Result<bool> {
-        if !lock(&self.file) {
+    fn turn(&mut self, line: &[u8], deadline: Instant) -> io::Result<bool> {
+        if !lock(&self.file, deadline) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         // Asked with the lock held: it says who may rotate this file only
@@ -391,14 +391,32 @@ mod tests {
         let mut other = RotatingFile::open(path.clone(), 20).unwrap();
         one.line(b"first 789\n").unwrap();
         one.line(b"second 89\n").unwrap();
-        assert!(!one.turn(b"third 789\n").unwrap(), "only rotates");
+        let deadline = Instant::now() + LOCK_WAIT;
+        assert!(!one.turn(b"third 789\n", deadline).unwrap(), "only rotates");
         other.line(b"other 1 9\n").unwrap();
         other.line(b"other 2 9\n").unwrap();
-        assert!(!one.turn(b"third 789\n").unwrap(), "full again");
-        assert!(one.turn(b"third 789\n").unwrap());
+        assert!(!one.turn(b"third 789\n", deadline).unwrap(), "full again");
+        assert!(one.turn(b"third 789\n", deadline).unwrap());
         assert_eq!(read(&path), "third 789\n");
         let archive = dir.path().join(format!("{FILE_NAME}.1"));
         assert_eq!(read(&archive), "other 1 9\nother 2 9\n");
+    }
+
+    /// A turn whose line has waited out its time gives up on a locked file at
+    /// once, and the line is dropped.
+    #[test]
+    fn a_later_turn_gets_no_new_wait_for_a_locked_file() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let path = path_in(dir.path());
+        let mut log = RotatingFile::open(path.clone(), 20).unwrap();
+        let other = open(&path).unwrap();
+        assert!(lock(&other, Instant::now()));
+        let late = log.turn(b"late\n", Instant::now());
+        assert_eq!(late.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(log.line(b"late\n").is_err());
+        other.unlock().unwrap();
+        log.line(b"on time\n").unwrap();
+        assert_eq!(read(&path), "on time\n");
     }
 
     /// Two daemons filling one log at once: each rotation keeps a full file as
