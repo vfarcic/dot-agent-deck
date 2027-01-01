@@ -267,4 +267,27 @@ test.describe("opening an agent puts the keyboard in its terminal (issue #2685)"
     await page.keyboard.press("Escape");
     await expect(overlay).toHaveCount(0);
   });
+
+  /**
+   * Scenario: open an agent from the Dashboard while its terminal has more
+   * rows than the pane has room for, as just after the window got smaller.
+   * The header, the strip below it and the row of tabs stay
+   * where they are and as tall as they were, so nothing under the pointer
+   * moves once the terminal has the right number of rows.
+   */
+  test("a terminal taller than the pane does not squeeze the rows above it", async ({ page }) => {
+    await openOverview(page, "crowded");
+    await page.getByRole("row", { name: "Open Changelog sweep agent", exact: true }).click({ position: ROW_EDGE });
+
+    const overlay = page.getByTestId("agent-pane-overlay");
+    await expect(overlay.locator(".xterm-screen")).toBeVisible();
+    const rows = () => overlay.evaluate((root) => [".agent-header", ".agent-instruments", ".agent-tabs", ".agent-panels"].map((name) => {
+      const box = root.querySelector(name)!.getBoundingClientRect();
+      return { name, top: Math.round(box.top), height: Math.round(box.height) };
+    }));
+    const before = await rows();
+    await overlay.locator(".xterm-screen").evaluate((screen) => { (screen as HTMLElement).style.setProperty("height", "3000px", "important"); });
+    expect(await overlay.locator(".xterm-screen").evaluate((screen) => screen.getBoundingClientRect().height)).toBe(3000);
+    expect(await rows()).toEqual(before);
+  });
 });
