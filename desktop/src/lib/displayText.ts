@@ -226,7 +226,8 @@ export function clampAfter(value: string, max: number, process: (head: string) =
 /**
  * Sanitised text of several lines as one: each line break or tab, with the
  * white space around it, becomes one space, so the words on both sides stay
- * apart. The webview's copy of `src/untrusted_text.rs::one_safe_line`.
+ * apart. The webview's copy of `src/untrusted_text.rs::one_safe_line`, except
+ * that `trim()` here also removes U+FEFF, which Rust's `trim` keeps.
  */
 export function onOneLine(value: string): string {
   if (!LINE_BREAK.test(value)) return sanitizeText(value);

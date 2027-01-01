@@ -307,9 +307,11 @@ fn clean_opt(raw: Option<String>, max_bytes: usize) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// An id of the agent's own, without control and bidi characters. It is
-/// compared with the id on the agent's other events, so unlike text that is
-/// shown ([`clean`]), nothing in it is replaced.
+/// An id of the agent's own: control and bidi characters are removed, blanks
+/// at its ends are trimmed, and one over [`MAX_LABEL_BYTES`] is cut. Unlike in
+/// text that is shown ([`clean`]), a line break does not become a space. The
+/// id on the agent's other events is compared as it was sent, so an id that
+/// this changes does not match it.
 fn clean_id(raw: &str) -> Option<String> {
     let stripped = crate::untrusted_text::strip_control_and_bidi(raw, false);
     let id = crate::submitted_prompt::truncate_on_char_boundary(stripped.trim(), MAX_LABEL_BYTES);
