@@ -2,12 +2,14 @@
 # Which parts of CI a change needs: the `changes` job in
 # `.github/workflows/ci.yml` calls this.
 #
-# Usage: scripts/ci-changes.sh <event> <author> < changed-paths
+# Usage: scripts/ci-changes.sh <event> <author> [<list>] < changed-paths
 #   <event>   pull_request, push, merge_group or workflow_dispatch
 #   <author>  the pull request's author login; empty for anything else
+#   <list>    "complete" when stdin is known to be the whole list, so that an
+#             empty one means no file changed
 #   stdin     the changed paths, one per line: the files a PR view lists, those a
-#             push brought, or on a manual run those the branch changed. Empty
-#             stdin means "unknown", which selects everything.
+#             push brought, or on a manual run those the branch changed. Without
+#             "complete", empty stdin means "unknown", which selects everything.
 #
 # Prints `key=value` lines:
 #   devbox_only  a Renovate PR touching only devbox.json/devbox.lock: the Rust
@@ -22,6 +24,7 @@ set -euo pipefail
 
 event=${1:?usage: ci-changes.sh <event> <author> < changed-paths}
 author=${2-}
+list=${3-}
 files=$(cat)
 
 devbox_only=false
@@ -67,7 +70,7 @@ esac
 
 mobile=false
 if [ "$event" != merge_group ]; then
-  if [ -z "$files" ]; then
+  if [ -z "$files" ] && [ "$list" != complete ]; then
     mobile=true
   fi
   while IFS= read -r f; do

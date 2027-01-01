@@ -24,14 +24,18 @@
 # the app still broken. When the latest finished run is green, this therefore
 # looks for the newest run whose mobile jobs failed. Until a later push passes
 # them, the app's failed runs are a stretch of their own, and only their commits
-# hold its marks: another red in the meantime has its own message. It reads the
-# jobs of each red run and, once one has a mobile red, of the other runs, so a
-# tick costs about 100 API calls at most. It starts no job.
+# hold its marks: another red in the meantime has its own message.
+#
+# It starts no job. It costs API calls, and GITHUB_TOKEN has 1,000 an hour for
+# all workflows of the repository. So it looks at the newest MOBILE_WINDOW runs,
+# reads the jobs of a run once and stops when it has its answer. With no mobile
+# red, a check reads the jobs of the red runs among them and nothing else. The
+# worst case, every older run a mobile red, is 101 calls, 404 an hour.
 #
 # WHERE MARKS ARE READ for `main` itself. On every commit pushed after the
-# newest green finished run, whatever its run's state, not only on the stretch's finished runs: a
-# run being rerun drops out of the stretch, and its commit's marks must not
-# drop out with it (Greptile on #2899).
+# newest green finished run, whatever its run's state, not only on the
+# stretch's finished runs: a run being rerun drops out of the stretch, and its
+# commit's marks must not drop out with it (Greptile on #2899).
 #
 # HOW AN AGENT OWNS A RED. A commit status with context OWNER_CONTEXT on one of
 # those commits, set by the owning agent with `gh api` (the `merge-pr` skill
@@ -105,37 +109,96 @@ done
 # `main` untested or broken, which is red.
 GREEN='["success","skipped","neutral"]'
 
+# How many of the newest runs the mobile check looks at. Each costs at most two
+# API calls, one for its jobs and one for its commit's marks.
+MOBILE_WINDOW=50
+
 # Reads, eight at a time, how the mobile jobs of the runs on stdin ended, and
-# prints "<id> red", "<id> green" or "<id> none" (none started). The names are
-# the ones GitHub gives the jobs of the workflow `ci.yml`'s `mobile` job calls.
+# prints "<id> red", "<id> green" or "<id> none" (none started). A line of stdin
+# is a run's id and the path of its jobs. The names are the ones GitHub gives
+# the jobs of the workflow `ci.yml`'s `mobile` job calls.
 mobile_results() {
   # shellcheck disable=SC2016  # expanded by the inner bash
-  repo="$repo" GREEN="$GREEN" xargs -P 8 -I '{}' bash -c '
-    gh api "repos/$repo/actions/runs/$1/jobs?per_page=100" --jq "
+  repo="$repo" GREEN="$GREEN" xargs -P 8 -L 1 bash -c '
+    gh api "repos/$repo/actions/$2?per_page=100" --jq "
       [.jobs[] | select(.name | startswith(\"mobile / \")) | .conclusion | select(. != \"skipped\")]
       | \"$1 \" + if length == 0 then \"none\" elif all(. as \$c | $GREEN | index(\$c)) then \"green\" else \"red\" end"
-  ' _ '{}'
+  ' _
 }
 
-# The finished runs with an unfixed mobile red, newest first, as a JSON array.
+# Sets `stretch`, the finished runs with an unfixed mobile red, newest first, and
+# `shas`, the commits whose marks count for them. A run being rerun is read as
+# its attempt before ended: it is not in the stretch, but its commit's marks
+# count, and a pass of its mobile jobs still ends an older red. Fails when a
+# run's jobs cannot be read.
 mobile_stretch() {
-  local ids=() id results at="" i open=()
-  while read -r id; do ids+=("$id"); done < <(jq -r '.[].id' <<<"$finished")
-  results="$(jq -r --argjson g "$GREEN" '.[] | select(.conclusion as $c | $g | index($c) | not) | .id' <<<"$finished" \
-    | mobile_results)" || return 1
-  for i in "${!ids[@]}"; do
-    if grep -qx "${ids[i]} red" <<<"$results"; then at=$i; break; fi
+  local ids=() paths=() red=() done_=() results="" i id path state r at="" todo open="" marked=""
+  stretch='[]'; shas=""
+  while read -r id path state r; do
+    ids+=("$id"); paths+=("$path"); done_+=("$state"); red+=("$r")
+  done < <(jq -r --argjson g "$GREEN" --argjson n "$MOBILE_WINDOW" '
+    sort_by(.created_at) | reverse | .[:$n][]
+    | if .status == "completed" then "\(.id) runs/\(.id)/jobs finished \(if .conclusion as $c | $g | index($c) then "no" else "red" end)"
+      elif .run_attempt > 1 then "\(.id) runs/\(.id)/attempts/\(.run_attempt - 1)/jobs rerun red"
+      else empty end' <<<"$runs")
+
+  result_of() { awk -v id="$1" '$1 == id { print $2 }' <<<"$results"; }
+  # read_until <answers> <index>...: reads the runs not read yet, in this order
+  # and eight at a time, until one of them has one of the answers.
+  read_until() {
+    local want=$1 batch got j
+    shift
+    todo=()
+    for j in "$@"; do [ -n "$(result_of "${ids[j]}")" ] || todo+=("$j"); done
+    while [ "${#todo[@]}" -gt 0 ]; do
+      batch="$(for j in "${todo[@]:0:8}"; do echo "${ids[j]} ${paths[j]}"; done)"
+      got="$(mobile_results <<<"$batch")" || return 1
+      results="$results$got"$'\n'
+      if grep -qE " ($want)\$" <<<"$got"; then return 0; fi
+      if [ "${#todo[@]}" -le 8 ]; then return 0; fi
+      todo=("${todo[@]:8}")
+    done
+  }
+
+  # The newest mobile red is in a red run, so the green ones can wait.
+  local maybe=() newer=() older=()
+  for i in "${!ids[@]}"; do if [ "${red[i]}" = red ]; then maybe+=("$i"); fi; done
+  [ "${#maybe[@]}" -gt 0 ] || return 0
+  read_until 'red|green' "${maybe[@]}" || return 1
+  for i in "${maybe[@]}"; do
+    case "$(result_of "${ids[i]}")" in
+      red) at=$i; break ;;
+      green) return 0 ;;
+    esac
   done
-  if [ -z "$at" ]; then echo '[]'; return; fi
-  # `at` is not 0: this runs only when the latest run is green.
-  results="$(printf '%s\n' "${ids[@]:0:at}" | mobile_results)" || return 1
-  if grep -q ' green$' <<<"$results"; then echo '[]'; return; fi
-  results="$(printf '%s\n' "${ids[@]:at}" | mobile_results)" || return 1
-  for i in "${ids[@]:at}"; do
-    if grep -qx "$i green" <<<"$results"; then break; fi
-    if grep -qx "$i red" <<<"$results"; then open+=("$i"); fi
+  [ -n "$at" ] || return 0
+
+  # Has a later run passed them? From the red on, so that after a fix the
+  # search ends at the fix.
+  for ((i = at - 1; i >= 0; i--)); do newer+=("$i"); done
+  if [ "${#newer[@]}" -gt 0 ]; then
+    read_until green "${newer[@]}" || return 1
+    for i in "${newer[@]}"; do if [ "$(result_of "${ids[i]}")" = green ]; then return 0; fi; done
+  fi
+
+  # Where did it start? Back to the pass before it.
+  for ((i = at; i < ${#ids[@]}; i++)); do
+    if [ "$(result_of "${ids[i]}")" = green ]; then break; fi
+    older+=("$i")
   done
-  jq -c --arg open "${open[*]}" '($open | split(" ")) as $o | map(select(.id | tostring | IN($o[])))' <<<"$finished"
+  read_until green "${older[@]}" || return 1
+  for i in "${older[@]}"; do
+    case "$(result_of "${ids[i]}")" in
+      green) break ;;
+      red)
+        marked="$marked ${ids[i]}"
+        if [ "${done_[i]}" = finished ]; then open="$open ${ids[i]}"; fi
+        ;;
+    esac
+  done
+  stretch="$(jq -c --arg ids "$open" '($ids | split(" ")) as $i | map(select(.id | tostring | IN($i[])))' <<<"$finished")"
+  shas="$(jq -r --arg ids "$marked" '($ids | split(" ")) as $i | sort_by(.created_at) | reverse
+    | .[] | select(.id | tostring | IN($i[])) | .head_sha' <<<"$runs" | awk '!seen[$0]++')"
 }
 
 # The newest 100 push runs on main. A red stretch longer than that is not
@@ -150,14 +213,13 @@ if [ "$(jq length <<<"$finished")" -eq 0 ]; then echo "NONE no finished run"; ex
 what=main
 latest="$(jq -c '.[0]' <<<"$finished")"
 if jq -e --argjson g "$GREEN" '.conclusion as $c | $g | index($c)' <<<"$latest" >/dev/null; then
-  stretch="$(mobile_stretch)" || { echo "NONE could not read the jobs of main's runs"; exit 2; }
+  mobile_stretch || { echo "NONE could not read the jobs of main's runs"; exit 2; }
   if [ "$(jq length <<<"$stretch")" -eq 0 ]; then
     echo "GREEN $(jq -r '.html_url' <<<"$latest")"
     exit 0
   fi
   what="the mobile app on main"
   latest="$(jq -c '.[0]' <<<"$stretch")"
-  shas="$(jq -r '.[].head_sha' <<<"$stretch" | awk '!seen[$0]++')"
 else
   stretch="$(jq -c --argjson g "$GREEN" '
     reduce .[] as $r ({done: false, out: []};

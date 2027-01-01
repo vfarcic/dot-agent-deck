@@ -244,21 +244,26 @@ jobs:
           HEAD: ${{ github.sha }}
         run: |
           set -euo pipefail
-          files=""
+          files="" list=""
           if [ "$EVENT" = pull_request ]; then
-            # `|| true` so a transient API failure reaches the script as an
-            # empty list, which it reads as "unknown" and answers with the
-            # full matrix, rather than failing this job and with it every job
-            # that `needs` it.
+            # `|| files=""` so a transient API failure, one between two pages
+            # included, reaches the script as an empty list, which it reads as
+            # "unknown" and answers with the full matrix, rather than failing
+            # this job and with it every job that `needs` it.
             # A renamed file counts by its old path too (`previous_filename`).
-            files=$(gh api "repos/$REPO/pulls/$PR_NUMBER/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)' || true)
+            files=$(gh api "repos/$REPO/pulls/$PR_NUMBER/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)') || files=""
           elif [ "$EVENT" != merge_group ]; then
             # Only `mobile` reads these. The API lists at most 300 files, so a
-            # full list counts as unknown.
-            files=$(gh api "repos/$REPO/compare/$BASE...$HEAD" \
-              --jq '.files | if length < 300 then .[] | .filename, (.previous_filename // empty) else empty end' || true)
+            # full list counts as unknown. An empty one is an answer: a manual
+            # run of a branch equal to `main` changes nothing.
+            if files=$(gh api "repos/$REPO/compare/$BASE...$HEAD" \
+              --jq 'if (.files | type) == "array" and (.files | length) < 300 then .files[] | .filename, (.previous_filename // empty) else error("no complete list") end'); then
+              list=complete
+            else
+              files=""
+            fi
           fi
-          printf '%s' "$files" | scripts/ci-changes.sh "$EVENT" "${PR_AUTHOR:-}" | tee -a "$GITHUB_OUTPUT"
+          printf '%s' "$files" | scripts/ci-changes.sh "$EVENT" "${PR_AUTHOR:-}" "$list" | tee -a "$GITHUB_OUTPUT"
       # Issue #326 — the version the binaries built in this run report. Every
       # checkout here is shallow and fetches no tags, so `build.rs`'s
       # `git describe` finds none and a build falls through to the `0.1.0`

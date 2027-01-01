@@ -89,6 +89,74 @@ fn ci_changes_002_no_other_job_waits_for_the_mobile_jobs() {
     }
 }
 
+/// `mobile` as the `changes` job of `ci.yml` answers it: runs that step's own
+/// script with a `gh` that serves `response`, or fails when there is none.
+fn mobile_from_the_changes_job(event: &str, response: Option<&str>) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let gh = dir.path().join("gh");
+    fs::write(
+        &gh,
+        "#!/usr/bin/env bash\nwhile [ \"$1\" != --jq ]; do shift; done\n\
+         [ -f \"$RESPONSE\" ] && jq -r \"$2\" \"$RESPONSE\"\n",
+    )
+    .expect("write gh");
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let served = dir.path().join("response.json");
+    if let Some(response) = response {
+        fs::write(&served, response).expect("write the response");
+    }
+    let ci = workflow("ci.yml");
+    let step = ci["jobs"]["changes"]["steps"]
+        .as_vec()
+        .expect("steps")
+        .iter()
+        .find(|step| step["id"].as_str() == Some("detect"))
+        .expect("the `detect` step");
+    let path = format!(
+        "{}:{}",
+        dir.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let out = Command::new("bash")
+        .args(["-c", step["run"].as_str().expect("a script")])
+        .current_dir(repo_root())
+        .env("PATH", path)
+        .env("RESPONSE", &served)
+        .env("GITHUB_OUTPUT", dir.path().join("output"))
+        .envs([("REPO", "o/r"), ("PR_NUMBER", "1"), ("PR_AUTHOR", "")])
+        .envs([("EVENT", event), ("BASE", "main"), ("HEAD", "abc")])
+        .output()
+        .expect("run bash");
+    assert!(out.status.success(), "{out:?}");
+    let out = String::from_utf8(out.stdout).expect("utf-8");
+    assert!(out.contains("mobile="), "{out}");
+    out.lines().any(|line| line == "mobile=true")
+}
+
+/// A manual run of a branch equal to `main` compares to no files, and that is an
+/// answer: it must not take an Android and a macOS runner. A list that could not
+/// be read, or that the API cut, is not one.
+#[test]
+fn ci_changes_004_an_empty_comparison_is_not_an_unknown_one() {
+    let files = |n: usize| {
+        let list = vec![r#"{"filename":"README.md"}"#; n].join(",");
+        format!(r#"{{"files":[{list}]}}"#)
+    };
+    for event in ["push", "workflow_dispatch"] {
+        assert!(!mobile_from_the_changes_job(event, Some(&files(0))));
+        assert!(!mobile_from_the_changes_job(event, Some(&files(299))));
+        assert!(mobile_from_the_changes_job(event, Some(&files(300))));
+        assert!(mobile_from_the_changes_job(event, Some("{}")));
+        assert!(mobile_from_the_changes_job(event, None));
+        assert!(mobile_from_the_changes_job(
+            event,
+            Some(r#"{"files":[{"filename":"a","previous_filename":"mobile/a"}]}"#)
+        ));
+    }
+    assert!(mobile_from_the_changes_job("pull_request", None));
+}
+
 /// The crate embeds an icon and the page when it compiles, and a clean checkout
 /// has neither.
 #[test]
