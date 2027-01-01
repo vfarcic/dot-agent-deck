@@ -198,6 +198,7 @@ The directory has no `.dot-agent-deck.toml`, so each run uses one `claude` agent
 ```toml
 [[orchestrations]]
 name = "release-audit"
+on_demand = true
 
 [[orchestrations.roles]]
 name = "orchestrator"

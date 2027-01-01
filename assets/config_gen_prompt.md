@@ -35,9 +35,9 @@ A `[[modes]]` block is ignored with a warning, so never propose one.
    - **What it never does**: implementation, review or audit work, however small — a one-line fix, a quick check of a worker's diff, a re-run of a failed test. That is worker territory; it delegates it. When unsure whether a step is coordination or work, it delegates.
    - **Its gates survive**: the user-validation gates in the workflow below still apply after the conversation is compacted or cleared.
 
-   Actions with side effects on shared state — push, merge, tag, publish — are better handled by a dedicated worker (typically `release`): `clear = false` lets it resume after a CI flake without restarting the whole flow, and a restricted-scope prompt prevents the agent from sliding into source edits when something goes wrong.
+   Actions with side effects on shared state — push, merge, tag, publish — are better handled by a dedicated worker (typically `release`): it can resume after a CI flake without restarting the whole flow (with `on_demand = true`, when the orchestrator sends the follow-up to the running worker's name, such as `release-1`; otherwise, with `clear = false`), and a restricted-scope prompt prevents the agent from sliding into source edits when something goes wrong.
 
-   **Context-handoff rule (MANDATORY in the orchestrator's `prompt_template`).** Workers cold-start with `clear = true` by default — they have NO memory of prior conversation, no access to other workers' outputs, and no shared scratchpad. Whatever the orchestrator sends as the task — passed with `--task-file` or with `--task` — is the entire context the worker has, plus the worker's own `prompt_template`. The composed orchestrator `prompt_template` MUST therefore include rules along these lines (adapt the wording to the project, but cover all three points):
+   **Context-handoff rule (MANDATORY in the orchestrator's `prompt_template`).** Workers cold-start: with `on_demand = true` every task sent to a role's name starts a new worker, and without it `clear = true` (the default) restarts the worker for each task. They have NO memory of prior conversation, no access to other workers' outputs, and no shared scratchpad. Whatever the orchestrator sends as the task — passed with `--task-file` or with `--task` — is the entire context the worker has, plus the worker's own `prompt_template`. The composed orchestrator `prompt_template` MUST therefore include rules along these lines (adapt the wording to the project, but cover all three points):
 
    > *"Every delegation must include all context the worker needs: file paths to read, the relevant spec path if applicable, exact error messages when retrying after a failure, and a brief summary of any prior worker's findings when chaining workers (e.g. coder → reviewer)."*
    >
@@ -66,6 +66,7 @@ Reference material for step 3. **Agent orchestrations** are multi-agent workflow
 ```toml
 [[orchestrations]]
 name = "orchestration-name"   # e.g., "code-review", "tdd-cycle"
+on_demand = true              # Recommended: start each worker when it gets a task, not at open
 # default = true              # Only when proposing SEVERAL — the one a scheduled task opens
 # extends = "other-name"      # Only when proposing SEVERAL — inherit that one's roles,
                               # then override below by role name (omit a field to keep the parent's)
@@ -96,12 +97,13 @@ description = "Reviews code changes for correctness, style, and edge cases"
 
 - **Exactly one `start = true` role**: This is the orchestrator. It receives the user's initial request and delegates to workers. dot-agent-deck auto-appends the available agents list and delegation protocol to the orchestrator's prompt.
 - **At least 2 roles** per orchestration (one orchestrator + at least one worker).
+- **Set `on_demand = true` on every orchestration you add.** This is the recommended setting: opening the orchestration starts only the orchestrator, and each task it sends to a role starts a new worker for it (`coder-1`, then `coder-2`), which stays open for follow-ups until it is closed. Write the line out, because an orchestration without it starts every role at open, and say in your proposal what it does, so the user can choose `on_demand = false` instead. An orchestration already in the file keeps its `on_demand` setting, or its lack of one, unless the user asks you to change it.
 - **All role names must be unique** within the orchestration.
 - **Role names must not be empty** and must not contain `..`, `/`, `\`, or null characters (they are used in file paths).
 - **Every role must have a non-empty `command`**.
 - **Worker `description`** is important — it's used to auto-build the orchestrator's available agents list. Use the library's `description` as-is unless the project changes the role's scope.
 - **Worker `prompt_template`** is optional standing instructions, NOT task instructions. The orchestrator provides task instructions each time via delegation.
-- **`clear = true` (default)**: Restarts the agent session between delegations for context isolation. Set `clear = false` for agents that need to resume after a failure (e.g. a `release` agent retrying after a CI hiccup).
+- **`clear = true` (default)**: Restarts the agent session between delegations for context isolation. Set `clear = false` for agents that need to resume after a failure (e.g. a `release` agent retrying after a CI hiccup). It has no effect with `on_demand = true`, where a task sent to a role's name always starts a new worker and a follow-up sent to a running worker's name (`release-1`) continues its conversation; keep the library's value anyway, for a user who turns `on_demand` off.
 - **`command`**: Use the full invocation form of a project launcher (discovered in step 1), matched by semantic intent — e.g. `command = "devbox run agent-strong"`, never just `"agent-strong"`, because devbox/npm/task scripts are not binaries on PATH. If the project has no launcher convention, fall back to a bare CLI that is on PATH; if multiple agent CLIs are available with no project signal, ask the user. Verify availability with `which <runner-or-binary>` before including it.
 - **One orchestration is the right answer for most projects.** Combine all relevant workers into it — the orchestrator routes each task to the right worker. Do NOT split a team across several orchestrations just because it has several kinds of worker.
 - **Propose more than one only when the project has genuinely different WORKFLOWS**, not different workers: a PRD/feature flow that needs a test-plan gate and a release step, versus a quick bug-fix flow that does not; or the same team wired to a second set of agent CLIs so contributors who only have one provider's credentials can still run it. If you propose several, name them for the workflow (`prd`, `issue`, `review`) or the provider (`anthropic`, `GPT`) — never `orchestration-1`.
@@ -116,6 +118,7 @@ Suppose you picked `coder` + `reviewer` + `auditor` from the role library and th
 ```toml
 [[orchestrations]]
 name = "dev-flow"
+on_demand = true
 
 [[orchestrations.roles]]
 name = "orchestrator"
@@ -129,9 +132,9 @@ Role boundary: you MAY read the spec to decide what to delegate next, write task
 Workflow:
 - Delegate implementation to coder.
 - After coder finishes, delegate to reviewer and auditor in parallel.
-- Resolve any blocking findings before moving on.
+- Send blocking findings to the coder that wrote the change, by its name (such as coder-1), and resolve them before moving on.
 
-Context handoff (CRITICAL): every worker cold-starts with no memory of prior conversation or other workers' outputs. Whatever you send as the task is the entire context they have. Therefore:
+Context handoff (CRITICAL): every new worker cold-starts with no memory of prior conversation or other workers' outputs. Whatever you send as the task is the entire context they have. Therefore:
 - Always include relevant file paths the worker should read (the spec, the files being modified, etc.).
 - When chaining workers (coder → reviewer), summarize the prior worker's relevant findings or list the files they changed.
 - When retrying after a failure, include the exact error message in the task.
@@ -160,7 +163,7 @@ description = "Audits code for security vulnerabilities and unsafe patterns"
 prompt_template = "Audit the change for security vulnerabilities. Report findings only."
 ```
 
-When proposing a `release` role, set `clear = false` on it so it can resume after a CI failure. The orchestrator's **pre-release human gate — the default specified in step 3** (summarize what to validate end-to-end and STOP for explicit user confirmation before delegating to `release`) — put it in the orchestrator's `prompt_template` once; do not also restate it inside `release`. What `release` itself adds is its two-phase shape: Phase 1 opens the PR via the project's release flow, then waits for CI and any automated PR review to settle, reports a findings summary (PR URL, per-check CI conclusions, review findings), and STOPS without merging; Phase 2 merges and closes the issue only when re-delegated with an explicit go-ahead. `release` never merges on its own initiative.
+When proposing a `release` role, set `clear = false` on it, so it can also resume after a CI failure if the user turns `on_demand` off, and have the orchestrator's `prompt_template` send every step after the first to the same `release` worker by its name (such as `release-1`). The orchestrator's **pre-release human gate — the default specified in step 3** (summarize what to validate end-to-end and STOP for explicit user confirmation before delegating to `release`) — put it in the orchestrator's `prompt_template` once; do not also restate it inside `release`. What `release` itself adds is its two-phase shape: Phase 1 opens the PR via the project's release flow, then waits for CI and any automated PR review to settle, reports a findings summary (PR URL, per-check CI conclusions, review findings), and STOPS without merging; Phase 2 merges and closes the issue only when re-delegated with an explicit go-ahead. `release` never merges on its own initiative.
 
 ## Role Library
 

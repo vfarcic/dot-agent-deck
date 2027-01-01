@@ -60,7 +60,7 @@ description = "The commands DOT Deck's orchestrator and worker agents run (deleg
 [[page]]
 slug = "orchestration-on-demand"
 title = "On-demand workers"
-description = "Start an orchestration's AI agent workers only when the orchestrator gives them a task, with on_demand = true: instances such as reviewer-2, follow-ups by name, instance list and instance close, restarts, and older daemons. Becomes the default in a later release."
+description = "Start an orchestration's AI agent workers only when the orchestrator gives them a task, with on_demand = true: instances such as reviewer-2, follow-ups by name, instance list and instance close, restarts, and older daemons. The recommended setting for a new orchestration."
 
 [[page]]
 slug = "orchestration-delivery"

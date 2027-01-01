@@ -33,7 +33,7 @@ These go **above the first table header**; below one, TOML attaches the key to t
 | `name` | string | no | the directory's name | Shown in the tab bar and on the `Orch: <name>` Mode chip; used by `dispatch --orchestration <name>` and a schedule's `shape = "orchestration:<name>"`. |
 | `default` | boolean | no | `false` | Marks the orchestration a run opens when nothing names one. See [Which orchestration a schedule opens](#which-orchestration-a-schedule-opens). |
 | `extends` | string | no | — | The `name` of another orchestration in the same file whose roles this one inherits. See [Sharing a workflow with `extends`](#sharing-a-workflow-with-extends). |
-| `on_demand` | boolean | no | `false` | Starts only the orchestrator when the orchestration opens; each task to a role starts a new instance of it. Inherited through `extends`. Will become the default in a later release; set `false` to keep every role starting at open. See [On-demand workers](orchestration-on-demand.md). |
+| `on_demand` | boolean | no | `false` | Starts only the orchestrator when the orchestration opens; each task to a role starts a new instance of it. Inherited through `extends`. Recommended: set `true`. Without it, every role starts when the orchestration opens. See [On-demand workers](orchestration-on-demand.md). |
 | `branches` | table | no | see the link | `base` and `role`: how a team started from a repository names its git branches, on a deck in a Kubernetes cluster. Each is inherited through `extends`. See [The team's branches](substrate-teams.md#the-teams-branches). |
 | `subscribe` | array of strings | no | `[]` | Announcement topics received by roles in this orchestration. See [Announcements and pooled jobs](orchestration-delegation.md#announcements-and-pooled-jobs). |
 | `roles` | array of tables | yes | — | The roles, written as `[[orchestrations.roles]]` entries. `validate` requires at least two after inheritance. A block that `extends` another may list only the roles it changes. |
@@ -50,7 +50,7 @@ These go **above the first table header**; below one, TOML attaches the key to t
 | `start` | boolean | no | `false` | `true` marks the orchestrator. `validate` requires exactly one role with `start = true`. |
 | `description` | string | no | — | What the role is for; the orchestrator reads it to choose a worker. |
 | `prompt_template` | string | no | — | Standing instructions: at the top of every task a worker receives, or in the orchestrator's context when it starts. |
-| `clear` | boolean | no | `true` | `true` starts a fresh agent for each task; `false` keeps the agent and its conversation ([What `clear` does to delivery](orchestration-delegation.md#what-clear-does-to-delivery)). |
+| `clear` | boolean | no | `true` | `true` starts a fresh agent for each task; `false` keeps the agent and its conversation. Has no effect with `on_demand = true` ([What `clear` does to delivery](orchestration-delegation.md#what-clear-does-to-delivery)). |
 | `subscribe` | array of strings | no | `[]` | Additional announcement topics received by this role. |
 | `take_offers` | array of strings | no | `[]` | Job pools this role can take work from. |
 
@@ -120,7 +120,7 @@ Roles are yours to define; the deck imposes no fixed set. When it [generates a c
 
 On a deck in a Kubernetes cluster, the agent also proposes a [`size`](substrate-teams.md#how-big-each-sandbox-is) for a role when the repository shows that the role needs one, and tells you why.
 
-Each suggested `prompt_template` has the worker report to the orchestrator (opening with done, blocked or needs a decision) rather than ask you, stay on the branch its task names, and stage only the files it changed. A `release` role keeps `clear = false` because a release spans several tasks (open the PR, wait for CI, merge).
+Each suggested `prompt_template` has the worker report to the orchestrator (opening with done, blocked or needs a decision) rather than ask you, stay on the branch its task names, and stage only the files it changed. A `release` role keeps `clear = false` because a release spans several tasks (open the PR, wait for CI, merge). With `on_demand = true`, `clear` has no effect: the orchestrator continues with the same worker by sending the next task to its name, such as `release-1`.
 
 ## Example orchestrations
 
@@ -131,6 +131,7 @@ Orchestrator → coder → reviewer and auditor in parallel → release.
 ```toml
 [[orchestrations]]
 name = "dev-flow"
+on_demand = true
 
 [[orchestrations.roles]]
 name = "orchestrator"
@@ -142,10 +143,10 @@ You coordinate the team. You never implement, review, or audit work yourself.
 Workflow:
 1. Delegate implementation to coder. Include the relevant spec path.
 2. After coder is done, delegate to reviewer and auditor in parallel. Include the files coder changed.
-3. If reviewer or auditor flags a blocking issue, re-delegate to coder with the exact finding.
+3. If reviewer or auditor flags a blocking issue, send the exact finding to the coder that made the change, by its name (such as coder-1).
 4. Repeat until reviewer and auditor are satisfied.
 5. Before delegating to release, summarise what to validate end-to-end and stop until the user confirms.
-6. Delegate the release flow to release.
+6. Delegate the release flow to release, and send any later release step to that same worker by its name (such as release-1).
 
 Workers start with no memory of this conversation. Include all context in the task: file paths,
 spec paths, error messages, findings.
@@ -192,6 +193,7 @@ Orchestrator → tester (writes failing tests) → coder (makes them pass) → t
 ```toml
 [[orchestrations]]
 name = "tdd"
+on_demand = true
 
 [[orchestrations.roles]]
 name = "orchestrator"
@@ -238,6 +240,7 @@ A project can define several `[[orchestrations]]` blocks, for different kinds of
 [[orchestrations]]
 name = "mixed"
 default = true
+on_demand = true
 
 [[orchestrations.roles]]
 name = "orchestrator"
@@ -265,7 +268,7 @@ name = "coder"
 command = "devbox run agent-coder-oc"
 ```
 
-`GPT` gets both roles with `mixed`'s `start`, `description` and `prompt_template`; only the commands differ.
+`GPT` gets `mixed`'s `on_demand`, and both roles with `mixed`'s `start`, `description` and `prompt_template`; only the commands differ.
 
 Rules:
 

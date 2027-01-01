@@ -15,13 +15,14 @@ Before you start, commit a `.dot-agent-deck.toml` with an [orchestration](orches
 
 ## The team's branches
 
-Each start makes one branch for the orchestrator, the **base branch**, and one for each worker. By default, a team called `build` with a role `coder` gets `deck/build/1a2b3c4d/base` and `deck/build/1a2b3c4d/coder`, where the third part is new for every start. A role that joins later gets a branch too, and in a team with [on-demand workers](orchestration-on-demand.md) each worker gets one when it starts, such as `deck/build/1a2b3c4d/coder-1`.
+Each start makes one branch for the orchestrator, the **base branch**, and one for each worker. By default, a team called `build` gets `deck/build/1a2b3c4d/base`, where the third part is new for every start. With [on-demand workers](orchestration-on-demand.md), the recommended setting, each worker gets its branch when it starts, such as `deck/build/1a2b3c4d/coder-1` for the first `coder`. Without them, each role gets one when the team starts, such as `deck/build/1a2b3c4d/coder`, and so does a role that joins later.
 
 **To name them differently every time**, put the patterns in the repository's `.dot-agent-deck.toml`:
 
 ```toml
 [[orchestrations]]
 name = "build"
+on_demand = true
 
 [orchestrations.branches]
 base = "team/{run}/main"
@@ -126,7 +127,7 @@ To be asked less, give each role a plain command, such as `claude --model sonnet
 
 ## Between tasks, and after a restart
 
-**A worker keeps its sandbox and its clone between tasks**, one with `clear = true` too: its conversation starts fresh, and its next task is fetched into the same clone. Files an earlier task left uncommitted are still there. The worker is told to leave them out of its commits, and that it may move or delete one that is in the way.
+**A worker keeps its sandbox and its clone between tasks**, one with `clear = true` too: its conversation starts fresh, and its next task is fetched into the same clone. With on-demand workers, a follow-up sent to a running worker, such as `coder-1`, continues its conversation in the same clone, and a task sent to the role `coder` starts a new worker with a sandbox and a clone of its own. Files an earlier task left uncommitted are still there. The worker is told to leave them out of its commits, and that it may move or delete one that is in the way.
 
 **When the deck restarts**, the team keeps running, and each agent keeps its role, its task and its clone. The orchestrator may be told `a task may not have arrived`: that task was sent just before the restart and is not sent again, so the orchestrator checks and decides whether to repeat it. See [When the deck restarts](substrate.md#when-the-deck-restarts).
 
