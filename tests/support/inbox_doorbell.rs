@@ -952,15 +952,16 @@ pub fn is_ring_line(line: &str, id: &str) -> bool {
     })
 }
 
-/// Whether `line` is a whole doorbell line for some message: [`is_ring_line`]
-/// with an id and a command word of one word each.
+/// Whether `line` is a whole token-led doorbell line for some message: an id of
+/// one word, and one shell word as the command, which a path with a space in it
+/// is once the deck has quoted it.
 fn is_whole_ring_line(line: &str) -> bool {
-    let one_word = |s: &str| !s.is_empty() && !s.contains(char::is_whitespace);
-    token_led(line)
-        .and_then(|rest| rest.strip_prefix(PREFIX)?.split_once(WAITING))
-        .is_some_and(|(id, _)| {
-            one_word(id) && is_ring_line(line, id) && command_word(line).is_some_and(one_word)
-        })
+    let whole = format!(
+        r"^\([a-z]{{6}}\){}\S+{}$",
+        regex::escape(PREFIX),
+        dot_agent_deck::doorbell::line_tail_pattern()
+    );
+    regex::Regex::new(&whole).unwrap().is_match(line)
 }
 
 /// The doorbell line `line` carries after its ring token, if it has one.

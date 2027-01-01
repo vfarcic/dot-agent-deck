@@ -51,9 +51,11 @@ pub struct Bounds {
     /// is "starting" again every `RestartSec`, so this is what ends the wait
     /// for one that never comes up.
     pub starting: Duration,
-    /// Since systemd was first asked, when it has never said what the service
-    /// is doing. This is what lets a daemon start on a machine whose systemd
-    /// never answers.
+    /// While systemd has never said what the service is doing. [`ServiceWait`]
+    /// counts it from the first question that came back unanswered, and
+    /// [`leave_to_service`] from the start of its wait, so that the time of
+    /// that question counts too. This is what lets a daemon start on a machine
+    /// whose systemd never answers.
     pub unanswered: Duration,
 }
 
@@ -470,8 +472,10 @@ mod tests {
         assert!(waited < Duration::from_secs(30), "{waited:?}");
     }
 
-    /// The time systemd takes not to answer counts too: each bound is the whole
-    /// wait, from the first question on, however long the questions take.
+    /// The time systemd takes not to answer counts too, however long the
+    /// questions take. A first answer that names a phase comes at once here, so
+    /// each bound is the whole wait; a slow one would start the bound for a
+    /// starting service later.
     #[test]
     fn a_question_that_is_not_answered_does_not_stretch_the_wait() {
         for (said, bound) in [

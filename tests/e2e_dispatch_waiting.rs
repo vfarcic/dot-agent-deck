@@ -33,6 +33,12 @@ fn only_a_late_withdrawals_own_deletes_are_left_out() {
         inbox::without_late_withdrawals(&format!("{ring}\r{}{ring}\r", deletes(n))),
         format!("{ring}\r{ring}\r")
     );
+    // The deck quotes its own path when that has a space in it.
+    let quoted = "(fzggfm) dot-agent-deck: message m-1 waiting, run: '/opt/my deck/dot-agent-deck' inbox fetch";
+    assert_eq!(
+        inbox::without_late_withdrawals(&format!("{quoted}\r{}", deletes(quoted.chars().count()))),
+        format!("{quoted}\r")
+    );
     for unexpected in [
         format!("{ring}\r{}", deletes(n - 1)),
         format!("{ring}\r{}", deletes(n + 1)),
@@ -51,6 +57,7 @@ fn only_a_late_withdrawals_own_deletes_are_left_out() {
         "(fzggfm) dot-agent-deck: message m-1 waiting, run: deck inbox",
         "(fzggfm) dot-agent-deck: message m-1 waiting, run: deck inbox fetch and more",
         "(fzggfm) dot-agent-deck: message m-1 waiting, run: deck and more inbox fetch",
+        "(fzggfm) dot-agent-deck: message m-1 waiting, run: '/opt/my deck inbox fetch",
         "(fzggfm) dot-agent-deck: message  waiting, run: deck inbox fetch",
         "(fzggfm) dot-agent-deck: message typed by nobody waiting, run: deck inbox fetch",
     ] {
