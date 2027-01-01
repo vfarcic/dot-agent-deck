@@ -40,10 +40,12 @@ need_stdout = true
 # WHAT IT COSTS, measured rather than assumed, because CLAUDE.md rule 2's "~0.2s warm"
 # figure does NOT reproduce as an absolute cost on this checkout. Warm and back
 # to back on a 16-core box: the old bare command 3.8-4.4s, this one 9.3-10.4s.
-# So roughly +5.5s per watch-loop iteration, and neither command ever reaches a
-# no-op — both print `Compiling dot-agent-deck` every time, because build.rs
-# watches `.git/index` (PRD #103's build-id freshness rule) and that file moves
-# constantly. On top of that always-dirty root crate, the extra 5.5s is
+# So roughly +5.5s per watch-loop iteration. When that was measured neither command
+# reached a no-op: both printed `Compiling dot-agent-deck` every time. Since then
+# a build with nothing changed is fresh, but `git add` of a change, or a
+# `git status` that refreshes `.git/index`, still recompiles the root crate,
+# because build.rs watches that file (PRD #103's build-id freshness rule). On top
+# of the always-dirty root crate of that measurement, the extra 5.5s is
 # re-linting the `tests/e2e_*.rs` targets `--all-targets --features e2e` adds.
 #
 # The part of CLAUDE.md rule 2's claim that DOES hold is the one that matters here:
