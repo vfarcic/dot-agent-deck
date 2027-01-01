@@ -4,12 +4,14 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal, type IDisposable } from "@xterm/xterm";
 import type { SendResult, TerminalBuffer, TerminalFeed } from "../types";
 import { readClipboardText, writeClipboardText } from "../lib/clipboard";
+import { keepsMenu } from "../lib/browserDefaults";
 import { osc52CopyText } from "../lib/osc52";
 import { anchorComposition } from "../lib/terminalComposition";
 import { isSelectionCtrlC, isTerminalCopyChord } from "../lib/terminalCopy";
 import { agentKeySequence, keyPlatform, leavesPasteToWebview } from "../lib/terminalKeys";
 import { registerRefit, registerTerminal, unregisterRefit, unregisterTerminal } from "../lib/terminalRegistry";
 import { keepSelectionAcrossResize } from "../lib/terminalSelection";
+import { openTerminalMenu } from "../lib/terminalMenu";
 import { createPasteQueue, PASTE_READ_TIMEOUT_MS } from "../lib/terminalPaste";
 import { TERMINAL_FONT_SIZE } from "../lib/typeScale";
 
@@ -508,6 +510,20 @@ export function TerminalViewport({
     };
     // The menu has been chosen by the time this has run, or no menu came.
     const onMenuDone = () => { window.setTimeout(() => host.classList.remove("holds-menu-field")); };
+    // Issue #3115 — on Windows the menu of a very short click was seen not to
+    // open, which fits it being asked for on the canvas although the press
+    // moved the field. The webview's menu there is a picture's, so the app
+    // opens Copy and Paste itself, whichever of the two came first.
+    const onMenu = (event: MouseEvent) => {
+      onMenuDone();
+      if (platform !== "windows" || !window.__TAURI_INTERNALS__ || keepsMenu(event.target, platform)) return;
+      event.preventDefault();
+      const selection = terminal.getSelection();
+      void openTerminalMenu({
+        ...(selection ? { copy: () => copyInOrder(selection) } : {}),
+        ...(readOnlyRef.current ? {} : { paste: () => pasteQueue.paste() }),
+      }).catch((cause: unknown) => console.warn("the terminal could not open its menu", cause));
+    };
     const onComposeStart = () => { host.classList.remove("holds-menu-field"); };
 
     // Issue #1964 — on macOS, inside the app, a paste reads the operating
@@ -541,7 +557,7 @@ export function TerminalViewport({
     };
     wrapper?.addEventListener("keydown", onCopyKey, true);
     wrapper?.addEventListener("mousedown", onPress, true);
-    wrapper?.addEventListener("contextmenu", onMenuDone);
+    wrapper?.addEventListener("contextmenu", onMenu);
     window.addEventListener("blur", onMenuDone);
     // Text an input method composes is placed through the field's own style,
     // which the class overrides: no press may still hold the field then.
@@ -647,7 +663,7 @@ export function TerminalViewport({
       pasteQueue.dispose();
       wrapper?.removeEventListener("keydown", onCopyKey, true);
       wrapper?.removeEventListener("mousedown", onPress, true);
-      wrapper?.removeEventListener("contextmenu", onMenuDone);
+      wrapper?.removeEventListener("contextmenu", onMenu);
       window.removeEventListener("blur", onMenuDone);
       terminal.textarea?.removeEventListener("compositionstart", onComposeStart);
       wrapper?.removeEventListener("paste", onPaste, true);

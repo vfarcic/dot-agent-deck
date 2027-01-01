@@ -41,7 +41,8 @@ const TEXT_INPUT = "input:not([type]), input[type=text], input[type=search], inp
  * own text field under the pointer on a right click, with the selection in it,
  * so that the menu is the editing one there too. On Windows it is under the
  * pointer before the menu opens (`TerminalViewport`): with anything else there
- * the menu would be the one of a picture, "Save image as".
+ * the menu would be the one of a picture, "Save image as", and the terminal
+ * opens a menu of the app's instead.
  */
 export function keepsMenu(target: EventTarget | null, platform: KeyPlatform = keyPlatform()): boolean {
   return target instanceof Element && target.closest(platform === "windows" ? TEXT_INPUT : `${TEXT_INPUT}, .terminal-host`) !== null;
