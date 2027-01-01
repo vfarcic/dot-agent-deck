@@ -427,6 +427,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "brief-badges",
+        description: "The same agent's Brief with a page that names a pull request, an issue and an agent, each by the deck's badge, which is underlined because pressing it opens what it names. The pull request's has keyboard focus (a ring around it), and the dock says what a press opens (issue #3152).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "brief-press-progress",
         description: "The same page after Go with A was pressed and delivered, the agent working on it: the button shows the turning gear, and the dock says Delivered with the exact text that went out (PRD #3014).",
         clients: &[Client::Desktop],
