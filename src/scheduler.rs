@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, Datelike, Local, LocalResult, NaiveDateTime, TimeZone, Timelike};
+use chrono::{DateTime, Datelike, Local, LocalResult, NaiveDateTime, SubsecRound, TimeZone};
 use cron::Schedule as CronSchedule;
 use tokio::sync::oneshot;
 
@@ -204,44 +204,55 @@ pub fn fires_at<Z: TimeZone>(schedule: &CronSchedule, instant: DateTime<Z>) -> b
 /// firing loop. The `cron` crate only steps through local times: its own
 /// time-zone search would read the host's zone a second way, through `jiff`.
 ///
-/// A local time that a clock change skips is passed over. One that a clock
-/// change repeats is reported in the pass `chrono` lists first, then in the
-/// other if that is still to come; for `chrono::Local` on Unix the first listed
-/// is the later pass, and `cron` 0.17 answered the same.
+/// A local time that a clock change skips is passed over, and one that it
+/// repeats counts in both passes, so the answer is when the firing loop next
+/// runs the schedule.
 pub fn next_fire<Z: TimeZone>(schedule: &CronSchedule, after: DateTime<Z>) -> Option<DateTime<Z>> {
     let zone = after.timezone();
     let mut start = after.naive_local();
-    // In the earlier pass of a repeated hour, the later pass of its first
-    // minutes is still to come, so begin just before the hour.
-    if let LocalResult::Ambiguous(a, b) = zone.from_local_datetime(&start)
-        && after == a.min(b)
+    // In the earlier pass of a repeated time, the later pass of what the clocks
+    // have already shown is still to come, so begin as far back as they will go.
+    if let [earlier, later] = &instants_at(&zone, &start)[..]
+        && after == *earlier
     {
-        let into_hour = start.minute() * 60 + start.second();
-        start -= chrono::Duration::seconds(i64::from(into_hour) + 1);
+        start -= later.clone().signed_duration_since(earlier);
     }
 
-    // An instant of a repeated local time, kept while a later local time can
-    // still turn out to come sooner.
-    let mut kept: Option<DateTime<Z>> = None;
-    let sooner = |kept: Option<DateTime<Z>>, found: DateTime<Z>| match kept {
-        Some(kept) if kept < found => kept,
-        _ => found,
-    };
+    let mut next: Option<DateTime<Z>> = None;
     for fire in schedule.after(wall_clock(start)) {
         let local = DateTime::from_timestamp(fire.timestamp().as_second(), 0)?.naive_utc();
         if local.year() > LAST_YEAR {
             break;
         }
-        match zone.from_local_datetime(&local) {
-            LocalResult::Single(only) if only > after => return Some(sooner(kept, only)),
-            LocalResult::Ambiguous(first, _) if first > after => return Some(sooner(kept, first)),
-            LocalResult::Ambiguous(_, second) if second > after => {
-                kept = Some(sooner(kept, second));
-            }
-            _ => {}
+        let instants = instants_at(&zone, &local);
+        // The clocks show every later local time after they first show this one,
+        // so once that is still to come, nothing further on can be sooner.
+        let last = instants.first().is_some_and(|first| *first > after);
+        let to_come = instants.into_iter().find(|instant| *instant > after);
+        next = next.into_iter().chain(to_come).min();
+        if last {
+            break;
         }
     }
-    kept
+    next
+}
+
+/// The instants at which the clocks of `zone` show `local`, earliest first: one,
+/// or around a clock change none or two.
+///
+/// `chrono::Local` cannot be taken at its word here. On Unix it lists the later
+/// pass of a repeated hour first, and at the edge of a change it also answers
+/// with the offset that has just ended: 02:00 summer time when the clocks went
+/// back at that moment, or 02:00 winter time when they went forward.
+fn instants_at<Z: TimeZone>(zone: &Z, local: &NaiveDateTime) -> Vec<DateTime<Z>> {
+    let mut instants = match zone.from_local_datetime(local) {
+        LocalResult::None => vec![],
+        LocalResult::Single(only) => vec![only],
+        LocalResult::Ambiguous(one, other) => vec![one, other],
+    };
+    instants.retain(|instant| zone.from_utc_datetime(&instant.naive_utc()).naive_local() == *local);
+    instants.sort();
+    instants
 }
 
 /// A local date and time as the `cron` crate takes it, to the second. It is
@@ -735,12 +746,9 @@ impl Scheduler {
     pub async fn run(self: Arc<Self>) {
         let mut last_evaluated: Option<DateTime<Local>> = None;
         loop {
-            let now = Local::now();
-            let this_second = now.with_nanosecond(0).unwrap_or(now);
-            for second in catchup_seconds(last_evaluated, this_second, MAX_CATCHUP_SECONDS) {
+            for second in seconds_to_evaluate(&mut last_evaluated, Local::now()) {
                 self.tick_at(second);
             }
-            last_evaluated = Some(this_second);
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
     }
@@ -750,6 +758,19 @@ impl Scheduler {
 /// single late wake-up (PRD #127 N1). Bounds catch-up after a long stall /
 /// suspend so the daemon doesn't fire a backlog of hours at once.
 const MAX_CATCHUP_SECONDS: i64 = 60;
+
+/// One wake-up of the firing loop at `now`: the whole seconds to evaluate, with
+/// `last_evaluated` moved on to the current one.
+fn seconds_to_evaluate<Z: TimeZone>(
+    last_evaluated: &mut Option<DateTime<Z>>,
+    now: DateTime<Z>,
+) -> Vec<DateTime<Z>> {
+    // Not `with_nanosecond(0)`: it goes through the local time, and has no answer
+    // in an hour that a clock change repeats.
+    let this_second = now.trunc_subsecs(0);
+    let prev = last_evaluated.replace(this_second.clone());
+    catchup_seconds(prev, this_second, MAX_CATCHUP_SECONDS)
+}
 
 /// The whole seconds the firing loop should evaluate this wake-up, given the
 /// previously-evaluated second `prev` and the current second `now`:
@@ -761,22 +782,22 @@ const MAX_CATCHUP_SECONDS: i64 = 60;
 ///   re-fire a second already evaluated.
 ///
 /// Pure so the late-tick / dedup policy is unit-testable without wall-clock.
-fn catchup_seconds(
-    prev: Option<DateTime<Local>>,
-    now: DateTime<Local>,
+fn catchup_seconds<Z: TimeZone>(
+    prev: Option<DateTime<Z>>,
+    now: DateTime<Z>,
     max: i64,
-) -> Vec<DateTime<Local>> {
+) -> Vec<DateTime<Z>> {
     let Some(prev) = prev else {
         return vec![now];
     };
-    let gap = (now - prev).num_seconds();
+    let gap = now.clone().signed_duration_since(prev).num_seconds();
     if gap <= 0 {
         return Vec::new();
     }
     let first_offset = gap.min(max);
     (0..first_offset)
         .rev()
-        .map(|back| now - chrono::Duration::seconds(back))
+        .map(|back| now.clone() - chrono::Duration::seconds(back))
         .collect()
 }
 
@@ -819,14 +840,40 @@ mod tests {
         assert!(!fires_at(&schedule, saturday_0900), "should not fire Sat");
     }
 
-    /// New York's clock in 2026: forward an hour at 2026-03-08T07:00Z, back an
-    /// hour at 2026-11-01T06:00Z. `LATER_FIRST` is the order it lists the two
-    /// passes of the repeated hour in; `chrono::Local` on Unix lists the later
-    /// one first. A type of its own, so that no test depends on the host's zone.
+    /// A zone whose clocks change twice in 2026, at the instants
+    /// `changes` names, between `WINTER` and `SUMMER` hours east of UTC. A type of
+    /// its own, so that these tests do not depend on the host's zone.
+    ///
+    /// `LIKE_LOCAL` makes it read local times as `chrono::Local` does on Unix: the
+    /// later pass of a repeated hour comes first, and each offset also answers for
+    /// the local time at which it has just ended, which is not a real instant.
     #[derive(Debug, Clone, Copy)]
-    struct NewYork2026<const LATER_FIRST: bool>;
+    struct Zone2026<const WINTER: i32, const SUMMER: i32, const LIKE_LOCAL: bool>;
 
-    impl<const LATER_FIRST: bool> TimeZone for NewYork2026<LATER_FIRST> {
+    /// New York: an hour forward on 2026-03-08, an hour back on 2026-11-01.
+    type NewYork2026<const LIKE_LOCAL: bool> = Zone2026<-5, -4, LIKE_LOCAL>;
+
+    impl<const WINTER: i32, const SUMMER: i32, const LIKE_LOCAL: bool>
+        Zone2026<WINTER, SUMMER, LIKE_LOCAL>
+    {
+        /// The instants of the two changes, in UTC.
+        fn changes() -> [NaiveDateTime; 2] {
+            let at = |month, day, hour| {
+                NaiveDate::from_ymd_opt(2026, month, day)
+                    .and_then(|date| date.and_hms_opt(hour, 0, 0))
+                    .unwrap()
+            };
+            if WINTER == -5 {
+                [at(3, 8, 7), at(11, 1, 6)]
+            } else {
+                [at(3, 29, 1), at(10, 25, 1)]
+            }
+        }
+    }
+
+    impl<const WINTER: i32, const SUMMER: i32, const LIKE_LOCAL: bool> TimeZone
+        for Zone2026<WINTER, SUMMER, LIKE_LOCAL>
+    {
         type Offset = FixedOffset;
 
         fn from_offset(_: &FixedOffset) -> Self {
@@ -837,11 +884,15 @@ mod tests {
         }
         fn offset_from_local_datetime(&self, local: &NaiveDateTime) -> LocalResult<FixedOffset> {
             let stands = |hours: i32| {
-                let offset = FixedOffset::west_opt(hours * 3600).unwrap();
-                (self.offset_from_utc_datetime(&(*local - offset)) == offset).then_some(offset)
+                let offset = FixedOffset::east_opt(hours * 3600).unwrap();
+                let utc = *local - offset;
+                let just_ended = utc - chrono::Duration::seconds(1);
+                (self.offset_from_utc_datetime(&utc) == offset
+                    || LIKE_LOCAL && self.offset_from_utc_datetime(&just_ended) == offset)
+                    .then_some(offset)
             };
-            match (stands(4), stands(5)) {
-                (Some(summer), Some(winter)) if LATER_FIRST => {
+            match (stands(SUMMER), stands(WINTER)) {
+                (Some(summer), Some(winter)) if LIKE_LOCAL => {
                     LocalResult::Ambiguous(winter, summer)
                 }
                 (Some(summer), Some(winter)) => LocalResult::Ambiguous(summer, winter),
@@ -853,13 +904,9 @@ mod tests {
             self.offset_from_utc_datetime(&date.and_time(chrono::NaiveTime::MIN))
         }
         fn offset_from_utc_datetime(&self, utc: &NaiveDateTime) -> FixedOffset {
-            let change = |month, day, hour| {
-                NaiveDate::from_ymd_opt(2026, month, day)
-                    .and_then(|date| date.and_hms_opt(hour, 0, 0))
-                    .unwrap()
-            };
-            let summer = (change(3, 8, 7)..change(11, 1, 6)).contains(utc);
-            FixedOffset::west_opt(if summer { 4 } else { 5 } * 3600).unwrap()
+            let [forward, back] = Self::changes();
+            let summer = (forward..back).contains(utc);
+            FixedOffset::east_opt(if summer { SUMMER } else { WINTER } * 3600).unwrap()
         }
     }
 
@@ -946,27 +993,144 @@ mod tests {
         ] {
             let case = format!("{cron:?} after {after}");
             assert_eq!(
-                next_in(NewYork2026::<false>, cron, after),
+                next_in(NewYork2026::<false> {}, cron, after),
                 expected,
                 "{case}"
             );
             assert_eq!(
-                next_in(NewYork2026::<true>, cron, after),
+                next_in(NewYork2026::<true> {}, cron, after),
                 expected,
                 "{case}, later pass listed first"
             );
         }
+    }
 
-        // Before the repeated hour, the pass the zone lists first is the answer.
-        let before = "2026-11-01T00:00:00-04:00";
+    /// The runs the firing loop starts between two instants, waking up every
+    /// half second a little after the whole and the half, as the daemon does.
+    fn runs_in<Z: TimeZone<Offset = FixedOffset>>(
+        zone: Z,
+        cron: &str,
+        from: &str,
+        to: &str,
+    ) -> Vec<String> {
+        let schedule = parse_cron(cron).unwrap();
+        let at = |instant: &str| {
+            DateTime::parse_from_rfc3339(instant)
+                .unwrap()
+                .with_timezone(&zone)
+        };
+        let mut now = at(from) + chrono::Duration::milliseconds(120);
+        let to = at(to);
+        let mut last_evaluated = None;
+        let mut runs = Vec::new();
+        while now < to {
+            for second in seconds_to_evaluate(&mut last_evaluated, now) {
+                if fires_at(&schedule, second) {
+                    runs.push(second.to_rfc3339());
+                }
+            }
+            now += chrono::Duration::milliseconds(500);
+        }
+        runs
+    }
+
+    // Issue #3129: the loop dropped nearly every run of the repeated hour.
+    #[test]
+    fn the_firing_loop_runs_schedules_in_both_passes_of_a_repeated_hour() {
+        let new_york = |cron| {
+            let (from, to) = ("2026-11-01T00:00:00-04:00", "2026-11-01T03:30:00-05:00");
+            let runs = runs_in(NewYork2026::<true> {}, cron, from, to);
+            assert_eq!(runs_in(NewYork2026::<false> {}, cron, from, to), runs);
+            runs
+        };
+        // The control: an hour that happens once.
+        assert_eq!(new_york("30 2 * * *"), ["2026-11-01T02:30:00-05:00"]);
         assert_eq!(
-            next_in(NewYork2026::<false>, "30 1 * * *", before),
-            "2026-11-01T01:30:00-04:00"
+            new_york("30 1 * * *"),
+            ["2026-11-01T01:30:00-04:00", "2026-11-01T01:30:00-05:00"]
         );
         assert_eq!(
-            next_in(NewYork2026::<true>, "30 1 * * *", before),
-            "2026-11-01T01:30:00-05:00"
+            new_york("0 * * * *"),
+            [
+                "2026-11-01T00:00:00-04:00",
+                "2026-11-01T01:00:00-04:00",
+                "2026-11-01T01:00:00-05:00",
+                "2026-11-01T02:00:00-05:00",
+                "2026-11-01T03:00:00-05:00",
+            ]
         );
+    }
+
+    /// Checks `next_fire` from every quarter of an hour around each of `changes`
+    /// against the first later minute at which the schedule fires.
+    fn assert_next_fire_is_the_next_run<Z: TimeZone>(zone: Z, changes: &[NaiveDateTime]) {
+        for cron in [
+            "30 1 * * *",
+            "0 1 * * *",
+            "0 2 * * *",
+            "30 2 * * *",
+            "0 3 * * *",
+            "0 * * * *",
+            "0,30 * * * *",
+            "45 1,2 * * *",
+            "15 1 * * *",
+        ] {
+            let schedule = parse_cron(cron).unwrap();
+            for change in changes {
+                for quarter in -20..20 {
+                    let after =
+                        zone.from_utc_datetime(change) + chrono::Duration::minutes(15 * quarter);
+                    let run = (1..3 * 24 * 60)
+                        .map(|minutes| after.clone() + chrono::Duration::minutes(minutes))
+                        .find(|minute| fires_at(&schedule, minute.clone()));
+                    let case = format!("{cron:?} after {after:?}");
+                    // Compared with the offset, which `==` on the dates ignores.
+                    assert_eq!(
+                        next_fire(&schedule, after).map(|next| next.to_rfc3339()),
+                        run.map(|run| run.to_rfc3339()),
+                        "{case}"
+                    );
+                }
+            }
+        }
+    }
+
+    // Issue #3129: the listed next run could be the later pass of a repeated
+    // hour, or a local time that the clock change skips.
+    #[test]
+    fn next_fire_is_the_next_run_around_a_clock_change() {
+        let changes = NewYork2026::<true>::changes();
+        assert_next_fire_is_the_next_run(Zone2026::<-5, -4, false>, &changes);
+        assert_next_fire_is_the_next_run(Zone2026::<-5, -4, true>, &changes);
+    }
+
+    // Issue #3129: where clocks go back two hours, a sooner run was missed.
+    #[test]
+    fn next_fire_is_the_next_run_around_a_two_hour_clock_change() {
+        // Antarctica/Troll.
+        let changes = Zone2026::<0, 2, true>::changes();
+        assert_next_fire_is_the_next_run(Zone2026::<0, 2, false>, &changes);
+        assert_next_fire_is_the_next_run(Zone2026::<0, 2, true>, &changes);
+    }
+
+    // The same with `chrono::Local` itself. It reaches the changes only on a host
+    // whose clocks change; `TZ=America/New_York` in the environment makes it one.
+    #[test]
+    fn next_fire_is_the_next_run_in_the_host_zone() {
+        let hour = |hours| {
+            NaiveDate::from_ymd_opt(2026, 1, 1)
+                .unwrap()
+                .and_time(chrono::NaiveTime::MIN)
+                + chrono::Duration::hours(hours)
+        };
+        let offset = |at: NaiveDateTime| *Local.from_utc_datetime(&at).offset();
+        let mut changes: Vec<_> = (1..365 * 24)
+            .map(hour)
+            .filter(|&at| offset(at) != offset(at - chrono::Duration::hours(1)))
+            .collect();
+        eprintln!("clock changes of 2026 in this zone: {changes:?}");
+        changes.push(hour(12));
+        assert_next_fire_is_the_next_run(Local, &changes);
     }
 
     #[test]
@@ -975,7 +1139,7 @@ mod tests {
         let at = |instant: &str| {
             DateTime::parse_from_rfc3339(instant)
                 .unwrap()
-                .with_timezone(&NewYork2026::<true>)
+                .with_timezone(&NewYork2026::<true> {})
         };
         assert!(fires_at(&schedule, at("2026-11-01T01:30:00-04:00")));
         assert!(fires_at(&schedule, at("2026-11-01T01:30:00-05:00")));
@@ -1008,7 +1172,7 @@ mod tests {
 
         assert_eq!(
             next_in(
-                NewYork2026::<false>,
+                NewYork2026::<false> {},
                 "0 0 0 1 1 ? 2099/2",
                 "2099-01-02T00:00:00-05:00"
             ),
