@@ -201,6 +201,27 @@ function subscribeToStack(listener: () => void) {
   stackListeners.add(listener);
   return () => { stackListeners.delete(listener); };
 }
+/**
+ * Where the keyboard focus is going, between leaving one element and reaching
+ * the next: the browser says so as it leaves. `null` at any other time.
+ */
+let movingTo: Element | null = null;
+function followFocus() {
+  const left = (event: FocusEvent) => {
+    const to = event.relatedTarget instanceof Element ? event.relatedTarget : null;
+    movingTo = to;
+    // The move is over within the browser's own task, whether or not it arrived.
+    if (to) setTimeout(() => { if (movingTo === to) movingTo = null; }, 0);
+  };
+  const arrived = () => { movingTo = null; };
+  window.addEventListener("blur", left, true);
+  window.addEventListener("focus", arrived, true);
+  return () => {
+    window.removeEventListener("blur", left, true);
+    window.removeEventListener("focus", arrived, true);
+    movingTo = null;
+  };
+}
 /** The elements the fence marked, and only those, so an element inert for some other reason keeps its own state. */
 let marked = new Set<Element>();
 
@@ -329,6 +350,9 @@ function useOverlay<T extends HTMLElement>(open: boolean, layer: number, fences:
     if (open) opener.current = document.activeElement;
   }, [open]);
 
+  /** Before the walk, which reads it. */
+  useEffect(() => (open ? followFocus() : undefined), [open]);
+
   /**
    * Onto the stack when it opens, off it when it closes — and the fence
    * re-drawn for whatever is then on top. Declared before the walk, so that
@@ -379,8 +403,16 @@ function useOverlay<T extends HTMLElement>(open: boolean, layer: number, fences:
     // Focus on a peer is left where it is: this walk runs on every commit, so
     // a keyboard user who tabbed to the approval marker (issue #2511) or a
     // notice (issue #2555) keeps it through the pane's next commit.
-    const active = document.activeElement;
-    if (!node.contains(active) && !active?.closest(PEER_SELECTOR)) node.focus();
+    //
+    // Focus on its way to a control that may keep it is let arrive (issue
+    // #3136): until then `<body>` is the active element, and a commit in that
+    // moment took the focus from the control the user was moving to. If it does
+    // not arrive, the pane takes it after all.
+    const mayKeep = (element: Element | null) => node.contains(element) || !!element?.closest(PEER_SELECTOR);
+    const keepInside = () => { if (!mayKeep(document.activeElement)) node.focus(); };
+    if (!movingTo?.isConnected || !mayKeep(movingTo)) return keepInside();
+    const landed = setTimeout(() => { if (node.isConnected && topmost() === entry.current) keepInside(); }, 0);
+    return () => clearTimeout(landed);
   });
 
   /**
