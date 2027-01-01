@@ -18,6 +18,7 @@
 //! temp-dir resolver is `#[path]`-included, the same shape as
 //! `tests/subagent_tool_status.rs`.
 
+#[allow(clippy::duplicate_mod)] // once per file of a `fast_*` target
 #[path = "../src/test_temp.rs"]
 mod test_temp;
 

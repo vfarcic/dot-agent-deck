@@ -7,6 +7,7 @@
 // executions rather than the harness's ~530. Every scratch dir here binds a
 // `hook.sock`, which is exactly the shape that kept `tests/daemon_protocol.rs`
 // out of the OS temp dir. See `docs/develop/e2e-temp-dirs.md`.
+#[allow(clippy::duplicate_mod)] // once per file of a `fast_*` target
 #[path = "../src/test_temp.rs"]
 mod test_temp;
 

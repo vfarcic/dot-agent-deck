@@ -172,9 +172,11 @@ impl Walk<'_> {
     fn file(&mut self, file: &Path, dir: &Path, ctx: Ctx) {
         // Keys are canonical, so `tests/../src/x.rs` and `src/x.rs` are one file.
         let file = canonical(file);
-        // A file reached twice in one crate would be a compile error; across
-        // crates (a `#[path]`-shared file under `tests/support` from many
-        // roots) it is reached once per root, and the findings set dedups.
+        // A `#[path]`-shared file under `tests/support` can be reached many
+        // times: from many roots, where the findings set dedups, and within one
+        // `tests/fast_*.rs`, from the files merged into it. Each merged file is
+        // also read as a root of its own, so what it includes is always judged
+        // in that file's context too.
         if !self.visited.insert(file.clone()) {
             return;
         }

@@ -1,15 +1,45 @@
 # BEGIN test targets
-# The integration tests that need a cargo feature. A file whose `#![cfg(...)]`
-# needs `e2e` builds an EMPTY test binary without it, and `cargo test-fast`
-# compiled and linked every one of those after each library edit; with
-# `required-features` cargo leaves the target out instead (issue #3123).
-# Every other `tests/*.rs` file is found by cargo and has no line here.
+# Every integration test target (`autotests = false` below, issue #3123).
+#
+# - `fast_*` hold most of the fast tier: each `tests/fast_*.rs` names the files
+#   compiled into it. One binary per file cost about two seconds of link and
+#   compile each, after every library edit.
+# - A file whose `#![cfg(...)]` needs `e2e` keeps a target of its own, with
+#   `required-features`, so a build without the feature leaves it out.
+# - The rest stand alone because sharing a process or a binary could break
+#   them; `docs/develop/fast-tier-tests.md` lists what does. Two reasons need a
+#   word: a program that a test writes and then runs fails with "Text file busy"
+#   when another thread forked during the write, and a PTY does not end while a
+#   child of another thread holds a copy of its descriptor.
 #
 # `path` is needed: `flake.nix` builds from a tree without these files, where
-# cargo refuses an entry it has to look up. A missing or wrong line fails
-# `xtask/linkage-check/src/test_targets.rs`, which prints the line to add. At
-# the top because an inline list has to come before the first table.
+# cargo refuses an entry it has to look up. A file that is in no target fails
+# `xtask/linkage-check/src/test_targets.rs`, which says what to add. At the top
+# because an inline list has to come before the first table.
 test = [
+  { name = "agent_detection", path = "tests/agent_detection.rs" },
+  # Waits for the end of a PTY, which a child of another test can hold open; has the lifetime constructor.
+  { name = "agent_exit_noticed", path = "tests/agent_exit_noticed.rs" },
+  { name = "agent_lifetime_bound", path = "tests/agent_lifetime_bound.rs" },
+  # Has the lifetime constructor.
+  { name = "agent_questions", path = "tests/agent_questions.rs" },
+  { name = "arm_page", path = "tests/arm_page.rs" },
+  { name = "arm_page_native_seq", path = "tests/arm_page_native_seq.rs" },
+  { name = "attach_accept_resilience", path = "tests/attach_accept_resilience.rs" },
+  { name = "attach_endpoint_pin", path = "tests/attach_endpoint_pin.rs" },
+  # Writes a program and runs it.
+  { name = "codex_hooks_safety", path = "tests/codex_hooks_safety.rs" },
+  { name = "context_publish", path = "tests/context_publish.rs" },
+  { name = "daemon_endpoint", path = "tests/daemon_endpoint.rs" },
+  { name = "daemon_protocol", path = "tests/daemon_protocol.rs" },
+  # Writes a program and runs it.
+  { name = "daemon_service", path = "tests/daemon_service.rs" },
+  { name = "daemon_status", path = "tests/daemon_status.rs" },
+  { name = "daemon_stop_wire", path = "tests/daemon_stop_wire.rs" },
+  { name = "daemon_teardown_inventory", path = "tests/daemon_teardown_inventory.rs" },
+  { name = "delegate_respawn_recovery", path = "tests/delegate_respawn_recovery.rs" },
+  { name = "dogfood_config", path = "tests/dogfood_config.rs" },
+  { name = "durable_hook_binary_path", path = "tests/durable_hook_binary_path.rs" },
   { name = "e2e_add_deck", path = "tests/e2e_add_deck.rs", required-features = ["e2e"] },
   { name = "e2e_add_deck_live", path = "tests/e2e_add_deck_live.rs", required-features = ["e2e", "e2e-live"] },
   { name = "e2e_agent_clipboard", path = "tests/e2e_agent_clipboard.rs", required-features = ["e2e"] },
@@ -262,6 +292,67 @@ test = [
   { name = "e2e_whats_new_live", path = "tests/e2e_whats_new_live.rs", required-features = ["e2e", "e2e-live"] },
   { name = "e2e_work_done_reporting", path = "tests/e2e_work_done_reporting.rs", required-features = ["e2e"] },
   { name = "e2e_work_journal", path = "tests/e2e_work_journal.rs", required-features = ["e2e"] },
+  { name = "editor_classifier", path = "tests/editor_classifier.rs" },
+  # Writes a program and runs it.
+  { name = "editor_installer", path = "tests/editor_installer.rs" },
+  { name = "editor_observer_processes", path = "tests/editor_observer_processes.rs" },
+  { name = "editor_probe_permission", path = "tests/editor_probe_permission.rs" },
+  { name = "embedded_docs_boundary", path = "tests/embedded_docs_boundary.rs" },
+  { name = "experimental_flag", path = "tests/experimental_flag.rs" },
+  { name = "export_path_rule", path = "tests/export_path_rule.rs" },
+  { name = "fast_general", path = "tests/fast_general.rs" },
+  { name = "fast_harness", path = "tests/fast_harness.rs" },
+  { name = "fast_render", path = "tests/fast_render.rs" },
+  { name = "fast_screen", path = "tests/fast_screen.rs" },
+  { name = "features", path = "tests/features.rs" },
+  { name = "harness_isolation", path = "tests/harness_isolation.rs" },
+  { name = "idle_worker_detector", path = "tests/idle_worker_detector.rs" },
+  { name = "inbox_adapter_floor", path = "tests/inbox_adapter_floor.rs" },
+  # Writes a program and runs it.
+  { name = "inbox_claude", path = "tests/inbox_claude.rs" },
+  { name = "inbox_receivers", path = "tests/inbox_receivers.rs" },
+  { name = "logging_filter", path = "tests/logging_filter.rs" },
+  { name = "opencode_inbox_install", path = "tests/opencode_inbox_install.rs" },
+  { name = "orchestration_identity_required", path = "tests/orchestration_identity_required.rs" },
+  { name = "orchestration_orphan", path = "tests/orchestration_orphan.rs" },
+  { name = "orchestration_title_uniqueness", path = "tests/orchestration_title_uniqueness.rs" },
+  { name = "pane_restart", path = "tests/pane_restart.rs" },
+  { name = "pane_spawn", path = "tests/pane_spawn.rs" },
+  { name = "prep_binding", path = "tests/prep_binding.rs" },
+  { name = "prepared_start_dir_handle", path = "tests/prepared_start_dir_handle.rs" },
+  { name = "rehydration", path = "tests/rehydration.rs" },
+  # Waits for the end of a PTY, which a child of another test can hold open.
+  { name = "request_origin", path = "tests/request_origin.rs" },
+  { name = "restore_forecast", path = "tests/restore_forecast.rs" },
+  # Writes a program and runs it.
+  { name = "scratch_binary_hook_install", path = "tests/scratch_binary_hook_install.rs" },
+  { name = "session_restore_precedence", path = "tests/session_restore_precedence.rs" },
+  # Counts the children of its own process.
+  { name = "shell_activity", path = "tests/shell_activity.rs" },
+  # Writes a program and runs it.
+  { name = "telemetry_shim", path = "tests/telemetry_shim.rs" },
+  { name = "typed_delivery_policy", path = "tests/typed_delivery_policy.rs" },
+  { name = "windows_agent_command", path = "tests/windows_agent_command.rs" },
+  { name = "windows_agent_start", path = "tests/windows_agent_start.rs" },
+  { name = "windows_antigravity_hooks", path = "tests/windows_antigravity_hooks.rs" },
+  { name = "windows_daemon", path = "tests/windows_daemon.rs" },
+  { name = "windows_doorbell", path = "tests/windows_doorbell.rs" },
+  { name = "windows_hook_command", path = "tests/windows_hook_command.rs" },
+  { name = "windows_host_metrics", path = "tests/windows_host_metrics.rs" },
+  { name = "windows_launch_shim", path = "tests/windows_launch_shim.rs" },
+  { name = "windows_pane_term", path = "tests/windows_pane_term.rs" },
+  { name = "windows_pasted_commands", path = "tests/windows_pasted_commands.rs" },
+  { name = "windows_receivers", path = "tests/windows_receivers.rs" },
+  { name = "windows_restore", path = "tests/windows_restore.rs" },
+  { name = "windows_shim_arguments", path = "tests/windows_shim_arguments.rs" },
+  { name = "windows_team_runs", path = "tests/windows_team_runs.rs" },
+  { name = "windows_teams", path = "tests/windows_teams.rs" },
+  { name = "windows_wrap", path = "tests/windows_wrap.rs" },
+  { name = "work_done_reporting", path = "tests/work_done_reporting.rs" },
+  # Writes a program and runs it.
+  { name = "worktree_reclaim", path = "tests/worktree_reclaim.rs" },
+  # Waits for the end of a PTY, which a child of another test can hold open.
+  { name = "wrap_io", path = "tests/wrap_io.rs" },
 ]
 # END test targets
 
@@ -315,6 +406,8 @@ rust-version.workspace = true
 # PRD #1859: `src/bin/dot-agent-deck-collector.rs` is this package's second
 # binary, so a bare `cargo run` needs telling which one is the deck.
 default-run = "dot-agent-deck"
+# See the test targets at the top of this file.
+autotests = false
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }

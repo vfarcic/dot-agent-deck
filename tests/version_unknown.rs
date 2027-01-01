@@ -13,6 +13,7 @@
 // Only the resolver and its mark are used here; `tests/build_version.rs`
 // covers the rest of the shared file.
 #[allow(dead_code)]
+#[allow(clippy::duplicate_mod)] // once per file of a `fast_*` target
 #[path = "../build_version_resolve.rs"]
 mod build_version_resolve;
 

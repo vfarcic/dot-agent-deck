@@ -2946,9 +2946,8 @@ mod tests {
     ///
     /// If that reading were wrong the shared-holder check would see a symlink,
     /// and `cargo xtask clean-e2e-tmp` would print `REFUSED to scan` on every
-    /// Mac and reap nothing. Fail-safe, and useless. The reaper's own tests do
-    /// not run on macOS CI at all (issue #470 — `cargo nextest run` there
-    /// carries no `--workspace`), so the shape is pinned here on Linux.
+    /// Mac and reap nothing. Fail-safe, and useless. The shape is built in a
+    /// scratch directory, so Linux pins it too.
     #[cfg(unix)]
     #[test]
     fn the_shared_holder_is_judged_through_a_symlinked_ancestor_as_macos_needs() {

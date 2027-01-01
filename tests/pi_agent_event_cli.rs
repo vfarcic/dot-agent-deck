@@ -13,6 +13,7 @@
 
 // Fast-tier, does NOT link `tests/common/lib.rs`; see
 // `docs/develop/e2e-temp-dirs.md`.
+#[allow(clippy::duplicate_mod)] // once per file of a `fast_*` target
 #[path = "../src/test_temp.rs"]
 mod test_temp;
 

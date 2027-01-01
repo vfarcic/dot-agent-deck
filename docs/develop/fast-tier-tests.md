@@ -8,6 +8,24 @@ Read this page before you add a test that runs in `cargo test-fast`, above all o
 
 **A script or tool whose safety lives only at run time belongs here too.** No compile step sees that a shell script kills the wrong process or that a cleanup tool deletes the wrong directory, and `cargo clippy` stays green when such a test is gutted to `assert!(true)`. That is why the tests for `clean_tmp.rs`, `reap-orphans.sh`, `junit-strip-output.py` and the skills' scripts are in `xtask/linkage-check`.
 
+## Which binary a new test file goes in
+
+Most `tests/*.rs` files of this tier are compiled into a few binaries, because each binary costs about two seconds to compile and link again after every library edit (issue #3123). Add `mod <file>;` to the `tests/fast_*.rs` whose first lines fit the file. The fast tier fails while a file is in no target, and says what to add (`xtask/linkage-check/src/test_targets.rs`).
+
+- **The test's name gains the file's name:** `doorbell_037_an_exact_echo_is_followed_by_one_enter` in `tests/doorbell_txn.rs` is `doorbell_txn::doorbell_037_an_exact_echo_is_followed_by_one_enter`. `cargo test-fast doorbell_037` still finds it, and `cargo test-fast doorbell_txn::` runs the file. An exact or anchored nextest filter (`test(=…)`, `test(/^…/)`) needs the longer name.
+- **Its snapshots are named** `tests/snapshots/fast_<binary>__<file>__<name>.snap`.
+- **A `tests/fast_*.rs` holds plain `mod <file>;` lines only.** A condition belongs in the file itself, as `#![cfg(unix)]`.
+- **Allow `clippy::duplicate_mod` on a shared file another file of the target includes too**, such as `#[path = "../src/test_temp.rs"] mod test_temp;`: put `#[allow(clippy::duplicate_mod)]` on that line when clippy reports it. One inclusion per target stays without the `allow`, in a file that has no `#![cfg(...)]`, because the lint needs two such lines to report a file that one test file includes twice. The fast tier fails when none is left. Never allow it for a whole target.
+- **Give the file its own line in `Cargo.toml` instead** when it has its own pre-`main` constructor, runs its own test binary again with `--exact`, is named with `--test` in a command (`dogfood_config` in `affected_checks.rs`), or shares something with its process, as listed below.
+
+nextest gives each test a process, but plain `cargo test` runs a binary's tests as threads of one, and a lock in the file does not hold back another file's tests. **Nothing checks this, so look for it yourself.** A file stands alone when it:
+
+- **changes the process**: the environment, the current directory, the umask, resource limits, signal handlers, panic hooks, a captured log (`with_default` as well as a global subscriber), a setting the deck keeps once per process, such as `features::set_for_test` or the approval store, an in-process daemon started with `run_daemon_with` or `spawn_inprocess_daemon`, or a deck socket bound with `bind_attach_listener` (its fallback narrows the umask);
+- **uses a fixed port or path**;
+- **reads the process's children**, descriptors, threads or memory as a whole, as `shell_activity` does;
+- **writes a program and then runs it**: a thread that forks during the write leaves the file open in its child, and the run fails with "Text file busy";
+- **waits for the end of a PTY**: a child of another thread can hold a copy of its descriptor.
+
 ## When a test may do more
 
 **Read the checkout** when the checkout is what the test is about: the version pins in `devbox.json` against the workflows (`pin_lockstep.rs`), the published pages (`xtask/site`), a workflow's own shell block (`release_workflow_wiring.rs`). Otherwise build a synthetic tree in a temp directory.
