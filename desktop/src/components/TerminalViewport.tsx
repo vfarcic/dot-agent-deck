@@ -12,6 +12,7 @@ import { agentKeySequence, keyPlatform, leavesPasteToWebview } from "../lib/term
 import { registerRefit, registerTerminal, unregisterRefit, unregisterTerminal } from "../lib/terminalRegistry";
 import { keepSelectionAcrossResize } from "../lib/terminalSelection";
 import { openTerminalMenu } from "../lib/terminalMenu";
+import { withholdRightButton } from "../lib/terminalMouse";
 import { createPasteQueue, PASTE_READ_TIMEOUT_MS } from "../lib/terminalPaste";
 import { TERMINAL_FONT_SIZE } from "../lib/typeScale";
 
@@ -558,6 +559,7 @@ export function TerminalViewport({
     wrapper?.addEventListener("keydown", onCopyKey, true);
     wrapper?.addEventListener("mousedown", onPress, true);
     wrapper?.addEventListener("contextmenu", onMenu);
+    const reportRightButton = withholdRightButton();
     window.addEventListener("blur", onMenuDone);
     // Text an input method composes is placed through the field's own style,
     // which the class overrides: no press may still hold the field then.
@@ -664,6 +666,7 @@ export function TerminalViewport({
       wrapper?.removeEventListener("keydown", onCopyKey, true);
       wrapper?.removeEventListener("mousedown", onPress, true);
       wrapper?.removeEventListener("contextmenu", onMenu);
+      reportRightButton();
       window.removeEventListener("blur", onMenuDone);
       terminal.textarea?.removeEventListener("compositionstart", onComposeStart);
       wrapper?.removeEventListener("paste", onPaste, true);

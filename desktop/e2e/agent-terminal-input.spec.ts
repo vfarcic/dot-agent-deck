@@ -289,6 +289,58 @@ test.describe("agent terminal input", () => {
   });
 
   /**
+   * Scenario (PRD #2829): an agent that takes the mouse, as Codex does, runs in
+   * the writable terminal. Click and drag with the right button, alone and
+   * while another button is down: the agent hears nothing of the right one,
+   * because the app opens its menu for it. The left and the middle button, a
+   * drag with the left one and the wheel reach the agent as before.
+   */
+  for (const platform of ["Linux x86_64", "MacIntel", "Win32"] as const) {
+    test(`keeps the right button from an agent that takes the mouse on ${platform}`, async ({ page }) => {
+      await reportPlatform(page, platform);
+      const { programWrites } = await openWritableTerminalAndOutput(page);
+      await programWrites("\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h");
+      const box = (await page.getByTestId("terminal-2").boundingBox())!;
+      const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+      const { mouse } = page;
+      await mouse.move(x, y);
+      /** The reports of buttons and the wheel while `act` ran: what, and press (M) or release (m). Moves with no button down are left out. */
+      const heard = async (act: () => Promise<void>) => {
+        await page.evaluate(() => { (window as Window & RecordingWindow).__dadE2eSent = []; });
+        await act();
+        const sent = await page.evaluate(() => ((window as Window & RecordingWindow).__dadE2eSent ?? []).join(""));
+        return [...sent.matchAll(/\x1b\[<(\d+);\d+;\d+([Mm])/g)].map(([, button, end]) => button + end).filter((report) => report !== "35M");
+      };
+      const drag = async () => { await mouse.move(x + 60, y + 40, { steps: 2 }); await mouse.move(x, y, { steps: 2 }); };
+
+      expect(await heard(async () => { await mouse.down({ button: "right" }); await drag(); await mouse.up({ button: "right" }); })).toEqual([]);
+      // The right button goes down first and comes up last.
+      const around = await heard(async () => {
+        await mouse.down({ button: "right" });
+        await mouse.down();
+        await mouse.up();
+        await drag();
+        await mouse.up({ button: "right" });
+      });
+      expect(around).toEqual(["0M", "0m"]);
+      // It goes down and comes up during a drag with the left button.
+      const within = await heard(async () => {
+        await mouse.down();
+        await mouse.down({ button: "right" });
+        await mouse.up({ button: "right" });
+        await drag();
+        await mouse.up();
+      });
+      expect(within[0]).toBe("0M");
+      expect(within.at(-1)).toBe("0m");
+      expect(within.length).toBeGreaterThan(2);
+      expect(new Set(within.slice(1, -1))).toEqual(new Set(["32M"]));
+      expect(await heard(() => mouse.click(x, y, { button: "middle" }))).toEqual(["1M", "1m"]);
+      await expect.poll(() => heard(async () => { await mouse.wheel(0, 240); await page.waitForTimeout(50); })).toContain("65M");
+    });
+  }
+
+  /**
    * Scenario: open the coder's pane on the crowded dashboard, click into its terminal
    * and press Enter, Shift+Enter, Ctrl+Enter and Ctrl+/ with the browser's own
    * key events. Each reaches the agent as the TUI sends it: Enter as the
