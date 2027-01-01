@@ -164,35 +164,49 @@ impl RotatingFile {
         } else {
             line
         };
-        // The lock is on the open file, so it says who may rotate it only
-        // while that file is still the one at the path: asked again with the
-        // lock held. A few turns are enough, as each needs another rotation.
+        // A few turns are enough, as each needs another rotation.
         for _ in 0..4 {
-            if !lock(&self.file) {
-                return Err(io::ErrorKind::WouldBlock.into());
+            if self.turn(line)? {
+                return Ok(());
             }
-            if self.is_current() {
-                let written = self.append(line);
-                let _ = self.file.unlock();
-                return written;
-            }
-            self.file = open(&self.path)?;
         }
         Err(io::ErrorKind::WouldBlock.into())
     }
 
-    /// Write `line` with the file locked, rotating first when it is full.
-    fn append(&mut self, line: &[u8]) -> io::Result<()> {
+    /// Lock the open file and write `line` to it: whether it was written. It
+    /// is not when the file is no longer the one at the path, or was full and
+    /// has been rotated. The one at the path is open then, and not locked, so
+    /// another daemon may fill it first: it takes a turn of its own.
+    fn turn(&mut self, line: &[u8]) -> io::Result<bool> {
+        if !lock(&self.file) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        // Asked with the lock held: it says who may rotate this file only
+        // while the file is still the one at the path.
+        let written = if self.is_current() {
+            self.append(line)
+        } else {
+            Ok(false)
+        };
+        let _ = self.file.unlock();
+        if !matches!(written, Ok(true)) {
+            self.file = open(&self.path)?;
+        }
+        written
+    }
+
+    /// With the file locked, write `line`, or rotate the file when the line
+    /// does not fit: whether it was written.
+    fn append(&mut self, line: &[u8]) -> io::Result<bool> {
         let held = self.file.metadata()?.len();
         if held > 0 && held + line.len() as u64 > self.max {
             let mut previous = self.path.clone().into_os_string();
             previous.push(".1");
             std::fs::rename(&self.path, previous)?;
-            // The new file is locked by nobody. Another daemon can be writing
-            // to it already, but not have filled it.
-            self.file = open(&self.path)?;
+            return Ok(false);
         }
-        self.file.write_all(line)
+        self.file.write_all(line)?;
+        Ok(true)
     }
 }
 
@@ -365,6 +379,26 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         two.line(b"again\n").unwrap();
         assert_eq!(read(&path), "again\n");
+    }
+
+    /// A daemon that has just rotated finds the fresh file filled by another
+    /// before it writes: it rotates again, and does not write past the bound.
+    #[test]
+    fn a_fresh_file_filled_by_another_daemon_is_not_written_past_its_bound() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let path = path_in(dir.path());
+        let mut one = RotatingFile::open(path.clone(), 20).unwrap();
+        let mut other = RotatingFile::open(path.clone(), 20).unwrap();
+        one.line(b"first 789\n").unwrap();
+        one.line(b"second 89\n").unwrap();
+        assert!(!one.turn(b"third 789\n").unwrap(), "only rotates");
+        other.line(b"other 1 9\n").unwrap();
+        other.line(b"other 2 9\n").unwrap();
+        assert!(!one.turn(b"third 789\n").unwrap(), "full again");
+        assert!(one.turn(b"third 789\n").unwrap());
+        assert_eq!(read(&path), "third 789\n");
+        let archive = dir.path().join(format!("{FILE_NAME}.1"));
+        assert_eq!(read(&archive), "other 1 9\nother 2 9\n");
     }
 
     /// Two daemons filling one log at once: each rotation keeps a full file as
