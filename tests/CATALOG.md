@@ -22150,80 +22150,80 @@ The types and byte formats that the daemon and the phone app share, and both end
 
 ##### phone/confine/001 — The confined process reaches no file and cannot tell which exist.
 
-- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`): a real process, started as the daemon will start it.
+- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`, on macOS `confinement_macos.rs`): a real process, started as the daemon will start it.
 - **Agent:** none.
 - **Asserts:** thirteen ways to read, write, create, link, rename and delete in a home and a state directory work without the lockdown and answer `EPERM` with it, and the files are unchanged; thirteen ways to ask about a file (`stat`, `access`, `readlink`, opening it, naming it to a local socket that tokio holds, and others) answer the same for one that exists and one that does not.
 - **Does not assert:** files that iroh may need later (step S3).
-- **Platform coverage:** linux; macOS comes with step S2.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS, connecting, binding or sending a local socket to a path tells whether something is there; a test without an entry here prints how.
 
 ##### phone/confine/002 — The confined process changes no file.
 
-- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`): a real process, started as the daemon will start it.
+- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`, on macOS `confinement_macos.rs`): a real process, started as the daemon will start it.
 - **Agent:** none.
 - **Asserts:** mode, owner, times, length and attributes of files can be changed without the lockdown and not with it.
 - **Does not assert:** files that are already open, of which it has none.
-- **Platform coverage:** linux; macOS comes with step S2.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`.
 
 ##### phone/confine/003 — The confined process reaches no local socket.
 
-- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`): a real process, started as the daemon will start it.
+- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`, on macOS `confinement_macos.rs`): a real process, started as the daemon will start it.
 - **Agent:** none.
 - **Asserts:** connecting to a stream socket file, a datagram socket file and an abstract socket, making a socket pair or a netlink socket, and giving the local sockets that tokio holds an abstract name, copying them or passing them on, work without the lockdown and answer `EPERM` with it.
 - **Does not assert:** the deck's own socket, for which a listening socket stands in.
-- **Platform coverage:** linux; macOS comes with step S2.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS there are no abstract and netlink sockets; kernel, route and virtual machine sockets, shared memory, semaphores and the lookup of a system service are tried in their place.
 
 ##### phone/confine/004 — The confined process signals no other process.
 
-- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`): a real process, started as the daemon will start it.
+- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`, on macOS `confinement_macos.rs`): a real process, started as the daemon will start it.
 - **Agent:** none.
 - **Asserts:** fourteen ways to signal its parent, everybody or another process, or to read or change that process's limits, priority and processors, work without the lockdown and are refused with it. Two of them, `kill` and a datagram that makes the kernel send SIGKILL, end the other processes without the lockdown and leave them running with it.
 - **Does not assert:** a real daemon as the parent.
-- **Platform coverage:** linux; macOS comes with step S2.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS the other process says which signals reach it, and none does that the process sends to everybody, to a group or to it alone; making it the receiver of a socket's signals may send it SIGIO and nothing else.
 
 ##### phone/confine/005 — The confined process starts no program and sees into no other process.
 
-- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`): a real process, started as the daemon will start it.
+- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`, on macOS `confinement_macos.rs`): a real process, started as the daemon will start it.
 - **Agent:** none.
 - **Asserts:** a thread, fork by `clone` and `clone3`, `posix_spawn`, `execve` and `execveat`, tracing another process and reading its memory, environment and descriptors, and `unshare`, `memfd_create`, `add_key`, `personality` and `prctl`, work without the lockdown and are refused with it; a system call in the 32-bit convention ends the process. Calls that some systems switch off themselves, such as `io_uring` and `bpf`, are checked to be missing from the filter's list.
 - **Does not assert:** attacks on the kernel through the calls that are open.
-- **Platform coverage:** linux; macOS comes with step S2.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS the calls that only Linux has are left out, and three harmless calls show that the profile's list of system calls is applied.
 
 ##### phone/confine/006 — The process starts with an empty environment and holds only its two pipes.
 
-- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`): a real process, started as the daemon will start it.
+- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`, on macOS `confinement_macos.rs`): a real process, started as the daemon will start it.
 - **Agent:** none.
 - **Asserts:** `/proc/<pid>/environ` of a process started by a parent with a marker is empty, and its descriptors are `/dev/null` three times and the two pipes, with and without a relay, also when the parent left a connection open. Started with the parent's environment it has the marker, and refuses to go on.
 - **Does not assert:** the daemon itself, for which a parent in the test stands in.
-- **Platform coverage:** linux; macOS comes with step S2.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS the environment is read with `KERN_PROCARGS2`.
 
 ##### phone/confine/007 — The process is stopped at its limits.
 
-- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`): a real process, started as the daemon will start it.
+- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`, on macOS `confinement_macos.rs`): a real process, started as the daemon will start it.
 - **Agent:** none.
 - **Asserts:** 2 GiB of addresses and 400 descriptors can be had without the lockdown and not with it; it cannot set its limits; the core size and the number of further processes and threads are 0, and no other process of the same user can open its memory.
 - **Does not assert:** the limits on processor time and resident memory, and that an agent's pane goes on: the daemon samples and restarts the process from step S9.
-- **Platform coverage:** linux; macOS comes with step S2.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS only the limit on descriptors is tried.
 
 ##### phone/confine/008 — Without a complete lockdown the process does not run.
 
-- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`): a real process, started as the daemon will start it.
+- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`, on macOS `confinement_macos.rs`): a real process, started as the daemon will start it.
 - **Agent:** none.
 - **Asserts:** when a step of the lockdown fails, or claims to work and does nothing, or the filter leaves one of six calls open, or it runs as root or with capabilities (the system's answers are faked), the process ends with the reason as its exit code, before it reports `ready` and before it opens a network socket; so it does with a second thread, a local socket or the wrong end in the place of a pipe, or no state directory to check with.
 - **Does not assert:** what the clients show for the reason; a real start as root. Where the kernel's Landlock has no rule for TCP ports (below level 4), the failure of that rule is not tried, and the test says so.
-- **Platform coverage:** linux; macOS comes with step S2.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS the holes are rules added to the profile, and what the self-check makes in `/tmp` is gone afterwards; root is not tried.
 
 ##### phone/confine/009 — The process reaches no TCP service but the relay's port.
 
-- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`): a real process, started as the daemon will start it.
+- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`, on macOS `confinement_macos.rs`): a real process, started as the daemon will start it.
 - **Agent:** none.
 - **Asserts:** with a relay, TCP to its port, UDP, a tokio runtime and the socket options of QUIC work, another option is refused, and another port is refused (below Landlock level 4 only over MPTCP and Fast Open) over IPv4, an IPv6 socket, MPTCP and TCP Fast Open; without a relay no TCP socket can be made. At each Landlock level the kernel has, the attempts of `phone/confine/001`–`005` are refused, except `execve`, `execveat`, ending the other processes, the 32-bit call and the questions about missing files, which are not made there; the other port is refused from level 4. Each half of the lockdown refuses something the other does not.
 - **Does not assert:** UDP to services on this computer and TCP to the relay's port there, which stay open; iroh itself (step S3).
-- **Platform coverage:** linux; macOS comes with step S2.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS the services on this computer are refused also at the relay's port, and a public address, `1.1.1.1:443`, stands in for the relay.
 
 ##### phone/confine/010 — The parent's environment is not in the process's memory.
 
-- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`): a real process, started as the daemon will start it.
+- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`, on macOS `confinement_macos.rs`): a real process, started as the daemon will start it.
 - **Agent:** none.
 - **Asserts:** a search of all its readable memory as it starts does not find the parent's marker, and finds it in a process started with the parent's environment.
 - **Does not assert:** what the daemon sends through the pipe later.
-- **Platform coverage:** linux; macOS comes with step S2.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`.

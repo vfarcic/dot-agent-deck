@@ -21,9 +21,7 @@ pub enum Refusal {
     Landlock,
     #[error("the system call filter could not be applied")]
     Seccomp,
-    #[error(
-        "the state directory could not be opened before the lockdown, so the check proves nothing"
-    )]
+    #[error("what the check tries did not work before the lockdown, so it proves nothing")]
     CheckNoTarget,
     #[error("files can still be opened")]
     CheckFiles,

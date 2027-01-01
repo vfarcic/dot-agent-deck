@@ -25,7 +25,12 @@ pub(crate) fn all_refused(start: &Start, tcp: Tcp, local: &[RawFd]) -> Result<()
     files_refused(start.state_dir, libc::EPERM)?;
     // SAFETY: each call takes numbers, or pointers to what lives through it.
     unsafe {
-        refused(use_local_socket(), libc::EPERM, Refusal::CheckLocalSockets)?;
+        #[cfg(target_os = "linux")]
+        refused(
+            result(libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0).into()),
+            libc::EPERM,
+            Refusal::CheckLocalSockets,
+        )?;
         for fd in local {
             refused(
                 result(libc::connect(*fd, std::ptr::null(), 0).into()),
@@ -34,14 +39,14 @@ pub(crate) fn all_refused(start: &Start, tcp: Tcp, local: &[RawFd]) -> Result<()
             )?;
         }
         // -1 is every process of this account, the daemon among them. Signal
-        // 0 only asks whether it could be sent.
+        // 0 only asks whether it could be sent. macOS counts a process that
+        // has ended already, so its answer says nothing there.
+        #[cfg(target_os = "linux")]
         refused(
             result(libc::kill(-1, 0).into()),
             libc::EPERM,
             Refusal::CheckSignals,
         )?;
-        // Its parent too: macOS answers the first with an error of its own
-        // where no process may be signalled.
         refused(
             result(libc::kill(libc::getppid(), 0).into()),
             libc::EPERM,
@@ -130,29 +135,21 @@ fn fork() -> Result<(), i32> {
     }
 }
 
-/// On Linux none can be made. macOS refuses what reaches something: to name a
-/// path to it. This one exists and is no socket, so the answer would be
-/// `ENOTSOCK`.
-fn use_local_socket() -> Result<(), i32> {
-    // SAFETY: the address is a local of the size given; a socket, should there
-    // be one, is ours.
+/// macOS lets a process make a local socket, whatever the profile says, so what
+/// has to be refused is its use. Something listens at `path`, and a connection
+/// was made before the lockdown: any answer but `EPERM` is a hole.
+#[cfg(target_os = "macos")]
+pub(crate) fn local_sockets_refused(path: &libc::sockaddr_un) -> Result<(), Refusal> {
+    // SAFETY: the address has the size given; the socket is ours.
     unsafe {
         let socket = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
-        let made = result(socket.into());
-        #[cfg(target_os = "macos")]
-        if made.is_ok() {
-            let mut address: libc::sockaddr_un = std::mem::zeroed();
-            let length = size_of_val(&address) as libc::socklen_t;
-            address.sun_len = length as u8;
-            address.sun_family = libc::AF_UNIX as libc::sa_family_t;
-            for (to, from) in address.sun_path.iter_mut().zip(b"/dev/null") {
-                *to = *from as libc::c_char;
-            }
-            let got = result(libc::connect(socket, (&raw const address).cast(), length).into());
+        let got = result(socket.into()).and_then(|()| {
+            let length = size_of_val(path) as libc::socklen_t;
+            let got = result(libc::connect(socket, (&raw const *path).cast(), length).into());
             libc::close(socket);
-            return got;
-        }
-        made
+            got
+        });
+        refused(got, libc::EPERM, Refusal::CheckLocalSockets)
     }
 }
 

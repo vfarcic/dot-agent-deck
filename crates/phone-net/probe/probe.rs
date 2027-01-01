@@ -14,6 +14,8 @@ pub fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("phone-net") => phone_net(),
         Some("victim") => victim(),
+        #[cfg(target_os = "macos")]
+        Some("hearer") => system::hearer(),
         Some("daemon") => daemon(),
         // What the attempts to start a program start.
         Some("started") => say("started"),
@@ -30,6 +32,11 @@ fn phone_net() {
     }
     if text("mode") == "second-thread" {
         std::thread::spawn(|| std::thread::sleep(std::time::Duration::from_secs(60)));
+    }
+    // A call that waits for ever must not hold up a test that tries them all.
+    if let Some(seconds) = asked.get("alarm") {
+        // SAFETY: a number only.
+        unsafe { libc::alarm(seconds.parse().unwrap()) };
     }
     if text("mode") == "swapped" {
         // SAFETY: all three are numbers, and the two pipes are open.

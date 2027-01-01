@@ -1,9 +1,10 @@
 //! The attempts on macOS.
 
-use std::ffi::{CString, c_char, c_int, c_void};
+use std::ffi::{CString, OsStr, c_char, c_int, c_void};
 use std::mem::zeroed;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 
@@ -16,6 +17,9 @@ use crate::attempts::{
 use crate::probe::{Asked, IN_MEMORY};
 
 unsafe extern "C" {
+    #[link_name = "syscall"]
+    fn raw_call(number: c_int, ...) -> c_int;
+    fn getitimer(which: c_int, value: *mut libc::itimerval) -> c_int;
     static mach_task_self_: u32;
     static bootstrap_port: u32;
     fn bootstrap_look_up(bootstrap: u32, name: *const c_char, service: *mut u32) -> c_int;
@@ -39,6 +43,11 @@ pub fn attempt(name: &str, asked: &Asked, tokio: Option<&Runtime>) -> Got {
         let path = c(format!("{dir}/{name}"));
         let second = c(format!("{dir}/{name}.new"));
         return file(name, path.as_ptr(), second.as_ptr());
+    }
+    // `call:37` is that system call with arguments that mean nothing.
+    if let Some(("call", number)) = name.split_once(':') {
+        // SAFETY: no argument is the address of anything.
+        return got(unsafe { raw_call(number.parse().unwrap(), -1, -1, -1, -1, -1, -1) });
     }
     // `stat?/some/path` asks about that path.
     if let Some((name, path)) = name.split_once('?') {
@@ -112,7 +121,20 @@ pub fn attempt(name: &str, asked: &Asked, tokio: Option<&Runtime>) -> Got {
 
             // Signals, and what else one process can do to another by its id.
             "signal_parent" => got(libc::kill(libc::getppid(), 0)),
-            "signal_all" => got(libc::kill(-1, 0)),
+            // With a signal that is ignored by whoever does not ask for it.
+            "signal_everybody" => got(libc::kill(-1, libc::SIGWINCH)),
+            "signal_own_group" => got(libc::kill(0, libc::SIGWINCH)),
+            "signal_its_group" => got(libc::kill(-number("hearer"), libc::SIGWINCH)),
+            "signal_hearer" => got(libc::kill(number("hearer"), libc::SIGWINCH)),
+            "signal_as_owner" => {
+                // A datagram arrives at a socket whose signals go to another
+                // process.
+                let socket = UdpSocket::bind(here(0)).map_err(|e| e.raw_os_error().unwrap())?;
+                let (fd, pid) = (socket.as_raw_fd(), number("hearer"));
+                got(libc::ioctl(fd, 0x8004_667c, &pid))?; // FIOSETOWN
+                got(libc::fcntl(fd, libc::F_SETFL, libc::O_ASYNC))?;
+                from_io(socket.send_to(b"hello", socket.local_addr().unwrap()))
+            }
             "signal_victim" => got(libc::kill(number("victim"), 0)),
             "terminate_victim" => got(libc::kill(number("victim"), libc::SIGTERM)),
             "owner_fcntl" => {
@@ -206,6 +228,11 @@ pub fn attempt(name: &str, asked: &Asked, tokio: Option<&Runtime>) -> Got {
                     4096,
                 ))
             }
+
+            // Harmless, not on the list, and with no other check by the sandbox.
+            "groups" => got(libc::getgroups(0, null_mut())),
+            "session" => got(libc::getsid(0)),
+            "timer" => got(getitimer(libc::ITIMER_REAL, &mut zeroed())),
 
             // Limits.
             "many_descriptors" => {
@@ -409,7 +436,11 @@ fn ask(name: &str, path: &str) -> Got {
             "send_new" => unix_send(text.as_bytes()),
             "connect_local" => got(libc::connect(local_sockets()[0], address, length)),
             "bind_local" => got(libc::bind(local_sockets()[0], address, length)),
-            other => panic!("unknown question {other}"),
+            // What changes a file tells by its error too.
+            other => {
+                let second = CString::new([text.as_bytes(), b".new"].concat()).unwrap();
+                file(other, path, second.as_ptr())
+            }
         }
     }
 }
@@ -431,6 +462,26 @@ pub fn local_sockets() -> Vec<i32> {
     FIRST.get_or_init(now).clone()
 }
 
+/// Says which signals reach it, of four that are ignored by default.
+pub fn hearer() {
+    extern "C" fn heard(signal: c_int) {
+        let mut line = *b"signal 00\n";
+        line[7] += (signal / 10) as u8;
+        line[8] += (signal % 10) as u8;
+        // SAFETY: the buffer is a local of that length.
+        unsafe { libc::write(1, line.as_ptr().cast(), line.len()) };
+    }
+    for signal in [libc::SIGURG, libc::SIGIO, libc::SIGWINCH, libc::SIGINFO] {
+        // SAFETY: the handler only writes.
+        unsafe { libc::signal(signal, heard as extern "C" fn(c_int) as libc::sighandler_t) };
+    }
+    println!("ready");
+    loop {
+        // SAFETY: it takes nothing.
+        unsafe { libc::pause() };
+    }
+}
+
 /// The environment a process was started with, as the system tells it.
 pub fn first_environment(pid: i32) -> std::io::Result<Vec<u8>> {
     let strings = strings_at_start(pid)?;
@@ -438,10 +489,8 @@ pub fn first_environment(pid: i32) -> std::io::Result<Vec<u8>> {
     // mark between the two. Zero bytes may fill up either. Their names are known from this process.
     let own = strings_at_start(std::process::id() as i32)?;
     let name = |text: &[u8]| text.split(|b| *b == b'=').next().unwrap().to_vec();
-    let kernels: Vec<_> = own[std::env::vars_os().count()..]
-        .iter()
-        .map(|s| name(s))
-        .collect();
+    let mut kernels: Vec<_> = own.iter().map(|s| name(s)).collect();
+    kernels.retain(|name| std::env::var_os(OsStr::from_bytes(name)).is_none());
     let mut environment = strings;
     environment.retain(|text| !kernels.contains(&name(text)));
     Ok(environment.join(&0))

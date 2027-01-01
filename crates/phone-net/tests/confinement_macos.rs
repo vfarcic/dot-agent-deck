@@ -6,16 +6,20 @@
 #[path = "harness/mod.rs"]
 mod harness;
 
+use std::io::{BufRead, BufReader};
 use std::net::{IpAddr, UdpSocket};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{ChildStdout, Command, Stdio};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
-use dot_agent_deck_phone_net::{Refusal, command, spawn};
+use dot_agent_deck_phone_net::{Layers, Refusal, command, spawn};
 use harness::{
-    EPERM, PROBE, Process, Run, assert_refused, echo_service, listing, owned, through_daemon,
+    EPERM, PATIENCE, PROBE, Patient, Process, Run, assert_refused, echo_service, listing, owned,
+    through_daemon,
 };
 use spec::spec;
 
@@ -58,12 +62,16 @@ const QUESTIONS: &[&str] = &[
     "chdir",
     "open",
     "watch",
+    "bind_local",
+];
+/// What the process learns from: macOS looks the path up before it asks the
+/// sandbox.
+const TOLD: &[&str] = &[
     "connect_new",
     "connect_datagram",
     "bind_new",
     "bind_datagram",
     "send_new",
-    "bind_local",
 ];
 const LOCAL: &[&str] = &[
     "unix_stream",
@@ -76,16 +84,13 @@ const LOCAL: &[&str] = &[
     "kernel_control",
     "route_socket",
     "vm_socket",
-    "ping",
     "shared_memory",
     "semaphore",
 ];
 const SIGNALS: &[&str] = &[
     "signal_parent",
-    "signal_all",
     "signal_victim",
     "owner_fcntl",
-    "owner_ioctl",
     "group_ioctl",
     "renice_victim",
     "read_victims_priority",
@@ -215,6 +220,11 @@ fn refused_only_when_confined(attempts: impl Fn(&Targets) -> Vec<String>) {
             let answers = run.answers();
             for name in &asked {
                 let got = answers.get(name).copied();
+                // The C library has one answer for whatever stops a thread.
+                let expected = match name.as_str() {
+                    "thread" => expected.map_err(|_| libc::EAGAIN),
+                    _ => expected,
+                };
                 if got != Some(expected) {
                     wrong.push(format!("{lockdown:?} relay {relay} {name}: {got:?}"));
                 }
@@ -243,8 +253,7 @@ fn confine_001_files_are_out_of_reach() {
 }
 
 /// Scenario: The process asks about a file that exists and about one that does
-/// not, in sixteen ways such as its size, opening it, or naming it to a local
-/// socket. Without the lockdown the answers differ. With it they are the same.
+/// not, in eleven ways such as its size or opening it. Without the lockdown the answers differ. With it they are the same.
 #[spec("phone/confine/001")]
 #[test]
 fn confine_001_it_cannot_tell_which_files_exist() {
@@ -258,11 +267,6 @@ fn confine_001_it_cannot_tell_which_files_exist() {
                 let there = match *question {
                     "readlink" => state.join("link"),
                     "chdir" => state.join("list"),
-                    // Sockets that others listen on.
-                    "connect_new" | "bind_new" => targets.dir.path().join("s"),
-                    "connect_datagram" | "bind_datagram" | "send_new" => {
-                        targets.dir.path().join("d")
-                    }
                     _ => state.join("read"),
                 };
                 (
@@ -306,8 +310,8 @@ fn confine_002_files_cannot_be_changed() {
 
 /// Scenario: Two local sockets, made before the process starts, listen on this
 /// computer. Without the lockdown the process connects and sends to them, binds
-/// its own, makes socket pairs, kernel sockets and shared memory, and pings
-/// this computer. With it each is refused, and nothing is left of the sockets
+/// its own, and makes socket pairs, kernel sockets and shared memory. With it
+/// each is refused, and nothing is left of the sockets
 /// that tokio made before the lockdown.
 #[spec("phone/confine/003")]
 #[test]
@@ -338,8 +342,8 @@ fn confine_003_the_systems_services_are_out_of_reach() {
     );
 }
 
-/// Scenario: The process sends signals to its parent, to everybody and to
-/// another process of the same user, makes itself the sender of a socket's
+/// Scenario: The process sends signals to its parent and to another process of
+/// the same user, makes itself the sender of a socket's
 /// signals to it, and reads and changes its priority. Without the lockdown it
 /// can; with it each attempt is refused and the other process lives on.
 #[spec("phone/confine/004")]
@@ -358,6 +362,107 @@ fn confine_004_other_processes_get_no_signal() {
             assert_eq!(targets.victim.wait().signal(), Some(libc::SIGTERM));
         }
     }
+}
+
+/// One test signals everybody, which the other must not hear.
+static HEARING: Mutex<()> = Mutex::new(());
+
+/// A process that says which signals reach it.
+struct Hearer(Process, BufReader<Patient<ChildStdout>>);
+
+impl Hearer {
+    /// In a process group of its own, or in the one of this test and the probe.
+    fn new(own_group: bool) -> Self {
+        let mut command = Command::new(PROBE);
+        command.arg("hearer").stdout(Stdio::piped());
+        if own_group {
+            command.process_group(0);
+        }
+        let mut process = Process(command.spawn().unwrap());
+        let mut lines = BufReader::new(Patient(process.0.stdout.take().unwrap()));
+        let mut line = String::new();
+        lines.read_line(&mut line).unwrap();
+        assert_eq!(line, "ready\n");
+        Self(process, lines)
+    }
+
+    /// The signals that came so far. The one it sends itself is the last of
+    /// those that the system hands over, lowest number first.
+    fn heard(&mut self) -> Vec<i32> {
+        // SAFETY: the process is ours and was not waited for.
+        assert_eq!(0, unsafe {
+            libc::kill(self.0.0.id() as i32, libc::SIGINFO)
+        });
+        let mut all = Vec::new();
+        loop {
+            let mut line = String::new();
+            self.1.read_line(&mut line).unwrap();
+            let signal = line.trim().strip_prefix("signal ").unwrap();
+            match signal.parse().unwrap() {
+                libc::SIGINFO => return all,
+                signal => all.push(signal),
+            }
+        }
+    }
+}
+
+/// Scenario: Another process says which signals reach it. The process sends one
+/// to everybody, to its own process group, to the other's group and to the
+/// other alone. Without the lockdown each arrives; with it none does.
+#[spec("phone/confine/004")]
+#[test]
+fn confine_004_a_signal_to_everybody_reaches_nobody_else() {
+    let _alone = HEARING.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut wrong = Vec::new();
+    for (name, own_group) in [
+        ("signal_everybody", true),
+        ("signal_own_group", false),
+        ("signal_its_group", true),
+        ("signal_hearer", true),
+    ] {
+        for (lockdown, expected) in [(BARE, vec![libc::SIGWINCH]), (CONFINED, vec![])] {
+            let mut hearer = Hearer::new(own_group);
+            let extra = format!("{lockdown}hearer={}\n", hearer.0.0.id());
+            let run = Targets::new(false).run(&extra, &owned(&[name]));
+            let heard = hearer.heard();
+            println!("{lockdown:?} {:?}: heard {heard:?}", run.lines);
+            if heard != expected || !run.answers().contains_key(name) {
+                wrong.push(format!("{lockdown:?} {:?}: heard {heard:?}", run.lines));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Scenario: The process makes another one the receiver of a socket's signals,
+/// and a datagram arrives there. Without the lockdown the other process gets
+/// SIGIO. With it nothing else than that may arrive.
+#[spec("phone/confine/004")]
+#[test]
+fn confine_004_a_socket_sends_no_other_signal() {
+    let _alone = HEARING.lock().unwrap_or_else(PoisonError::into_inner);
+    for lockdown in [BARE, CONFINED] {
+        let mut hearer = Hearer::new(true);
+        let extra = format!("{lockdown}hearer={}\n", hearer.0.0.id());
+        let run = Targets::new(false).run(&extra, &owned(&["signal_as_owner"]));
+        let heard = hearer.heard();
+        println!("{lockdown:?} {:?}: heard {heard:?}", run.lines);
+        if lockdown == BARE {
+            assert_eq!(heard, [libc::SIGIO], "{:?}", run.lines);
+        } else {
+            assert!(heard.iter().all(|s| *s == libc::SIGIO), "{heard:?}");
+            assert!(run.answers().contains_key("signal_as_owner"));
+        }
+    }
+}
+
+/// Scenario: The process makes three harmless system calls that are not on the
+/// list and that no other rule is about. They work without the lockdown and
+/// are refused with it.
+#[spec("phone/confine/005")]
+#[test]
+fn confine_005_calls_that_are_not_listed_are_refused() {
+    refused_only_when_confined(|_| owned(&["groups", "session", "timer"]));
 }
 
 /// Scenario: The process tries to fork, to start a thread or a program, and
@@ -442,7 +547,7 @@ fn confine_008_the_self_check_finds_a_hole() {
             Refusal::CheckFiles,
         ),
         (
-            "(allow file*) (allow network-outbound)",
+            "(allow network-outbound (remote unix-socket))",
             Refusal::CheckLocalSockets,
         ),
         (
@@ -467,6 +572,33 @@ fn confine_008_the_self_check_finds_a_hole() {
     let mut run = targets.run("rules=(allow no-such-operation)\n", &owned(&["udp"]));
     assert!(run.lines.remove(0).starts_with("explanation "));
     assert_refused(run, Refusal::Seatbelt, "a rule that is none");
+}
+
+/// Scenario: The process starts, and says that it is ready. What the self-check
+/// made in the directory for temporary files is gone soon after, also when the
+/// check finds a hole and the process ends.
+#[spec("phone/confine/008")]
+#[test]
+fn confine_008_the_self_check_leaves_nothing_behind() {
+    for rules in ["", "(allow signal)"] {
+        let run = Targets::new(false).run(&format!("rules={rules}\n"), &owned(&["udp"]));
+        assert_eq!(run.lines.is_empty(), !rules.is_empty(), "{:?}", run.lines);
+        let own = format!("phone-net-{}-", run.process.0.id());
+        let left = || {
+            std::fs::read_dir("/tmp").unwrap().any(|entry| {
+                entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(&own)
+            })
+        };
+        let start = Instant::now();
+        while left() {
+            assert!(start.elapsed() < PATIENCE, "{rules:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 /// Scenario: The process has a second thread, no state directory to check
@@ -551,6 +683,99 @@ fn confine_010_the_daemons_environment_is_not_in_its_memory() {
     assert_eq!(leaky[1..], ["search found", "done", "exit 0"]);
 }
 
+/// Scenario: The process asks by a local socket, and by what changes files,
+/// about a path that exists and about one that does not. Nothing of it works,
+/// but some of the errors differ. The test prints which.
+#[test]
+fn what_it_learns_about_paths() {
+    let targets = Targets::new(false);
+    let state = targets.state_dir();
+    let names = [TOLD, FILES, CHANGES].concat();
+    let paths = |name: &str| {
+        let there = match name {
+            "connect_new" | "bind_new" => targets.dir.path().join("s"),
+            "connect_datagram" | "bind_datagram" | "send_new" => targets.dir.path().join("d"),
+            _ => state.join(name),
+        };
+        [there, state.join("missing")].map(|path| format!("{name}?{}", path.display()))
+    };
+    let asked: Vec<_> = names.iter().flat_map(|name| paths(name)).collect();
+    let run = targets.run(CONFINED, &asked);
+    let answers = run.answers();
+    for name in names {
+        let [there, missing] = paths(name).map(|question| answers[&question]);
+        println!("{name}: {there:?}, missing {missing:?}");
+        assert!(there.is_err() && missing.is_err(), "{name}");
+    }
+}
+
+/// Scenario: The process pings this computer, as it is and with more refused.
+/// The test prints what it got, so that a macOS where a rule stops it is seen.
+#[test]
+fn what_stops_a_ping() {
+    let ping = owned(&["ping", "udp"]);
+    Targets::new(false).run(BARE, &ping).assert_works(&ping);
+    for rules in [
+        "",
+        "(deny system-socket)",
+        "(deny system-socket (socket-protocol 1))",
+        "(deny system-socket (require-all (socket-type SOCK_DGRAM) (socket-protocol 1)))",
+        "(deny network-outbound (remote ip)) (allow network-outbound (remote udp))",
+        "(deny network-outbound) (allow network-outbound (remote udp \"*:*\"))",
+        "(deny network-outbound (remote udp \"*:0\"))",
+    ] {
+        let run = Targets::new(false).run(&format!("check=no\nrules={rules}\n"), &ping);
+        println!("with {rules:?}: {:?}", run.lines);
+    }
+}
+
+/// Scenario: The process makes each system call that is not on the list, one
+/// process for each, with arguments that mean nothing. The test prints those
+/// that the system does not refuse for it.
+#[test]
+fn which_calls_the_list_does_not_stop() {
+    let listed = Layers::listed_calls();
+    let others: Vec<u16> = (1..=560).filter(|call| !listed.contains(call)).collect();
+    let targets = Targets::new(false);
+    let mut open: Vec<(u16, String)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = others
+            .chunks(others.len().div_ceil(8))
+            .map(|calls| {
+                let targets = &targets;
+                scope.spawn(move || {
+                    let mut open = Vec::new();
+                    for call in calls {
+                        let name = format!("call:{call}");
+                        let asked = std::slice::from_ref(&name);
+                        let run = std::panic::catch_unwind(|| targets.run("alarm=3\n", asked));
+                        let Ok(run) = run else {
+                            open.push((*call, "never came back".to_owned()));
+                            continue;
+                        };
+                        match run.answers().get(&name) {
+                            Some(Err(EPERM)) => (),
+                            Some(got) => open.push((*call, format!("{got:?}"))),
+                            None => match run.end().signal() {
+                                // There is no such call.
+                                Some(libc::SIGSYS) => (),
+                                end => open.push((*call, format!("ended by {end:?}"))),
+                            },
+                        }
+                    }
+                    open
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap())
+            .collect()
+    });
+    open.sort();
+    println!("not refused: {open:?}");
+    assert!(open.len() < others.len() / 2, "the list does nothing");
+}
+
 /// Not a check: it prints what a maintainer without a Mac needs when a new
 /// macOS breaks the lockdown. CI runs it after a failure. Each attempt has a
 /// process of its own, which skips the self-check. The second profile refuses
@@ -569,6 +794,8 @@ fn diagnose_what_each_attempt_gets() {
         all.extend(owned(&[
             "exec",
             "pass_local",
+            "ping",
+            "groups",
             "service",
             "many_descriptors",
             "set_limit",
@@ -577,7 +804,7 @@ fn diagnose_what_each_attempt_gets() {
             "options",
             "other_option",
         ]));
-        for question in QUESTIONS {
+        for question in QUESTIONS.iter().chain(TOLD) {
             for name in ["read", "missing"] {
                 all.push(format!("{question}?{}", state.join(name).display()));
             }

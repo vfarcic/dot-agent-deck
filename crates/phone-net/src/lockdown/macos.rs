@@ -4,21 +4,31 @@
 //! others, so an update can take both away. What counts is the self-check at
 //! each start: without the lockdown the process does not run.
 //!
-//! The profile refuses whatever it does not name, and so does its list of
-//! system calls. None of those takes a path, because even a refused `open`
-//! tells by its error whether a file exists.
+//! The profile refuses whatever it does not name.
 //!
-//! Unlike on Linux, a local socket can be made here: the system allows it
-//! whatever the profile says. What is refused is its use. `connect`, `bind`
-//! and `sendto` have to look up a path, which is refused like `open`, and
-//! `socketpair` is not on the list.
+//! What the process can still do on macOS, where it differs from Linux or is
+//! easily overlooked:
 //!
-//! What stays open: UDP to anywhere, and TCP to the relay's port at any
-//! address but this computer's own.
+//! - Send UDP to anywhere, and ping.
+//! - Connect by TCP to the relay's port at any address but this computer's.
+//! - Make a local socket. It cannot be connected, bound or sent from.
+//! - Learn whether a path exists, if it guesses it: a local socket that is
+//!   connected, bound or sent to a path answers with another error when
+//!   nothing is there. It learns no contents and gets no listing.
+//! - Make itself the sender of `SIGIO` and `SIGURG` to another process of the
+//!   same account, as what happens on a socket (`FIOSETOWN`). A process that
+//!   does not ask for these two ignores them.
+//! - Make some system calls that are not on the list below. The system applies
+//!   the list to most calls and not to all, `kill` among these, so it is a
+//!   second layer: what has to be refused needs a rule of its own.
 
-use std::ffi::{CStr, CString, c_char, c_int};
+use std::ffi::{CStr, CString, OsStr, c_char, c_int};
 use std::fmt::Write;
-use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+use std::io::PipeWriter;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
 use std::ptr;
 
 use super::inherited::{check_pipes, no_environment, not_root, standard_streams_to_null};
@@ -45,10 +55,17 @@ impl Layers<'_> {
         explain: |_| (),
         check: true,
     };
+
+    /// The numbers on the list of system calls.
+    #[cfg(feature = "test-controls")]
+    pub fn listed_calls() -> Vec<u16> {
+        SYSTEM_CALLS.iter().map(|(number, _)| *number).collect()
+    }
 }
 
-/// The system calls that the process may make, by their numbers in
-/// `bsd/kern/syscalls.master` of Apple's kernel.
+/// The system calls that the process needs, by their numbers in
+/// `bsd/kern/syscalls.master` of Apple's kernel. Not a protection by itself:
+/// see the limits above.
 const SYSTEM_CALLS: &[(u16, &str)] = &[
     // Descriptors that are already there.
     (3, "read"),
@@ -225,8 +242,9 @@ unsafe fn close_descriptors() -> Result<(), Refusal> {
 pub(crate) fn confine(start: &Start, layers: Layers) -> Result<Applied, Refusal> {
     one_thread()?;
     no_local_sockets()?;
-    limits()?;
     selfcheck::target_exists(start.state_dir)?;
+    let listener = Listener::new()?;
+    limits()?;
     sandbox(start.relay_port, layers)?;
     let tcp = match start.relay_port {
         None => Tcp::Refused,
@@ -234,8 +252,100 @@ pub(crate) fn confine(start: &Start, layers: Layers) -> Result<Applied, Refusal>
     };
     if layers.check {
         selfcheck::all_refused(start, tcp, &[])?;
+        selfcheck::local_sockets_refused(&listener.address)?;
     }
+    drop(listener);
     Ok(Applied { landlock: 0, tcp })
+}
+
+/// A local socket for the self-check to try. It listens in a directory of its
+/// own, and both are gone soon after the value is dropped or the process ends.
+struct Listener {
+    address: libc::sockaddr_un,
+    _socket: UnixListener,
+    /// Closing it tells the cleaner.
+    _hold: PipeWriter,
+}
+
+impl Listener {
+    fn new() -> Result<Self, Refusal> {
+        Self::made().map_err(|_| Refusal::CheckNoTarget)
+    }
+
+    fn made() -> std::io::Result<Self> {
+        // Not in the state directory, whose path can be too long for an
+        // address. `mkdtemp` makes it for this account alone.
+        let template = format!("/tmp/phone-net-{}-XXXXXX", std::process::id());
+        let dir = CString::new(template)?.into_raw();
+        // SAFETY: the text is writable and ends in a zero byte. It is taken
+        // back once.
+        let (made, dir) = unsafe { (!libc::mkdtemp(dir).is_null(), CString::from_raw(dir)) };
+        if !made {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut path = dir.as_bytes().to_vec();
+        path.extend(b"/s");
+        let hold = clean_up_later(&dir, &CString::new(path.clone())?)?;
+
+        let path = Path::new(OsStr::from_bytes(&path));
+        let socket = UnixListener::bind(path)?;
+        // It works now, so a refusal later is the lockdown's.
+        UnixStream::connect(path)?;
+        // SAFETY: an all-zero address is valid.
+        let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+        address.sun_len = size_of_val(&address) as u8;
+        address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        for (to, from) in address.sun_path.iter_mut().zip(path.as_os_str().as_bytes()) {
+            *to = *from as c_char;
+        }
+        Ok(Self {
+            address,
+            _socket: socket,
+            _hold: hold,
+        })
+    }
+}
+
+/// The locked-down process can remove nothing, so a process that is split off
+/// before does it: it waits until the pipe closes, removes the two and ends.
+/// It is not this process's child, because that could not be waited for.
+fn clean_up_later(dir: &CStr, socket: &CStr) -> std::io::Result<PipeWriter> {
+    let (wait, hold) = std::io::pipe()?;
+    let others = descriptors().map_err(|_| std::io::ErrorKind::Other)?;
+    // SAFETY: this process has one thread, and each new one makes system calls
+    // only, on texts and numbers that it has a copy of.
+    unsafe {
+        match libc::fork() {
+            -1 => return Err(std::io::Error::last_os_error()),
+            0 => {
+                match libc::fork() {
+                    -1 => libc::_exit(1),
+                    0 => (),
+                    _ => libc::_exit(0),
+                }
+                // The daemon's pipes too: it has to see when this one ends.
+                for fd in &others {
+                    if *fd != wait.as_raw_fd() {
+                        libc::close(*fd);
+                    }
+                }
+                let mut byte = 0u8;
+                while libc::read(wait.as_raw_fd(), (&raw mut byte).cast(), 1) < 0
+                    && *libc::__error() == libc::EINTR
+                {}
+                libc::unlink(socket.as_ptr());
+                libc::rmdir(dir.as_ptr());
+                libc::_exit(0);
+            }
+            child => {
+                let mut status = 0;
+                if libc::waitpid(child, &mut status, 0) != child || status != 0 {
+                    return Err(std::io::ErrorKind::Other.into());
+                }
+            }
+        }
+    }
+    Ok(hold)
 }
 
 /// Seatbelt holds for the whole process, also for threads it has already. One
@@ -331,7 +441,6 @@ fn profile(relay_port: Option<u16>) -> String {
 ; Some of these are allowed by default in some versions.
 (deny file-ioctl process-info* socket-ioctl socket-option-get socket-option-set)
 (deny sysctl* syscall-unix system-fcntl system-socket)
-(allow signal (target self))
 (allow system-socket (socket-domain AF_INET) (socket-domain AF_INET6))
 (allow system-fcntl (fcntl-command F_GETFD F_SETFD F_GETFL F_SETFL F_DUPFD_CLOEXEC))
 (allow socket-ioctl (ioctl-command FIONBIO FIOCLEX))
@@ -453,7 +562,6 @@ mod tests {
             all
         };
         let always = [
-            "(allow signal (target self))",
             "(allow system-socket (socket-domain AF_INET) (socket-domain AF_INET6))",
             "(allow system-fcntl (fcntl-command F_GETFD F_SETFD F_GETFL F_SETFL F_DUPFD_CLOEXEC))",
             "(allow socket-ioctl (ioctl-command FIONBIO FIOCLEX))",
