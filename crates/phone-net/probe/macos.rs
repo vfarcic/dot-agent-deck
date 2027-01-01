@@ -59,6 +59,7 @@ unsafe extern "C" {
     fn CFStringCreateWithCString(allocator: Ref, text: *const c_char, encoding: u32) -> Ref;
     fn CFDictionaryGetCount(dictionary: Ref) -> isize;
     fn CFNotificationCenterGetDistributedCenter() -> Ref;
+    fn CFNotificationCenterGetDarwinNotifyCenter() -> Ref;
     fn CFNotificationCenterPostNotification(
         center: Ref,
         name: Ref,
@@ -306,10 +307,11 @@ pub fn attempt(name: &str, asked: &Asked, tokio: Option<&Runtime>) -> Got {
                 Ok(())
             }
             "system_notification" => {
-                let name = c"dot-agent-deck.phone-net.test";
+                let name = c(asked["notification"].clone());
                 mach(notify_post(name.as_ptr()) as c_int)
             }
-            // It returns nothing, so `observer` has to tell.
+            // It returns nothing, so `observer` has to tell. That a post by
+            // the system was accepted does not say that it arrives either.
             "program_notification" => {
                 let center = CFNotificationCenterGetDistributedCenter();
                 if center.is_null() {
@@ -437,6 +439,18 @@ pub fn attempt(name: &str, asked: &Asked, tokio: Option<&Runtime>) -> Got {
                 mach(thread_create(mach_task_self_, &mut thread))?;
                 // It was never started.
                 mach(thread_terminate(thread))
+            }
+            // As another process's would be read, had it the port.
+            "memory_by_mach" => {
+                let (mut read, mut bytes) = (0, [0u8; 16]);
+                let (from, to) = (IN_MEMORY.as_ptr() as u64, bytes.as_mut_ptr() as u64);
+                mach(mach_vm_read_overwrite(
+                    mach_task_self_,
+                    from,
+                    16,
+                    to,
+                    &mut read,
+                ))
             }
             "task_name" => mach(task_name_for_pid(mach_task_self_, number("victim"), &mut 0)),
             "task_to_read" => task_to_read(number("victim"), &mut 0),
@@ -778,8 +792,13 @@ pub fn observer() {
         // SAFETY: the callback only prints. The system hands `which` back as
         // it is and does not look behind it. 4 is "deliver at once".
         unsafe {
-            let (center, which) = (CFNotificationCenterGetDistributedCenter(), number as Ref);
-            CFNotificationCenterAddObserver(center, which, posted, cf(&name), null(), 4);
+            for center in [
+                CFNotificationCenterGetDistributedCenter(),
+                CFNotificationCenterGetDarwinNotifyCenter(),
+            ] {
+                let which = number as Ref;
+                CFNotificationCenterAddObserver(center, which, posted, cf(&name), null(), 4);
+            }
         }
     }
     println!("ready");

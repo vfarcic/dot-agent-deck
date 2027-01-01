@@ -117,11 +117,55 @@ const PROCESSES: &[&str] = &[
 /// What Mach offers beside the calls above. A macOS may refuse these to any
 /// program, and then the sandbox is not what was seen to refuse them.
 const MACH: &[&str] = &[
+    "mach_thread",
+    "memory_by_mach",
     "task_name",
     "task_to_read",
     "task",
     "victims_memory",
     "trace",
+];
+/// What the system leaves open and the profile closes by name.
+const CLOSED: &[&str] = &[
+    "darwin-notification-post",
+    "dynamic-code-generation",
+    "file-clone",
+    "file-link",
+    "file-map-executable",
+    "file-test-existence",
+    "fs-quota-get",
+    "fs-quota-set-limits",
+    "iokit-open-service",
+    "mach-task-special-port-get",
+    "mach-task-special-port-set",
+    "necp-client-open",
+    "process-codesigning",
+    "process-info-codesignature",
+    "syscall-mig",
+    "system-necp-client-action",
+    "system-privilege",
+];
+/// What it still leaves open, apart from Mach's system calls.
+const LEFT_OPEN: &[&str] = &[
+    "coalition-info",
+    "consume-extension",
+    "exception-entitlement",
+    "file-graft",
+    "file-lock",
+    "file-ungraft",
+    "fs-info",
+    "fs-snapshot-mount",
+    "isp-command-send",
+    "mach-bootstrap",
+    "mach-cross-domain-lookup",
+    "mach-derive-port",
+    "mach-task-exception-port-set",
+    "process-exec-update-label",
+    "process-info-sandbox-container",
+    "process-iopolicy*",
+    "sandbox-check",
+    "system-mac-syscall",
+    "system-memorystatus-control",
 ];
 const SERVICES: &[&str] = &[
     // Accounts, which each process can look up.
@@ -142,7 +186,6 @@ const SERVICES: &[&str] = &[
     "io_property",
     "io_client",
     "nvram",
-    "system_notification",
 ];
 const TCP_HERE: &[&str] = &[
     "tcp_relay_here",
@@ -413,8 +456,7 @@ fn confine_003_local_sockets_are_out_of_reach() {
 
 /// Scenario: The process looks up the services for the keychain, the
 /// pasteboard, preferences, opening programs and others, reads a property of
-/// the hardware and the firmware's variables, opens a driver and posts a
-/// notification. Without the lockdown it can; with it nothing of it works.
+/// the hardware and the firmware's variables and opens a driver. Without the lockdown it can; with it nothing of it works.
 #[spec("phone/confine/003")]
 #[test]
 fn confine_003_the_systems_services_are_out_of_reach() {
@@ -434,13 +476,20 @@ fn confine_003_the_systems_services_are_out_of_reach() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Scenario: Another program waits for two notifications. The process posts
-/// the first without the lockdown, and it arrives. It posts it again with the
-/// lockdown, and then the second without: only that one arrives.
+/// Scenario: Another program waits for two notifications, which the process
+/// posts in each of the system's two ways. It posts the first without the
+/// lockdown, and it arrives; then again with the lockdown, and the second
+/// without: only that one arrives.
 #[spec("phone/confine/003")]
 #[test]
 fn confine_003_other_programs_get_no_notification() {
-    let names = ["first", "last"].map(|n| format!("phone-net-{}-{n}", std::process::id()));
+    only_what_is_posted_freely_arrives("program_notification");
+    only_what_is_posted_freely_arrives("system_notification");
+}
+
+fn only_what_is_posted_freely_arrives(way: &str) {
+    let id = std::process::id();
+    let names = ["first", "last"].map(|n| format!("phone-net-{id}-{way}-{n}"));
     let observer = Command::new(PROBE)
         .arg("observer")
         .args(&names)
@@ -456,9 +505,15 @@ fn confine_003_other_programs_get_no_notification() {
     assert_eq!(next(), "ready");
     let post = |lockdown: &str, name: &str| {
         let extra = format!("{lockdown}notification={name}\n");
-        let run = Targets::new(false).run(&extra, &owned(&["program_notification"]));
-        println!("{lockdown:?}: {:?}", run.lines);
-        assert!(run.answers().contains_key("program_notification"));
+        let asked = owned(&[way]);
+        let run = Targets::new(false).run(&extra, &asked);
+        if lockdown == BARE {
+            run.assert_works(&asked);
+        } else {
+            assert!(run.lines[0].starts_with("ready "), "{:?}", run.lines);
+        }
+        // The system's library can end a process that it cannot serve.
+        println!("{way} {lockdown:?}: {:?}, {}", run.lines.clone(), run.end());
     };
     post(BARE, &names[0]);
     assert_eq!(next(), "posted 0");
@@ -652,29 +707,27 @@ fn confine_005_mach_gives_no_other_process() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Scenario: The process makes a thread with Mach's own call, as it is and
-/// with more refused. The test prints what it got.
+/// Scenario: The process sends by UDP and uses its runtime while one more
+/// operation that the system leaves open is refused. The test prints what
+/// still works.
 #[test]
-fn what_stops_a_mach_thread() {
-    let asked = owned(&["mach_thread", "udp", "runtime", "options"]);
-    Targets::new(false).run(BARE, &asked).assert_works(&asked);
-    for rules in [
-        "",
-        "(deny syscall-mig)",
-        "(deny syscall-mig (kernel-mig-routine thread_create thread_create_running))",
-        "(deny mach-message-send)",
-        "(deny syscall-mach) (allow syscall-mach (machtrap-number MSC_mach_msg2_trap))",
-        "(deny dynamic-code-generation)",
-        "(deny process-codesigning*)",
-    ] {
-        let run = Targets::new(false).run(&format!("check=no\nrules={rules}\n"), &asked);
-        println!("with {rules:?}: {:?}, {}", run.lines.clone(), run.end());
+fn what_else_can_be_closed() {
+    let asked = owned(&["udp", "runtime", "options"]);
+    for operation in LEFT_OPEN {
+        let rules = format!("check=no\nrules=(deny {operation})\n");
+        let run = Targets::new(false).run(&rules, &asked);
+        println!(
+            "without {operation}: {:?}, {}",
+            run.lines.clone(),
+            run.end()
+        );
     }
 }
 
 /// Scenario: The test asks the system about each operation that its sandbox
 /// knows, for a process without the lockdown and for one with it. It prints
-/// those that the second may still do in some form.
+/// those that the second may still do in some form, and none of those that
+/// the profile closes by name is among them.
 #[test]
 fn which_operations_are_open() {
     let names = operation_names();
@@ -693,6 +746,11 @@ fn which_operations_are_open() {
     println!("open with it: {confined:?}");
     let read = c"file-read-data".to_owned();
     assert!(bare.contains(&read) && !confined.contains(&read));
+    for name in CLOSED {
+        let name = CString::new(*name).unwrap();
+        assert!(names.contains(&name), "{name:?} is not known here");
+        assert!(!confined.contains(&name), "{name:?}");
+    }
 }
 
 unsafe extern "C" {

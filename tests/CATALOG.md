@@ -22204,7 +22204,7 @@ The types and byte formats that the daemon and the phone app share, and both end
 - **Agent:** none.
 - **Asserts:** a thread, fork by `clone` and `clone3`, `posix_spawn`, `execve` and `execveat`, tracing another process and reading its memory, environment and descriptors, and `unshare`, `memfd_create`, `add_key`, `personality` and `prctl`, work without the lockdown and are refused with it; a system call in the 32-bit convention ends the process. Calls that some systems switch off themselves, such as `io_uring` and `bpf`, are checked to be missing from the filter's list.
 - **Does not assert:** attacks on the kernel through the calls that are open.
-- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS the calls that only Linux has are left out, and three harmless calls show that the profile's list of system calls is applied. Another process's task port, its memory through that and tracing it are refused; where the system refuses these without the lockdown too, the test says that it did not show what refused them. A thread made with Mach's own call is tried by a test without an entry here.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS the calls that only Linux has are left out, and three harmless calls show that the profile's list of system calls is applied. Another process's task port, its memory through that and tracing it are refused; where the system refuses these without the lockdown too, the test says that it did not show what refused them. So are a thread made with Mach's own call and a read of memory through Mach, which both work without the lockdown.
 
 ##### phone/confine/006 — The process starts with an empty environment and holds only its two pipes.
 

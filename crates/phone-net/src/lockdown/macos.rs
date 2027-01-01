@@ -22,6 +22,12 @@
 //! - Make some system calls that are not on the list below. The system applies
 //!   the list to most calls and not to all, `kill` among these, so it is a
 //!   second layer: what has to be refused needs a rule of its own.
+//! - Use Mach's system calls, for its own memory and ports. Those of Mach's
+//!   calls that are messages to the kernel, for threads among others, are
+//!   refused. That another process's task port is too is not shown: where our
+//!   tests run, the system refuses it without the lockdown as well.
+//! - Some smaller things that the system leaves open and that no rule here
+//!   closes. `LEFT_OPEN` in `tests/confinement_macos.rs` names them.
 
 use std::ffi::{CStr, CString, OsStr, c_char, c_int};
 use std::fmt::Write;
@@ -513,6 +519,28 @@ fn limits() -> Result<(), Refusal> {
     Ok(())
 }
 
+/// Operations that `(deny default)` leaves open on macOS 27. A name that the
+/// system does not know would make it refuse the whole profile, and not every
+/// version knows these.
+const OPEN_BY_DEFAULT: &[&str] = &[
+    "asr-parser-enter",
+    // `notify_post`, for which the process can hold a port from its start.
+    "darwin-notification-post",
+    "dynamic-code-generation",
+    "file-clone",
+    "file-link",
+    "file-map-executable",
+    "file-test-existence",
+    "fs-quota*",
+    "iokit-open-service",
+    "mach-task-special-port*",
+    "necp-client-open",
+    "process-codesigning*",
+    "process-info-codesignature",
+    "system-necp-client-action",
+    "system-privilege",
+];
+
 fn profile(relay_port: Option<u16>) -> String {
     let mut profile = String::from(
         "(version 1)
@@ -521,6 +549,8 @@ fn profile(relay_port: Option<u16>) -> String {
 (deny file-ioctl process-info* socket-ioctl socket-option-get socket-option-set)
 (deny sysctl* syscall-unix system-fcntl system-socket)
 (deny iokit-get-properties nvram* distributed-notification-post)
+; Mach's own calls for threads and for the memory of a process.
+(deny syscall-mig)
 (deny mach-register (local-name-prefix \"\"))
 (deny mach-lookup (xpc-service-name-prefix \"\"))
 (allow system-socket (socket-domain AF_INET) (socket-domain AF_INET6))
@@ -530,6 +560,9 @@ fn profile(relay_port: Option<u16>) -> String {
 (allow network-outbound (remote udp))
 ",
     );
+    for name in OPEN_BY_DEFAULT {
+        let _ = writeln!(profile, "(when (defined? '{name}) (deny {name}))");
+    }
     for (level, names) in OPTIONS {
         let names: Vec<_> = names.iter().map(c_int::to_string).collect();
         let _ = writeln!(
