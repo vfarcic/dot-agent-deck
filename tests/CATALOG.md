@@ -24520,7 +24520,7 @@ The scenarios that need a host's process table (`tests/e2e_substrate_sleep.rs`, 
 ##### substrate/start/037 — A start waits for a slow image, and says why its sandbox crashed.
 - **Layer:** fast unit (`src/substrate/actors.rs`), on a stand-in for Substrate's control plane with a paused clock.
 - **Agent:** none.
-- **Asserts:** a call that runs out of time is made again for the same actor until it runs; a crash says the reason Substrate gives, at once, after a first call that ran out of time, and when the next call is refused because of it; a start ends at its limit; no room, a refusal and an unreachable control plane are told after one call.
+- **Asserts:** a call that runs out of time is made again for the same actor until it runs; a crash says the reason Substrate gives, at once, after a first call that ran out of time, and when the next call is refused because of it; a wake whose first call meets other work on the actor is made again until it runs, and names that answer at its limit; a start ends at its limit; no room, a refusal and an unreachable control plane are told after one call.
 - **Does not assert:** a real cluster's image fetch.
 - **Platform coverage:** mac+linux.
 

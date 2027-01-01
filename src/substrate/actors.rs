@@ -706,8 +706,12 @@ const ASK_AGAIN: Duration = Duration::from_millis(500);
 /// once after that. The node fetches the agent's image inside the call, which
 /// can take longer than [`super::control::CALL_TIMEOUT`]: Substrate (v1.0.1)
 /// then goes on fetching, keeps the actor's worker and takes the same call
-/// again, for the same actor, so nothing is made twice. A call that finds the
-/// one before it still at work is answered `Aborted`.
+/// again, for the same actor, so nothing is made twice.
+///
+/// `Aborted` is asked again from the first call on. Substrate answers it when
+/// other work on the actor is under way, such as an earlier wake, and when a
+/// worker was lost or filled up meanwhile, which pass; and for a crash, which
+/// the actor's state tells.
 async fn run_actor(
     mut actor: impl Placement + ActorStates + Send,
     room_until: Option<tokio::time::Instant>,
@@ -715,10 +719,14 @@ async fn run_actor(
     verb: Verb,
 ) -> Result<(), Refusal> {
     use tonic::Code;
+    // The last answer, while that is `Aborted`.
+    let mut aborted = None;
     let run = async {
         let mut ran_out = false;
         loop {
-            let Err(not) = actor.resume().await else {
+            let resumed = actor.resume().await;
+            aborted = None;
+            let Err(not) = resumed else {
                 break;
             };
             if matches!(not.error, ControlError::NoRoom(_)) {
@@ -743,10 +751,11 @@ async fn run_actor(
                     return Err(crashed(verb, crash).into());
                 }
             }
-            ran_out |= matches!(not.code, Code::Cancelled | Code::DeadlineExceeded);
-            let busy = matches!(not.code, Code::Aborted | Code::Unavailable);
-            if !ran_out || !(busy || matches!(not.code, Code::Cancelled | Code::DeadlineExceeded)) {
-                return Err(not.error.into());
+            match not.code {
+                Code::Cancelled | Code::DeadlineExceeded => ran_out = true,
+                Code::Aborted => aborted = Some(not.error),
+                Code::Unavailable if ran_out => {}
+                _ => return Err(not.error.into()),
             }
             // Its sandbox is being deleted with the deck.
             if super::removal::is_removing() {
@@ -756,9 +765,14 @@ async fn run_actor(
         }
         poll_running(&mut actor, verb).await.map_err(Refusal::from)
     };
-    tokio::time::timeout(limit, run)
-        .await
-        .unwrap_or_else(|_| Err(too_long(verb, limit).into()))
+    let ended = tokio::time::timeout(limit, run).await;
+    ended.unwrap_or_else(|_| {
+        let why = too_long(verb, limit);
+        Err(match aborted {
+            Some(said) => format!("{why}: {said}").into(),
+            None => why.into(),
+        })
+    })
 }
 
 /// Why an actor that crashed does not run.
@@ -1864,7 +1878,7 @@ mod tests {
         }
     }
 
-    /// Scenario: The cluster's node has to fetch an agent's image, which takes longer than one call to Substrate may. The deck goes on asking about the same sandbox until it runs, says why when the sandbox crashed instead, and gives up at the start's limit. No room and a refusal are still told at once.
+    /// Scenario: The cluster's node has to fetch an agent's image, which takes longer than one call to Substrate may. The deck goes on asking about the same sandbox until it runs, says why when the sandbox crashed instead, and gives up at the start's limit. A wake that meets an earlier one still at work is asked again too, and says what Substrate answered last when its time is up. No room and a refusal are still told at once.
     #[spec("substrate/start/037")]
     #[tokio::test(start_paused = true)]
     async fn start_037_a_start_waits_for_a_slow_image_and_says_why_it_crashed() {
@@ -1930,6 +1944,28 @@ mod tests {
         );
         assert_eq!(run(&mut refused).await.unwrap_err().why, crashed);
         assert_eq!(refused.asked, 2);
+
+        // An earlier wake is still at work when this one starts.
+        async fn woken(slow: &mut Slow) -> Result<(), Refusal> {
+            run_actor(slow, None, WAKE_LIMIT, Verb::Wake).await
+        }
+        let mut met = slow(
+            &[
+                (Some(Code::Aborted), at_once),
+                (Some(Code::Aborted), at_once),
+                (None, at_once),
+            ],
+            running,
+            Duration::from_secs(1),
+        );
+        assert_eq!(woken(&mut met).await, Ok(()));
+        assert_eq!(met.asked, 3);
+        let started = tokio::time::Instant::now();
+        let mut busy = slow(&[(Some(Code::Aborted), at_once)], resuming, at_once);
+        let why = woken(&mut busy).await.unwrap_err().why;
+        let said = "the agent's actor did not wake within 60s: Aborted: ";
+        assert!(why.starts_with(said), "{why}");
+        assert_eq!(started.elapsed(), WAKE_LIMIT);
 
         let started = tokio::time::Instant::now();
         let mut never = slow(&[(Some(Code::Cancelled), call)], resuming, at_once);
