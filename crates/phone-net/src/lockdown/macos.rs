@@ -226,11 +226,29 @@ pub(crate) unsafe fn prepare() -> Result<(OwnedFd, OwnedFd), Refusal> {
     unsafe {
         close_descriptors()?;
         standard_streams_to_null()?;
+        forget_core_foundations_variable()?;
         no_environment((*libc::_NSGetEnviron()).cast_const().cast())?;
         Ok((
             OwnedFd::from_raw_fd(FROM_DAEMON),
             OwnedFd::from_raw_fd(TO_DAEMON),
         ))
+    }
+}
+
+/// CoreFoundation, which the deck's binary links, sets this variable when it is
+/// loaded, before `main`. It holds the account's number and a text encoding.
+const CORE_FOUNDATIONS: &CStr = c"__CF_USER_TEXT_ENCODING";
+
+/// Any other variable stays, and the process is refused for it.
+///
+/// # Safety
+///
+/// There is one thread, and nothing points into the environment.
+unsafe fn forget_core_foundations_variable() -> Result<(), Refusal> {
+    // SAFETY: the name ends in a zero byte, and the caller promises the rest.
+    match unsafe { libc::unsetenv(CORE_FOUNDATIONS.as_ptr()) } {
+        0 => Ok(()),
+        _ => Err(Refusal::Environment),
     }
 }
 

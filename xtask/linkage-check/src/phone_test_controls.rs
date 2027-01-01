@@ -77,7 +77,8 @@ fn no_other_file_names_the_controls() {
             .iter()
             .any(|end| name.ends_with(end))
             || ["Dockerfile", "Makefile", "justfile", "build.rs"].contains(&name);
-        if !builds || path == MANIFEST {
+        // The script is what looks for the feature in a build.
+        if !builds || path == MANIFEST || path == "scripts/check-release-features.sh" {
             continue;
         }
         manifests += usize::from(name == "Cargo.toml");

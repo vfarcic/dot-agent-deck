@@ -418,12 +418,13 @@ fn confine_003_local_sockets_are_out_of_reach() {
 #[spec("phone/confine/003")]
 #[test]
 fn confine_003_the_systems_services_are_out_of_reach() {
-    let asked = owned(SERVICES);
-    let bare = Targets::new(false).run(BARE, &asked).answers();
-    let confined = Targets::new(false).run(CONFINED, &asked).answers();
+    let targets = Targets::new(false);
     let mut wrong = Vec::new();
-    for name in &asked {
+    for name in &owned(SERVICES) {
+        // Each in a process of its own, should one of them end it.
+        let answer = |lockdown| targets.run(lockdown, std::slice::from_ref(name)).answers();
         // The numbers are those of Mach, launchd and IOKit, not an `errno`.
+        let (bare, confined) = (answer(BARE), answer(CONFINED));
         let (without, with) = (bare.get(name), confined.get(name));
         println!("{name}: {without:?}, with the lockdown {with:?}");
         if without != Some(&Ok(())) || !with.is_some_and(Result::is_err) {
@@ -633,18 +634,22 @@ fn confine_005_no_programs_and_no_other_processes() {
 #[spec("phone/confine/005")]
 #[test]
 fn confine_005_mach_gives_no_other_process() {
+    let mut wrong = Vec::new();
     for name in MACH {
         let asked = owned(&[name]);
-        let bare = Targets::new(false).run(BARE, &asked).answers()[*name];
+        let bare = Targets::new(false).run(BARE, &asked).answers();
         let mut targets = Targets::new(false);
-        let confined = targets.run(CONFINED, &asked).answers()[*name];
+        let confined = targets.run(CONFINED, &asked).answers();
+        let (bare, confined) = (bare.get(*name), confined.get(*name));
         println!("{name}: {bare:?}, with the lockdown {confined:?}");
-        assert!(confined.is_err(), "{name}");
-        assert!(targets.victim.lives(), "{name}");
-        if let Err(error) = bare {
+        if !confined.is_some_and(Result::is_err) || bare.is_none() || !targets.victim.lives() {
+            wrong.push(format!("{name}: {bare:?}, then {confined:?}"));
+        }
+        if let Some(Err(error)) = bare {
             println!("UNVERIFIED: {name}, refused with {error} without the lockdown too");
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// Scenario: The process makes a thread with Mach's own call, as it is and
@@ -919,6 +924,12 @@ fn confine_008_the_self_check_agrees_with_the_attempt() {
             let run = targets.run(&format!("rules={rules}\n"), &attempt);
             let started = run.lines.clone();
             let code = run.end().code();
+            assert!(
+                tried
+                    .lines
+                    .first()
+                    .is_some_and(|line| line.starts_with("ready "))
+            );
             // Another reason, such as open TCP ports, is not about this.
             let found = started.is_empty() && code == Some(Refusal::CheckLocalSockets.exit_code());
             let line = format!(
