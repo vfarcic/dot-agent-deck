@@ -1404,7 +1404,8 @@ pub struct AgentListing {
 /// `is_valid_display_name`'s did before issue #833 — `U+202E` is three bytes
 /// each above `0x20`. Deliberately out of scope for #833, which names two
 /// seams, and stated here rather than left for the next reader to rediscover.
-/// - `live` snapshot (PRD #162): control bytes are stripped from
+/// - `live` snapshot (PRD #162): prompts are put on one line
+///   ([`crate::untrusted_text::prompt_on_one_line`]), control bytes are stripped from
 ///   `last_user_prompt`, every `first_prompts` entry, and `active_tool.name` /
 ///   `.detail`, and each of those strings is length-bounded to
 ///   [`MAX_FIRST_PROMPT_BYTES`]; `first_prompts` is additionally clamped to at
@@ -1459,7 +1460,10 @@ fn sanitize_record_tab_membership(rec: &mut AgentRecord) {
 
     if let Some(live) = rec.live.as_mut() {
         if let Some(prompt) = live.last_user_prompt.as_mut() {
-            *prompt = clamp_bytes(strip_control_chars(prompt), MAX_FIRST_PROMPT_BYTES);
+            *prompt = clamp_bytes(
+                crate::untrusted_text::prompt_on_one_line(prompt),
+                MAX_FIRST_PROMPT_BYTES,
+            );
         }
         if let Some(tool) = live.active_tool.as_mut() {
             tool.name = clamp_bytes(strip_control_chars(&tool.name), MAX_FIRST_PROMPT_BYTES);
@@ -1471,7 +1475,10 @@ fn sanitize_record_tab_membership(rec: &mut AgentRecord) {
         // never waste work scrubbing entries we're about to drop.
         live.first_prompts.truncate(crate::state::MAX_FIRST_PROMPTS);
         for prompt in live.first_prompts.iter_mut() {
-            *prompt = clamp_bytes(strip_control_chars(prompt), MAX_FIRST_PROMPT_BYTES);
+            *prompt = clamp_bytes(
+                crate::untrusted_text::prompt_on_one_line(prompt),
+                MAX_FIRST_PROMPT_BYTES,
+            );
         }
     }
 }
@@ -11485,6 +11492,27 @@ start = true
         ok.display_name = Some("deployer".into());
         sanitize_record_tab_membership(&mut ok);
         assert_eq!(ok.display_name.as_deref(), Some("deployer"));
+    }
+
+    /// Issue #3116: a prompt of several lines keeps its words apart when the
+    /// listing is read, and loses its other control characters.
+    #[test]
+    fn sanitize_record_keeps_the_lines_of_a_prompt_apart() {
+        let snapshot: crate::state::SessionSnapshot = serde_json::from_value(serde_json::json!({
+            "status": "idle",
+            "tool_count": 0,
+            "first_prompts": ["one\r\ntwo"],
+            "last_user_prompt": "one\n\n\ttwo\u{1b}[31m three\n",
+        }))
+        .expect("a snapshot");
+        let mut rec: AgentRecord =
+            serde_json::from_value(serde_json::json!({ "id": "1", "rows": 24, "cols": 80 }))
+                .expect("a record");
+        rec.live = Some(snapshot);
+        sanitize_record_tab_membership(&mut rec);
+        let live = rec.live.expect("the snapshot is kept");
+        assert_eq!(live.last_user_prompt.as_deref(), Some("one two[31m three"));
+        assert_eq!(live.first_prompts, ["one two"]);
     }
 
     #[test]

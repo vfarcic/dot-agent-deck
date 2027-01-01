@@ -2322,7 +2322,11 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
             detail: tool.detail.clone(),
         });
     let tool_count = live.map(|snapshot| snapshot.tool_count).unwrap_or(0);
-    let last_user_prompt = live.and_then(|snapshot| snapshot.last_user_prompt.clone());
+    // Issue #3116: on one line here, because the webview drops line breaks. A
+    // prompt folded from an event never passed the listing's own clean-up.
+    let last_user_prompt = live
+        .and_then(|snapshot| snapshot.last_user_prompt.as_deref())
+        .map(dot_agent_deck::untrusted_text::prompt_on_one_line);
     let write_lease = live
         .and_then(|snapshot| snapshot.live_target.as_ref())
         .map(|target| write_lease_name(&target.writable));
@@ -5732,6 +5736,19 @@ mod tests {
         let value = serde_json::to_value(map_agent(record)).unwrap();
         assert_eq!(value["lastUserPrompt"], "ship the overview");
         assert_eq!(value["writeLease"], "write");
+    }
+
+    /// Scenario (issue #3116): a prompt of three pasted lines reaches the
+    /// agent's tile as one line, with a space where each line ended.
+    #[test]
+    fn agent_mapping_keeps_the_lines_of_a_pasted_prompt_apart() {
+        let mut record = fixture_record();
+        record.live.as_mut().unwrap().last_user_prompt =
+            Some("first pasted line\nsecond pasted line\r\nthird pasted line".into());
+        assert_eq!(
+            map_agent(record).last_user_prompt.as_deref(),
+            Some("first pasted line second pasted line third pasted line")
+        );
     }
 
     /// PRD #745 M9: the daemon's `last_activity_ms` reaches the webview as the

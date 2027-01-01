@@ -92,6 +92,24 @@ pub fn strip_control_and_bidi(s: &str, keep_newlines: bool) -> String {
         .collect()
 }
 
+/// A prompt as one line for display (issue #3116): each line break or tab,
+/// with the white space around it, becomes one space, so the words on both
+/// sides stay apart. Every other control character is dropped.
+pub fn prompt_on_one_line(prompt: &str) -> String {
+    prompt
+        .split(|c| {
+            matches!(
+                c,
+                '\n' | '\r' | '\t' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+            )
+        })
+        .map(|line| line.chars().filter(|c| !c.is_control()).collect::<String>())
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Escape, rather than drop, every character [`strip_control_and_bidi`] would
 /// remove: C0/C1 controls (ESC, NUL, CR, LF, DEL and friends) become their
 /// `\n` / `\u{1b}` source form, and the bidi formatting / override

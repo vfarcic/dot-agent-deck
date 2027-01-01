@@ -3489,7 +3489,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### dashboard/pane/006 — Card row shows `Dir:` (working directory basename), `Last:` (elapsed since last activity), `Tools:` (tool count), `Prmt:` (latest user prompts).
 - **Layer:** L1 (ratatui `TestBackend` + `insta`).
 - **Agent:** none.
-- **Asserts:** an over-long working-directory basename renders with all four fields retained; `Dir:` owns the full inner content width and truncates with an ellipsis immediately before the right border, while `Last:` / `Tools:` live in the bottom border. A second 14-column render proves a newline in `abc\ndef` costs no terminal cell, so all six visible prompt cells render as `abcdef` without an ellipsis.
+- **Asserts:** an over-long working-directory basename renders with all four fields retained; `Dir:` owns the full inner content width and truncates with an ellipsis immediately before the right border, while `Last:` / `Tools:` live in the bottom border. A second 15-column render proves a newline in `abc\ndef` is drawn and measured as one space (issue #3116), so all seven visible prompt cells render as `abc def` without an ellipsis.
 - **Does not assert:** the card-stats degradation thresholds (covered by `dashboard/card-stats/002` and `/004`); elapsed-time rollovers beyond the fixture's stable one-hour display.
 - **Platform coverage:** mac+linux+windows.
 
@@ -3592,6 +3592,13 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Agent:** none (synthetic Claude Code session).
 - **Asserts:** a card whose `last_user_prompt` is a `<task-notification>` turn, as a snapshot from an older daemon can carry, and which has no prompt event of its own, renders no part of the notification on its `Prmt:` line.
 - **Does not assert:** the desktop's Last prompt column for that card, which shows the older daemon's value as it is.
+- **Platform coverage:** mac+linux+windows.
+
+##### dashboard/prompt/004 — A prompt of several lines keeps its words apart on the card (issue #3116).
+- **Layer:** L1 (`AppState::apply_event` + ratatui `TestBackend`).
+- **Agent:** none (synthetic Claude Code prompt event).
+- **Asserts:** a prompt of three pasted lines, with a CRLF, a blank line and a tab among them, reads as one line with one space between the lines on the card's `Prmt:` line, at Normal and Spacious density.
+- **Does not assert:** a card restored from a daemon's listing (`daemon_client`'s `sanitize_record_keeps_the_lines_of_a_prompt_apart`) or the desktop's Assignment line (`dto`'s `agent_mapping_keeps_the_lines_of_a_pasted_prompt_apart`).
 - **Platform coverage:** mac+linux+windows.
 
 #### dashboard/stats

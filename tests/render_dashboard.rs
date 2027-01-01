@@ -2324,8 +2324,8 @@ fn status_010_card_uses_shared_delivered_word_after_ack() {
 }
 
 /// Scenario: Render an over-long directory in a narrow L1 card, then render a
-/// multiline prompt in a 14-column card. Dir must use its full row and end in
-/// an ellipsis, while the newline costs no cell and `abcdef` fits without one.
+/// multiline prompt in a 15-column card. Dir must use its full row and end in
+/// an ellipsis, while the newline costs one cell and `abc def` fits without one.
 #[spec("dashboard/pane/006")]
 #[test]
 fn pane_006_card_fields_and_full_width_ellipsized_dir() {
@@ -2375,12 +2375,12 @@ fn pane_006_card_fields_and_full_width_ellipsized_dir() {
         0,
         render_now(),
         false,
-        14,
+        15,
         CardDensityKind::Compact.rendered_height(),
     ));
     assert!(
-        multiline.contains("│Prmt: abcdef│"),
-        "a newline must consume zero rendered cells, so the six visible prompt cells fit without an ellipsis:\n{multiline}"
+        multiline.contains("│Prmt: abc def│"),
+        "a newline must be drawn and measured as one space, so the seven visible prompt cells fit without an ellipsis:\n{multiline}"
     );
 }
 

@@ -33507,7 +33507,7 @@ fn collect_recent_prompts(session: &SessionState, max: usize) -> Vec<String> {
         .filter_map(|e| e.user_prompt.as_ref())
         .filter(|p| !crate::injected_prompt::is_harness_turn(p))
         .take(max)
-        .cloned()
+        .map(|p| crate::untrusted_text::prompt_on_one_line(p))
         .collect();
     prompts.reverse();
 
@@ -33515,7 +33515,7 @@ fn collect_recent_prompts(session: &SessionState, max: usize) -> Vec<String> {
         && let Some(ref p) = session.last_user_prompt
         && !crate::injected_prompt::is_harness_turn(p)
     {
-        prompts.push(p.clone());
+        prompts.push(crate::untrusted_text::prompt_on_one_line(p));
     }
     prompts
 }
