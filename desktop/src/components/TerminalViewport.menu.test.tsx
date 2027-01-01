@@ -21,7 +21,7 @@ vi.mock("@xterm/addon-fit", () => ({
   } as unknown as typeof import("@xterm/addon-fit").FitAddon,
 }));
 const { writeClipboardText, readClipboardText, newMenu, popup, close } = vi.hoisted(() => {
-  const popup = vi.fn(async () => undefined);
+  const popup = vi.fn(async (_at?: unknown) => undefined);
   const close = vi.fn(async () => undefined);
   return {
     writeClipboardText: vi.fn(async (_text: string) => undefined),
@@ -112,6 +112,21 @@ describe("the menu of a right click in a terminal on Windows (issue #3115)", () 
     expect(rightClick(picture, picture)).toBe(false);
     await waitFor(() => expect(popup).toHaveBeenCalledOnce());
     expect(items().map(({ enabled }) => enabled)).toEqual([false, false]);
+  });
+
+  /** Scenario: click at a place of the window while the display is scaled to 150 %, or zoomed in the app, which the webview reports the same way. The menu is asked for at that place in the window's real pixels, not where the pointer is by the time it opens. */
+  it("opens at the click, in the window's real pixels", async () => {
+    const ratio = window.devicePixelRatio;
+    Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 1.5 });
+    try {
+      const { picture } = open("Win32");
+      fireEvent.mouseDown(picture, { button: 2, clientX: 301, clientY: 200 });
+      fireEvent.contextMenu(picture, { button: 2, clientX: 301, clientY: 200 });
+      await waitFor(() => expect(popup).toHaveBeenCalledOnce());
+      expect(popup).toHaveBeenCalledWith(expect.objectContaining({ type: "Physical", x: 452, y: 300 }));
+    } finally {
+      Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: ratio });
+    }
   });
 
   /** Scenario: on Linux and macOS a right click on the picture is the webview's own, as before. */

@@ -519,7 +519,7 @@ export function TerminalViewport({
       if (platform !== "windows" || !window.__TAURI_INTERNALS__ || keepsMenu(event.target, platform)) return;
       event.preventDefault();
       const selection = terminal.getSelection();
-      void openTerminalMenu({
+      void openTerminalMenu(event, {
         ...(selection ? { copy: () => copyInOrder(selection) } : {}),
         ...(readOnlyRef.current ? {} : { paste: () => pasteQueue.paste() }),
       }).catch((cause: unknown) => console.warn("the terminal could not open its menu", cause));
