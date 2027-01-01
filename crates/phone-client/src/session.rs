@@ -7,9 +7,8 @@ use dot_agent_deck_phone_contract::message::{
     FromDeck, Hello, HelloAnswer, read_answer, write_request,
 };
 use dot_agent_deck_phone_contract::refusal::Refusal;
-use dot_agent_deck_phone_contract::value::{Invalid, Number};
+use dot_agent_deck_phone_contract::value::{Invalid, Number, Raw};
 use dot_agent_deck_phone_contract::wire;
-use serde_json::value::RawValue;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// How long the deck may take to answer hello.
@@ -88,12 +87,12 @@ pub(crate) async fn hello_within(
     }
 }
 
-fn version(answer: &RawValue) -> Result<u32, Invalid> {
+fn version(answer: &Raw) -> Result<u32, Invalid> {
     #[derive(serde::Deserialize)]
     struct Only {
         version: u32,
     }
-    serde_json::from_str::<Only>(answer.get())
+    serde_json::from_str::<Only>(answer.0.get())
         .map(|only| only.version)
         .map_err(|_| Invalid("an answer without a version"))
 }

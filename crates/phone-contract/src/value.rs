@@ -6,6 +6,7 @@ use std::fmt;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use serde_json::value::RawValue;
 
 /// A value the contract does not allow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -213,7 +214,7 @@ impl<'de> Deserialize<'de> for Number {
 macro_rules! text {
     ($(#[$doc:meta])* $name:ident, $min:ident, $max:ident, $fits:expr) => {
         $(#[$doc])*
-        #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+        #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
         #[serde(transparent)]
         pub struct $name<const $min: usize, const $max: usize>(String);
 
@@ -230,6 +231,14 @@ macro_rules! text {
 
             pub fn as_str(&self) -> &str {
                 &self.0
+            }
+        }
+
+        /// Only how long it is: a log is no place for what a person wrote or an
+        /// agent said.
+        impl<const $min: usize, const $max: usize> fmt::Debug for $name<$min, $max> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "(text, {} bytes)", self.0.len())
             }
         }
 
@@ -262,7 +271,7 @@ pub type Instance = Utf8<1, 128>;
 macro_rules! ascii {
     ($(#[$doc:meta])* $name:ident, $length:expr, $allowed:expr) => {
         $(#[$doc])*
-        #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+        #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
         #[serde(transparent)]
         pub struct $name(String);
 
@@ -309,6 +318,25 @@ ascii!(
     u8::is_ascii_digit
 );
 
+impl fmt::Debug for AgentToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl fmt::Debug for QuestionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Whoever reads them could pass for the phone that is pairing.
+impl fmt::Debug for Digits {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("(digits)")
+    }
+}
+
 impl AgentToken {
     /// The token of the agent that `agent_id` names in the pane `pane_id` of
     /// the daemon `instance`: another agent in the same pane, or the same one
@@ -333,17 +361,75 @@ where
     T::deserialize(d).map(Some)
 }
 
-/// A list of at most `MAX`.
-pub(crate) fn up_to<'de, const MAX: usize, D, T>(d: D) -> Result<Vec<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    let list = Vec::deserialize(d)?;
-    if list.len() > MAX {
-        return Err(de::Error::custom("too many entries"));
+/// At most `MAX` entries, whether it was read or made here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct List<const MAX: usize, T>(Vec<T>);
+
+impl<const MAX: usize, T> List<MAX, T> {
+    pub fn new(entries: Vec<T>) -> Result<Self, Invalid> {
+        if entries.len() <= MAX {
+            Ok(Self(entries))
+        } else {
+            Err(Invalid("too many entries"))
+        }
     }
-    Ok(list)
+}
+
+impl<const MAX: usize, T> std::ops::Deref for List<MAX, T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        &self.0
+    }
+}
+
+/// Changes entries, never how many there are.
+impl<const MAX: usize, T> std::ops::DerefMut for List<MAX, T> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        &mut self.0
+    }
+}
+
+impl<'de, const MAX: usize, T: Deserialize<'de>> Deserialize<'de> for List<MAX, T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Entries<const MAX: usize, T>(std::marker::PhantomData<T>);
+
+        impl<'de, const MAX: usize, T: Deserialize<'de>> de::Visitor<'de> for Entries<MAX, T> {
+            type Value = Vec<T>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "at most {MAX} entries")
+            }
+
+            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
+                let mut entries = Vec::new();
+                while let Some(entry) = seq.next_element()? {
+                    // Before the next one is read.
+                    if entries.len() == MAX {
+                        return Err(de::Error::invalid_length(MAX + 1, &self));
+                    }
+                    entries.push(entry);
+                }
+                Ok(entries)
+            }
+        }
+
+        d.deserialize_seq(Entries::<MAX, T>(std::marker::PhantomData))
+            .map(Self)
+    }
+}
+
+/// JSON that passes through unread, whatever is in it. `Debug` shows only how
+/// long it is.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Raw(pub Box<RawValue>);
+
+impl fmt::Debug for Raw {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "(JSON, {} bytes)", self.0.get().len())
+    }
 }
 
 pub(crate) fn is_false(value: &bool) -> bool {

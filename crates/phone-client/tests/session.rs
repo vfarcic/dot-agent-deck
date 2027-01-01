@@ -16,10 +16,13 @@ use dot_agent_deck_phone_contract::message::{Hello, HelloAnswer, Platform, Reque
 use dot_agent_deck_phone_contract::refusal::{Code, Refusal};
 use dot_agent_deck_phone_contract::signing::{AllowOnce, Pair, Send, Session};
 use dot_agent_deck_phone_contract::value::{
-    AgentToken, Bytes, Chars, Instance, Number, Point, QuestionId, Signature,
+    AgentToken, Bytes, Chars, Instance, List, Number, Point, QuestionId, Signature,
 };
 use dot_agent_deck_phone_contract::wire;
+use rustls::NamedGroup;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::SupportedKxGroup;
+use rustls::crypto::aws_lc_rs::kx_group;
 use rustls::pki_types::{CertificateDer, ServerName, SubjectPublicKeyInfoDer, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::sign::{CertifiedKey, Signer, SigningKey, SingleCertAndKey};
@@ -301,8 +304,7 @@ async fn session_002_wrong_keys_versions_and_early_data_are_refused() {
 
     // TLS 1.2 only, on either side.
     let tls12 = &[&rustls::version::TLS12];
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let old_phone = ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(tls12)
         .unwrap()
@@ -569,9 +571,60 @@ async fn session_011_a_deck_has_to_hold_the_key_it_shows() {
     );
 }
 
+/// Scenario: a phone connects to a deck, and both agree on the key exchange that a quantum computer cannot undo. A phone without it, and a deck without it, which are right in everything else, get no connection.
+#[spec("phone/session/014")]
+#[tokio::test]
+async fn session_014_only_the_hybrid_key_exchange_is_accepted() {
+    let (phone, deck) = pair(software());
+    let (a, b) = join(Arc::new(phone.clone()), Arc::new(deck.clone())).await;
+    let (a, b) = (a.unwrap(), b.unwrap().0);
+    let group = |used: Option<&'static dyn SupportedKxGroup>| used.unwrap().name();
+    let phone_used = group(a.stream.get_ref().1.negotiated_key_exchange_group());
+    let deck_used = group(b.stream.get_ref().1.negotiated_key_exchange_group());
+    assert_eq!(phone_used, NamedGroup::X25519MLKEM768);
+    assert_eq!(deck_used, NamedGroup::X25519MLKEM768);
+
+    let mut older = rustls::crypto::aws_lc_rs::default_provider();
+    older.kx_groups = vec![kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1];
+    let older = Arc::new(older);
+    let tls13 = &[&rustls::version::TLS13];
+
+    let mut old_phone = ClientConfig::builder_with_provider(older.clone())
+        .with_protocol_versions(tls13)
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(Anything { raw: true }))
+        .with_client_cert_resolver(phone.client_auth_cert_resolver.clone());
+    old_phone.alpn_protocols = phone.alpn_protocols.clone();
+    let (a, b) = join(Arc::new(old_phone.clone()), Arc::new(deck.clone())).await;
+    assert!(a.is_err());
+    assert_eq!(
+        tls_error(b),
+        rustls::Error::PeerIncompatible(PeerIncompatible::NoKxGroupsInCommon)
+    );
+
+    let mut old_deck = ServerConfig::builder_with_provider(older)
+        .with_protocol_versions(tls13)
+        .unwrap()
+        .with_client_cert_verifier(Arc::new(Anything { raw: true }))
+        .with_cert_resolver(deck.cert_resolver.clone());
+    old_deck.alpn_protocols = deck.alpn_protocols.clone();
+    let (a, b) = join(Arc::new(phone), Arc::new(old_deck.clone())).await;
+    assert!(a.is_err());
+    assert_eq!(
+        tls_error(b),
+        rustls::Error::PeerIncompatible(PeerIncompatible::NoKxGroupsInCommon)
+    );
+
+    // Nothing else is wrong with the two.
+    let (a, b) = join(Arc::new(old_phone), Arc::new(old_deck)).await;
+    a.unwrap();
+    b.unwrap();
+}
+
 fn greeting() -> Hello {
     Hello {
-        versions: vec![1],
+        versions: List::new(vec![1]).unwrap(),
         app_version: Chars::new("0.53.0").unwrap(),
         platform: Platform::Ios,
     }
@@ -623,7 +676,7 @@ async fn session_012_a_version_that_was_not_offered_ends_the_session() {
     );
 
     let offered = hello_answered(async |id, hello| {
-        assert_eq!(hello.versions, [1]);
+        assert_eq!(*hello.versions, [1]);
         write_answer(id, Ok(&HelloAnswer::PairingOpen { version: 1 })).unwrap()
     })
     .await;

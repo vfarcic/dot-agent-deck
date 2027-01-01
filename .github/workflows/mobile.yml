@@ -95,6 +95,17 @@ jobs:
             echo "JAVA_HOME=$JAVA_HOME_17_X64"
             echo "NDK_HOME=$ANDROID_NDK_HOME"
           } >> "$GITHUB_ENV"
+      # The app does not link this crate yet. Its TLS library compiles C, so
+      # this shows early that both of the app's targets can have it.
+      - name: Build the phone's side of the session for Android
+        working-directory: .
+        run: |
+          set -euo pipefail
+          ndk="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          for target in aarch64-linux-android x86_64-linux-android; do
+            TARGET_CC="$ndk/${target}24-clang" TARGET_AR="$ndk/llvm-ar" \
+              cargo build --locked -p dot-agent-deck-phone-client --target "$target"
+          done
       - name: Generate the Android project
         run: |
           set -euo pipefail
@@ -164,6 +175,10 @@ jobs:
           toolchain: 1.100.1
           targets: aarch64-apple-ios-sim
       - run: pnpm install --frozen-lockfile
+      # As in mobile-android.
+      - name: Build the phone's side of the session for the simulator
+        run: cargo build --locked -p dot-agent-deck-phone-client --target aarch64-apple-ios-sim
+        working-directory: .
       - name: Generate the Xcode project
         run: |
           set -euo pipefail

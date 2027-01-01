@@ -2,11 +2,12 @@
 //! are short here; the public functions pass the real ones.
 
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use dot_agent_deck_phone_contract::message::{Hello, Platform};
-use dot_agent_deck_phone_contract::value::{Chars, Point, Signature};
+use dot_agent_deck_phone_contract::value::{Chars, List, Point, Signature};
 use spec::spec;
 use tokio::io::AsyncReadExt as _;
 
@@ -23,15 +24,17 @@ const TOO_LONG: Duration = Duration::from_secs(10);
 #[spec("phone/session/013")]
 #[tokio::test]
 async fn session_013_silence_ends_in_a_timeout() {
-    /// Answers once the other end of the channel is gone.
+    /// Notes that it was asked, and answers once the other end of the channel
+    /// is gone.
     #[derive(Debug)]
-    struct Silent(SoftwareKeys, Mutex<mpsc::Receiver<()>>);
+    struct Silent(SoftwareKeys, AtomicBool, Mutex<mpsc::Receiver<()>>);
     impl PhoneKeys for Silent {
         fn session_public(&self) -> Point {
             self.0.session_public()
         }
         fn sign_session(&self, message: &[u8]) -> Result<Signature, KeyError> {
-            let _ = self.1.lock().unwrap().recv();
+            self.1.store(true, Ordering::SeqCst);
+            let _ = self.2.lock().unwrap().recv();
             self.0.sign_session(message)
         }
         fn approval_public(&self) -> Option<Point> {
@@ -62,21 +65,35 @@ async fn session_013_silence_ends_in_a_timeout() {
     let error = result.expect("a silent phone").err().unwrap();
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
 
-    let (release, released) = mpsc::channel();
-    let silent = Silent(SoftwareKeys::new(), Mutex::new(released));
-    let silent = Arc::new(phone_config(&public, Arc::new(silent)).unwrap());
-    let (a, b) = tokio::io::duplex(64 * 1024);
-    let both = async {
-        tokio::join!(
-            connect_within(LIMIT, a, silent),
-            accept_within(LIMIT, b, deck.clone())
-        )
-    };
-    let result = tokio::time::timeout(TOO_LONG, both).await;
-    // Before anything can fail: the runtime waits for the key's thread.
-    drop(release);
-    let error = result.expect("a silent key").0.err().unwrap();
-    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    // On a busy machine the limit can pass before the key is asked, which
+    // shows nothing about the key: then again with a longer one.
+    let mut asked = false;
+    for limit in [1, 5, 25].map(|times| LIMIT * times) {
+        let (release, released) = mpsc::channel();
+        let keys = Arc::new(Silent(
+            SoftwareKeys::new(),
+            AtomicBool::new(false),
+            Mutex::new(released),
+        ));
+        let silent = Arc::new(phone_config(&public, keys.clone()).unwrap());
+        let (a, b) = tokio::io::duplex(64 * 1024);
+        let both = async {
+            tokio::join!(
+                connect_within(limit, a, silent),
+                accept_within(limit, b, deck.clone())
+            )
+        };
+        let result = tokio::time::timeout(TOO_LONG, both).await;
+        asked = keys.1.load(Ordering::SeqCst);
+        // Before anything can fail: the runtime waits for the key's thread.
+        drop(release);
+        let error = result.expect("a silent key").0.err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        if asked {
+            break;
+        }
+    }
+    assert!(asked, "the handshake never got as far as the key");
 
     let (a, b) = tokio::io::duplex(64 * 1024);
     let (a, b) = tokio::join!(
@@ -85,7 +102,7 @@ async fn session_013_silence_ends_in_a_timeout() {
     );
     let (mut a, _silent_deck) = (a.unwrap(), b.unwrap());
     let greeting = Hello {
-        versions: vec![1],
+        versions: List::new(vec![1]).unwrap(),
         app_version: Chars::new("0.53.0").unwrap(),
         platform: Platform::Ios,
     };

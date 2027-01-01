@@ -16,7 +16,7 @@ use crate::qr::{self, PairingCode, QrError, Reach};
 use crate::refusal::{Code, Refusal};
 use crate::signing::{AllowOnce, Pair, Send, Session};
 use crate::value::{
-    AgentToken, Bytes, Chars, Instance, Number, Point, QuestionId, Secret, Signature,
+    AgentToken, Bytes, Chars, Instance, List, Number, Point, QuestionId, Secret, Signature,
 };
 use crate::version::{Update, choose};
 use crate::{message, wire};
@@ -75,17 +75,18 @@ fn rewrite_request(request: &Request, id: Number) -> Vec<u8> {
 }
 
 /// Reads an answer to the request that `name` starts with and writes it again,
-/// or `None` when it cannot be read.
-fn reread_answer(name: &str, json: &Value) -> Option<Value> {
-    fn inner<A: DeserializeOwned + serde::Serialize + message::Check>(
+/// or `None` when it cannot be read. The text is what `Debug` shows of it.
+fn reread_answer(name: &str, json: &Value) -> Option<(Value, String)> {
+    fn inner<A: std::fmt::Debug + DeserializeOwned + serde::Serialize + message::Check>(
         json: &Value,
-    ) -> Option<Value> {
+    ) -> Option<(Value, String)> {
         let text = serde_json::to_vec(json).unwrap();
         let Ok(FromDeck::Answer { id, result: Ok(ok) }) = FromDeck::read(&text) else {
             return None;
         };
         let answer = read_answer::<A>(&ok).ok()?;
-        Some(body(&write_answer(id, Ok(&answer)).unwrap()))
+        let again = body(&write_answer(id, Ok(&answer)).unwrap());
+        Some((again, format!("{answer:?}")))
     }
     macro_rules! by_name {
         ($($request:ident)*) => {
@@ -102,8 +103,9 @@ fn reread_answer(name: &str, json: &Value) -> Option<Value> {
         PushSettings)
 }
 
-/// Copies of `json`, each with one of the values inside it set to `null`.
-fn with_a_null(json: &Value) -> Vec<Value> {
+/// Copies of `json`, each with one of the values inside it set to `null`, and
+/// where that value is.
+fn with_a_null(json: &Value) -> Vec<(String, Value)> {
     let inside: Vec<String> = match json {
         Value::Object(fields) => fields.keys().cloned().collect(),
         Value::Array(items) => (0..items.len()).map(|i| i.to_string()).collect(),
@@ -113,10 +115,11 @@ fn with_a_null(json: &Value) -> Vec<Value> {
     for key in inside {
         let at = format!("/{}", key.replace('~', "~0").replace('/', "~1"));
         let value = json.pointer(&at).unwrap();
-        for changed in with_a_null(value).into_iter().chain([Value::Null]) {
+        let here = (String::new(), Value::Null);
+        for (inside, changed) in with_a_null(value).into_iter().chain([here]) {
             let mut copy = json.clone();
             *copy.pointer_mut(&at).unwrap() = changed;
-            copies.push(copy);
+            copies.push((at.clone() + &inside, copy));
         }
     }
     copies
@@ -139,7 +142,8 @@ fn contract_001_each_v1_example_reads_and_writes_the_same() {
 
     let answers = examples("answer");
     for (name, json) in &answers {
-        assert_eq!(reread_answer(name, json).as_ref(), Some(json), "{name}");
+        let (again, _) = reread_answer(name, json).expect(name);
+        assert_eq!(&again, json, "{name}");
     }
     for op in Request::OPS {
         assert!(
@@ -351,11 +355,14 @@ fn contract_006_a_damaged_code_is_refused() {
         ("ietf!", "QED8WEX0"),
     ] {
         assert_eq!(qr::base45_encode(plain.as_bytes()), encoded);
-        assert_eq!(qr::base45_decode(encoded).unwrap(), plain.as_bytes());
+        assert_eq!(
+            qr::base45_decode(encoded.as_bytes()).unwrap(),
+            plain.as_bytes()
+        );
     }
-    assert_eq!(qr::base45_decode("FGW"), Some(vec![255, 255]));
+    assert_eq!(qr::base45_decode(b"FGW"), Some(vec![255, 255]));
     for wrong in ["GGW", ":::", "bb8", "BB8B", "BB\u{e9}", "::"] {
-        assert_eq!(qr::base45_decode(wrong), None, "{wrong}");
+        assert_eq!(qr::base45_decode(wrong.as_bytes()), None, "{wrong}");
     }
 
     let direct = code(Reach::Direct {
@@ -382,7 +389,7 @@ fn contract_006_a_damaged_code_is_refused() {
         );
     }
 
-    let whole = qr::base45_decode(&text["DOTDECK1:".len()..]).unwrap();
+    let whole = qr::base45_decode(&text.as_bytes()["DOTDECK1:".len()..]).unwrap();
     let damaged = |bytes: Vec<u8>| {
         let text = format!("DOTDECK1:{}", qr::base45_encode(&bytes));
         assert_eq!(
@@ -504,8 +511,9 @@ fn contract_008_a_moved_boundary_changes_the_digest() {
     // The same text as another kind, in the tool's name, in the directory.
     let what = || What::Command("x".into());
     all_differ(&[
+        Action::new("a/b".into(), Some("/c".into()), what(), vec![]).unwrap(),
+        Action::new("a".into(), Some("/b/c".into()), what(), vec![]).unwrap(),
         Action::new("ab".into(), Some("/c".into()), what(), vec![]).unwrap(),
-        Action::new("a".into(), Some("b/c".into()), what(), vec![]).unwrap(),
         Action::new(
             "ab".into(),
             Some("/".into()),
@@ -537,6 +545,11 @@ fn contract_008_a_moved_boundary_changes_the_digest() {
     };
     assert!(new(None, What::Command("x".into())).is_err());
     assert!(new(None, change("a", Some("x"))).is_err());
+    // Nobody could tell where these are.
+    for directory in ["", ".", "b/c", " /w"] {
+        assert!(new(Some(directory), What::Command("x".into())).is_err());
+        assert!(new(Some(directory), change("a", Some("x"))).is_err());
+    }
     assert!(new(None, change("/a", Some("x"))).is_ok());
     assert!(new(Some("/w"), change("/a", None)).is_err());
     assert!(new(Some("/w"), What::Files(vec![])).is_err());
@@ -677,8 +690,9 @@ fn refused<T: DeserializeOwned>(json: Value) {
 #[test]
 fn contract_010_null_is_refused_in_every_place() {
     let mut accepted = vec![];
+    let mut tried = std::collections::BTreeSet::new();
     for (name, json) in &examples("request") {
-        for json in with_a_null(json) {
+        for (_, json) in with_a_null(json) {
             if Request::read(&serde_json::to_vec(&json).unwrap()).is_ok() {
                 accepted.push(format!("request {name}: {json}"));
             }
@@ -688,13 +702,11 @@ fn contract_010_null_is_refused_in_every_place() {
         // What a Brief says is for the page that draws it, and passes through
         // here unread.
         let unread = ["/ok/brief/messages", "/ok/brief/checked_refs"];
-        for changed in with_a_null(json) {
-            if unread
-                .iter()
-                .any(|at| changed.pointer(at) != json.pointer(at))
-            {
+        for (at, changed) in with_a_null(json) {
+            if unread.iter().any(|unread| at.starts_with(unread)) {
                 continue;
             }
+            tried.insert(at);
             if reread_answer(name, &changed).is_some() {
                 accepted.push(format!("answer {name}: {changed}"));
             }
@@ -702,7 +714,7 @@ fn contract_010_null_is_refused_in_every_place() {
     }
     for directory in ["event", "refusal"] {
         for (name, json) in &examples(directory) {
-            for json in with_a_null(json) {
+            for (_, json) in with_a_null(json) {
                 if FromDeck::read(&serde_json::to_vec(&json).unwrap()).is_ok() {
                     accepted.push(format!("{directory} {name}: {json}"));
                 }
@@ -710,6 +722,8 @@ fn contract_010_null_is_refused_in_every_place() {
         }
     }
     assert!(accepted.is_empty(), "{}", accepted.join("\n"));
+    // What holds the unread parts is not one of them.
+    assert!(tried.contains("/ok") && tried.contains("/ok/brief"));
 }
 
 /// Scenario: sends base64 with padding, with the other alphabet, with loose bits and of a wrong length, a key that is no uncompressed point, a number above 2^53, a fraction, a text that is too long, and fields that contradict each other. Each is refused while it is read.
@@ -777,6 +791,16 @@ fn contract_010_wrong_values_are_refused() {
     });
     invalid("answer_deny", &|j| j["deny"] = json!(false));
     invalid("send_prompt", &|j| j["text"] = json!("x".repeat(4001)));
+    invalid("press", &|j| j["decision"] = json!("\u{e9}".repeat(257)));
+    invalid("press", &|j| j["component"] = json!("x".repeat(65)));
+    invalid("press", &|j| {
+        j["values"][format!("/{}", "x".repeat(64))] = json!("x")
+    });
+    let mut longest = example("request/press.json");
+    longest["decision"] = json!("\u{e9}".repeat(256));
+    longest["component"] = json!("x".repeat(64));
+    longest["values"][format!("/{}", "x".repeat(63))] = json!("x");
+    assert!(Request::read(&serde_json::to_vec(&longest).unwrap()).is_ok());
 
     for json in [
         &b"{"[..],
@@ -974,11 +998,321 @@ fn notify_016_the_stored_example_opens_and_the_longest_names_fit() {
     );
 }
 
-/// Scenario: prints a pairing code and a secret the way a log would. The secret's bytes do not appear.
+/// Puts `MARK` into each text in `json` except in the fields of `open`, and
+/// collects what has a fixed form and cannot take it.
+fn mark(field: &str, json: &mut Value, open: &[&str], secrets: &mut Vec<String>) {
+    match json {
+        Value::String(_) if open.contains(&field) => {}
+        Value::String(text) => match field {
+            "secret" | "send" | "remove" | "notification_key" | "digits" => {
+                secrets.push(text.clone());
+            }
+            _ => text.push_str(MARK),
+        },
+        Value::Array(items) => {
+            for item in items {
+                mark(field, item, open, secrets);
+            }
+        }
+        Value::Object(fields) => {
+            if field == "values" {
+                let marked = std::mem::take(fields).into_iter();
+                *fields = marked.map(|(key, v)| (key + MARK, v)).collect();
+            }
+            for (name, value) in fields {
+                mark(name, value, open, secrets);
+            }
+        }
+        _ => {}
+    }
+}
+
+const MARK: &str = "-private";
+
+/// Scenario: prints every example message, and a pairing code and a notification, the way a log would. What a person wrote or an agent said, a Brief, the digits and every secret are missing, also in an answer that was not read further yet.
 #[spec("phone/contract/010")]
 #[test]
-fn contract_010_a_secret_does_not_show_in_a_log() {
+fn contract_010_what_is_private_does_not_show_in_a_log() {
+    // What may show: ids, public keys, signatures, digests and the contract's
+    // own words. A new field is private until it is named here.
+    const OPEN: &[&str] = &[
+        "id",
+        "op",
+        "event",
+        "state",
+        "kind",
+        "status",
+        "code",
+        "role",
+        "why",
+        "reason",
+        "answer",
+        "outcome",
+        "platform",
+        "purpose",
+        "update",
+        "agent",
+        "question_id",
+        "phone_id",
+        "key_id",
+        "endpoint_id",
+        "approval_key",
+        "approval_signature",
+        "challenge",
+        "signature",
+        "action_digest",
+        "addresses",
+    ];
+    let mut secrets = vec![];
+    let mut marked = |json: &Value| {
+        let mut json = json.clone();
+        mark("", &mut json, OPEN, &mut secrets);
+        let text = serde_json::to_vec(&json).unwrap();
+        (json, text)
+    };
+    let mut shown = vec![];
+    for (name, json) in &examples("request") {
+        let request = Request::read(&marked(json).1).expect(name).1;
+        shown.push(format!("{request:?}"));
+    }
+    for (name, json) in &examples("answer") {
+        let mut json = json.clone();
+        if let Some(brief) = json.pointer_mut("/ok/brief") {
+            brief["messages"] = json!([{"text": "what the agent says"}]);
+            brief["checked_refs"] = json!(["what it points at"]);
+        }
+        let (json, text) = marked(&json);
+        shown.push(format!("{:?}", FromDeck::read(&text).expect(name)));
+        shown.push(reread_answer(name, &json).expect(name).1);
+    }
+    for (name, json) in &examples("event") {
+        let event = FromDeck::read(&marked(json).1).expect(name);
+        shown.push(format!("{event:?}"));
+    }
+    for kind in ["command", "files", "dialog", "other"] {
+        let json = example(&format!("bytes/action_{kind}.json"));
+        let (json, _) = marked(&json["action"]);
+        let action: Action = serde_json::from_value(json).unwrap();
+        shown.push(format!(
+            "{action:?} {:?} {:?}",
+            action.what(),
+            action.fields()
+        ));
+        if let What::Files(files) = action.what() {
+            shown.push(format!("{files:?}"));
+        }
+    }
+    let (_, record, mut notice) = stored_notice();
+    notice.deck_name.push_str(MARK);
+    notice.agent_name.push_str(MARK);
+    shown.push(format!("{notice:?} {record:?}"));
+    secrets.sort();
+    secrets.dedup();
+    assert_eq!(secrets.len(), 5, "an example of each secret: {secrets:?}");
+    secrets.push(MARK.into());
+    for shown in shown {
+        for private in &secrets {
+            assert!(!shown.contains(private), "{private} in {shown}");
+        }
+    }
+
     let code = code(Reach::Relay("https://r.example/".into()));
     let shown = format!("{code:?}");
     assert!(shown.contains("(secret)") && !shown.contains("200"));
+}
+
+/// Scenario: fills lists to their limits, which a reader accepts, and then one entry further, sends a message whose fields contradict each other, and gives a request the number 0. Whatever a reader refuses cannot be written either.
+#[spec("phone/contract/012")]
+#[test]
+fn contract_012_nothing_is_written_that_a_reader_refuses() {
+    // The list at `at` in an example can be read with `max` entries and not
+    // with one more. A list of this type cannot be made with one more either.
+    let limit = |path: &str, at: &str, max: usize| {
+        let mut json = example(path);
+        let entry = json.pointer(at).unwrap()[0].clone();
+        for (count, fits) in [(max, true), (max + 1, false)] {
+            *json.pointer_mut(at).unwrap() = vec![entry.clone(); count].into();
+            let text = serde_json::to_vec(&json).unwrap();
+            let name = path.split(['/', '.']).nth(1).unwrap();
+            let read = match path.split('/').next().unwrap() {
+                "request" => Request::read(&text).is_ok(),
+                "answer" => reread_answer(name, &json).is_some(),
+                _ => match FromDeck::read(&text) {
+                    Ok(FromDeck::Event(event)) => write_event(&event).is_ok(),
+                    _ => false,
+                },
+            };
+            assert_eq!(read, fits, "{path} {at} {count}");
+        }
+    };
+    limit("request/hello.json", "/versions", 16);
+    limit(
+        "request/answer.json",
+        "/answers/0/options",
+        message::MAX_OPTIONS,
+    );
+    limit("answer/list_agents.json", "/ok/agents", message::MAX_AGENTS);
+    limit("event/agents.json", "/agents", message::MAX_AGENTS);
+    limit(
+        "answer/open_agent.json",
+        "/ok/deliveries",
+        message::MAX_DELIVERIES,
+    );
+    limit(
+        "event/question_changed.json",
+        "/question/questions",
+        message::MAX_QUESTIONS,
+    );
+    limit(
+        "event/question_changed.json",
+        "/question/questions/0/options",
+        message::MAX_OPTIONS,
+    );
+    limit(
+        "event/connection_direct.json",
+        "/addresses",
+        qr::MAX_ADDRESSES,
+    );
+    assert!(List::<2, u8>::new(vec![1, 2]).is_ok());
+    assert!(List::<2, u8>::new(vec![1, 2, 3]).is_err());
+
+    let event = |path: &str| match FromDeck::read(&serde_json::to_vec(&example(path)).unwrap()) {
+        Ok(FromDeck::Event(event)) => *event,
+        other => panic!("{path}: {other:?}"),
+    };
+    let Event::QuestionChanged(mut changed) = event("event/question_changed.json") else {
+        panic!("a question");
+    };
+    assert!(write_event(&Event::QuestionChanged(changed.clone())).is_ok());
+    changed.question.as_mut().unwrap().action_digest = None;
+    assert_eq!(
+        write_event(&Event::QuestionChanged(changed.clone())),
+        Err(Code::RequestInvalid)
+    );
+    let opened = message::OpenedAgent {
+        brief: None,
+        asked_at: None,
+        not_answering: false,
+        question: changed.question,
+        deliveries: List::new(vec![]).unwrap(),
+    };
+    assert_eq!(
+        write_answer(number(1), Ok(&opened)),
+        Err(Code::RequestInvalid)
+    );
+    let nowhere = message::Connection::Direct {
+        port: 0,
+        addresses: List::new(vec![[10, 0, 0, 1].into()]).unwrap(),
+    };
+    assert_eq!(
+        write_event(&Event::Connection(nowhere)),
+        Err(Code::RequestInvalid)
+    );
+
+    let request = message::ListAgents {};
+    assert!(write_request(number(1), &request).is_ok());
+    assert_eq!(
+        write_request(number(0), &request),
+        Err(Code::RequestInvalid)
+    );
+}
+
+/// Scenario: a phone that waits for the person at the computer reads `paired`. It has each field that the hello of a paired phone is answered with, and one that says another state is refused.
+#[spec("phone/contract/001")]
+#[test]
+fn contract_001_paired_says_what_a_paired_hello_says() {
+    let mut event = example("event/paired.json");
+    let mut with_another_state = event.clone();
+    with_another_state["state"] = json!("pairing_open");
+    assert!(FromDeck::read(&serde_json::to_vec(&with_another_state).unwrap()).is_err());
+
+    event.as_object_mut().unwrap().remove("event");
+    assert_eq!(event, example("answer/hello_paired.json")["ok"]);
+}
+
+/// How many bytes this thread asks the system for while `work` runs.
+fn allocated<T>(work: impl FnOnce() -> T) -> (T, usize) {
+    let before = counting::ALLOCATED.get();
+    let result = work();
+    (result, counting::ALLOCATED.get() - before)
+}
+
+mod counting {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local!(pub static ALLOCATED: Cell<usize> = const { Cell::new(0) });
+
+    struct Counting;
+
+    // SAFETY: hands every call to the system's allocator unchanged.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            ALLOCATED.set(ALLOCATED.get() + layout.size());
+            unsafe { System.alloc(layout) }
+        }
+        unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(at, layout) }
+        }
+        unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            ALLOCATED.set(ALLOCATED.get() + size);
+            unsafe { System.realloc(at, layout, size) }
+        }
+    }
+
+    #[global_allocator]
+    static COUNTING: Counting = Counting;
+}
+
+/// Scenario: gives the reader of pairing codes, the maker of actions and the writer of messages ten megabytes each. All three refuse without making a copy of it, and a pairing code of a newer kind still asks to update the app, however long it is.
+#[spec("phone/contract/014")]
+#[test]
+fn contract_014_a_limit_is_checked_before_the_work() {
+    const HUGE: usize = 10_000_000;
+
+    for (kind, error) in [
+        (1, QrError::Damaged),
+        (2, QrError::Damaged),
+        (3, QrError::UpdateApp),
+    ] {
+        let text = format!(
+            "DOTDECK1:{}",
+            qr::base45_encode(&[kind, 0]).repeat(HUGE / 3)
+        );
+        let (read, used) = allocated(|| PairingCode::from_text(&text));
+        assert_eq!(read.unwrap_err(), error, "kind {kind}");
+        assert!(used < 1024, "kind {kind} took {used} bytes");
+    }
+    // The longest code there is, and one byte more.
+    let longest = code(Reach::Relay("r".repeat(qr::MAX_RELAY_BYTES)));
+    let text = longest.to_text().unwrap();
+    assert!(PairingCode::from_text(&text).is_ok());
+    assert!(PairingCode::from_text(&format!("{text}0")).is_err());
+
+    let huge = "x".repeat(HUGE);
+    for what in [
+        What::Command(huge.clone()),
+        What::Files(vec![FileChange {
+            path: "/a".into(),
+            old: None,
+            new: Some(huge.clone()),
+        }]),
+    ] {
+        let (made, used) = allocated(|| Action::new("T".into(), Some("/w".into()), what, vec![]));
+        assert!(made.is_err());
+        assert!(used < 1024, "an action took {used} bytes");
+    }
+
+    let (written, used) = allocated(|| wire::encode(&huge, wire::MAX_FROM_DECK));
+    assert_eq!(written, Err(Code::TooLarge));
+    assert!(
+        used < 2 * wire::MAX_FROM_DECK,
+        "a message took {used} bytes"
+    );
+    let fits = vec![1; (wire::MAX_FROM_PHONE - 1) / 2];
+    assert!(wire::encode(&fits, wire::MAX_FROM_PHONE).is_ok());
+    assert_eq!(
+        wire::encode(&fits, wire::MAX_FROM_PHONE - 2),
+        Err(Code::TooLarge)
+    );
 }

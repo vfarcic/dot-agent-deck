@@ -1,5 +1,6 @@
 {
   "event": "paired",
+  "state": "paired",
   "version": 1,
   "deck_name": "workstation",
   "instance": "4f2c9a",

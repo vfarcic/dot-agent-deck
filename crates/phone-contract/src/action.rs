@@ -1,19 +1,23 @@
 //! What an agent asks to be allowed to do, whole, and the digest a person
 //! signs.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 
 use crate::value::{Digest, Invalid, present};
-use crate::{put, put_count};
 
 /// The most bytes that go into a digest. A larger action counts as not whole.
 pub const MAX_ACTION_BYTES: usize = 32 * 1024;
 
 /// A whole action. One that misses anything cannot be made: a command or a
-/// relative path without its directory, a file change that says nothing, or
-/// more than [`MAX_ACTION_BYTES`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// relative path without the absolute directory it belongs to, a file change
+/// that says nothing, or more than [`MAX_ACTION_BYTES`].
+///
+/// `Debug` shows its digest and none of its text, and that of its parts
+/// nothing but what they are.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "RawAction", into = "RawAction")]
 pub struct Action {
     tool: String,
@@ -22,7 +26,7 @@ pub struct Action {
     fields: Vec<Field>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum What {
     /// The whole command.
     Command(String),
@@ -38,7 +42,7 @@ pub enum What {
 
 /// Without `old` the whole file is written with `new`, whatever was in it.
 /// Without `new` it is deleted.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileChange {
     pub path: String,
     #[serde(
@@ -56,10 +60,39 @@ pub struct FileChange {
 }
 
 /// Another value the tool was given, in the order it was given.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Field {
     pub name: String,
     pub value: String,
+}
+
+impl fmt::Debug for Action {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "({:?}, digest {:?})", self.what, self.digest())
+    }
+}
+
+impl fmt::Debug for What {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Command(_) => "a command",
+            Self::Files(_) => "file changes",
+            Self::Dialog { .. } => "a dialog",
+            Self::Other => "another action",
+        })
+    }
+}
+
+impl fmt::Debug for FileChange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("(file change)")
+    }
+}
+
+impl fmt::Debug for Field {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("(field)")
+    }
 }
 
 impl Action {
@@ -79,8 +112,9 @@ impl Action {
             }
             What::Dialog { .. } | What::Other => false,
         };
-        if needs_directory && directory.is_none() {
-            return Err(Invalid("an action without its directory"));
+        let absolute = |directory: &str| directory.starts_with('/');
+        if needs_directory && !directory.as_deref().is_some_and(absolute) {
+            return Err(Invalid("an action without its whole directory"));
         }
         let action = Self {
             tool,
@@ -88,9 +122,13 @@ impl Action {
             what,
             fields,
         };
-        if action.digest_input().len() > MAX_ACTION_BYTES {
-            return Err(Invalid("an action that is too large"));
-        }
+        let mut left = MAX_ACTION_BYTES;
+        action
+            .digest_input(&mut |bytes| {
+                left = left.checked_sub(bytes.len())?;
+                Some(())
+            })
+            .ok_or(Invalid("an action that is too large"))?;
         Ok(action)
     }
 
@@ -114,51 +152,70 @@ impl Action {
     /// missing one differs from an empty one, so no two actions share the
     /// bytes this hashes.
     pub fn digest(&self) -> Digest {
-        crate::value::Bytes(sha2::Sha256::digest(self.digest_input()).into())
+        let mut hash = sha2::Sha256::new();
+        self.digest_input(&mut |bytes| {
+            hash.update(bytes);
+            Some(())
+        })
+        .expect("an action is at most MAX_ACTION_BYTES long");
+        crate::value::Bytes(hash.finalize().into())
     }
 
-    fn digest_input(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        put(&mut out, b"dot-deck phone action v1");
-        out.push(match self.what {
+    /// Hands what the digest covers to `out`, piece by piece. Ends with `None`
+    /// at the first piece that `out` does not take.
+    fn digest_input(&self, out: Out<'_>) -> Option<()> {
+        put(out, b"dot-deck phone action v1")?;
+        out(&[match self.what {
             What::Command(_) => 1,
             What::Files(_) => 2,
             What::Dialog { .. } => 3,
             What::Other => 4,
-        });
-        put(&mut out, self.tool.as_bytes());
-        put_optional(&mut out, self.directory.as_deref());
+        }])?;
+        put(out, self.tool.as_bytes())?;
+        put_optional(out, self.directory.as_deref())?;
         match &self.what {
-            What::Command(command) => put(&mut out, command.as_bytes()),
+            What::Command(command) => put(out, command.as_bytes())?,
             What::Files(files) => {
-                put_count(&mut out, files.len());
+                put_count(out, files.len())?;
                 for file in files {
-                    put(&mut out, file.path.as_bytes());
-                    put_optional(&mut out, file.old.as_deref());
-                    put_optional(&mut out, file.new.as_deref());
+                    put(out, file.path.as_bytes())?;
+                    put_optional(out, file.old.as_deref())?;
+                    put_optional(out, file.new.as_deref())?;
                 }
             }
             What::Dialog { title, message } => {
-                put(&mut out, title.as_bytes());
-                put_optional(&mut out, message.as_deref());
+                put(out, title.as_bytes())?;
+                put_optional(out, message.as_deref())?;
             }
             What::Other => {}
         }
-        put_count(&mut out, self.fields.len());
+        put_count(out, self.fields.len())?;
         for field in &self.fields {
-            put(&mut out, field.name.as_bytes());
-            put(&mut out, field.value.as_bytes());
+            put(out, field.name.as_bytes())?;
+            put(out, field.value.as_bytes())?;
         }
-        out
+        Some(())
     }
 }
 
-fn put_optional(out: &mut Vec<u8>, text: Option<&str>) {
+type Out<'a> = &'a mut dyn FnMut(&[u8]) -> Option<()>;
+
+/// As [`crate::put`]. `None` also for a text longer than its length can say.
+fn put(out: Out<'_>, bytes: &[u8]) -> Option<()> {
+    put_count(out, bytes.len())?;
+    out(bytes)
+}
+
+fn put_count(out: Out<'_>, count: usize) -> Option<()> {
+    out(&u32::try_from(count).ok()?.to_be_bytes())
+}
+
+fn put_optional(out: Out<'_>, text: Option<&str>) -> Option<()> {
     match text {
-        None => out.push(0),
+        None => out(&[0]),
         Some(text) => {
-            out.push(1);
-            put(out, text.as_bytes());
+            out(&[1])?;
+            put(out, text.as_bytes())
         }
     }
 }

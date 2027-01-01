@@ -21925,7 +21925,7 @@ The types and byte formats that the daemon and the phone app share, and both end
 
 - **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
 - **Agent:** none.
-- **Asserts:** every file in `fixtures/v1/` for a request, answer, refusal and event reads with the crate's types and is written back to equal JSON; every request, an answer to each and every event has an example; each file has the checksum in `SHA256SUMS`. An unknown field, event or word from a newer build does no harm, and an unknown request is refused by name.
+- **Asserts:** every file in `fixtures/v1/` for a request, answer, refusal and event reads with the crate's types and is written back to equal JSON; every request, an answer to each and every event has an example; each file has the checksum in `SHA256SUMS`. An unknown field, event or word from a newer build does no harm, and an unknown request is refused by name. `paired` has every field of a paired `hello`'s answer, `state` included.
 - **Does not assert:** that the daemon or the app sends these messages.
 - **Platform coverage:** mac+linux+windows.
 
@@ -21981,7 +21981,7 @@ The types and byte formats that the daemon and the phone app share, and both end
 
 - **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
 - **Agent:** none.
-- **Asserts:** actions with the same text split differently between old and new text, path and content, files, field names and values, title and message, tool and directory, or with a part empty instead of missing, all differ; an action that is not whole, is above 32 KiB or carries a part of another kind cannot be made. The phone offers Allow once only for a digest it computed itself that equals the deck's.
+- **Asserts:** actions with the same text split differently between old and new text, path and content, files, field names and values, title and message, tool and directory, or with a part empty instead of missing, all differ; an action that is not whole, needs a directory and has none or a relative one, is above 32 KiB or carries a part of another kind cannot be made. The phone offers Allow once only for a digest it computed itself that equals the deck's.
 - **Does not assert:** what an agent's hook reports.
 - **Platform coverage:** mac+linux+windows.
 
@@ -21997,7 +21997,7 @@ The types and byte formats that the daemon and the phone app share, and both end
 
 - **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs` and `crates/phone-client/tests/session.rs`).
 - **Agent:** none.
-- **Asserts:** padded or otherwise spelled base64, wrong lengths, compressed points, numbers above 2^53, fractions, `null` in the place of any value in the examples except a Brief's own content, texts that are too long and contradicting fields are refused while reading; a point off the curve and signatures that are cut, extended or not DER are refused when verified; secrets do not show in `Debug`.
+- **Asserts:** padded or otherwise spelled base64, wrong lengths, compressed points, numbers above 2^53, fractions, `null` in the place of any value in the examples except a Brief's own content, texts that are too long and contradicting fields are refused while reading; a point off the curve and signatures that are cut, extended or not DER are refused when verified; `Debug` shows no secret, digits, text, name or Brief of any example message, also not in an answer that was not read further.
 - **Does not assert:** the daemon's answer to them (`phone/session/005`).
 - **Platform coverage:** mac+linux+windows.
 
@@ -22007,6 +22007,30 @@ The types and byte formats that the daemon and the phone app share, and both end
 - **Agent:** none.
 - **Asserts:** it is refused for another deck, session, session key or approval key, with the two keys exchanged, and when another key made it.
 - **Does not assert:** the one-time secret or the digits.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/012 — Nothing is written that a reader refuses.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** each list in a message is accepted at its limit and refused with one entry more, and such a list cannot be made either; an answer and events whose fields contradict each other, and a request with the number 0, cannot be written.
+- **Does not assert:** that the daemon or the app calls these writers.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/013 — The contract has the daemon's limits.
+
+- **Layer:** fast tier, L1 test of the root package (`tests/phone_contract_limits.rs`).
+- **Agent:** none.
+- **Asserts:** the limits for a text, a component's id, a value's path, a decision, and a question's prompt, labels, descriptions, questions, options and id equal the daemon's constants; an answer holds the largest Brief and every delivery the daemon lists; the daemon's instance id fits.
+- **Does not assert:** names, roles and groups, which the daemon may hold longer and cuts for the phone.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/014 — A limit is checked before the work.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** reading a pairing code of 10 MB, making an action of 10 MB and writing a message of 10 MB each refuse after allocating a small, fixed amount; a code of an unknown kind asks to update the app, whatever its length; the longest code and message still pass.
+- **Does not assert:** time taken, or the cost of reading a message within its frame limit.
 - **Platform coverage:** mac+linux+windows.
 
 ##### phone/session/001 — A phone whose key signs outside the TLS library connects.
@@ -22077,8 +22101,16 @@ The types and byte formats that the daemon and the phone app share, and both end
 
 - **Layer:** fast tier, L1 in-process library test (`crates/phone-client/src/tests.rs`).
 - **Agent:** none.
-- **Asserts:** connecting to a silent deck, accepting a silent phone, a phone's key that never answers, and a deck that does not answer hello each end with a timeout, here after 200 ms; the phone then lets go of the silent deck's connection.
+- **Asserts:** connecting to a silent deck, accepting a silent phone, a phone's key that never answers, and a deck that does not answer hello each end with a timeout, the key's only after it was asked; the phone then lets go of the silent deck's connection.
 - **Does not assert:** the limits in use (10 seconds each), or waits after hello.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/session/014 — Only the hybrid key exchange is accepted.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-client/tests/session.rs`).
+- **Agent:** none.
+- **Asserts:** phone and deck both report X25519MLKEM768 as the group they used; a phone and a deck that offer only older groups are refused for having none in common, and get through to each other.
+- **Does not assert:** the strength of the exchange, or builds for phones (`mobile.yml` builds the crate for them).
 - **Platform coverage:** mac+linux+windows.
 
 ##### phone/notify/012 — Equal notifications never make equal blocks.

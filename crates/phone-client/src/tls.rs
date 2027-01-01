@@ -4,6 +4,9 @@
 //!   to parse, and no older version to fall back to.
 //! - No resumption and no early data: each connection asks the phone's key.
 //! - Each side proves that it has the private half of the key it shows.
+//! - The key exchange is X25519 together with ML-KEM-768 and no other, so that
+//!   a recorded session stays closed to a later quantum computer. To offer
+//!   another is easy to add and hard to take back.
 
 use std::io;
 use std::sync::Arc;
@@ -12,6 +15,7 @@ use std::time::Duration;
 use dot_agent_deck_phone_contract::value::{Bytes, DeckKey, Point, SessionId};
 use rustls::client::Resumption;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
 use rustls::crypto::{CryptoProvider, verify_tls13_signature_with_raw_key};
 use rustls::pki_types::{CertificateDer, ServerName, SubjectPublicKeyInfoDer, UnixTime, alg_id};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
@@ -184,12 +188,11 @@ fn finished<D>(connection: &rustls::ConnectionCommon<D>) -> io::Result<SessionId
 
 /// Named here, because rustls picks no provider by itself when a build has
 /// more than one. The one place that chooses it.
-#[expect(
-    deprecated,
-    reason = "rustls 0.23.48 marks it so because it has no post-quantum key exchange"
-)]
 pub(crate) fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(CryptoProvider {
+        kx_groups: vec![kx_group::X25519MLKEM768],
+        ..default_provider()
+    })
 }
 
 /// A raw public key where rustls holds certificates.

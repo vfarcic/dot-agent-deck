@@ -5,17 +5,17 @@
 //! where a later build may add one.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::net::IpAddr;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
 
 use crate::action::Action;
 use crate::refusal::{Code, Purpose, Refusal};
 use crate::value::{
-    AgentToken, Challenge, Chars, Digest, Digits, EndpointId, Instance, Invalid, KeyId, Number,
-    PhoneId, Point, QuestionId, Secret, Signature, Utf8, is_false, present, up_to,
+    AgentToken, Challenge, Chars, Digest, Digits, EndpointId, Instance, Invalid, KeyId, List,
+    Number, PhoneId, Point, QuestionId, Raw, Secret, Signature, Utf8, is_false, present,
 };
 
 pub const MAX_AGENTS: usize = 200;
@@ -23,6 +23,21 @@ pub const MAX_DELIVERIES: usize = 20;
 pub const MAX_QUESTIONS: usize = 8;
 pub const MAX_OPTIONS: usize = 18;
 const MAX_VERSIONS: usize = 16;
+
+// The daemon has a limit of its own for each of these, and the value must not
+// be cut. `tests/phone_contract_limits.rs` in the root package compares them.
+/// The longest text that is sent to an agent, in characters.
+pub const MAX_TEXT_CHARS: usize = 4000;
+/// The longest id of a Brief's component, in characters.
+pub const MAX_COMPONENT_CHARS: usize = 64;
+/// The longest path of a value in a Brief, in characters.
+pub const MAX_PATH_CHARS: usize = 64;
+/// The longest name of a decision in a Brief, in characters.
+pub const MAX_DECISION_CHARS: usize = 256;
+pub const MAX_PROMPT_BYTES: usize = 500;
+/// The longest header or label of an option.
+pub const MAX_LABEL_BYTES: usize = 120;
+pub const MAX_DESCRIPTION_BYTES: usize = 300;
 
 /// What the fields of a message have to satisfy together. Each one alone is
 /// checked while it is read.
@@ -117,6 +132,9 @@ requests! {
 /// The bytes of one request, with its length.
 pub fn write_request<T: Ask>(id: Number, request: &T) -> Result<Vec<u8>, Code> {
     request.check().map_err(|_| Code::RequestInvalid)?;
+    if id.get() == 0 {
+        return Err(Code::RequestInvalid);
+    }
     let message = Outgoing {
         id,
         op: T::OP,
@@ -144,8 +162,7 @@ pub enum Platform {
 /// The first message of a session. Its shape is the same in every version.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Hello {
-    #[serde(deserialize_with = "up_to::<MAX_VERSIONS, _, _>")]
-    pub versions: Vec<u32>,
+    pub versions: List<MAX_VERSIONS, u32>,
     pub app_version: Chars<1, 32>,
     pub platform: Platform,
 }
@@ -233,16 +250,25 @@ pub struct ActionId {
 pub struct SendPrompt {
     pub action: ActionId,
     pub agent: AgentToken,
-    pub text: Chars<1, 4000>,
+    pub text: Chars<1, MAX_TEXT_CHARS>,
 }
 impl Check for SendPrompt {}
 
-/// What was chosen or typed at one path of a Brief.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// What was chosen or typed at one path of a Brief. `Debug` does not show it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ControlValue {
     One(String),
     Many(Vec<String>),
+}
+
+impl fmt::Debug for ControlValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::One(_) => "(one value)",
+            Self::Many(_) => "(values)",
+        })
+    }
 }
 
 /// A press of a control in a Brief.
@@ -252,15 +278,15 @@ pub struct Press {
     pub agent: AgentToken,
     pub view_id: ViewId,
     pub revision: Number,
-    pub component: Chars<1, 64>,
-    pub text: Chars<1, 4000>,
-    pub values: BTreeMap<String, ControlValue>,
+    pub component: Chars<1, MAX_COMPONENT_CHARS>,
+    pub text: Chars<1, MAX_TEXT_CHARS>,
+    pub values: BTreeMap<Chars<1, MAX_PATH_CHARS>, ControlValue>,
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    pub decision: Option<Chars<1, 200>>,
+    pub decision: Option<Chars<1, MAX_DECISION_CHARS>>,
 }
 impl Check for Press {}
 
@@ -278,8 +304,7 @@ pub struct AnswerEntry {
     /// Counted from 0.
     pub question: u8,
     /// The [`Choice::index`] of each chosen option.
-    #[serde(deserialize_with = "up_to::<MAX_OPTIONS, _, _>")]
-    pub options: Vec<u8>,
+    pub options: List<MAX_OPTIONS, u8>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -301,7 +326,7 @@ pub struct Answer {
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    pub answers: Option<Vec<AnswerEntry>>,
+    pub answers: Option<List<MAX_QUESTIONS, AnswerEntry>>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -315,7 +340,7 @@ impl Check for Answer {
         let ok = match (&self.answers, self.deny) {
             (None, Some(true)) => true,
             (Some(answers), None) => {
-                (1..=MAX_QUESTIONS).contains(&answers.len())
+                !answers.is_empty()
                     && answers
                         .iter()
                         .enumerate()
@@ -417,8 +442,7 @@ impl Check for PairAnswer {}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Agents {
     pub revision: Number,
-    #[serde(deserialize_with = "up_to::<MAX_AGENTS, _, _>")]
-    pub agents: Vec<Agent>,
+    pub agents: List<MAX_AGENTS, Agent>,
     /// There are more than [`MAX_AGENTS`].
     #[serde(default, skip_serializing_if = "is_false")]
     pub truncated: bool,
@@ -518,8 +542,7 @@ pub struct OpenedAgent {
         skip_serializing_if = "Option::is_none"
     )]
     pub question: Option<Question>,
-    #[serde(deserialize_with = "up_to::<MAX_DELIVERIES, _, _>")]
-    pub deliveries: Vec<Delivery>,
+    pub deliveries: List<MAX_DELIVERIES, Delivery>,
 }
 
 impl Check for OpenedAgent {
@@ -541,9 +564,9 @@ pub struct Brief {
     )]
     pub page_sections: Option<bool>,
     /// The deck's own JSON, which the shared page code draws.
-    pub messages: Box<RawValue>,
+    pub messages: Raw,
     /// As `messages`.
-    pub checked_refs: Box<RawValue>,
+    pub checked_refs: Raw,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -587,8 +610,7 @@ pub struct Question {
     pub revision: Number,
     pub kind: QuestionKind,
     pub age_ms: Number,
-    #[serde(deserialize_with = "up_to::<MAX_QUESTIONS, _, _>")]
-    pub questions: Vec<Part>,
+    pub questions: List<MAX_QUESTIONS, Part>,
     pub answer: Answerable,
     #[serde(
         default,
@@ -614,29 +636,28 @@ pub struct Question {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Part {
-    pub prompt: Utf8<0, 500>,
+    pub prompt: Utf8<0, MAX_PROMPT_BYTES>,
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    pub header: Option<Utf8<0, 120>>,
+    pub header: Option<Utf8<0, MAX_LABEL_BYTES>>,
     pub multi_select: bool,
-    #[serde(deserialize_with = "up_to::<MAX_OPTIONS, _, _>")]
-    pub options: Vec<Choice>,
+    pub options: List<MAX_OPTIONS, Choice>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Choice {
     /// Counted from 1, with gaps where an option is not offered here.
     pub index: u8,
-    pub label: Utf8<0, 120>,
+    pub label: Utf8<0, MAX_LABEL_BYTES>,
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    pub description: Option<Utf8<0, 300>>,
+    pub description: Option<Utf8<0, MAX_DESCRIPTION_BYTES>>,
     pub role: Role,
 }
 
@@ -657,7 +678,7 @@ impl Check for Question {
         require(
             self.questions
                 .iter()
-                .flat_map(|part| &part.options)
+                .flat_map(|part| part.options.iter())
                 .all(|option| option.index > 0),
             "an option without a number",
         )?;
@@ -681,7 +702,7 @@ impl Question {
         let allow = self
             .questions
             .iter()
-            .flat_map(|part| &part.options)
+            .flat_map(|part| part.options.iter())
             .filter(|option| option.role == Role::AllowOnce)
             .count();
         if self.answer != Answerable::Phone || !self.asks_to_allow() || allow != 1 {
@@ -702,7 +723,7 @@ pub struct Delivery {
         skip_serializing_if = "Option::is_none"
     )]
     pub why: Option<DeliveryWhy>,
-    pub text: Chars<0, 4000>,
+    pub text: Chars<0, MAX_TEXT_CHARS>,
     pub sent_at: Number,
 }
 
@@ -840,6 +861,12 @@ macro_rules! events {
         impl Event {
             pub const NAMES: &[&str] = &[$($event,)*];
 
+            fn check(&self) -> Result<(), Invalid> {
+                match self {
+                    $(Self::$name(fields) => fields.check(),)*
+                }
+            }
+
             /// `None` for an event this build does not know, which a phone
             /// ignores.
             fn read(name: &str, json: &[u8]) -> Result<Option<Self>, Invalid> {
@@ -853,7 +880,7 @@ macro_rules! events {
 }
 
 events! {
-    Paired(Paired) = "paired",
+    Paired(NowPaired) = "paired",
     PairingEnded(PairingEnded) = "pairing_ended",
     Agents(Agents) = "agents",
     BriefChanged(BriefChanged) = "brief_changed",
@@ -866,7 +893,30 @@ events! {
     Ended(Ended) = "ended",
 }
 
-impl Check for Paired {}
+/// The same fields as the answer to the hello of a paired phone, `state`
+/// included.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "HelloAnswer", into = "HelloAnswer")]
+pub struct NowPaired(pub Paired);
+
+impl TryFrom<HelloAnswer> for NowPaired {
+    type Error = Invalid;
+
+    fn try_from(answer: HelloAnswer) -> Result<Self, Invalid> {
+        match answer {
+            HelloAnswer::Paired(paired) => Ok(Self(paired)),
+            HelloAnswer::PairingOpen { .. } => Err(Invalid("paired, and a state that is not")),
+        }
+    }
+}
+
+impl From<NowPaired> for HelloAnswer {
+    fn from(paired: NowPaired) -> Self {
+        Self::Paired(paired.0)
+    }
+}
+
+impl Check for NowPaired {}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PairingEnded {
@@ -933,8 +983,7 @@ pub enum Connection {
     },
     Direct {
         port: u16,
-        #[serde(deserialize_with = "up_to::<{ crate::qr::MAX_ADDRESSES }, _, _>")]
-        addresses: Vec<IpAddr>,
+        addresses: List<{ crate::qr::MAX_ADDRESSES }, IpAddr>,
     },
 }
 impl Check for Connection {
@@ -981,7 +1030,7 @@ pub enum FromDeck {
     /// says.
     Answer {
         id: Number,
-        result: Result<Box<RawValue>, Refusal>,
+        result: Result<Raw, Refusal>,
     },
     Event(Box<Event>),
     /// An event this build does not know.
@@ -996,7 +1045,7 @@ impl FromDeck {
             #[serde(default, deserialize_with = "present")]
             id: Option<Number>,
             #[serde(default, deserialize_with = "present")]
-            ok: Option<Box<RawValue>>,
+            ok: Option<Raw>,
             #[serde(default, deserialize_with = "present")]
             error: Option<Refusal>,
             #[serde(default, deserialize_with = "present")]
@@ -1023,8 +1072,8 @@ impl FromDeck {
 }
 
 /// The value of an [`FromDeck::Answer`].
-pub fn read_answer<T: DeserializeOwned + Check>(ok: &RawValue) -> Result<T, Invalid> {
-    read(ok.get().as_bytes())
+pub fn read_answer<T: DeserializeOwned + Check>(ok: &Raw) -> Result<T, Invalid> {
+    read(ok.0.get().as_bytes())
 }
 
 /// The bytes of one answer, with its length.
@@ -1052,6 +1101,7 @@ pub fn write_answer<T: Serialize + Check>(
 
 /// The bytes of one event, with its length.
 pub fn write_event(event: &Event) -> Result<Vec<u8>, Code> {
+    event.check().map_err(|_| Code::RequestInvalid)?;
     crate::wire::encode(event, crate::wire::MAX_FROM_DECK)
 }
 

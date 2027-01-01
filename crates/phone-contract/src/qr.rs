@@ -8,6 +8,8 @@ const START: &str = "DOTDECK1:";
 const RELAY: u8 = 1;
 const DIRECT: u8 = 2;
 
+/// Everything before the relay's address, or the port and the addresses.
+const FIXED_BYTES: usize = 1 + 32 + 32 + 16;
 /// The longest relay address a code can carry.
 pub const MAX_RELAY_BYTES: usize = 120;
 /// What the drawn size (version 6, level L) leaves for the relay's address, or
@@ -71,12 +73,23 @@ impl PairingCode {
 
     pub fn from_text(text: &str) -> Result<Self, QrError> {
         let text = text.strip_prefix(START).ok_or(QrError::NotACode)?;
+        let text = text.as_bytes();
+        // The kind alone first: a newer one may be longer than what follows
+        // allows, and the answer to it is to update the app.
+        let first = base45_decode(&text[..text.len().min(3)]).ok_or(QrError::Damaged)?;
+        let longest = match first.first() {
+            Some(&RELAY) => MAX_RELAY_BYTES,
+            Some(&DIRECT) => MAX_DRAWN_BYTES,
+            Some(_) => return Err(QrError::UpdateApp),
+            None => return Err(QrError::Damaged),
+        };
+        // Two bytes are three characters, and a last single one is two.
+        if text.len() > (FIXED_BYTES + longest).div_ceil(2) * 3 {
+            return Err(QrError::Damaged);
+        }
         let bytes = base45_decode(text).ok_or(QrError::Damaged)?;
         let mut rest = bytes.as_slice();
         let [kind] = take(&mut rest)?;
-        if kind != RELAY && kind != DIRECT {
-            return Err(QrError::UpdateApp);
-        }
         Ok(Self {
             deck_key: crate::value::Bytes(take(&mut rest)?),
             endpoint: crate::value::Bytes(take(&mut rest)?),
@@ -172,9 +185,9 @@ pub(crate) fn base45_encode(bytes: &[u8]) -> String {
 
 /// `None` for a character outside the alphabet, a single last character, or a
 /// group above what its bytes can hold (RFC 9285, section 6).
-pub(crate) fn base45_decode(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn base45_decode(text: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
-    for group in text.as_bytes().chunks(3) {
+    for group in text.chunks(3) {
         let mut number = 0;
         for character in group.iter().rev() {
             number = number * 45 + ALPHABET.iter().position(|a| a == character)?;

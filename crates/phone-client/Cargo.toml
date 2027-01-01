@@ -8,19 +8,20 @@ publish = false
 
 [features]
 # Software keys, for tests. Never in an app or a daemon.
-test-keys = ["dep:ring"]
+test-keys = ["dep:aws-lc-rs"]
 
 [dependencies]
 dot-agent-deck-phone-contract = { path = "../phone-contract" }
-ring = { version = "0.17", optional = true }
-# `ring` is named here and chosen in the code: this workspace's lockfile also
-# has `aws-lc-rs`, and rustls picks none by itself when it sees both.
-rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
+# The same features as rustls asks for.
+aws-lc-rs = { version = "1.18", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"], optional = true }
+# `aws_lc_rs` has the post-quantum key exchange, and the daemon builds it
+# already. The code names it: rustls picks none when a build also has `ring`.
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 thiserror = "2"
 tokio = { version = "1", features = ["io-util", "rt", "time"] }
-tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs"] }
 
 [dev-dependencies]
 dot-agent-deck-phone-client = { path = ".", features = ["test-keys"] }

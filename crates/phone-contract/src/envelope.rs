@@ -22,8 +22,8 @@ const NONCE: usize = 12;
 const TAG: usize = 16;
 const PLAIN: usize = ENVELOPE_BYTES - HEADER - TAG;
 
-/// What a notification says.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a notification says. `Debug` leaves the names out.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Notice {
     pub generation: Number,
     pub phone: PhoneId,
@@ -36,6 +36,16 @@ pub struct Notice {
     /// Empty when the person switched names off, as `agent_name`.
     pub deck_name: String,
     pub agent_name: String,
+}
+
+impl std::fmt::Debug for Notice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Notice")
+            .field("agent", &self.agent)
+            .field("message", &self.message)
+            .field("expires", &self.expires)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A key the phone keeps, with the pairing it belongs to.

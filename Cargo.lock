@@ -1275,6 +1275,7 @@ dependencies = [
  "crossterm",
  "ctor",
  "dirs",
+ "dot-agent-deck-phone-contract",
  "dot-agent-deck-test-harness",
  "futures-util",
  "getrandom 0.4.4",
@@ -1338,9 +1339,9 @@ dependencies = [
 name = "dot-agent-deck-phone-client"
 version = "0.0.0"
 dependencies = [
+ "aws-lc-rs",
  "dot-agent-deck-phone-client",
  "dot-agent-deck-phone-contract",
- "ring",
  "rustls",
  "serde",
  "serde_json",
@@ -4322,7 +4323,6 @@ checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
  "aws-lc-rs",
  "once_cell",
- "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",
