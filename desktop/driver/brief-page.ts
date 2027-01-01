@@ -29,16 +29,19 @@ export async function questionText(deck: Deck): Promise<string> {
   return deck.session.execute<string>("return document.querySelector(arguments[0]).textContent", [`${QUESTION} .agent-page-question-text`]);
 }
 
-/** What `measure` finds, once two readings `apart` milliseconds apart agree. For a place to press that is not in the app's own document: the Brief's layout can still move it after the page is there. Press right after it. */
-export async function steady<T>(description: string, measure: () => Promise<T>, apart = 500): Promise<T> {
-  let last = await measure();
-  const { found } = await waitFor(`${description} to hold still`, async () => {
-    await new Promise((settle) => setTimeout(settle, apart));
+/** What `measure` finds, once two readings at least `apart` milliseconds apart agree; finding nothing is no reading. For a place to press that is not in the app's own document: the Brief's layout can still move it after the page is there. Press right after it. */
+export async function steady<T>(description: string, measure: () => Promise<T | null | undefined>, apart = 500): Promise<T> {
+  let last: string | undefined;
+  return waitFor(`${description} to be there and hold still`, async () => {
     const before = last;
-    last = await measure();
-    return JSON.stringify(last) === JSON.stringify(before) && { found: last };
+    last = undefined;
+    const found = await measure();
+    if (found === null || found === undefined) throw new Error("nothing was there");
+    last = JSON.stringify(found);
+    if (last === before) return found;
+    await new Promise((settle) => setTimeout(settle, apart));
+    return false;
   });
-  return found;
 }
 
 /**
@@ -63,8 +66,9 @@ export async function answerQuestion(deck: Deck, name: "Send" | "Cancel"): Promi
     // Another pixel each time: a place the document heard of before says nothing of this move.
     const to = { x: Math.round(at.x) + (moves++ % 7) - 3, y: Math.round(at.y) };
     await deck.onScreen({ move: to });
+    // Its failure is not caught: the wait around it goes on, and says the last one when it gives up.
     return waitFor("the move to arrive", () => deck.session.execute<boolean>(
-      `${button} const at = window.__dadPointerAt; return at.x === arguments[2] && at.y === arguments[3] && b.contains(at.on)`, [QUESTION, name, to.x, to.y]), 1_000).catch(() => false);
+      `${button} const at = window.__dadPointerAt; return at.x === arguments[2] && at.y === arguments[3] && b.contains(at.on)`, [QUESTION, name, to.x, to.y]), 1_000);
   });
   await deck.onScreen({ click: true });
   await waitFor("the question to close after the one pointer press", async () => await deck.session.find(QUESTION) === null);

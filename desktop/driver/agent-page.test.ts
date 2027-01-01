@@ -301,7 +301,7 @@ test("agent_page_005 the native page stays inside a small, zoomed Brief (desktop
         wrong.push(`the native page is shown where nothing is to be seen of its place: ${seen.at(-1)}`);
         continue;
       }
-      // One press. Another is made only where the page's place moved after it was measured, as the press was then aimed at where the page had been (issue #3136): one that a page in its place does not answer fails here.
+      // One press. Another is made only where the page moved away from the point that was pressed, as the press was then aimed at where the page had been (issue #3136): one on a place where the page still is, and that it does not answer, fails here.
       const before = (await told()).length;
       for (let presses = 1; ; presses += 1) {
         const inside = { x: (Math.max(at.slot.left, at.seen.left) + Math.min(at.slot.right, at.seen.right)) / 2, y: Math.max(at.slot.top, at.seen.top) + 8 };
@@ -312,7 +312,11 @@ test("agent_page_005 the native page stays inside a small, zoomed Brief (desktop
           await deck.onScreen({ press });
           const came = await waitFor("the press to reach the page", async () => {
             if ((await deck.session.find(`${PANE} .agent-page-question-text`)) !== null) return "question";
-            return JSON.stringify((await layout()).slot) !== JSON.stringify(at.slot) && presses < 5 && "moved";
+            const { slot, seen } = await layout();
+            // The press is in the window's pixels, and the boxes are in the zoomed page's.
+            const [x, y] = [press.x / level, press.y / level];
+            const missed = [slot, seen].some((box) => x < box.left || x > box.right || y < box.top || y > box.bottom);
+            return missed && presses < 5 && "moved";
           });
           if (came === "question") break;
         } catch (error) {
