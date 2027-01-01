@@ -236,6 +236,31 @@ const EXTENT = (zoom: number) => `<!doctype html><style>body{margin:0;background
   addEventListener("mousedown", (press) => deck.send(JSON.stringify({ left: Math.round(press.screenX - press.clientX * ${zoom}), top: Math.round(press.screenY - press.clientY * ${zoom}), width: Math.round(innerWidth * ${zoom}), height: Math.round(innerHeight * ${zoom}) })));
 </script>`;
 
+type Box = { left: number; top: number; right: number; bottom: number };
+
+/** Whether `press`, in the window's pixels, is on the page's view when `slot` and what is `seen` of the Brief, in CSS pixels, are its place. As `set_bounds` in `desktop/agent-page/src/linux.rs` rounds it, the start and the length each on its own; the pixel at the start is the view's, the one at the end is not. */
+function onPage(press: { x: number; y: number }, slot: Box, seen: Box, zoom: number): boolean {
+  const within = (at: number, start: number, end: number) => {
+    const first = Math.round(start * zoom);
+    return at >= first && at < first + Math.round((end - start) * zoom);
+  };
+  return within(press.x, Math.max(slot.left, seen.left), Math.min(slot.right, seen.right)) && within(press.y, Math.max(slot.top, seen.top), Math.min(slot.bottom, seen.bottom));
+}
+
+/// Scenario: presses inside the place of a native page, outside it and on each of its edges, at the zooms the small Brief is shown in. The first pixel on the left and at the top is the page's, and the one at its right and its bottom limit is not, also where the limit is no whole pixel.
+test("agent_page_006 a press on the right or bottom limit of a page's place is beside the page", () => {
+  const slot = { left: 20, top: 100, right: 220, bottom: 400 }, seen = { left: 0, top: 120, right: 300, bottom: 300 };
+  for (const zoom of [1, 1.25, 1.5, 2, 3]) {
+    const on = (x: number, y: number) => onPage({ x, y }, slot, seen, zoom);
+    const [left, top, right, bottom] = [20 * zoom, 120 * zoom, 220 * zoom, 300 * zoom];
+    for (const [x, y] of [[left + 50, top + 50], [left, top + 50], [left + 50, top], [right - 1, top + 50], [left + 50, bottom - 1]]) assert.ok(on(Math.round(x), Math.round(y)), `${x},${y} is on the page at ${zoom}`);
+    for (const [x, y] of [[left - 1, top + 50], [left + 50, top - 1], [right, top + 50], [left + 50, bottom], [right + 50, bottom + 50]]) assert.ok(!on(Math.round(x), Math.round(y)), `${x},${y} is beside the page at ${zoom}`);
+  }
+  // The view is given 304 to 616 here: from 304.484375, and 312 long.
+  const between = { left: 0, top: 304.484375, right: 100, bottom: 616.4 };
+  assert.deepEqual([303, 304, 615, 616].map((y) => onPage({ x: 50, y }, between, between, 1)), [false, true, true, false]);
+});
+
 /// Scenario: a Brief with a page of its own, receipts in its dock and warnings above it is open in the app's smallest window, and the app is zoomed step by step to 300%. At each step a press of the display's pointer has the page say where the engine drew it: that is inside what is to be seen of the Brief, so it covers none of the deck's lines around it. Where too little is left, the page is hidden and the deck says so; at 100% it is back.
 test("agent_page_005 the native page stays inside a small, zoomed Brief (desktop/agent-page/010)", async () => {
   await withScriptBrief("agent_page_005", async (deck, view) => {
@@ -274,7 +299,6 @@ test("agent_page_005 the native page stays inside a small, zoomed Brief (desktop
       const slot = box(document.querySelector('.agent-page-slot').getBoundingClientRect()), seen = box(document.querySelector('.agent-brief').getBoundingClientRect());
       return { slot, seen: { left: Math.max(0, seen.left), top: Math.max(0, seen.top), right: Math.min(innerWidth, seen.right), bottom: Math.min(innerHeight, seen.bottom) },
         shown: document.querySelector('.agent-page-enter') !== null, says: document.querySelector('.agent-page-slot').textContent };`);
-    type Box = { left: number; top: number; right: number; bottom: number };
     /** {@link layout}, once it held still for a second: what is above the page can still change its height some two seconds after the page came, and the page's view is placed a moment after the document. */
     const settled = () => steady("the Brief's layout", layout, 1_000);
 
@@ -313,10 +337,7 @@ test("agent_page_005 the native page stays inside a small, zoomed Brief (desktop
           const came = await waitFor("the press to reach the page", async () => {
             if ((await deck.session.find(`${PANE} .agent-page-question-text`)) !== null) return "question";
             const { slot, seen } = await layout();
-            // The press is in the window's pixels, and the boxes are in the zoomed page's.
-            const [x, y] = [press.x / level, press.y / level];
-            const missed = [slot, seen].some((box) => x < box.left || x > box.right || y < box.top || y > box.bottom);
-            return missed && presses < 5 && "moved";
+            return !onPage(press, slot, seen, level) && presses < 5 && "moved";
           });
           if (came === "question") break;
         } catch (error) {
