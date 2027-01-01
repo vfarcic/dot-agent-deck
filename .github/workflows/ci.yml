@@ -73,7 +73,7 @@ on:
   workflow_dispatch:
     inputs:
       build_macos:
-        description: Run the macOS jobs, build-macos and (for a branch that changes the mobile app) mobile-ios. false skips them.
+        description: Run the macOS jobs, build-macos, phone-confinement-macos and (for a branch that changes the mobile app) mobile-ios. false skips them.
         type: boolean
         default: true
       build_windows:
@@ -216,6 +216,7 @@ jobs:
       flake_only: ${{ steps.detect.outputs.flake_only }}
       binary: ${{ steps.detect.outputs.binary }}
       mobile: ${{ steps.detect.outputs.mobile }}
+      phone_net: ${{ steps.detect.outputs.phone_net }}
       # Issue #2090: `false` only on a manual run with `linux_jobs=false`. Not
       # `inputs.linux_jobs` alone, which is empty on every other event.
       linux_jobs: ${{ github.event_name != 'workflow_dispatch' || inputs.linux_jobs }}
@@ -1480,6 +1481,65 @@ jobs:
       dad_version: ${{ needs.changes.outputs.dad_version }}
       linux_jobs: ${{ needs.changes.outputs.linux_jobs != 'false' }}
       macos_jobs: ${{ github.event_name != 'workflow_dispatch' || inputs.build_macos }}
+
+  # PRD #3113: the macOS lockdown of the phone's network process, which only a
+  # Mac can show. `build-macos` runs the same tests on `main`, with an older
+  # SDK. This job takes the image with SDK 27, because Apple's manual page for
+  # `sandbox_init` announces a change for programs built with that SDK, and
+  # refuses to pass with an older one. No cache: it builds one small crate.
+  phone-confinement-macos:
+    needs: changes
+    if: needs.changes.outputs.phone_net == 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_macos)
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.100.1
+      - name: Build, and the versions of macOS and the SDK
+        run: |
+          set -euo pipefail
+          sw_vers
+          xcodebuild -version
+          cargo build -p dot-agent-deck-phone-net --features test-controls
+          built=$(otool -l target/debug/phone-net-probe | awk '/LC_BUILD_VERSION/ { found = 1 } found && $1 == "sdk" { print $2; exit }')
+          echo "built with the macOS SDK $built"
+          if [ "${built%%.*}" -lt 27 ]; then
+            echo "::error::the lockdown has to be shown with SDK 27 or later, and this is $built"
+            exit 1
+          fi
+      - name: TEMPORARY which rules this macOS accepts
+        if: ${{ !cancelled() }}
+        run: |
+          set +e
+          try() { printf '%s => ' "$1"; sandbox-exec -p "(version 1)(allow default)$1" /usr/bin/true 2>&1 | head -3 | tr '\n' ' '; echo "[${PIPESTATUS[0]}]"; }
+          for op in file-ioctl 'process-info*' socket-ioctl socket-option-get socket-option-set 'sysctl*' syscall-unix syscall-mach system-fcntl system-socket file-test-existence 'mach*' 'ipc*' 'iokit*' 'file-read*' 'network*' 'process*' system-mac-syscall necp-client-open; do try "(deny $op (with no-report))"; done
+          try '(allow system-socket (socket-domain AF_INET) (socket-domain AF_INET6))'
+          try '(allow system-socket (socket-domain AF_INET AF_INET6))'
+          try '(allow system-fcntl (fcntl-command F_GETFD F_SETFD F_GETFL F_SETFL F_DUPFD_CLOEXEC))'
+          try '(allow system-fcntl (fcntl-command 1 2 3 4 67))'
+          try '(allow socket-ioctl (ioctl-command (_IOW "f" 126 4)))'
+          try '(allow socket-ioctl (ioctl-command (_IO "f" 126)))'
+          try '(allow socket-ioctl (ioctl-command FIONBIO))'
+          try '(allow socket-ioctl (ioctl-command 2147772030))'
+          try '(allow socket-option-set (require-all (socket-option-level 65535) (socket-option-name 4098 4097 4130 4356)))'
+          try '(allow network-bind network-inbound (local udp))'
+          try '(allow network-outbound (remote tcp "*:443"))'
+          try '(deny network-outbound (remote tcp "localhost:*"))'
+          try '(deny network-outbound (remote ip "localhost:*"))'
+          try '(allow syscall-unix (syscall-number 3 4))'
+          try '(allow signal (target self))'
+      - name: The lockdown, and each attempt without it
+        if: ${{ !cancelled() }}
+        run: cargo test -p dot-agent-deck-phone-net --no-fail-fast -- --nocapture
+      - name: What the sandbox refused
+        if: ${{ failure() }}
+        run: |
+          log show --last 15m --style compact --predicate 'eventMessage CONTAINS "phone-net-probe" AND eventMessage CONTAINS "deny"' \
+            | sed -E 's/^.*phone-net-probe\([0-9]+\)//' | sort | uniq -c | sort -rn | head -150
 
   # CLAUDE.md rule 12's cross-version check, `cargo xver`
   # (docs/develop/cross-version-harness.md), run on a runner instead of a

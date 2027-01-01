@@ -1,18 +1,35 @@
 //! One module for each system that has a lockdown: `prepare` and `confine`.
-//! macOS gets `macos.rs` in step S2. Any other system refuses to run.
+//! Any other system refuses to run.
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod inherited;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(target_os = "linux")]
 mod seccomp;
 #[cfg(target_os = "linux")]
+pub use linux::Layers;
+#[cfg(target_os = "linux")]
 pub(crate) use linux::{confine, prepare};
+#[cfg(target_os = "macos")]
+pub use macos::Layers;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{confine, prepare};
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod unsupported {
     use std::os::fd::OwnedFd;
 
-    use crate::{Applied, Layers, Refusal, Start};
+    use crate::{Applied, Refusal, Start};
+
+    /// There is nothing to leave out.
+    pub struct Layers;
+
+    impl Layers {
+        pub(crate) const ALL: Self = Self;
+    }
 
     pub(crate) unsafe fn prepare() -> Result<(OwnedFd, OwnedFd), Refusal> {
         Err(Refusal::UnsupportedOs)
@@ -29,5 +46,7 @@ mod unsupported {
         assert_eq!(prepared.unwrap_err(), Refusal::UnsupportedOs);
     }
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub use unsupported::Layers;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) use unsupported::{confine, prepare};

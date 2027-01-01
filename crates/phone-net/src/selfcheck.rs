@@ -44,6 +44,13 @@ pub(crate) fn all_refused(start: &Start, tcp: Tcp, local: &[RawFd]) -> Result<()
             libc::EPERM,
             Refusal::CheckSignals,
         )?;
+        // Its parent too: macOS answers the first with an error of its own
+        // where no process may be signalled.
+        refused(
+            result(libc::kill(libc::getppid(), 0).into()),
+            libc::EPERM,
+            Refusal::CheckSignals,
+        )?;
         refused(fork(), libc::EPERM, Refusal::CheckPrograms)?;
         // An empty name starts nothing anywhere, and answers ENOENT without
         // the lockdown.
@@ -53,6 +60,16 @@ pub(crate) fn all_refused(start: &Start, tcp: Tcp, local: &[RawFd]) -> Result<()
             libc::EPERM,
             Refusal::CheckPrograms,
         )?;
+        #[cfg(target_os = "macos")]
+        {
+            // Whatever the port, no service on this computer.
+            let _ = tcp;
+            for port in [1, start.relay_port.unwrap_or(2)] {
+                refused(connect_here(port), libc::EPERM, Refusal::CheckTcp)?;
+            }
+            Ok(())
+        }
+        #[cfg(target_os = "linux")]
         match tcp {
             Tcp::Refused => {
                 // A socket, should there be one, ends with the process.
@@ -101,11 +118,15 @@ fn open_c(path: &CStr) -> Result<(), i32> {
     }
 }
 
-/// The call itself: the C library's `fork` would run its handlers first.
+/// On Linux the call itself: the C library's `fork` would run its handlers
+/// first.
 fn fork() -> Result<(), i32> {
     // SAFETY: a child, should there be one, only exits.
     unsafe {
+        #[cfg(target_os = "linux")]
         let pid = libc::syscall(libc::SYS_clone, libc::SIGCHLD, 0, 0, 0, 0);
+        #[cfg(target_os = "macos")]
+        let pid = c_long::from(libc::fork());
         if pid == 0 {
             libc::_exit(0);
         }

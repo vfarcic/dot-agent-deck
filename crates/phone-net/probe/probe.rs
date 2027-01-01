@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use dot_agent_deck_phone_net::{FROM_DAEMON, Layers, Start, TO_DAEMON, command, prepare, spawn};
 
-use crate::attempts;
+use crate::{attempts, system};
 
 pub type Asked = HashMap<String, String>;
 
@@ -52,15 +52,8 @@ fn phone_net() {
         state_dir: &state_dir,
         relay_port: asked.get("relay_port").map(|p| p.parse().unwrap()),
     };
-    let confined = match asked.get("landlock") {
-        Some(level) => prepared.confine_in_part(
-            &start,
-            Layers {
-                landlock_at_most: level.parse().unwrap(),
-                seccomp: text("seccomp") == "yes",
-                hole: asked.get("hole").map(|call| call.parse().unwrap()),
-            },
-        ),
+    let confined = match layers(&asked) {
+        Some(layers) => prepared.confine_in_part(&start, layers),
         None => prepared.confine(&start),
     };
     let confined = confined.unwrap_or_else(|refusal| refusal.exit());
@@ -68,6 +61,23 @@ fn phone_net() {
     say(&format!("ready {} {:?}", applied.landlock, applied.tcp));
     attempts::run(&asked, runtime.as_ref());
     finish();
+}
+
+#[cfg(target_os = "linux")]
+fn layers(asked: &Asked) -> Option<Layers> {
+    Some(Layers {
+        landlock_at_most: asked.get("landlock")?.parse().unwrap(),
+        seccomp: asked["seccomp"] == "yes",
+        hole: asked.get("hole").map(|call| call.parse().unwrap()),
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn layers(asked: &Asked) -> Option<Layers<'_>> {
+    Some(Layers {
+        rules: asked.get("rules")?,
+        explain: |error| say(&format!("explanation {}", error.escape_debug())),
+    })
 }
 
 /// Says that the attempts are over and stays until the test lets go, so that
@@ -110,8 +120,11 @@ pub static IN_MEMORY: [u8; 16] = *b"victim's memory!";
 /// Another process of the same user. It lets anyone trace it, so that Yama is
 /// not what refuses.
 fn victim() {
+    #[cfg(target_os = "linux")]
     // SAFETY: numbers only.
-    unsafe { libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY, 0, 0, 0) };
+    unsafe {
+        libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY, 0, 0, 0)
+    };
     let writable = Box::new(IN_MEMORY);
     println!(
         "{} {}",
@@ -147,7 +160,7 @@ fn daemon() {
             (child, pipe.to_child, pipe.from_child)
         };
     // The child waits for the request, so this is what it was started with.
-    let environment = std::fs::read(format!("/proc/{}/environ", child.id())).unwrap();
+    let environment = system::first_environment(child.id() as i32).unwrap();
     println!("environment {}", environment.escape_ascii());
     to_child.write_all(request.as_bytes()).unwrap();
     for line in BufReader::new(from_child).lines().map_while(Result::ok) {

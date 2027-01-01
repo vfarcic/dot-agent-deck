@@ -27,7 +27,7 @@ All three default to `true`, so a dispatch without `-f` runs every job, except t
 
 | input set to `false` | skips |
 | --- | --- |
-| `build_macos` | the macOS jobs: `build-macos`, and `mobile-ios` on a branch that changes the mobile app |
+| `build_macos` | the macOS jobs: `build-macos`, `phone-confinement-macos`, and `mobile-ios` on a branch that changes the mobile app |
 | `build_windows` | `build-windows` and `build-windows-release`. `windows-cross-check` is a Linux job |
 | `linux_jobs` | every Linux job except `changes`, so `cross-version`, `windows-cross-check`, `mobile-web` and `mobile-android` too |
 

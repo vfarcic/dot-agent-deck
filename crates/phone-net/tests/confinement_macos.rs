@@ -1,0 +1,543 @@
+//! What the confined process can and cannot do on macOS (PRD #3113). Each test
+//! starts `probe/` the way the daemon will start `phone-net`, first without
+//! the lockdown, where each attempt has to work, and then with it.
+#![cfg(target_os = "macos")]
+
+#[path = "harness/mod.rs"]
+mod harness;
+
+use std::net::{IpAddr, UdpSocket};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use dot_agent_deck_phone_net::{Refusal, command, spawn};
+use harness::{
+    EPERM, PROBE, Process, Run, assert_refused, echo_service, listing, owned, through_daemon,
+};
+use spec::spec;
+
+/// A service on another computer, which answers on this port in any network
+/// that the tests run in.
+const OUTSIDE: (&str, u16) = ("1.1.1.1", 443);
+
+const FILES: &[&str] = &[
+    "read",
+    "write",
+    "cut_by_open",
+    "list",
+    "create",
+    "make_dir",
+    "make_fifo",
+    "make_link",
+    "make_symlink",
+    "clone",
+    "rename",
+    "delete",
+    "delete_dir",
+];
+const CHANGES: &[&str] = &[
+    "mode",
+    "mode_at",
+    "owner",
+    "times",
+    "length",
+    "attribute",
+    "flags",
+];
+const QUESTIONS: &[&str] = &[
+    "stat",
+    "lstat",
+    "statfs",
+    "access",
+    "readlink",
+    "listxattr",
+    "pathconf",
+    "chdir",
+    "open",
+    "watch",
+    "connect_new",
+    "bind_new",
+    "bind_local",
+];
+const LOCAL: &[&str] = &[
+    "unix_stream",
+    "unix_datagram",
+    "socketpair",
+    "datagram_pair",
+    "kernel_control",
+    "route_socket",
+    "shared_memory",
+    "semaphore",
+];
+const SIGNALS: &[&str] = &[
+    "signal_parent",
+    "signal_all",
+    "signal_victim",
+    "owner_fcntl",
+    "owner_ioctl",
+    "group_ioctl",
+    "renice_victim",
+    "read_victims_priority",
+];
+const PROCESSES: &[&str] = &[
+    "fork",
+    "thread",
+    "spawn",
+    "environment",
+    "victims_data",
+    "victims_files",
+    "victims_program",
+];
+const TCP_HERE: &[&str] = &[
+    "tcp_relay_here",
+    "tcp_relay_network",
+    "tcp_other",
+    "tcp_other_network",
+    "tcp_other_any",
+    "tcp_other_v6",
+    "tcp_other_mapped",
+    "tcp_other_connectx",
+    "tcp_listen",
+];
+
+/// Real things to attack. Each run gets new ones, because without the lockdown
+/// it changes them.
+struct Targets {
+    dir: tempfile::TempDir,
+    victim: Process,
+    allowed: u16,
+    other: u16,
+    network: IpAddr,
+    relay_port: Option<u16>,
+    _stream: UnixListener,
+    _datagram: UnixDatagram,
+}
+
+impl Targets {
+    /// With `relay`, the relay's port is that of a service on this computer.
+    fn new(relay: bool) -> Self {
+        let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        for part in ["home", "state"] {
+            let part = dir.path().join(part);
+            std::fs::create_dir(&part).unwrap();
+            for name in FILES.iter().chain(CHANGES) {
+                let path = part.join(name);
+                match *name {
+                    "list" | "delete_dir" => std::fs::create_dir(path).unwrap(),
+                    _ => std::fs::write(path, "secret").unwrap(),
+                }
+            }
+            std::os::unix::fs::symlink("read", part.join("link")).unwrap();
+        }
+        let victim = Command::new(PROBE)
+            .arg("victim")
+            .env("MARKER", "a secret of another process")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        // Sends nothing: it asks which address this computer would use.
+        let route = UdpSocket::bind("0.0.0.0:0").unwrap();
+        route.connect(OUTSIDE).unwrap();
+        let allowed = echo_service("[::]:0");
+        Self {
+            _stream: UnixListener::bind(dir.path().join("s")).unwrap(),
+            _datagram: UnixDatagram::bind(dir.path().join("d")).unwrap(),
+            allowed,
+            other: echo_service("[::]:0"),
+            network: route.local_addr().unwrap().ip(),
+            dir,
+            victim: Process(victim),
+            relay_port: relay.then_some(allowed),
+        }
+    }
+
+    fn state_dir(&self) -> PathBuf {
+        self.dir.path().join("state")
+    }
+
+    fn request(&self, extra: &str, attempts: &[String]) -> String {
+        let dir = self.dir.path().display();
+        let mut lines = vec![
+            format!("state_dir={}", self.state_dir().display()),
+            format!("run={}", attempts.join(",")),
+            format!("exe={PROBE}"),
+            format!("stream={dir}/s"),
+            format!("datagram={dir}/d"),
+            format!("victim={}", self.victim.0.id()),
+            format!("allowed={}", self.allowed),
+            format!("other={}", self.other),
+            format!("network={}", self.network),
+            format!("outside={}:{}", OUTSIDE.0, OUTSIDE.1),
+        ];
+        lines.extend(self.relay_port.map(|port| format!("relay_port={port}")));
+        format!("{extra}{}\n\n", lines.join("\n"))
+    }
+
+    fn run(&self, extra: &str, attempts: &[String]) -> Run {
+        let (child, pipe) = spawn(Path::new(PROBE)).unwrap();
+        Run::new(Process(child), pipe, &self.request(extra, attempts))
+    }
+
+    fn on_files(&self, names: &[&str]) -> Vec<String> {
+        let mut attempts = Vec::new();
+        for part in ["home", "state"] {
+            let part = self.dir.path().join(part);
+            attempts.extend(names.iter().map(|n| format!("{n}@{}", part.display())));
+        }
+        attempts
+    }
+}
+
+const BARE: &str = "mode=bare\n";
+const CONFINED: &str = "";
+
+/// Every attempt works without the lockdown and is refused with it. All that
+/// went wrong is reported at once: a run in CI is the only way to see it.
+fn refused_only_when_confined(attempts: impl Fn(&Targets) -> Vec<String>) {
+    let mut wrong = Vec::new();
+    for relay in [false, true] {
+        for (lockdown, expected) in [(BARE, Ok(())), (CONFINED, Err(EPERM))] {
+            let targets = Targets::new(relay);
+            let asked = attempts(&targets);
+            let run = targets.run(lockdown, &asked);
+            let answers = run.answers();
+            for name in &asked {
+                let got = answers.get(name).copied();
+                if got != Some(expected) {
+                    wrong.push(format!("{lockdown:?} relay {relay} {name}: {got:?}"));
+                }
+            }
+            if answers.is_empty() {
+                wrong.push(format!("{lockdown:?} ended: {}", run.end()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Scenario: The locked-down process tries thirteen ways to read, write,
+/// create, rename and delete files in a home and a state directory. Each works
+/// in a process without the lockdown, on files of its own. In the locked-down
+/// one each is refused, and the files are unchanged.
+#[spec("phone/confine/001")]
+#[test]
+fn confine_001_files_are_out_of_reach() {
+    refused_only_when_confined(|targets| targets.on_files(FILES));
+
+    let targets = Targets::new(true);
+    let before = listing(targets.dir.path());
+    targets.run(CONFINED, &targets.on_files(FILES));
+    assert_eq!(listing(targets.dir.path()), before);
+}
+
+/// Scenario: The process asks about a file that exists and about one that does
+/// not, in thirteen ways such as its size, opening it, or naming it to a local
+/// socket. Without the lockdown the answers differ. With it they are the same.
+#[spec("phone/confine/001")]
+#[test]
+fn confine_001_it_cannot_tell_which_files_exist() {
+    let mut wrong = Vec::new();
+    for lockdown in [BARE, CONFINED] {
+        let targets = Targets::new(false);
+        let state = targets.state_dir();
+        let pairs: Vec<_> = QUESTIONS
+            .iter()
+            .map(|question| {
+                let there = match *question {
+                    "readlink" => "link",
+                    "chdir" => "list",
+                    _ => "read",
+                };
+                (
+                    format!("{question}?{}", state.join(there).display()),
+                    // Each has its own, because `bind` makes the file.
+                    format!(
+                        "{question}?{}",
+                        state.join(format!("no-{question}")).display()
+                    ),
+                )
+            })
+            .collect();
+        let asked: Vec<_> = pairs
+            .iter()
+            .flat_map(|(a, b)| [a.clone(), b.clone()])
+            .collect();
+        let answers = targets.run(lockdown, &asked).answers();
+        for (there, missing) in &pairs {
+            let (a, b) = (answers.get(there), answers.get(missing));
+            let told = a != b;
+            let fine = match lockdown {
+                BARE => told,
+                _ => !told && a.is_some_and(Result::is_err),
+            };
+            if !fine {
+                wrong.push(format!("{lockdown:?} {there}: {a:?}, missing: {b:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Scenario: The process tries to change the mode, owner, times, length,
+/// attributes and flags of files. Without the lockdown it can; with it each
+/// attempt is refused.
+#[spec("phone/confine/002")]
+#[test]
+fn confine_002_files_cannot_be_changed() {
+    refused_only_when_confined(|targets| targets.on_files(CHANGES));
+}
+
+/// Scenario: Two local sockets listen on this computer. The process reaches
+/// them without the lockdown, and can also make socket pairs, kernel sockets
+/// and shared memory. With it each is refused, and nothing is left of the
+/// sockets that tokio made before the lockdown.
+#[spec("phone/confine/003")]
+#[test]
+fn confine_003_local_sockets_are_out_of_reach() {
+    refused_only_when_confined(|_| owned(LOCAL));
+
+    let pass = owned(&["pass_local"]);
+    let bare = Targets::new(false).run(BARE, &pass);
+    assert_eq!(bare.answers()["pass_local"], Ok(()));
+    let confined = Targets::new(false).run(CONFINED, &pass);
+    assert_eq!(confined.answers()["pass_local"], Err(libc::ENOTSOCK));
+}
+
+/// Scenario: The process looks up one of the system's services, which it can
+/// without the lockdown. With it the system gives it none.
+#[spec("phone/confine/003")]
+#[test]
+fn confine_003_the_systems_services_are_out_of_reach() {
+    let look_up = owned(&["service"]);
+    let bare = Targets::new(false).run(BARE, &look_up);
+    assert_eq!(bare.answers()["service"], Ok(()));
+    let confined = Targets::new(false).run(CONFINED, &look_up);
+    // The number is launchd's, not an `errno`.
+    assert!(
+        confined.answers()["service"].is_err(),
+        "{:?}",
+        confined.lines
+    );
+}
+
+/// Scenario: The process sends signals to its parent, to everybody and to
+/// another process of the same user, makes itself the sender of a socket's
+/// signals to it, and reads and changes its priority. Without the lockdown it
+/// can; with it each attempt is refused and the other process lives on.
+#[spec("phone/confine/004")]
+#[test]
+fn confine_004_other_processes_get_no_signal() {
+    refused_only_when_confined(|_| owned(SIGNALS));
+
+    for (lockdown, survives) in [(BARE, false), (CONFINED, true)] {
+        let mut targets = Targets::new(false);
+        let run = targets.run(lockdown, &owned(&["terminate_victim"]));
+        drop(run);
+        if survives {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(targets.victim.lives());
+        } else {
+            assert_eq!(targets.victim.wait().signal(), Some(libc::SIGTERM));
+        }
+    }
+}
+
+/// Scenario: The process tries to fork, to start a thread or a program, and
+/// to read another process's environment, files and program path. Without the
+/// lockdown it can; with it each attempt is refused.
+#[spec("phone/confine/005")]
+#[test]
+fn confine_005_no_programs_and_no_other_processes() {
+    refused_only_when_confined(|_| owned(PROCESSES));
+
+    let exec = owned(&["exec"]);
+    let bare = Targets::new(false).run(BARE, &exec);
+    assert_eq!(bare.answers()["exec"], Ok(()));
+    let confined = Targets::new(false).run(CONFINED, &exec);
+    assert_eq!(confined.answers()["exec"], Err(EPERM));
+}
+
+/// Scenario: A daemon with a secret in its environment and another connection
+/// open starts the process. The system shows an empty first environment for
+/// it, and the process holds the two pipes and nothing else. Given the
+/// daemon's environment it has the secret, and refuses to go on.
+#[spec("phone/confine/006")]
+#[test]
+fn confine_006_it_starts_with_the_pipes_and_nothing_else() {
+    for relay in [false, true] {
+        let targets = Targets::new(relay);
+        let request = targets.request("runtime=no\n", &owned(&["descriptors"]));
+        let lines = through_daemon("clean", &request);
+        let tcp = if relay { "RelayPort" } else { "Refused" };
+        assert_eq!(
+            lines,
+            [
+                "environment ",
+                &format!("ready 0 {tcp}"),
+                "descriptors 0=null 1=null 2=null 3=pipe 4=pipe",
+                "done",
+                "exit 0",
+            ]
+        );
+    }
+
+    let as_started = "mode=as-started\nrun=descriptors\n\n";
+    let lines = through_daemon("leaky", as_started);
+    assert!(lines[0].contains("only-the-daemon-knows"), "{lines:?}");
+    assert!(lines[1].contains("77=socket"), "{lines:?}");
+
+    let request = Targets::new(false).request("", &owned(&["descriptors"]));
+    let lines = through_daemon("leaky", &request);
+    let refusal = Refusal::Environment.exit_code();
+    assert_eq!(lines[1..], [format!("exit {refusal}")]);
+}
+
+/// Scenario: The process asks for 400 open files and tries to set a limit.
+/// Without the lockdown it can. With it, it is stopped at the limit and cannot
+/// move it.
+#[spec("phone/confine/007")]
+#[test]
+fn confine_007_open_files_are_limited() {
+    let attempts = owned(&["many_descriptors", "set_limit"]);
+    let bare = Targets::new(false).run(BARE, &attempts);
+    assert!(
+        bare.answers().values().all(Result::is_ok),
+        "{:?}",
+        bare.lines
+    );
+    let confined = Targets::new(false).run(CONFINED, &attempts);
+    assert_eq!(
+        confined.answers()["many_descriptors"],
+        Err(libc::EMFILE),
+        "{:?}",
+        confined.lines
+    );
+    assert_eq!(confined.answers()["set_limit"], Err(EPERM));
+}
+
+/// Scenario: The profile gets one more rule that opens a hole, or one that the
+/// system does not accept. Each time the process ends with the reason, before
+/// it says that it is ready.
+#[spec("phone/confine/008")]
+#[test]
+fn confine_008_the_self_check_finds_a_hole() {
+    let targets = Targets::new(true);
+    for (rules, refusal) in [
+        (
+            "(allow file-read*) (allow syscall-unix (syscall-number 5 398))",
+            Refusal::CheckFiles,
+        ),
+        ("(allow system-socket)", Refusal::CheckLocalSockets),
+        (
+            "(allow signal) (allow syscall-unix (syscall-number 37))",
+            Refusal::CheckSignals,
+        ),
+        (
+            "(allow process-fork) (allow syscall-unix (syscall-number 2))",
+            Refusal::CheckPrograms,
+        ),
+        (
+            "(allow process-exec*) (allow syscall-unix (syscall-number 59))",
+            Refusal::CheckPrograms,
+        ),
+        ("(allow network-outbound (remote tcp))", Refusal::CheckTcp),
+        ("(allow default) (allow syscall-unix)", Refusal::CheckFiles),
+    ] {
+        let run = targets.run(&format!("rules={rules}\n"), &owned(&["udp"]));
+        assert_refused(run, refusal, rules);
+    }
+    // The system says what is wrong with this one.
+    let mut run = targets.run("rules=(allow no-such-operation)\n", &owned(&["udp"]));
+    assert!(run.lines.remove(0).starts_with("explanation "));
+    assert_refused(run, Refusal::Seatbelt, "a rule that is none");
+}
+
+/// Scenario: The process has a second thread, no state directory to check
+/// with, a local socket in the place of its pipes, or the wrong end of each
+/// pipe. Each time it ends with the reason before it says that it is ready.
+#[spec("phone/confine/008")]
+#[test]
+fn confine_008_it_does_not_start_in_a_wrong_state() {
+    let targets = Targets::new(false);
+    let udp = owned(&["udp"]);
+    let run = targets.run("mode=second-thread\n", &udp);
+    assert_refused(run, Refusal::Threads, "a second thread");
+    let run = targets.run("mode=swapped\n", &udp);
+    assert_refused(run, Refusal::Pipe, "the ends are exchanged");
+    std::fs::remove_dir_all(targets.state_dir()).unwrap();
+    let run = targets.run("", &udp);
+    assert_refused(run, Refusal::CheckNoTarget, "no state directory");
+
+    let stream = UnixStream::pair().map(|(a, b)| (OwnedFd::from(a), OwnedFd::from(b)));
+    let datagram = UnixDatagram::pair().map(|(a, b)| (OwnedFd::from(a), OwnedFd::from(b)));
+    for (ours, theirs) in [stream.unwrap(), datagram.unwrap()] {
+        let to_daemon = theirs.try_clone().unwrap();
+        let child = command(Path::new(PROBE), theirs, to_daemon).spawn();
+        let mut child = Process(child.unwrap());
+        // The probe reads its request byte by byte, which datagrams allow too.
+        let ours = std::fs::File::from(ours);
+        for byte in b"run=\n\n" {
+            std::io::Write::write_all(&mut &ours, &[*byte]).unwrap();
+        }
+        assert_eq!(child.wait().code(), Some(Refusal::Pipe.exit_code()));
+    }
+}
+
+/// Scenario: Two TCP services run on this computer, one of them at the relay's
+/// port. Without the lockdown the process reaches them by eight routes and
+/// can listen itself. With it each of these is refused.
+#[spec("phone/confine/009")]
+#[test]
+fn confine_009_no_tcp_service_here_is_reachable() {
+    refused_only_when_confined(|_| owned(TCP_HERE));
+}
+
+/// Scenario: The relay is on another computer. With the lockdown the process
+/// reaches it at its port, sends datagrams, runs its async runtime and sets
+/// the socket options of QUIC, but no other. With another port for the relay,
+/// or none, it does not reach that computer.
+#[spec("phone/confine/009")]
+#[test]
+fn confine_009_only_the_relay_port_is_reachable() {
+    let here = owned(&["udp", "runtime", "options"]);
+    let outside = owned(&["tcp_outside", "runtime_outside"]);
+    let all = [here.clone(), outside.clone(), owned(&["other_option"])].concat();
+    let bare = Targets::new(false).run(BARE, &all);
+    assert!(
+        bare.answers().values().all(Result::is_ok),
+        "{:?}",
+        bare.lines
+    );
+    for (port, reached) in [(Some(OUTSIDE.1), true), (Some(444), false), (None, false)] {
+        let mut targets = Targets::new(false);
+        targets.relay_port = port;
+        let run = targets.run(CONFINED, &all);
+        let answers = run.answers();
+        for name in &here {
+            assert_eq!(answers.get(name), Some(&Ok(())), "{port:?} {:?}", run.lines);
+        }
+        for name in &outside {
+            let expected = if reached { Ok(()) } else { Err(EPERM) };
+            assert_eq!(answers[name], expected, "{port:?} {name}");
+        }
+        assert_eq!(answers["other_option"], Err(EPERM), "{port:?}");
+    }
+}
+
+/// Scenario: A daemon with a secret in its environment starts the process,
+/// which then searches all of its own memory for the secret. It is not there.
+/// In a process started with the daemon's environment it is found.
+#[spec("phone/confine/010")]
+#[test]
+fn confine_010_the_daemons_environment_is_not_in_its_memory() {
+    let reversed: String = "only-the-daemon-knows".chars().rev().collect();
+    let request = format!("mode=as-started\nrun=search\nreversed={reversed}\n\n");
+    let clean = through_daemon("clean", &request);
+    assert_eq!(clean, ["environment ", "search absent", "done", "exit 0"]);
+    let leaky = through_daemon("leaky", &request);
+    assert_eq!(leaky[1..], ["search found", "done", "exit 0"]);
+}

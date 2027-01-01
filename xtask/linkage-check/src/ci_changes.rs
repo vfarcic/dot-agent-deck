@@ -1,6 +1,6 @@
-//! `scripts/ci-changes.sh`'s `mobile` answer, and what `ci.yml` does with it
-//! (PRD #3113). A path missing from that list is silent: the mobile jobs do not
-//! start, and the run is green.
+//! `scripts/ci-changes.sh`'s `mobile` and `phone_net` answers, and what
+//! `ci.yml` does with them (PRD #3113). A path missing from such a list is
+//! silent: the jobs do not start, and the run is green.
 
 use std::fs;
 use std::io::Write;
@@ -86,6 +86,47 @@ fn ci_changes_005_a_shared_crate_feeds_the_binary() {
     assert!(!answers("pull_request", "mobile/src/App.tsx", "binary"));
     // The phone app does not link the network process.
     assert!(!mobile("pull_request", "crates/phone-net/src/lib.rs"));
+}
+
+/// A pull request that changes what the macOS lockdown is built from tests it
+/// there, and `main` does on every push.
+#[test]
+fn ci_changes_006_the_macos_lockdown_is_tested_when_it_changes() {
+    for path in [
+        "crates/phone-net/src/lockdown/macos.rs",
+        "crates/phone-net/tests/confinement_macos.rs",
+        "xtask/spec/src/lib.rs",
+        "Cargo.toml",
+        "Cargo.lock",
+        ".cargo/config.toml",
+        "scripts/rustc-gate.sh",
+    ] {
+        assert!(repo_root().join(path).exists(), "{path} has moved");
+        let files = format!("README.md\n{path}");
+        assert!(answers("pull_request", &files, "phone_net"), "{path}");
+    }
+    let others = "src/main.rs\ncrates/phone-contract/src/lib.rs";
+    assert!(!answers("pull_request", others, "phone_net"));
+    assert!(
+        answers("pull_request", "", "phone_net"),
+        "unknown means run"
+    );
+    for event in ["push", "workflow_dispatch", "merge_group"] {
+        assert!(answers(event, others, "phone_net"), "{event}");
+    }
+
+    let ci = workflow("ci.yml");
+    let output = &ci["jobs"]["changes"]["outputs"]["phone_net"];
+    assert_eq!(
+        output.as_str(),
+        Some("${{ steps.detect.outputs.phone_net }}")
+    );
+    let starts = ci["jobs"]["phone-confinement-macos"]["if"].as_str();
+    let starts = starts.expect("the job has a condition");
+    assert!(
+        starts.starts_with("needs.changes.outputs.phone_net == 'true' &&"),
+        "{starts}"
+    );
 }
 
 #[test]

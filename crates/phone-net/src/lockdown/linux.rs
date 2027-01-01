@@ -16,9 +16,10 @@ use landlock::{
     RulesetCreatedAttr, RulesetError, RulesetStatus, Scope,
 };
 
+use super::inherited::{check_pipes, no_environment, not_root, standard_streams_to_null};
 use super::seccomp;
 use crate::selfcheck;
-use crate::{Applied, FROM_DAEMON, Layers, Refusal, Start, TO_DAEMON, Tcp};
+use crate::{Applied, FROM_DAEMON, Refusal, Start, TO_DAEMON, Tcp};
 
 const MAX_ADDRESS_SPACE: u64 = 1 << 30;
 const MAX_DESCRIPTORS: u64 = 256;
@@ -26,6 +27,24 @@ const MAX_DESCRIPTORS: u64 = 256;
 /// The newest Landlock level used. Level 10 adds rules for UDP, which would
 /// refuse iroh every datagram until this module allows them.
 const NEWEST_LEVEL: u8 = 9;
+
+/// Parts of the lockdown, so that tests can see what each one refuses.
+#[derive(Clone, Copy, Debug)]
+pub struct Layers {
+    /// The highest Landlock level to use; 0 leaves Landlock out.
+    pub landlock_at_most: u8,
+    pub seccomp: bool,
+    /// A system call that seccomp leaves open, for the self-check to find.
+    pub hole: Option<libc::c_long>,
+}
+
+impl Layers {
+    pub(crate) const ALL: Self = Self {
+        landlock_at_most: u8::MAX,
+        seccomp: true,
+        hole: None,
+    };
+}
 
 /// # Safety
 ///
@@ -49,10 +68,7 @@ pub(crate) unsafe fn prepare() -> Result<(OwnedFd, OwnedFd), Refusal> {
 /// away. With the right ones it could change this computer's firewall through
 /// an ordinary socket.
 fn unprivileged() -> Result<(), Refusal> {
-    // SAFETY: these calls take nothing.
-    if unsafe { libc::getuid() == 0 || libc::geteuid() == 0 } {
-        return Err(Refusal::Privileged);
-    }
+    not_root()?;
     if !may_be_given_up(held_capabilities()?) {
         return Err(Refusal::Privileged);
     }
@@ -92,22 +108,6 @@ fn capabilities(call: libc::c_long, sets: &mut [u32; 6]) -> Result<(), Refusal> 
     }
 }
 
-fn check_pipes() -> Result<(), Refusal> {
-    for (fd, mode) in [(FROM_DAEMON, libc::O_RDONLY), (TO_DAEMON, libc::O_WRONLY)] {
-        // SAFETY: an all-zero `stat` is valid, and the call fills it.
-        let fits = unsafe {
-            let mut info: libc::stat = std::mem::zeroed();
-            libc::fstat(fd, &mut info) == 0
-                && info.st_mode & libc::S_IFMT == libc::S_IFIFO
-                && libc::fcntl(fd, libc::F_GETFL) & libc::O_ACCMODE == mode
-        };
-        if !fits {
-            return Err(Refusal::Pipe);
-        }
-    }
-    Ok(())
-}
-
 /// # Safety
 ///
 /// No value owns a descriptor.
@@ -117,20 +117,8 @@ unsafe fn close_descriptors() -> Result<(), Refusal> {
         if libc::close_range(TO_DAEMON as u32 + 1, u32::MAX, 0) != 0 {
             return Err(Refusal::Descriptors);
         }
-        let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
-        if null < 0 {
-            return Err(Refusal::Descriptors);
-        }
-        for standard in 0..=2 {
-            if libc::dup2(null, standard) < 0 {
-                return Err(Refusal::Descriptors);
-            }
-        }
-        if null > 2 {
-            libc::close(null);
-        }
+        standard_streams_to_null()
     }
-    Ok(())
 }
 
 /// # Safety
@@ -142,9 +130,7 @@ unsafe fn empty_environment() -> Result<(), Refusal> {
     }
     // SAFETY: the caller's promise.
     unsafe {
-        if !environ.is_null() && !(*environ).is_null() {
-            return Err(Refusal::Environment);
-        }
+        no_environment(environ)?;
         if libc::clearenv() != 0 {
             return Err(Refusal::Environment);
         }

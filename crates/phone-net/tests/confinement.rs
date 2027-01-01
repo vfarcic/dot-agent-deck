@@ -3,18 +3,23 @@
 //! the lockdown, where each attempt has to work, and then with it.
 #![cfg(target_os = "linux")]
 
+#[path = "harness/mod.rs"]
+mod harness;
+
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, PipeWriter, Read, Write};
-use std::net::TcpListener;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::io::{BufRead, BufReader, Write};
+use std::os::fd::OwnedFd;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixDatagram, UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Command, Stdio};
 
 use dot_agent_deck_phone_net::{Pipe, Refusal, command, spawn};
+use harness::{
+    EPERM, Got, PROBE, Patient, Process, Run, assert_refused, echo_service, listing, owned,
+    through_daemon,
+};
 use landlock::{AccessFs, CompatLevel, Compatible, Ruleset, RulesetAttr};
 use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
@@ -22,13 +27,7 @@ use seccompiler::{
 };
 use spec::spec;
 
-const PROBE: &str = env!("CARGO_BIN_EXE_phone-net-probe");
-const PATIENCE: Duration = Duration::from_secs(40);
-const EPERM: i32 = libc::EPERM;
 const EACCES: i32 = libc::EACCES;
-
-/// The answer to an attempt: it worked, or the error number.
-type Got = Result<(), i32>;
 
 /// How much of the lockdown a run gets.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,109 +37,6 @@ enum Lockdown {
     Full,
     /// Landlock up to this level (0 for none), with or without seccomp.
     Part(u8, bool),
-}
-
-/// Reads with a limit, so that a process that says nothing is a failure.
-struct Patient<T>(T);
-
-impl<T: Read + AsRawFd> Read for Patient<T> {
-    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
-        let mut waits = libc::pollfd {
-            fd: self.0.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: one entry, which is a local.
-        match unsafe { libc::poll(&mut waits, 1, PATIENCE.as_millis() as i32) } {
-            0 => panic!("the process said nothing for {PATIENCE:?}"),
-            _ => self.0.read(bytes),
-        }
-    }
-}
-
-/// A process of ours that ends with the test.
-struct Process(Child);
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-impl Process {
-    /// Waits with a limit, so that a hang is a failure.
-    fn wait(&mut self) -> ExitStatus {
-        let start = Instant::now();
-        loop {
-            if let Some(status) = self.0.try_wait().unwrap() {
-                return status;
-            }
-            assert!(start.elapsed() < PATIENCE, "the process did not end");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    fn lives(&mut self) -> bool {
-        self.0.try_wait().unwrap().is_none()
-    }
-}
-
-struct Run {
-    process: Process,
-    to_child: PipeWriter,
-    lines: Vec<String>,
-}
-
-impl Run {
-    /// Sends the request and reads until `done` or the end.
-    fn new(process: Process, pipe: Pipe, request: &str) -> Self {
-        let Pipe {
-            mut to_child,
-            from_child,
-        } = pipe;
-        // The process may have ended already, which its exit code will tell.
-        let _ = to_child.write_all(request.as_bytes());
-        let mut lines = Vec::new();
-        for line in BufReader::new(Patient(from_child)).lines() {
-            let Ok(line) = line else { break };
-            if line == "done" {
-                break;
-            }
-            lines.push(line);
-        }
-        Self {
-            process,
-            to_child,
-            lines,
-        }
-    }
-
-    fn answers(&self) -> BTreeMap<String, Got> {
-        let mut answers = BTreeMap::new();
-        for line in &self.lines {
-            if line.starts_with("ready ") {
-                continue;
-            }
-            if line == "started" {
-                answers.insert("exec".to_owned(), Ok(()));
-                continue;
-            }
-            let (name, answer) = line.rsplit_once(' ').unwrap();
-            let got = if answer == "ok" {
-                Ok(())
-            } else {
-                Err(answer.parse().unwrap())
-            };
-            answers.insert(name.to_owned(), got);
-        }
-        answers
-    }
-
-    fn end(mut self) -> ExitStatus {
-        drop(self.to_child);
-        self.process.wait()
-    }
 }
 
 /// Real things to attack. Each run gets new ones, because without the lockdown
@@ -267,8 +163,8 @@ impl Targets {
             _stream: UnixListener::bind(dir.path().join("s")).unwrap(),
             _datagram: UnixDatagram::bind(dir.path().join("d")).unwrap(),
             _abstract: UnixListener::bind_addr(&abstract_address).unwrap(),
-            allowed: echo_service(),
-            other: echo_service(),
+            allowed: echo_service("127.0.0.1:0"),
+            other: echo_service("127.0.0.1:0"),
             dir,
             victim,
             second_victim,
@@ -361,29 +257,6 @@ fn start_victim() -> (Process, (usize, usize)) {
     let (one, two) = line.trim().split_once(' ').unwrap();
     let addresses = (one.parse().unwrap(), two.parse().unwrap());
     (process, addresses)
-}
-
-/// A TCP service on this computer that sends back what it gets.
-fn echo_service() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
-            std::thread::spawn(move || {
-                let mut bytes = [0; 64];
-                while let Ok(count @ 1..) = stream.read(&mut bytes) {
-                    if stream.write_all(&bytes[..count]).is_err() {
-                        break;
-                    }
-                }
-            });
-        }
-    });
-    port
-}
-
-fn owned(names: &[&str]) -> Vec<String> {
-    names.iter().map(|n| (*n).to_owned()).collect()
 }
 
 /// Every attempt works without the lockdown, and is refused with it by the
@@ -533,19 +406,6 @@ fn confine_001_files_are_out_of_reach() {
     assert_eq!(listing(targets.dir.path()), before);
 }
 
-fn listing(dir: &Path) -> Vec<(PathBuf, Option<String>)> {
-    let mut all = Vec::new();
-    for part in ["home", "state"] {
-        for entry in std::fs::read_dir(dir.join(part)).unwrap() {
-            let path = entry.unwrap().path();
-            let text = std::fs::read_to_string(&path).ok();
-            all.push((path, text));
-        }
-    }
-    all.sort();
-    all
-}
-
 /// Scenario: The process asks about a file that exists and about one that does
 /// not, in thirteen ways: its size, opening it, or naming it to a local socket
 /// that tokio holds. Without the lockdown the answers differ. With it they are
@@ -641,28 +501,6 @@ fn confine_005_a_32_bit_call_ends_the_process() {
     assert_eq!(run.answers()["call_32_bit"], Ok(()));
     let run = targets.run(Lockdown::Full, &attempt);
     assert_eq!(run.end().signal(), Some(libc::SIGSYS));
-}
-
-/// Runs the stand-in for the daemon, which has `MARKER` in its environment.
-fn through_daemon(how: &str, request: &str) -> Vec<String> {
-    let child = Command::new(PROBE)
-        .args(["daemon", how])
-        .env("MARKER", "only-the-daemon-knows")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut daemon = Process(child);
-    let mut input = daemon.0.stdin.take().unwrap();
-    input.write_all(request.as_bytes()).unwrap();
-    drop(input);
-    let output = daemon.0.stdout.take().unwrap();
-    let lines = BufReader::new(Patient(output))
-        .lines()
-        .map(Result::unwrap)
-        .collect();
-    daemon.wait();
-    lines
 }
 
 /// Scenario: A daemon with a secret in its environment and another connection
@@ -810,16 +648,6 @@ fn start_with(
         from_child,
     };
     Run::new(child, pipe, &format!("{extra}{request}"))
-}
-
-fn assert_refused(run: Run, refusal: Refusal, what: &str) {
-    assert_eq!(run.lines, [""; 0], "{what}");
-    let status = run.end();
-    assert_eq!(
-        status.code().and_then(Refusal::from_exit_code),
-        Some(refusal),
-        "{what}: {status}"
-    );
 }
 
 /// Scenario: The system refuses one step of the lockdown, or claims that a

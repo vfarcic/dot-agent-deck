@@ -1,0 +1,412 @@
+//! macOS: Seatbelt, with a profile of our own.
+//!
+//! Apple documents neither the call nor the language of the profile for
+//! others, so an update can take both away. What counts is the self-check at
+//! each start: without the lockdown the process does not run.
+//!
+//! The profile refuses whatever it does not name, and so does its list of
+//! system calls. None of those takes a path, because even a refused `open`
+//! tells by its error whether a file exists.
+//!
+//! What stays open: UDP to anywhere, and TCP to the relay's port at any
+//! address but this computer's own.
+
+use std::ffi::{CStr, CString, c_char, c_int};
+use std::fmt::Write;
+use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+use std::ptr;
+
+use super::inherited::{check_pipes, no_environment, not_root, standard_streams_to_null};
+use crate::{Applied, FROM_DAEMON, Refusal, Start, TO_DAEMON, Tcp, selfcheck};
+
+const MAX_DESCRIPTORS: u64 = 256;
+
+/// The lockdown with more allowed, so that tests can open a hole.
+#[derive(Clone, Copy, Debug)]
+pub struct Layers<'a> {
+    /// Added at the end of the profile, where a rule counts more than those
+    /// before it.
+    pub rules: &'a str,
+    /// Gets what the system says about a profile that it does not accept.
+    pub explain: fn(&str),
+}
+
+impl Layers<'_> {
+    pub(crate) const ALL: Self = Self {
+        rules: "",
+        explain: |_| (),
+    };
+}
+
+/// The system calls that the process may make, by their numbers in
+/// `bsd/kern/syscalls.master` of Apple's kernel.
+const SYSTEM_CALLS: &[(u16, &str)] = &[
+    // Descriptors that are already there.
+    (3, "read"),
+    (396, "read_nocancel"),
+    (4, "write"),
+    (397, "write_nocancel"),
+    (120, "readv"),
+    (411, "readv_nocancel"),
+    (121, "writev"),
+    (412, "writev_nocancel"),
+    (6, "close"),
+    (399, "close_nocancel"),
+    (189, "fstat"),
+    (339, "fstat64"),
+    (92, "fcntl"),
+    (406, "fcntl_nocancel"),
+    (54, "ioctl"),
+    // Sockets. `listen`, `accept`, `connectx` and `socketpair` are missing on
+    // purpose. Which sockets, addresses and options is in the profile.
+    (97, "socket"),
+    (98, "connect"),
+    (409, "connect_nocancel"),
+    (104, "bind"),
+    (134, "shutdown"),
+    (31, "getpeername"),
+    (32, "getsockname"),
+    (105, "setsockopt"),
+    (118, "getsockopt"),
+    (27, "recvmsg"),
+    (401, "recvmsg_nocancel"),
+    (28, "sendmsg"),
+    (402, "sendmsg_nocancel"),
+    (29, "recvfrom"),
+    (403, "recvfrom_nocancel"),
+    (133, "sendto"),
+    (413, "sendto_nocancel"),
+    (480, "recvmsg_x"),
+    (481, "sendmsg_x"),
+    // Waiting.
+    (362, "kqueue"),
+    (363, "kevent"),
+    (369, "kevent64"),
+    (374, "kevent_qos"),
+    (230, "poll"),
+    (417, "poll_nocancel"),
+    (93, "select"),
+    (407, "select_nocancel"),
+    (334, "semwait_signal"),
+    (423, "semwait_signal_nocancel"),
+    // Memory.
+    (197, "mmap"),
+    (73, "munmap"),
+    (74, "mprotect"),
+    (75, "madvise"),
+    // Locks between its threads.
+    (301, "psynch_mutexwait"),
+    (302, "psynch_mutexdrop"),
+    (303, "psynch_cvbroad"),
+    (304, "psynch_cvsignal"),
+    (305, "psynch_cvwait"),
+    (306, "psynch_rw_rdlock"),
+    (307, "psynch_rw_wrlock"),
+    (308, "psynch_rw_unlock"),
+    (312, "psynch_cvclrprepost"),
+    (515, "ulock_wait"),
+    (516, "ulock_wake"),
+    (544, "ulock_wait2"),
+    // Time, identity and random numbers.
+    (116, "gettimeofday"),
+    (500, "getentropy"),
+    (20, "getpid"),
+    (39, "getppid"),
+    (24, "getuid"),
+    (25, "geteuid"),
+    (43, "getegid"),
+    (47, "getgid"),
+    (327, "issetugid"),
+    (372, "thread_selfid"),
+    (194, "getrlimit"),
+    // The process itself. Nothing that starts a thread.
+    (46, "sigaction"),
+    (48, "sigprocmask"),
+    (53, "sigaltstack"),
+    (184, "sigreturn"),
+    (328, "pthread_kill"),
+    (329, "pthread_sigmask"),
+    (331, "disable_threadsignal"),
+    (361, "bsdthread_terminate"),
+    (478, "bsdthread_ctl"),
+    (521, "abort_with_payload"),
+    (529, "os_fault_with_payload"),
+    (1, "exit"),
+];
+
+/// Levels and names of the socket options that QUIC over UDP and the
+/// connection to a relay set, as read in noq-udp 1.7.0 and netwatch 0.20.3.
+const OPTIONS: &[(c_int, &[c_int])] = &[
+    (
+        libc::SOL_SOCKET,
+        &[
+            libc::SO_RCVBUF,
+            libc::SO_SNDBUF,
+            libc::SO_NOSIGPIPE,
+            // SO_RECV_ANYIF, which libc does not have.
+            0x1104,
+        ],
+    ),
+    (
+        libc::IPPROTO_IP,
+        // The last is IP_DONTFRAG.
+        &[libc::IP_RECVTOS, libc::IP_RECVDSTADDR, 28],
+    ),
+    (
+        libc::IPPROTO_IPV6,
+        // IPV6_RECVTCLASS, IPV6_RECVPKTINFO and IPV6_DONTFRAG.
+        &[libc::IPV6_V6ONLY, 35, 61, 62],
+    ),
+    (libc::IPPROTO_TCP, &[libc::TCP_NODELAY]),
+];
+
+/// # Safety
+///
+/// As [`crate::prepare`].
+pub(crate) unsafe fn prepare() -> Result<(OwnedFd, OwnedFd), Refusal> {
+    one_thread()?;
+    not_root()?;
+    check_pipes()?;
+    // SAFETY: there is one thread, and the caller promises the rest.
+    unsafe {
+        close_descriptors()?;
+        standard_streams_to_null()?;
+        no_environment((*libc::_NSGetEnviron()).cast_const().cast())?;
+        Ok((
+            OwnedFd::from_raw_fd(FROM_DAEMON),
+            OwnedFd::from_raw_fd(TO_DAEMON),
+        ))
+    }
+}
+
+/// Every open descriptor, apart from the one it lists them with.
+fn descriptors() -> Result<Vec<RawFd>, Refusal> {
+    let listed = || -> std::io::Result<Vec<RawFd>> {
+        let mut all = Vec::new();
+        for entry in std::fs::read_dir("/dev/fd")? {
+            let name = entry?.file_name();
+            let fd = name.to_str().and_then(|name| name.parse().ok());
+            all.push(fd.ok_or(std::io::ErrorKind::InvalidData)?);
+        }
+        Ok(all)
+    };
+    let mut all = listed().map_err(|_| Refusal::Descriptors)?;
+    // SAFETY: it asks about a number.
+    all.retain(|fd| unsafe { libc::fcntl(*fd, libc::F_GETFD) } >= 0);
+    Ok(all)
+}
+
+/// # Safety
+///
+/// No value owns a descriptor.
+unsafe fn close_descriptors() -> Result<(), Refusal> {
+    for fd in descriptors()? {
+        if fd > TO_DAEMON {
+            // SAFETY: the caller's promise.
+            unsafe { libc::close(fd) };
+        }
+    }
+    // The system keeps a few kinds from being closed.
+    if descriptors()?.iter().any(|fd| *fd > TO_DAEMON) {
+        return Err(Refusal::Descriptors);
+    }
+    Ok(())
+}
+
+pub(crate) fn confine(start: &Start, layers: Layers) -> Result<Applied, Refusal> {
+    one_thread()?;
+    no_local_sockets()?;
+    limits()?;
+    selfcheck::target_exists(start.state_dir)?;
+    sandbox(start.relay_port, layers)?;
+    let tcp = match start.relay_port {
+        None => Tcp::Refused,
+        Some(_) => Tcp::RelayPort,
+    };
+    selfcheck::all_refused(start, tcp, &[])?;
+    Ok(Applied { landlock: 0, tcp })
+}
+
+/// Seatbelt holds for the whole process, also for threads it has already. One
+/// that runs now could still do something in between.
+fn one_thread() -> Result<(), Refusal> {
+    // SAFETY: an all-zero value is valid, and the call fills it.
+    let (size, info) = unsafe {
+        let mut info: libc::proc_taskinfo = std::mem::zeroed();
+        let wanted = size_of_val(&info) as c_int;
+        let got = libc::proc_pidinfo(
+            libc::getpid(),
+            libc::PROC_PIDTASKINFO,
+            0,
+            (&raw mut info).cast(),
+            wanted,
+        );
+        (got == wanted, info)
+    };
+    if size && info.pti_threadnum == 1 {
+        Ok(())
+    } else {
+        Err(Refusal::Threads)
+    }
+}
+
+/// Puts `/dev/null` in the place of each open local socket. Those are tokio's,
+/// for signals, which this process does not use. `bind` and `connect` on one
+/// would look up a path, and the profile cannot tell one descriptor from
+/// another as seccomp can.
+fn no_local_sockets() -> Result<(), Refusal> {
+    for fd in descriptors()? {
+        // SAFETY: an all-zero address is valid, and the calls get its size.
+        // Descriptor 0 is `/dev/null`, and the number keeps its owner.
+        unsafe {
+            let mut address: libc::sockaddr_storage = std::mem::zeroed();
+            let mut length = size_of_val(&address) as libc::socklen_t;
+            let asked = libc::getsockname(fd, (&raw mut address).cast(), &mut length);
+            if asked != 0 {
+                let error = std::io::Error::last_os_error().raw_os_error();
+                if error == Some(libc::ENOTSOCK) {
+                    continue;
+                }
+                return Err(Refusal::Descriptors);
+            }
+            let family = c_int::from(address.ss_family);
+            if family != libc::AF_INET
+                && family != libc::AF_INET6
+                && (libc::dup2(0, fd) < 0 || libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0)
+            {
+                return Err(Refusal::Descriptors);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn limits() -> Result<(), Refusal> {
+    // macOS does not enforce a limit on addresses. The daemon samples the
+    // memory. RLIMIT_NPROC counts processes, not threads.
+    for (limit, value) in [
+        (libc::RLIMIT_CORE, 0),
+        (libc::RLIMIT_NOFILE, MAX_DESCRIPTORS),
+        (libc::RLIMIT_NPROC, 0),
+    ] {
+        let wanted = libc::rlimit {
+            rlim_cur: value,
+            rlim_max: value,
+        };
+        // SAFETY: both point to locals.
+        unsafe {
+            let mut got: libc::rlimit = std::mem::zeroed();
+            if libc::setrlimit(limit, &wanted) != 0
+                || libc::getrlimit(limit, &mut got) != 0
+                || got.rlim_cur != value
+                || got.rlim_max != value
+            {
+                return Err(Refusal::Limits);
+            }
+        }
+    }
+    // No debugger of this user looks into it.
+    // SAFETY: the call takes numbers only here.
+    if unsafe { libc::ptrace(libc::PT_DENY_ATTACH, 0, ptr::null_mut(), 0) } != 0 {
+        return Err(Refusal::Limits);
+    }
+    Ok(())
+}
+
+fn profile(relay_port: Option<u16>) -> String {
+    let mut profile = String::from(
+        "(version 1)
+(deny default)
+; Some of these are allowed by default in some versions.
+(deny file-ioctl process-info* socket-ioctl socket-option-get socket-option-set)
+(deny sysctl* syscall-unix system-fcntl system-socket)
+(allow signal (target self))
+(allow system-socket (socket-domain AF_INET) (socket-domain AF_INET6))
+(allow system-fcntl (fcntl-command F_GETFD F_SETFD F_GETFL F_SETFL F_DUPFD_CLOEXEC))
+; FIONBIO
+(allow socket-ioctl (ioctl-command (_IOW \"f\" 126 4)))
+(allow socket-option-get (socket-option-level SOL_SOCKET))
+(allow network-bind network-inbound (local udp))
+(allow network-outbound (remote udp))
+",
+    );
+    for (level, names) in OPTIONS {
+        let names: Vec<_> = names.iter().map(c_int::to_string).collect();
+        let _ = writeln!(
+            profile,
+            "(allow socket-option-set (require-all (socket-option-level {level}) (socket-option-name {})))",
+            names.join(" ")
+        );
+    }
+    if let Some(port) = relay_port {
+        let _ = writeln!(
+            profile,
+            "(allow network-outbound (remote tcp \"*:{port}\"))
+(deny network-outbound (remote tcp \"localhost:*\"))"
+        );
+    }
+    let calls: Vec<_> = SYSTEM_CALLS.iter().map(|(n, _)| n.to_string()).collect();
+    let _ = writeln!(
+        profile,
+        "(allow syscall-unix (syscall-number {}))",
+        calls.join(" ")
+    );
+    profile
+}
+
+type Init =
+    unsafe extern "C" fn(*const c_char, u64, *const *const c_char, *mut *mut c_char) -> c_int;
+
+fn sandbox(relay_port: Option<u16>, layers: Layers) -> Result<(), Refusal> {
+    // Looked up, not linked: the deck's binary has to start on a macOS that
+    // no longer has it.
+    // SAFETY: the name ends in a zero byte.
+    let found =
+        unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"sandbox_init_with_parameters".as_ptr()) };
+    if found.is_null() {
+        return Err(Refusal::Seatbelt);
+    }
+    // SAFETY: this is its type, as in Chromium's `sandbox/mac/seatbelt.cc`.
+    let init: Init = unsafe { std::mem::transmute(found) };
+    let profile =
+        CString::new(profile(relay_port) + layers.rules).map_err(|_| Refusal::Seatbelt)?;
+    let no_parameters = [ptr::null()];
+    let mut error: *mut c_char = ptr::null_mut();
+    // SAFETY: the strings and the list, which ends with null, outlive the
+    // call. An error is a string that is never freed: the process ends.
+    unsafe {
+        if init(profile.as_ptr(), 0, no_parameters.as_ptr(), &mut error) != 0 {
+            if !error.is_null() {
+                (layers.explain)(&CStr::from_ptr(error).to_string_lossy());
+            }
+            return Err(Refusal::Seatbelt);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_listed_call_takes_a_path_or_makes_a_process() {
+        // open, link, unlink, chdir, chmod, access, ptrace, kill, dup, fork,
+        // execve, dup2, socketpair, stat, posix_spawn, stat64, bsdthread_create,
+        // openat and connectx.
+        for call in [
+            5, 9, 10, 12, 15, 33, 26, 37, 41, 2, 59, 90, 135, 188, 244, 338, 360, 463, 447,
+        ] {
+            assert!(
+                !SYSTEM_CALLS.iter().any(|(number, _)| *number == call),
+                "{call}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_relay_opens_tcp() {
+        assert!(!profile(None).contains("tcp"));
+        assert!(profile(Some(443)).contains("\"*:443\""));
+    }
+}

@@ -11,11 +11,16 @@ pub use refusal::Refusal;
 
 #[cfg(unix)]
 mod lockdown;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod selfcheck;
 #[cfg(unix)]
 mod spawn;
 
+#[cfg(all(
+    feature = "test-controls",
+    any(target_os = "linux", target_os = "macos")
+))]
+pub use lockdown::Layers;
 #[cfg(unix)]
 pub use process::*;
 #[cfg(unix)]
@@ -26,7 +31,8 @@ mod process {
     use std::io::{PipeReader, PipeWriter};
     use std::path::Path;
 
-    use crate::{Refusal, lockdown};
+    use crate::Refusal;
+    use crate::lockdown::{self, Layers};
 
     /// What the daemon says. Two anonymous pipes and not a socket: `bind` and
     /// `connect` on a local socket look up a path, whatever becomes of it.
@@ -48,7 +54,8 @@ mod process {
     pub enum Tcp {
         /// None: it cannot make a TCP socket.
         Refused,
-        /// To the relay's port, at any address, this computer's own included.
+        /// To the relay's port: on Linux at any address, this computer's own
+        /// included, and on macOS not on this computer.
         RelayPort,
         /// To any port: this kernel's Landlock is below level 4.
         AnyPort,
@@ -57,26 +64,9 @@ mod process {
     /// What was applied. The daemon gets it with `ready`.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct Applied {
+        /// The Landlock level, which is 0 on macOS.
         pub landlock: u8,
         pub tcp: Tcp,
-    }
-
-    /// Parts of the lockdown, so that tests can see what each one refuses.
-    #[derive(Clone, Copy, Debug)]
-    pub struct Layers {
-        /// The highest Landlock level to use; 0 leaves Landlock out.
-        pub landlock_at_most: u8,
-        pub seccomp: bool,
-        /// A system call that seccomp leaves open, for the self-check to find.
-        pub hole: Option<libc::c_long>,
-    }
-
-    impl Layers {
-        pub(crate) const ALL: Self = Self {
-            landlock_at_most: u8::MAX,
-            seccomp: true,
-            hole: None,
-        };
     }
 
     /// A process without an environment and with no descriptor but the pipes.

@@ -37,10 +37,12 @@ pub enum Refusal {
     CheckTcp,
     #[error("the process runs as root or with capabilities")]
     Privileged,
+    #[error("the macOS sandbox could not be applied")]
+    Seatbelt,
 }
 
 impl Refusal {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 17] = [
         Self::UnsupportedOs,
         Self::Environment,
         Self::Pipe,
@@ -57,6 +59,7 @@ impl Refusal {
         Self::CheckPrograms,
         Self::CheckTcp,
         Self::Privileged,
+        Self::Seatbelt,
     ];
 
     pub fn exit_code(self) -> i32 {

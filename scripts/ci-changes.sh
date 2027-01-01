@@ -20,6 +20,9 @@
 #                `cross-version` runs (a PR only; a manual run always does)
 #   mobile       the change feeds the mobile app, so `mobile` runs (not on a
 #                merge_group check)
+#   phone_net    the change feeds the phone's network process, so
+#                `phone-confinement-macos` runs (a PR only; every other event
+#                always does)
 set -euo pipefail
 
 event=${1:?usage: ci-changes.sh <event> <author> < changed-paths}
@@ -84,7 +87,21 @@ if [ "$event" != merge_group ]; then
   done <<< "$files"
 fi
 
+phone_net=false
+if [ "$event" != pull_request ] || [ -z "$files" ]; then
+  phone_net=true
+fi
+while IFS= read -r f; do
+  case "$f" in
+    crates/phone-net/* | xtask/spec/* | Cargo.toml | Cargo.lock | .cargo/* | \
+      scripts/rustc-gate.sh)
+      phone_net=true
+      ;;
+  esac
+done <<< "$files"
+
 echo "devbox_only=$devbox_only"
 echo "flake_only=$flake_only"
 echo "binary=$binary"
 echo "mobile=$mobile"
+echo "phone_net=$phone_net"
