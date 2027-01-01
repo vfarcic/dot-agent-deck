@@ -248,7 +248,7 @@ test("agent_page_005 the native page stays inside a small, zoomed Brief (desktop
      * What the app is told of its pages from here on, with this test's own marks among it, in the order of the app's document and in milliseconds since now.
      * It tells a page that did not load, and one the app heard nothing from, from one whose message brought no question. It does not tell a native view that is hidden or misplaced from a press that was lost.
      */
-    type Told = { at: number; pageId?: string; kind?: string; message?: string; press?: number; failed?: string; question?: string };
+    type Told = { at: number; pageId?: string; kind?: string; message?: string; press?: number; x?: number; y?: number; failed?: string; question?: string };
     await deck.session.execute(`const from = Date.now(); window.__told = []; window.__tell = (what) => { window.__told.push({ at: Date.now() - from, ...what }); };
       const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
       return invoke('plugin:event|listen', { event: 'desktop://agent-page', target: { kind: 'Any' }, handler: transformCallback(({ payload }) => window.__tell(payload)) });`);
@@ -268,13 +268,15 @@ test("agent_page_005 the native page stays inside a small, zoomed Brief (desktop
         throw new Error(`${(error as Error).message}, at ${level}; the app was told ${JSON.stringify((await told()).slice(before))}, and runs ${deck.webProcesses()} page processes`);
       }
     };
-    /** In CSS pixels: the page's slot, what is to be seen of the Brief, whether the page is shown, and what the deck says in its place. */
-    const layout = () => deck.session.execute<{ slot: Box; seen: Box; shown: boolean; says: string }>(`
+    /** In CSS pixels: the page's slot, what is to be seen of the Brief, whether the page is shown, whether its question is, and what the deck says in its place. */
+    const layout = () => deck.session.execute<{ slot: Box; seen: Box; shown: boolean; asked: boolean; says: string }>(`
       const box = (r) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
       const slot = box(document.querySelector('.agent-page-slot').getBoundingClientRect()), seen = box(document.querySelector('.agent-brief').getBoundingClientRect());
       return { slot, seen: { left: Math.max(0, seen.left), top: Math.max(0, seen.top), right: Math.min(innerWidth, seen.right), bottom: Math.min(innerHeight, seen.bottom) },
-        shown: document.querySelector('.agent-page-enter') !== null, says: document.querySelector('.agent-page-slot').textContent };`);
+        shown: document.querySelector('.agent-page-enter') !== null, asked: document.querySelector('.agent-page-question-text') !== null, says: document.querySelector('.agent-page-slot').textContent };`);
     type Box = { left: number; top: number; right: number; bottom: number };
+    /** How much of the page's slot is to be seen, from top to bottom. */
+    const height = ({ slot, seen }: { slot: Box; seen: Box }) => Math.min(slot.bottom, seen.bottom) - Math.max(slot.top, seen.top);
 
     await deck.session.setWindowRect({ width: 1024, height: 680 });
     const window = await deck.session.windowRect();
@@ -289,42 +291,50 @@ test("agent_page_005 the native page stays inside a small, zoomed Brief (desktop
       await publish(level);
       // For the layout and the native view. That the page has loaded does not say that its view is placed and shown, and nothing here can ask for that.
       await pause(1_500);
-      const at = await layout();
       if (process.env.DAD_DRIVER_DISPLAY_CAPTURE) await promisify(execFile)(process.env.DAD_DRIVER_DISPLAY_CAPTURE_BIN ?? "import", ["-window", "root", process.env.DAD_DRIVER_DISPLAY_CAPTURE.replace(/\.png$/, `-small-${seen.length}.png`)], { env: deck.env });
+      const before = (await told()).length;
+      let at = await layout();
+      let presses = 0;
+      // Again until the question comes, because the view may not be in its place yet. Each press is marked before it is made; a message after a mark can still be an earlier press's.
+      // Measured again for each press, because the layout may still move: what is above the page can change its height late (#3136). What the page says is then compared with the place that was pressed.
+      // Each is a pixel beside the last: where the pointer already is, `xdotool mousemove --sync` waits some 15 s for it to move, and presses only then.
+      try {
+        await waitFor("the press to reach the page", async () => {
+          const now = await layout();
+          if (now.asked) return true;
+          at = now;
+          // Nothing to press; what that means is judged below.
+          if (!at.shown || height(at) < 16) return true;
+          const press = {
+            x: Math.round((Math.max(at.slot.left, at.seen.left) + Math.min(at.slot.right, at.seen.right)) / 2 * level) + ++presses % 2,
+            y: Math.round((Math.max(at.slot.top, at.seen.top) + 8) * level),
+          };
+          await mark({ press: presses, ...press });
+          await deck.onScreen({ press }).catch(async (error: Error) => {
+            await mark({ press: presses, failed: error.message });
+            throw error;
+          });
+          return waitFor("the page's question", async () => (await layout()).asked, 2_000).then(() => true, () => false);
+        });
+      } catch (error) {
+        throw new Error(`${(error as Error).message}, at ${level}: ${presses} presses brought no question. The app was told, with the presses among it, ${JSON.stringify(await told())}; the layout is ${JSON.stringify(await layout())}, was ${JSON.stringify(at)} at the last press, and ${deck.webProcesses()} page processes run`);
+      }
       if (!at.shown) {
         seen.push(`${level}: hidden, ${JSON.stringify(at)}`);
         if (!/too little room/i.test(at.says)) wrong.push(`the deck does not say why the page is not there: ${seen.at(-1)}`);
         continue;
       }
-      if (Math.min(at.slot.bottom, at.seen.bottom) - Math.max(at.slot.top, at.seen.top) < 16) {
+      if (height(at) < 16) {
         seen.push(`${level}: shown, ${JSON.stringify(at)}`);
         wrong.push(`the native page is shown where nothing is to be seen of its place: ${seen.at(-1)}`);
         continue;
-      }
-      const inside = { x: (Math.max(at.slot.left, at.seen.left) + Math.min(at.slot.right, at.seen.right)) / 2, y: Math.max(at.slot.top, at.seen.top) + 8 };
-      const press = { x: Math.round(inside.x * level), y: Math.round(inside.y * level) };
-      const before = (await told()).length;
-      let presses = 0;
-      // Again until the question comes, because the view may not be in its place yet. Each press is marked before it is made; a message after a mark can still be an earlier press's.
-      // Each is a pixel beside the last: where the pointer already is, `xdotool mousemove --sync` waits some 15 s for it to move, and presses only then.
-      try {
-        await waitFor("the press to reach the page", async () => {
-          await mark({ press: ++presses });
-          await deck.onScreen({ press: { ...press, x: press.x + presses % 2 } }).catch(async (error: Error) => {
-            await mark({ press: presses, failed: error.message });
-            throw error;
-          });
-          return waitFor("the page's question", async () => (await deck.session.find(`${PANE} .agent-page-question-text`)) !== null, 2_000).then(() => true, () => false);
-        });
-      } catch (error) {
-        throw new Error(`${(error as Error).message}, at ${level}: ${presses} presses at ${JSON.stringify(press)} brought no question. The app was told, with the presses among it, ${JSON.stringify(await told())}; the layout is ${JSON.stringify(await layout())}, was ${JSON.stringify(at)}, and ${deck.webProcesses()} page processes run`);
       }
       if (presses > 1) {
         await mark({ question: "seen" });
         console.log(`agent_page_005: at ${level} the question came after ${presses} presses: ${JSON.stringify((await told()).slice(before))}`);
       }
-      const { left, top, width, height } = JSON.parse(await questionText(deck)) as { left: number; top: number; width: number; height: number };
-      const native = { left: left - window.x, top: top - window.y, right: left - window.x + width, bottom: top - window.y + height };
+      const drawn = JSON.parse(await questionText(deck)) as { left: number; top: number; width: number; height: number };
+      const native = { left: drawn.left - window.x, top: drawn.top - window.y, right: drawn.left - window.x + drawn.width, bottom: drawn.top - window.y + drawn.height };
       const place = Object.fromEntries(Object.entries(at.seen).map(([side, edge]) => [side, edge * level])) as unknown as Box;
       seen.push(`${level}: native ${JSON.stringify(native)}, to be seen ${JSON.stringify(place)}, slot ${JSON.stringify(at.slot)}`);
       // Answered at 100%, a text stays in the dock as its receipt.
@@ -332,7 +342,7 @@ test("agent_page_005 the native page stays inside a small, zoomed Brief (desktop
       else await cancel();
       const over = 2;
       if (native.left < place.left - over || native.top < place.top - over || native.right > place.right + over || native.bottom > place.bottom + over) wrong.push(`the native page leaves the Brief: ${seen.at(-1)}`);
-      if (width < 90 * level || height < 90 * level) wrong.push(`what is shown is of no use: ${seen.at(-1)}`);
+      if (drawn.width < 90 * level || drawn.height < 90 * level) wrong.push(`what is shown is of no use: ${seen.at(-1)}`);
     }
     console.log(seen.join("\n"));
     assert.deepEqual(wrong, []);
