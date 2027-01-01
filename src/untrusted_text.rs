@@ -98,29 +98,64 @@ pub fn strip_control_and_bidi(s: &str, keep_newlines: bool) -> String {
 /// and a text of one line keeps its own spacing. Bidi characters are kept;
 /// [`one_safe_line`] strips them too.
 pub fn on_one_line(text: &str) -> String {
-    let breaks = |c| {
-        matches!(
-            c,
-            '\n' | '\r' | '\t' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
-        )
-    };
-    let clean = |line: &str| line.chars().filter(|c| !c.is_control()).collect::<String>();
-    if !text.contains(breaks) {
-        return clean(text);
-    }
-    text.split(breaks)
-        .map(|line| clean(line).trim().to_string())
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
+    start_on_one_line(text, usize::MAX)
+}
+
+/// The start of [`on_one_line`], for a caller that cuts it to `max` bytes:
+/// all of it where it is no longer than that, and else more than `max` bytes
+/// of it, so the caller still sees that there is something to cut.
+pub fn start_on_one_line(text: &str, max: usize) -> String {
+    fold_lines(text, |_| true, max)
 }
 
 /// [`on_one_line`] without bidi characters: for a sentence or a command from
 /// elsewhere that is shown on one line. They go first, so a line of nothing
 /// else leaves no space behind.
 pub fn one_safe_line(text: &str) -> String {
-    let text: String = text.chars().filter(|&c| !is_bidi_format_char(c)).collect();
-    on_one_line(&text)
+    fold_lines(text, |c| !is_bidi_format_char(c), usize::MAX)
+}
+
+/// [`one_safe_line`] cut to `max` bytes, the `…` cut marker included.
+fn one_safe_line_within(text: &str, max: usize) -> String {
+    let start = fold_lines(text, |c| !is_bidi_format_char(c), max);
+    clamp_including_marker(&start, max)
+}
+
+/// [`on_one_line`] with the characters `keep` refuses dropped too, ended early
+/// once it is longer than `max` bytes. It goes into one buffer: a text from
+/// elsewhere can have a line for every other byte.
+fn fold_lines(text: &str, keep: impl Fn(char) -> bool, max: usize) -> String {
+    let is_break = |c| {
+        matches!(
+            c,
+            '\n' | '\r' | '\t' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+        )
+    };
+    let has_breaks = text.contains(is_break);
+    let mut out = String::new();
+    // Whether the line now read has shown nothing yet. A text of one line
+    // keeps its spacing, so there this stays false.
+    let mut line_start = has_breaks;
+    for c in text.chars() {
+        if is_break(c) {
+            out.truncate(out.trim_end().len());
+            line_start = true;
+        } else if !c.is_control() && keep(c) && !(line_start && c.is_whitespace()) {
+            if line_start && !out.is_empty() {
+                out.push(' ');
+            }
+            line_start = false;
+            out.push(c);
+            // White space at the end may still go, so it does not count.
+            if out.len() > max && !c.is_whitespace() {
+                return out;
+            }
+        }
+    }
+    if has_breaks {
+        out.truncate(out.trim_end().len());
+    }
+    out
 }
 
 /// Escape, rather than drop, every character [`strip_control_and_bidi`] would
@@ -268,7 +303,7 @@ pub const MAX_TOOL_TEXT_BYTES: usize = 65536;
 /// leading/trailing whitespace of a one-line tool detail is the producer's own
 /// formatting of a command line rather than padding around a name.
 pub fn sanitize_tool_text(raw: &str) -> String {
-    clamp_including_marker(&one_safe_line(raw), MAX_TOOL_TEXT_BYTES)
+    one_safe_line_within(raw, MAX_TOOL_TEXT_BYTES)
 }
 
 /// Byte ceiling for one remote-supplied name shown by a daemon upgrade — an
@@ -293,7 +328,7 @@ pub const REMOTE_MESSAGE_MAX_BYTES: usize = 4096;
 /// Display only. The restart confirmation a client sends back carries the
 /// original values, because the daemon compares identities, not renderings.
 pub fn display_line(raw: &str, max: usize) -> String {
-    clamp_including_marker(&one_safe_line(raw), max)
+    one_safe_line_within(raw, max)
 }
 
 /// Zero-width and invisible formatting marks (Unicode Cf outside the bidi set
@@ -368,6 +403,51 @@ mod tests {
             crate::quota_block::scrub_detail("Limit reached.\nResets at 5pm."),
             "Limit reached. Resets at 5pm."
         );
+    }
+
+    /// PRD #2829: where the line breaks are changes only the spaces between
+    /// the words.
+    #[test]
+    fn line_breaks_and_the_blanks_around_them_leave_one_space_between_words() {
+        for (text, shown) in [
+            ("", ""),
+            ("\n\r\n\t\u{2028}", ""),
+            (" \n \n ", ""),
+            ("one  \n  two", "one two"),
+            ("one\r\ntwo\r\n\r\nthree", "one two three"),
+            ("\n  one", "one"),
+            ("one  \n", "one"),
+            ("  one  word  \n\x1b \n", "one  word"),
+        ] {
+            assert_eq!(on_one_line(text), shown, "{text:?}");
+            assert_eq!(one_safe_line(text), shown, "{text:?}");
+        }
+    }
+
+    /// PRD #2829: a text that is cut reads the same whether the rest of it is
+    /// folded first or not, also where blanks that go again fill the limit.
+    #[test]
+    fn a_cut_line_is_the_start_of_the_whole_line() {
+        for text in [
+            "a\n".repeat(50),
+            "日本\n".repeat(20),
+            format!("12345678{}\n", " ".repeat(20)),
+            format!("1234567{}\n9", " ".repeat(20)),
+            format!("1234567{}8", " ".repeat(20)),
+            "12345678".to_string(),
+            "1234567\n9".to_string(),
+        ] {
+            assert_eq!(
+                display_line(&text, 8),
+                clamp_including_marker(&one_safe_line(&text), 8),
+                "{text:?}"
+            );
+            let (whole, start) = (on_one_line(&text), start_on_one_line(&text, 8));
+            assert!(whole.starts_with(&start), "{text:?}: {start:?}");
+            assert_eq!(whole.len() > 8, start.len() > 8, "{text:?}: {start:?}");
+            assert!(start.len() <= 8 + 30, "{text:?}: {start:?}");
+        }
+        assert_eq!(start_on_one_line(&"a\n".repeat(50), 8), "a a a a a");
     }
 
     #[test]

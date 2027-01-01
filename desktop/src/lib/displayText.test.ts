@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampText, CLOCK_SKEW_TOLERANCE_MS, deckName, DISPLAY_LIMITS, displayActivity, displayBackgroundWork, displayIdentity, displayPath, displayText, displayUptime, domIdentity, escapeControlAndBidi, homeRelative, plainPath, quotedText, rendersBlank, sanitizeText } from "./displayText";
+import { clampText, CLOCK_SKEW_TOLERANCE_MS, deckName, DISPLAY_LIMITS, displayActivity, displayBackgroundWork, displayIdentity, displayPath, displayText, displayUptime, domIdentity, escapeControlAndBidi, homeRelative, onOneLine, plainPath, quotedText, rendersBlank, sanitizeText } from "./displayText";
 import { displayValue } from "./interruptedWork";
 
 /**
@@ -72,6 +72,29 @@ describe("sanitizeText", () => {
     for (const lineBreak of ["\n", "\r\n", "\t", "\v", "\f", "\u0085", "\u2028", "\u2029"]) {
       expect(displayText(`first${lineBreak}second`, DISPLAY_LIMITS.name)).toBe("first second");
     }
+  });
+
+  it("leaves one space between words wherever the line breaks and blanks are", () => {
+    // The same texts as `line_breaks_and_the_blanks_around_them_leave_one_space_between_words` in `src/untrusted_text.rs`.
+    for (const [text, shown] of [
+      ["", ""],
+      ["\n\r\n\t\u2028", ""],
+      [" \n \n ", ""],
+      ["one  \n  two", "one two"],
+      ["one\r\ntwo\r\n\r\nthree", "one two three"],
+      ["\n  one", "one"],
+      ["one  \n", "one"],
+      ["  one  word  \n\u001b \n", "one  word"],
+    ]) {
+      expect(onOneLine(text)).toBe(shown);
+    }
+  });
+
+  it("cuts a text of many lines where the whole line would be cut", () => {
+    for (const text of ["a\n".repeat(50), "\u{1f600}\n".repeat(50), "\u{1f600}".repeat(8) + "\n\n", "12345678\n9", "1234567 \n "]) {
+      expect(displayText(text, 8)).toBe(clampText(onOneLine(text), 8));
+    }
+    expect(displayText("a\n".repeat(50), 8)).toBe("a a a a …");
   });
 
   it("keeps zero-width joiners and the other default-ignorable characters", () => {

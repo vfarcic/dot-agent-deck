@@ -228,16 +228,27 @@ export function clampAfter(value: string, max: number, process: (head: string) =
  * white space around it, becomes one space, so the words on both sides stay
  * apart. The webview's copy of `src/untrusted_text.rs::one_safe_line`, except
  * that `trim()` here also removes U+FEFF, which Rust's `trim` keeps.
+ *
+ * With `enough`, the lines after the first `enough` UTF-16 units are left out,
+ * for a caller that cuts the result anyway.
  */
-export function onOneLine(value: string): string {
+export function onOneLine(value: string, enough = Infinity): string {
   if (!LINE_BREAK.test(value)) return sanitizeText(value);
-  return value.split(LINE_BREAK).map((line) => sanitizeText(line).trim()).filter((line) => line !== "").join(" ");
+  let shown = "";
+  for (const [line] of value.matchAll(LINE)) {
+    const words = sanitizeText(line).trim();
+    if (words !== "") shown += shown === "" ? words : ` ${words}`;
+    if (shown.length > enough) break;
+  }
+  return shown;
 }
 const LINE_BREAK = /[\n\r\t\v\f\u0085\u2028\u2029]/;
+const LINE = /[^\n\r\t\v\f\u0085\u2028\u2029]+/g;
 
 /** Put on one line, sanitise, then clamp. The display copy of any daemon-supplied string. */
 export function displayText(value: string, max: number): string {
-  return clampText(onOneLine(value), max);
+  /* A code point is at most two units, so what is left out is past the cut. */
+  return clampText(onOneLine(value, 2 * max), max);
 }
 
 /** What a reader takes for a double quotation mark: the marks themselves, the double and longer primes, accents that stand alone, the ditto mark, and other scripts' look-alikes. */

@@ -1453,18 +1453,18 @@ fn sanitize_record_tab_membership(rec: &mut AgentRecord) {
     if let Some(live) = rec.live.as_mut() {
         if let Some(prompt) = live.last_user_prompt.as_mut() {
             *prompt = clamp_bytes(
-                crate::untrusted_text::on_one_line(prompt),
+                crate::untrusted_text::start_on_one_line(prompt, MAX_FIRST_PROMPT_BYTES),
                 MAX_FIRST_PROMPT_BYTES,
             );
         }
         if let Some(tool) = live.active_tool.as_mut() {
             tool.name = clamp_bytes(
-                crate::untrusted_text::on_one_line(&tool.name),
+                crate::untrusted_text::start_on_one_line(&tool.name, MAX_FIRST_PROMPT_BYTES),
                 MAX_FIRST_PROMPT_BYTES,
             );
             if let Some(detail) = tool.detail.as_mut() {
                 *detail = clamp_bytes(
-                    crate::untrusted_text::on_one_line(detail),
+                    crate::untrusted_text::start_on_one_line(detail, MAX_FIRST_PROMPT_BYTES),
                     MAX_FIRST_PROMPT_BYTES,
                 );
             }
@@ -1474,7 +1474,7 @@ fn sanitize_record_tab_membership(rec: &mut AgentRecord) {
         live.first_prompts.truncate(crate::state::MAX_FIRST_PROMPTS);
         for prompt in live.first_prompts.iter_mut() {
             *prompt = clamp_bytes(
-                crate::untrusted_text::on_one_line(prompt),
+                crate::untrusted_text::start_on_one_line(prompt, MAX_FIRST_PROMPT_BYTES),
                 MAX_FIRST_PROMPT_BYTES,
             );
         }
