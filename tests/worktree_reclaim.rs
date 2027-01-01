@@ -25,6 +25,8 @@ use spec::spec;
 // real git repository plus its worktrees — structurally unbounded, and the
 // largest shape in the fast tier — so it is exactly what must not land on the
 // RAM-backed `/tmp`. See `docs/develop/e2e-temp-dirs.md`.
+#[path = "../src/test_git.rs"]
+mod test_git;
 #[path = "../src/test_temp.rs"]
 mod test_temp;
 
@@ -128,21 +130,6 @@ struct Fixture {
     ghstub: PathBuf,
 }
 
-/// Ambient git LOCATION variables, cleared so a fixture command's repository is
-/// the one at its cwd and nothing else. Mirrors `AMBIENT_LOCATION_VARS` in
-/// `src/worktree_owner.rs`, `tests/common/lib.rs` and
-/// `xtask/linkage-check/src/repo_state.rs`.
-const AMBIENT_LOCATION_VARS: [&str; 8] = [
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_COMMON_DIR",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_NAMESPACE",
-    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-];
-
 /// `git` in `dir` with the ambient git environment switched off in both of the
 /// groups issue #834 names — *location*, which git resolves in preference to
 /// the process cwd, so a bare `git` here would `init`, `add` and `commit`
@@ -166,16 +153,9 @@ fn fixture_git(dir: &Path) -> Command {
     // this file's every other `git` goes through.
     let mut cmd = Command::new("git"); // linkage-check:allow-bare-git
     cmd.current_dir(dir);
-    for var in AMBIENT_LOCATION_VARS {
-        cmd.env_remove(var);
-    }
-    let absent = dir.join("no-such-gitconfig");
-    cmd.env("GIT_CONFIG_GLOBAL", &absent)
-        .env("GIT_CONFIG_SYSTEM", &absent)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("HOME", dir)
+    test_git::isolate(&mut cmd, dir);
+    cmd.env("HOME", dir)
         .env("XDG_CONFIG_HOME", dir)
-        .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_AUTHOR_NAME", "T")
         .env("GIT_AUTHOR_EMAIL", "t@t.t")
         .env("GIT_COMMITTER_NAME", "T")

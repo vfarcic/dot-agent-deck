@@ -272,14 +272,12 @@ pub(crate) fn fixture_git_with_hooks(dir: &Path, sandbox_root: &Path) -> Command
     sandboxed(cmd, sandbox_root)
 }
 
-/// The configuration and identity half of [`fixture_git`].
+/// The configuration and identity half of [`fixture_git`]: everything that
+/// [`crate::test_git::isolate`] takes off, and an identity.
 #[cfg(test)]
 fn sandboxed(mut cmd: Command, sandbox_root: &Path) -> Command {
-    let absent = sandbox_root.join("no-such-gitconfig");
-    cmd.env("GIT_CONFIG_GLOBAL", &absent)
-        .env("GIT_CONFIG_SYSTEM", &absent)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("HOME", sandbox_root)
+    crate::test_git::isolate(&mut cmd, sandbox_root);
+    cmd.env("HOME", sandbox_root)
         .env("XDG_CONFIG_HOME", sandbox_root)
         .env("GIT_AUTHOR_NAME", "T")
         .env("GIT_AUTHOR_EMAIL", "t@t.t")

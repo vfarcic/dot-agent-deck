@@ -71,6 +71,8 @@ pub mod connect;
 pub mod daemon;
 pub mod daemon_attach;
 pub mod daemon_client;
+// Issue #2468: the bounded log `daemon serve` writes without being asked to.
+pub mod daemon_log;
 pub mod daemon_protocol;
 pub mod daemon_proxy_stdio;
 pub mod daemon_restart;
@@ -302,6 +304,10 @@ pub mod terminal_widget;
 // space in the OS temp dir — the RAM-backed `/tmp` the issue is about.
 #[cfg(test)]
 mod test_temp;
+// Test-only: what every git fixture starts from, shared with `tests/` and
+// `xtask/` by `#[path]`.
+#[cfg(test)]
+mod test_git;
 // Test-only, like `test_temp`.
 #[cfg(test)]
 mod test_links;
