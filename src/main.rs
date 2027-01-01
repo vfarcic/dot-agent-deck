@@ -5233,7 +5233,9 @@ async fn run_daemon_probe_cli(json: bool) -> ExitCode {
 /// [--confirm-hex H | --confirm-stdin]` (PRD #1487, hidden plumbing). Asks the
 /// running daemon at this host's endpoint to restart onto the build installed
 /// at its own path, through [`DaemonClient::restart_daemon`] — the verb's only
-/// sender, which withholds it from a daemon that does not advertise it.
+/// sender, which withholds it from a daemon that does not advertise it. A
+/// daemon started from another copy of the deck is replaced by this build
+/// instead ([`dot_agent_deck::restart_installed`], issue #3150).
 /// Prints one [`dot_agent_deck::daemon_restart::RemoteRestartReport`]: no daemon running,
 /// the daemon too old for the verb, or the daemon's reply (accepted, needs
 /// confirmation, refused) — all exit 0, because each is an answer. A failure
@@ -5288,36 +5290,56 @@ async fn run_daemon_restart_installed_cli(
         }
     };
     let client = DaemonClient::new(client_attach_socket_path());
-    match tokio::time::timeout(ENDPOINT_RESOLVE_TIMEOUT, client.probe_running()).await {
-        Ok(Ok(Some(_))) => {}
-        Ok(Ok(None)) => {
-            return print_restart_report(
-                json,
-                &RemoteRestartReport {
-                    running: false,
-                    reply: None,
-                    unsupported: false,
-                },
-            );
-        }
-        Ok(Err(e)) => {
-            eprintln!("daemon restart-installed: {e}");
-            return ExitCode::from(RESTART_NOT_SENT_EXIT);
-        }
-        Err(_elapsed) => {
-            eprintln!(
-                "daemon restart-installed: no handshake within {}s",
-                ENDPOINT_RESOLVE_TIMEOUT.as_secs()
-            );
-            return ExitCode::from(RESTART_NOT_SENT_EXIT);
-        }
-    }
+    let supervised =
+        match tokio::time::timeout(ENDPOINT_RESOLVE_TIMEOUT, client.probe_running()).await {
+            Ok(Ok(Some(hello))) => dot_agent_deck::restart_installed::service_starts_the_daemon(
+                hello.supervised,
+                &dot_agent_deck::platform::paths::home_dir(),
+            ),
+            Ok(Ok(None)) => {
+                return print_restart_report(
+                    json,
+                    &RemoteRestartReport {
+                        running: false,
+                        reply: None,
+                        unsupported: false,
+                    },
+                );
+            }
+            Ok(Err(e)) => {
+                eprintln!("daemon restart-installed: {e}");
+                return ExitCode::from(RESTART_NOT_SENT_EXIT);
+            }
+            Err(_elapsed) => {
+                eprintln!(
+                    "daemon restart-installed: no handshake within {}s",
+                    ENDPOINT_RESOLVE_TIMEOUT.as_secs()
+                );
+                return ExitCode::from(RESTART_NOT_SENT_EXIT);
+            }
+        };
     let request = RestartDaemonRequest {
         confirm,
         expected_version: expect_version,
         successor: RestartSuccessor::Installed,
     };
-    let report = match client.restart_daemon(request).await {
+    // Issue #3150: a daemon started from another copy of the deck than this one
+    // refuses to restart onto its own, and this build then takes its place.
+    let start_this_build = || {
+        let state_dir = dot_agent_deck::config::state_dir();
+        dot_agent_deck::platform::fsperm::ensure_owner_only_dir(&state_dir)?;
+        let exe = std::env::current_exe()?;
+        // The Homebrew link rather than the versioned keg Linux reports.
+        let exe = dot_agent_deck::daemon_restart::resolve_restart_target(&exe).unwrap_or(exe);
+        dot_agent_deck::daemon_attach::spawn_restart_successor(&state_dir, &exe).map(|_| ())
+    };
+    let answer = dot_agent_deck::restart_installed::restart_installed(
+        &client,
+        request,
+        supervised,
+        start_this_build,
+    );
+    let report = match answer.await {
         Ok(GatedQuery::Answered(reply)) => RemoteRestartReport {
             running: true,
             reply: Some(reply),

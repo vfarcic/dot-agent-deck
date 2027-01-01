@@ -852,6 +852,14 @@ fn run_upgrade(
                     RestartRefusalReason::InProgress => {
                         not_restarted(NotRestartedReason::AnotherRestartInProgress)
                     }
+                    // Issue #3150: the new build is installed, but the daemon
+                    // runs another copy and the installed build did not take
+                    // over from it (`crate::restart_installed`).
+                    RestartRefusalReason::VersionMismatch | RestartRefusalReason::TargetMissing
+                        if plan.successor == RestartSuccessor::Installed =>
+                    {
+                        restarting_failed(format!("{message}. {}", other_copy_remedy(&installed)))
+                    }
                     _ => restarting_failed(message),
                 };
             }
@@ -1069,6 +1077,15 @@ fn old_daemon_answers(daemon: &dyn DaemonPort, from: &OldDaemon) -> bool {
 fn too_old_remedy(deck: &str) -> String {
     format!(
         "Its agents keep running on the old build. To switch, connect with `dot-agent-deck connect {deck}` and accept its restart prompt, or run `dot-agent-deck daemon restart` on that machine."
+    )
+}
+
+/// The remedy when the daemon was started from another copy of the deck than
+/// the one the upgrade installed, and restarts only onto its own (issue #3150).
+fn other_copy_remedy(installed: &InstalledBuild) -> String {
+    format!(
+        "This upgrade installed {} at {}, but the daemon restarts only onto the copy it was started from. On that machine, update the copy it was started from (if it is inside the desktop app, update the app), then run the upgrade again.",
+        installed.version, installed.binary
     )
 }
 
@@ -2431,11 +2448,29 @@ mod tests {
                 &NoDecider,
                 &remote_plan(),
             );
+            // Issue #3150: a daemon that runs another copy than the installed
+            // one names what to do about it.
+            let other_copy = matches!(
+                reason,
+                RestartRefusalReason::TargetMissing | RestartRefusalReason::VersionMismatch
+            );
+            let said = if other_copy {
+                format!(
+                    "refused: {reason:?}. {}",
+                    other_copy_remedy(
+                        &FakeInstaller::ok("0.2.0", InstallMethod::LocalBin)
+                            .result
+                            .unwrap()
+                    )
+                )
+            } else {
+                format!("refused: {reason:?}")
+            };
             assert_eq!(
                 outcome,
                 UpgradeOutcome::Failed {
                     stage: UpgradeStage::Restarting,
-                    reason: format!("refused: {reason:?}"),
+                    reason: said,
                     installed_version: Some("0.2.0".into()),
                     old_daemon_gone: false,
                     installed_binary: Some("~/.local/bin/dot-agent-deck".into()),

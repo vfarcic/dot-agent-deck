@@ -7199,6 +7199,20 @@ Issue #2051: the deck's OpenCode plugin under the real, pinned OpenCode binaries
 - **Does not assert:** the consented restart with live agents; a service whose build is another version, which the TUI stops as before; real systemd (verified by hand as for 010).
 - **Platform coverage:** linux+mac.
 
+##### lifecycle/wire-restart/012 — A remote upgrade moves a daemon started from another copy of the deck onto the build it installed (issue #3150).
+- **Layer:** L2 (lane 1, a real headless daemon started from one path; the shared `upgrade_daemon` with the production `SshDaemonPort`, whose ssh is a local shell running the real plumbing commands of a build at another path).
+- **Agent:** three synthetic `cat` stand-ins, including two orchestration roles.
+- **Asserts:** with the daemon's own copy reporting an older version and the new build behind a Homebrew link, and again with its own copy gone and the new build in a plain folder, the upgrade asks once naming the live set, reports `Restarted` with that set, the original daemon exits cleanly, and a different process answers at the same endpoint.
+- **Does not assert:** the desktop app or a real app bundle; real ssh or a real `brew upgrade`; a daemon of an older release (`restart_installed` unit tests replay 0.52.4's replies); macOS Keychain access.
+- **Platform coverage:** linux+mac.
+
+##### lifecycle/wire-restart/013 — A remote upgrade leaves a service that runs another copy alone and says what to do (issue #3150).
+- **Layer:** L2 (lane 1, a real headless daemon under the same stand-in service as 010; the upgrade runs as in 012).
+- **Agent:** none.
+- **Asserts:** the upgrade fails without the daemon having stopped; its summary names the service's copy, the installed build, and the update to make before running the upgrade again; the same process still serves the endpoint and the service still runs.
+- **Does not assert:** real systemd or launchd.
+- **Platform coverage:** linux+mac.
+
 #### lifecycle/wire-stop
 
 ##### lifecycle/wire-stop/001 — `StopDaemon` REFUSES over the wire while orchestration roles are live, and carries the panes, the roles and both renderings back (issue #1049).

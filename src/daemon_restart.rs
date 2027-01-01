@@ -181,7 +181,11 @@ impl SupervisionFacts {
 ///   pid. Where systemd predates `SYSTEMD_EXEC_PID` (before 248), the parent
 ///   must be the service manager itself (`systemd`).
 /// - **launchd**: `XPC_SERVICE_NAME` names a job (a shell under Terminal has
-///   `0`), and the parent is launchd (pid 1).
+///   `0`, and an app opened from the Finder or the Dock has a name starting
+///   `application.`), and the parent is launchd (pid 1). The parent alone does
+///   not tell an app's daemon from a job: a restart's successor inherits the
+///   app's name, and its parent is launchd once the daemon it replaces is gone
+///   (issue #3150).
 /// - **`daemon supervise`**: [`SUPERVISOR_PID_ENV`] names the parent's pid.
 pub fn detect_supervisor(facts: &SupervisionFacts) -> Supervisor {
     if facts.invocation_id.is_some() {
@@ -195,6 +199,7 @@ pub fn detect_supervisor(facts: &SupervisionFacts) -> Supervisor {
     }
     if let Some(name) = facts.xpc_service_name.as_deref()
         && name != "0"
+        && !name.starts_with("application.")
         && facts.ppid == 1
     {
         return Supervisor::Launchd;
@@ -2238,6 +2243,13 @@ mod tests {
             ..job.clone()
         };
         assert_eq!(detect_supervisor(&terminal), Supervisor::None);
+        // The successor of a daemon the desktop app started, whose predecessor
+        // is gone: it inherited the name launchd gave the app.
+        let apps_successor = SupervisionFacts {
+            xpc_service_name: Some("application.ai.devopstoolkit.dot-agent-deck.1152.1157".into()),
+            ..job.clone()
+        };
+        assert_eq!(detect_supervisor(&apps_successor), Supervisor::None);
         // A job's label inherited by a process launchd did not start.
         let child = SupervisionFacts { ppid: 650, ..job };
         assert_eq!(detect_supervisor(&child), Supervisor::None);

@@ -45,6 +45,7 @@ What happens to the running daemon:
   `r` restarts now; the new daemon brings back the agents it can. Anything else, including `Enter`, keeps the current daemon with your agents, and its next restart runs the new release. If the list changes while you decide, you are asked again.
 - **Agents running, no terminal** (a script, a scheduled job): it installs, keeps the current daemon, and lists what still runs. Run it again from a terminal to choose.
 - **No daemon running**: it installs; the next daemon runs the new release.
+- **Started by the desktop app on that host**: the app has its own copy of the daemon, which this upgrade does not update. The daemon is restarted onto the release just installed in `~/.local/bin` or Homebrew instead, with the same question. On macOS, Claude Code may then ask you to log in again ([macOS as a remote host](remote-requirements.md#macos-as-a-remote-host)). Update the app there too, so that both are on the same release.
 
 Once the daemon agrees to restart, starting an agent fails with `the daemon is restarting; start the agent again once it is back`. The command exits non-zero only when a step fails; keeping the current daemon is not a failure.
 
@@ -77,9 +78,10 @@ Each remote is **Upgraded**, **Kept running** (installed, old daemon still runni
 - **`~/.local/bin/dot-agent-deck on the remote was replaced, but the new binary did not pass its version check`**. Run `remote upgrade` again; if it keeps failing, run `~/.local/bin/dot-agent-deck --version` on the host.
 - **`Upgrade of 'my-vm' failed while restarting the daemon: …`** The release is installed, nothing was stopped; run `dot-agent-deck remote doctor my-vm`. If the summary says `The daemon that was running may have stopped`, run `dot-agent-deck connect my-vm` to see what runs (it starts a daemon if none does).
 - **`… restarted, but the new daemon did not answer within 20s`** If the daemon runs as a systemd service, wait up to 90 seconds first: systemd may still be ending what the agents left running ([When it goes wrong](daemon-service.md#when-it-goes-wrong)). Then run `dot-agent-deck connect my-vm`, or `ssh <host> '~/.local/bin/dot-agent-deck daemon status'`. With a systemd service, check that its unit keeps `Restart=on-failure` and run `systemctl --user restart dot-agent-deck.service` on the host.
+- **`… the daemon restarts only onto the copy it was started from. …`** The daemon runs as a service that starts another copy of DOT Deck than the one just upgraded. Nothing was stopped. On the host, update the copy the message names (for one inside the desktop app, update the app), then run the upgrade again.
 - **`… and it is still the daemon that was asked to restart`** Run `remote upgrade` again, or `dot-agent-deck daemon restart` on the host.
 - **`… another restart of it is already in progress.`** Wait for the other restart to finish.
-- **`… the remote command did not finish within 45s, so it was stopped`** (75s while restarting). While restarting, the daemon may have restarted anyway: run `dot-agent-deck connect my-vm` and `dot-agent-deck remote doctor my-vm`.
+- **`… the remote command did not finish within 45s, so it was stopped`** (100s while restarting). While restarting, the daemon may have restarted anyway: run `dot-agent-deck connect my-vm` and `dot-agent-deck remote doctor my-vm`.
 - **`Installed 0.40.0 on 'my-vm'. The daemon was not restarted, because 0.40.0 is too old to restart it from here; …`** You moved to an older release. It is installed and the daemon keeps running; `dot-agent-deck connect my-vm` restarts it onto that release.
 
 ## The upgrade offer on connect
