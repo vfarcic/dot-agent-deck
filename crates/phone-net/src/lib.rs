@@ -19,17 +19,20 @@ mod spawn;
 #[cfg(unix)]
 pub use process::*;
 #[cfg(unix)]
-pub use spawn::{command, spawn};
+pub use spawn::{Pipe, command, spawn};
 
 #[cfg(unix)]
 mod process {
-    use std::os::unix::net::UnixStream;
+    use std::io::{PipeReader, PipeWriter};
     use std::path::Path;
 
     use crate::{Refusal, lockdown};
 
-    /// The descriptor that holds the pipe to the daemon.
-    pub const PIPE_FD: i32 = 3;
+    /// What the daemon says. Two anonymous pipes and not a socket: `bind` and
+    /// `connect` on a local socket look up a path, whatever becomes of it.
+    pub const FROM_DAEMON: i32 = 3;
+    /// What the daemon hears.
+    pub const TO_DAEMON: i32 = 4;
 
     /// What the lockdown has to know. The daemon sends it through the pipe.
     #[derive(Clone, Copy, Debug)]
@@ -76,34 +79,51 @@ mod process {
         };
     }
 
-    /// A process without an environment and with no descriptor but the pipe.
+    /// A process without an environment and with no descriptor but the pipes.
     /// It is not confined yet.
     #[derive(Debug)]
     pub struct Prepared {
-        pipe: UnixStream,
+        from_daemon: PipeReader,
+        to_daemon: PipeWriter,
     }
 
     /// A process that is locked down and has checked it.
     #[derive(Debug)]
     pub struct Confined {
-        pipe: UnixStream,
+        from_daemon: PipeReader,
+        to_daemon: PipeWriter,
         applied: Applied,
     }
 
     /// The first thing `phone-net` does.
-    pub fn prepare() -> Result<Prepared, Refusal> {
-        let pipe = lockdown::prepare()?;
-        Ok(Prepared { pipe: pipe.into() })
+    ///
+    /// # Safety
+    ///
+    /// The process was started for this, and nothing ran in it before. It
+    /// takes over [`FROM_DAEMON`] and [`TO_DAEMON`], closes every other
+    /// descriptor and replaces the standard ones, and clears the environment.
+    /// So no other value may own a descriptor, nothing may hold a pointer into
+    /// the environment, and it is called once. A second thread is refused
+    /// before any of that happens.
+    pub unsafe fn prepare() -> Result<Prepared, Refusal> {
+        // SAFETY: the caller's promise is the same.
+        let (from_daemon, to_daemon) = unsafe { lockdown::prepare()? };
+        Ok(Prepared {
+            from_daemon: from_daemon.into(),
+            to_daemon: to_daemon.into(),
+        })
     }
 
     impl Prepared {
         /// To read [`Start`] from.
-        pub fn pipe(&self) -> &UnixStream {
-            &self.pipe
+        pub fn from_daemon(&self) -> &PipeReader {
+            &self.from_daemon
         }
 
         /// Locks the process down, for good, and checks that it is. It must
-        /// have one thread.
+        /// have one thread, and cannot start another later. Local sockets that
+        /// are open now, as tokio's are, can no longer be named, connected,
+        /// duplicated or passed on.
         pub fn confine(self, start: &Start) -> Result<Confined, Refusal> {
             self.apply(start, Layers::ALL)
         }
@@ -117,15 +137,20 @@ mod process {
         fn apply(self, start: &Start, layers: Layers) -> Result<Confined, Refusal> {
             let applied = lockdown::confine(start, layers)?;
             Ok(Confined {
-                pipe: self.pipe,
+                from_daemon: self.from_daemon,
+                to_daemon: self.to_daemon,
                 applied,
             })
         }
     }
 
     impl Confined {
-        pub fn pipe(&self) -> &UnixStream {
-            &self.pipe
+        pub fn from_daemon(&self) -> &PipeReader {
+            &self.from_daemon
+        }
+
+        pub fn to_daemon(&self) -> &PipeWriter {
+            &self.to_daemon
         }
 
         pub fn applied(&self) -> Applied {

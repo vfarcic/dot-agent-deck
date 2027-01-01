@@ -7,8 +7,9 @@
 //! error whether the file exists.
 
 use std::collections::BTreeMap;
+use std::os::fd::RawFd;
 
-use libc::c_long;
+use libc::{c_int, c_long};
 use seccompiler::{
     BackendError, BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition,
     SeccompFilter, SeccompRule,
@@ -16,13 +17,24 @@ use seccompiler::{
 
 type Rules = BTreeMap<c_long, Vec<SeccompRule>>;
 
-const NAMESPACES: libc::c_int = libc::CLONE_NEWNS
-    | libc::CLONE_NEWCGROUP
-    | libc::CLONE_NEWUTS
-    | libc::CLONE_NEWIPC
-    | libc::CLONE_NEWUSER
-    | libc::CLONE_NEWPID
-    | libc::CLONE_NEWNET;
+/// The socket options that QUIC over UDP and the connection to a relay set, as
+/// read in noq-udp 1.7.0 and netwatch 0.20.3. Others reach the firewall.
+const OPTIONS: &[(c_int, c_int)] = &[
+    (libc::SOL_SOCKET, libc::SO_RCVBUF),
+    (libc::SOL_SOCKET, libc::SO_SNDBUF),
+    (libc::IPPROTO_IP, libc::IP_RECVTOS),
+    (libc::IPPROTO_IP, libc::IP_PKTINFO),
+    (libc::IPPROTO_IP, libc::IP_MTU_DISCOVER),
+    (libc::IPPROTO_IPV6, libc::IPV6_V6ONLY),
+    (libc::IPPROTO_IPV6, libc::IPV6_RECVTCLASS),
+    (libc::IPPROTO_IPV6, libc::IPV6_RECVPKTINFO),
+    (libc::IPPROTO_IPV6, libc::IPV6_MTU_DISCOVER),
+    (libc::IPPROTO_UDP, libc::UDP_GRO),
+    (libc::IPPROTO_TCP, libc::TCP_NODELAY),
+];
+
+/// More local sockets than tokio has are not expected.
+const MOST_LOCAL_SOCKETS: usize = 8;
 
 /// Calls that are open whatever their arguments.
 const OPEN: &[c_long] = &[
@@ -33,17 +45,13 @@ const OPEN: &[c_long] = &[
     libc::SYS_writev,
     libc::SYS_close,
     libc::SYS_fstat,
-    // Sockets. `listen` and `accept` are missing on purpose.
-    libc::SYS_bind,
-    libc::SYS_connect,
+    // Sockets. `listen` and `accept` are missing on purpose,
+    // and the calls that pass a path or a descriptor have rules below.
     libc::SYS_shutdown,
     libc::SYS_getsockname,
     libc::SYS_getpeername,
     libc::SYS_getsockopt,
-    libc::SYS_setsockopt,
     libc::SYS_recvfrom,
-    libc::SYS_recvmsg,
-    libc::SYS_recvmmsg,
     // Waiting.
     libc::SYS_epoll_create1,
     libc::SYS_epoll_ctl,
@@ -71,10 +79,7 @@ const OPEN: &[c_long] = &[
     libc::SYS_mprotect,
     libc::SYS_madvise,
     libc::SYS_brk,
-    libc::SYS_membarrier,
-    // Threads and the process itself.
-    libc::SYS_set_robust_list,
-    libc::SYS_rseq,
+    // The process itself. Nothing that starts a thread.
     libc::SYS_sched_yield,
     libc::SYS_getpid,
     libc::SYS_gettid,
@@ -84,44 +89,44 @@ const OPEN: &[c_long] = &[
     libc::SYS_rt_sigreturn,
     libc::SYS_exit,
     libc::SYS_exit_group,
-    // The other filter answers this one.
-    libc::SYS_clone3,
 ];
 
-/// Adds both filters. Of two answers the kernel takes the stricter one. `hole`
-/// is a call that a test leaves open.
-pub(super) fn apply(tcp: bool, hole: Option<c_long>) -> Result<(), seccompiler::Error> {
-    let mut rules = rules(tcp, std::process::id())?;
+/// `local` are the local sockets that are open. `hole` is a call that a test
+/// leaves open.
+pub(super) fn apply(
+    tcp: bool,
+    local: &[RawFd],
+    hole: Option<c_long>,
+) -> Result<(), seccompiler::Error> {
+    let mut rules = rules(tcp, std::process::id(), local)?;
     rules.extend(hole.map(|call| (call, vec![])));
-    for filter in [no_clone3()?, allowed(rules)?] {
-        seccompiler::apply_filter_all_threads(&filter)?;
-    }
-    Ok(())
-}
-
-/// `clone3` passes its flags in memory, where a filter cannot see them. For
-/// `ENOSYS`, unlike `EPERM`, the C library goes back to `clone`.
-fn no_clone3() -> Result<BpfProgram, BackendError> {
-    SeccompFilter::new(
-        BTreeMap::from([(libc::SYS_clone3, vec![])]),
-        SeccompAction::Allow,
-        SeccompAction::Errno(libc::ENOSYS as u32),
-        std::env::consts::ARCH.try_into()?,
-    )?
-    .try_into()
-}
-
-fn allowed(rules: Rules) -> Result<BpfProgram, BackendError> {
-    SeccompFilter::new(
+    let filter: BpfProgram = SeccompFilter::new(
         rules,
         SeccompAction::Errno(libc::EPERM as u32),
         SeccompAction::Allow,
         std::env::consts::ARCH.try_into()?,
     )?
-    .try_into()
+    .try_into()?;
+    seccompiler::apply_filter_all_threads(&filter)
 }
 
-fn rules(tcp: bool, own_pid: u32) -> Result<Rules, BackendError> {
+fn rules(tcp: bool, own_pid: u32, local: &[RawFd]) -> Result<Rules, BackendError> {
+    if local.len() > MOST_LOCAL_SOCKETS {
+        return Err(BackendError::InvalidArgumentNumber);
+    }
+    // A rule for every descriptor but the local sockets. `bind` and `connect`
+    // on one tell by their error whether a path exists, even where they fail,
+    // and `bind` can take an abstract name. Copies of one, by `dup` or in a
+    // message to itself, would have a number that is not in this list.
+    let not_local = |mut conditions: Vec<SeccompCondition>| {
+        for fd in local {
+            conditions.push(compare(0, SeccompCmpOp::Ne, *fd)?);
+        }
+        if conditions.is_empty() {
+            conditions.push(masked(0, 0, 0)?);
+        }
+        SeccompRule::new(conditions)
+    };
     let mut rules: Rules = OPEN.iter().map(|call| (*call, vec![])).collect();
 
     // The protocol counts: Landlock's rule on ports does not hold for MPTCP,
@@ -146,6 +151,14 @@ fn rules(tcp: bool, own_pid: u32) -> Result<Rules, BackendError> {
     }
     rules.insert(libc::SYS_socket, socket);
 
+    for call in [
+        libc::SYS_bind,
+        libc::SYS_connect,
+        libc::SYS_recvmsg,
+        libc::SYS_recvmmsg,
+    ] {
+        rules.insert(call, vec![not_local(vec![])?]);
+    }
     // TCP Fast Open connects while it sends. Landlock looks at that only in
     // newer kernels (upstream from 7.2).
     for (call, flags) in [
@@ -153,29 +166,26 @@ fn rules(tcp: bool, own_pid: u32) -> Result<Rules, BackendError> {
         (libc::SYS_sendmsg, 2),
         (libc::SYS_sendmmsg, 3),
     ] {
-        rules.insert(call, one(masked(flags, libc::MSG_FASTOPEN, 0)?)?);
+        let slow = masked(flags, libc::MSG_FASTOPEN, 0)?;
+        rules.insert(call, vec![not_local(vec![slow])?]);
     }
+    let options = OPTIONS
+        .iter()
+        .map(|(level, name)| not_local(vec![is(1, *level)?, is(2, *name)?]));
+    rules.insert(libc::SYS_setsockopt, options.collect::<Result<_, _>>()?);
 
     // Not F_SETOWN and F_SETSIG, which send any signal to any process of the
     // same user. FIOSETOWN and SIOCSPGRP are the same as ioctls.
-    let commands = [
-        libc::F_GETFD,
-        libc::F_SETFD,
-        libc::F_GETFL,
-        libc::F_SETFL,
-        libc::F_DUPFD_CLOEXEC,
-    ];
-    rules.insert(libc::SYS_fcntl, any_of(1, &commands)?);
+    let mut commands = any_of(
+        1,
+        &[libc::F_GETFD, libc::F_SETFD, libc::F_GETFL, libc::F_SETFL],
+    )?;
+    commands.push(not_local(vec![is(1, libc::F_DUPFD_CLOEXEC)?])?);
+    rules.insert(libc::SYS_fcntl, commands);
     rules.insert(libc::SYS_ioctl, one(is(1, libc::FIONBIO as i32)?)?);
-
-    // Threads, and no processes or namespaces.
-    let thread = masked(0, libc::CLONE_THREAD | NAMESPACES, libc::CLONE_THREAD)?;
-    rules.insert(libc::SYS_clone, one(thread)?);
-    rules.insert(libc::SYS_prctl, one(is(0, libc::PR_SET_NAME)?)?);
 
     // `abort` signals its own process.
     rules.insert(libc::SYS_tgkill, one(is(0, own_pid as i32)?)?);
-    rules.insert(libc::SYS_sched_getaffinity, one(is(0, 0)?)?);
     // Reading its own limits, and setting none.
     let no_new_limit = SeccompCondition::new(2, SeccompCmpArgLen::Qword, SeccompCmpOp::Eq, 0)?;
     rules.insert(
@@ -227,7 +237,7 @@ mod tests {
     /// without the filter either: some systems switch them off.
     #[test]
     fn ways_around_the_filter_are_not_on_the_list() {
-        let rules = rules(true, 1).unwrap();
+        let rules = rules(true, 1, &[]).unwrap();
         for call in [
             libc::SYS_io_uring_setup,
             libc::SYS_io_uring_enter,
@@ -248,6 +258,8 @@ mod tests {
             libc::SYS_kcmp,
             libc::SYS_open_by_handle_at,
             libc::SYS_seccomp,
+            libc::SYS_clone,
+            libc::SYS_clone3,
         ] {
             assert!(!rules.contains_key(&call), "system call {call} is open");
         }

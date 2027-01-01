@@ -2,11 +2,9 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 
-use dot_agent_deck_phone_net::{Layers, PIPE_FD, Start, prepare, spawn};
+use dot_agent_deck_phone_net::{FROM_DAEMON, Layers, Start, TO_DAEMON, command, prepare, spawn};
 
 use crate::attempts;
 
@@ -27,19 +25,27 @@ fn phone_net() {
     let asked = read_request();
     let text = |key: &str| asked.get(key).cloned().unwrap_or_default();
     if text("mode") == "as-started" {
-        attempts::run(&asked);
+        attempts::run(&asked, None);
         return finish();
     }
     if text("mode") == "second-thread" {
         std::thread::spawn(|| std::thread::sleep(std::time::Duration::from_secs(60)));
     }
-    let prepared = prepare().unwrap_or_else(|refusal| refusal.exit());
-    if text("mode") == "bare" {
-        attempts::run(&asked);
-        return finish();
+    if text("mode") == "swapped" {
+        // SAFETY: all three are numbers, and the two pipes are open.
+        unsafe {
+            libc::dup2(FROM_DAEMON, 60);
+            libc::dup2(TO_DAEMON, FROM_DAEMON);
+            libc::dup2(60, TO_DAEMON);
+        }
     }
-    if text("run").contains("runtime") {
-        attempts::before_a_runtime();
+    // SAFETY: the process was started for this. What ran before owns nothing.
+    let prepared = unsafe { prepare() }.unwrap_or_else(|refusal| refusal.exit());
+    // As the real process will, so that its sockets are there to attack.
+    let runtime = (text("runtime") != "no").then(attempts::new_runtime);
+    if text("mode") == "bare" {
+        attempts::run(&asked, runtime.as_ref());
+        return finish();
     }
     let state_dir = PathBuf::from(text("state_dir"));
     let start = Start {
@@ -60,7 +66,7 @@ fn phone_net() {
     let confined = confined.unwrap_or_else(|refusal| refusal.exit());
     let applied = confined.applied();
     say(&format!("ready {} {:?}", applied.landlock, applied.tcp));
-    attempts::run(&asked);
+    attempts::run(&asked, runtime.as_ref());
     finish();
 }
 
@@ -70,23 +76,23 @@ fn finish() {
     say("done");
     let mut byte = 0u8;
     // SAFETY: one byte into a local.
-    unsafe { libc::read(PIPE_FD, (&raw mut byte).cast(), 1) };
+    unsafe { libc::read(FROM_DAEMON, (&raw mut byte).cast(), 1) };
 }
 
 pub fn say(line: &str) {
     let line = format!("{line}\n");
     // SAFETY: the buffer is a local of that length.
-    let wrote = unsafe { libc::write(PIPE_FD, line.as_ptr().cast(), line.len()) };
+    let wrote = unsafe { libc::write(TO_DAEMON, line.as_ptr().cast(), line.len()) };
     assert_eq!(wrote, line.len() as isize);
 }
 
-/// `key=value` lines up to an empty one, read before `prepare` owns the pipe.
+/// `key=value` lines up to an empty one, read before `prepare` owns the pipes.
 fn read_request() -> Asked {
     let mut text = Vec::new();
     while !text.ends_with(b"\n\n") {
         let mut byte = 0u8;
         // SAFETY: one byte into a local.
-        let got = unsafe { libc::read(PIPE_FD, (&raw mut byte).cast(), 1) };
+        let got = unsafe { libc::read(FROM_DAEMON, (&raw mut byte).cast(), 1) };
         assert_eq!(got, 1, "the request ended early");
         text.push(byte);
     }
@@ -117,7 +123,7 @@ fn victim() {
 
 /// Stands in for the daemon: it has a marker in its environment and one more
 /// connection open, starts `phone-net`, and passes the request on. With
-/// `leaky` it does not use the library to start it.
+/// `leaky` it also passes its environment on.
 fn daemon() {
     let exe = std::env::current_exe().unwrap();
     let mut request = String::new();
@@ -128,34 +134,28 @@ fn daemon() {
     // SAFETY: `other` is open.
     assert!(unsafe { libc::dup2(other.as_raw_fd(), 77) } == 77);
 
-    let (mut child, mut pipe) = if std::env::args().nth(2).as_deref() == Some("leaky") {
-        let (ours, theirs) = UnixStream::pair().unwrap();
-        let mut command = Command::new(&exe);
-        command.arg("phone-net").stdin(Stdio::null());
-        // SAFETY: `dup2` is async-signal-safe and the closure owns `theirs`.
-        unsafe {
-            command.pre_exec(move || {
-                if libc::dup2(theirs.as_raw_fd(), PIPE_FD) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        (command.spawn().unwrap(), ours)
-    } else {
-        spawn(&exe).unwrap()
-    };
+    let (mut child, mut to_child, from_child) =
+        if std::env::args().nth(2).as_deref() == Some("leaky") {
+            let (from_daemon, to_child) = std::io::pipe().unwrap();
+            let (from_child, to_daemon) = std::io::pipe().unwrap();
+            let child = command(&exe, from_daemon.into(), to_daemon.into())
+                .envs(std::env::vars_os())
+                .spawn();
+            (child.unwrap(), to_child, from_child)
+        } else {
+            let (child, pipe) = spawn(&exe).unwrap();
+            (child, pipe.to_child, pipe.from_child)
+        };
     // The child waits for the request, so this is what it was started with.
     let environment = std::fs::read(format!("/proc/{}/environ", child.id())).unwrap();
     println!("environment {}", environment.escape_ascii());
-    pipe.write_all(request.as_bytes()).unwrap();
-    for line in BufReader::new(pipe.try_clone().unwrap()).lines() {
-        let Ok(line) = line else { break };
+    to_child.write_all(request.as_bytes()).unwrap();
+    for line in BufReader::new(from_child).lines().map_while(Result::ok) {
         println!("{line}");
         if line == "done" {
             break;
         }
     }
-    drop(pipe);
+    drop(to_child);
     println!("exit {}", child.wait().unwrap().code().unwrap_or(-1));
 }

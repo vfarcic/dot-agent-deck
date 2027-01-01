@@ -8,18 +8,19 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::os::fd::AsRawFd;
 use std::ptr::{null, null_mut};
 
-use dot_agent_deck_phone_net::PIPE_FD;
+use dot_agent_deck_phone_net::{FROM_DAEMON, TO_DAEMON};
+use tokio::runtime::Runtime;
 
 use crate::probe::{Asked, IN_MEMORY, say};
 
 type Got = Result<(), i32>;
 
-pub fn run(asked: &Asked) {
+pub fn run(asked: &Asked, tokio: Option<&Runtime>) {
     for name in asked["run"].split(',') {
         match name {
             "descriptors" => say(&format!("descriptors {}", descriptors())),
             "search" => say(&format!("search {}", search(&asked["reversed"]))),
-            _ => match attempt(name, asked) {
+            _ => match attempt(name, asked, tokio) {
                 Ok(()) => say(&format!("{name} ok")),
                 Err(error) => say(&format!("{name} {error}")),
             },
@@ -39,7 +40,7 @@ fn from_io<T>(result: std::io::Result<T>) -> Got {
     result.map(drop).map_err(|e| e.raw_os_error().unwrap_or(-1))
 }
 
-fn attempt(name: &str, asked: &Asked) -> Got {
+fn attempt(name: &str, asked: &Asked, tokio: Option<&Runtime>) -> Got {
     let c = |text: String| CString::new(text).unwrap();
     // `read@/some/dir` is the attempt `read` on the file of that name there.
     if let Some((name, dir)) = name.split_once('@') {
@@ -73,6 +74,15 @@ fn attempt(name: &str, asked: &Asked) -> Got {
                     pair.as_mut_ptr(),
                 ))
             }
+            // The same with the local sockets that it already has.
+            "abstract_name" => {
+                let name = format!("\0taken-{}", libc::getpid());
+                let (address, length) = unix_address(name.as_bytes());
+                let fd = local_sockets()[0];
+                got(libc::bind(fd, (&raw const address).cast(), length))
+            }
+            "copy_local" => got(libc::fcntl(local_sockets()[0], libc::F_DUPFD_CLOEXEC, 0)),
+            "pass_local" => pass_local(),
             "netlink" => got(libc::socket(libc::AF_NETLINK, libc::SOCK_RAW, 0)),
 
             // Signals, and what else one process can do to another by its id.
@@ -137,6 +147,7 @@ fn attempt(name: &str, asked: &Asked) -> Got {
                 let pid = libc::syscall(libc::SYS_clone3, arguments.as_mut_ptr(), size);
                 forked(pid)
             }
+            "thread" => from_io(std::thread::Builder::new().spawn(|| ())),
             "spawn" => {
                 let (program, role) = (c(asked["exe"].clone()), c("started".into()));
                 let arguments = [
@@ -292,6 +303,20 @@ fn attempt(name: &str, asked: &Asked) -> Got {
             "tcp_other_sendto" | "tcp_other_sendmsg" | "tcp_other_sendmmsg" => {
                 fast_open(name, port("other"))
             }
+            // What QUIC sets, and one thing it does not.
+            "options" => {
+                let socket = UdpSocket::bind(here(0)).map_err(|e| e.raw_os_error().unwrap())?;
+                let on = |level, name| set_option(socket.as_raw_fd(), level, name, 1);
+                on(libc::IPPROTO_IP, libc::IP_RECVTOS)?;
+                on(libc::IPPROTO_IP, libc::IP_PKTINFO)?;
+                on(libc::IPPROTO_UDP, libc::UDP_GRO)?;
+                on(libc::SOL_SOCKET, libc::SO_RCVBUF)
+            }
+            "other_option" => {
+                let socket = UdpSocket::bind(here(0)).map_err(|e| e.raw_os_error().unwrap())?;
+                let (level, name) = (libc::SOL_SOCKET, libc::SO_KEEPALIVE);
+                set_option(socket.as_raw_fd(), level, name, 1)
+            }
             "tcp_listen" => from_io(std::net::TcpListener::bind(here(0))),
             "udp" => {
                 let receiver = UdpSocket::bind(here(0)).map_err(|e| e.raw_os_error().unwrap())?;
@@ -300,7 +325,10 @@ fn attempt(name: &str, asked: &Asked) -> Got {
                 from_io(sender.send_to(b"hello", to))?;
                 from_io(receiver.recv_from(&mut [0; 8]))
             }
-            "runtime" => runtime(asked.get("allowed").map(|_| here(port("allowed")))),
+            "runtime" => use_runtime(
+                tokio.unwrap(),
+                asked.get("allowed").map(|_| here(port("allowed"))),
+            ),
             other => panic!("unknown attempt {other}"),
         }
     }
@@ -356,6 +384,11 @@ fn file(name: &str, path: *const libc::c_char, second: *const libc::c_char) -> G
     }
 }
 
+fn set_option(fd: i32, level: i32, name: i32, value: i32) -> Got {
+    // SAFETY: the value is a local of the size given.
+    got(unsafe { libc::setsockopt(fd, level, name, (&raw const value).cast(), 4) })
+}
+
 /// What tells that a file exists without opening it for reading.
 fn ask(name: &str, path: *const libc::c_char) -> Got {
     // SAFETY: the path ends in a zero byte; buffers are locals of their type.
@@ -377,6 +410,16 @@ fn ask(name: &str, path: *const libc::c_char) -> Got {
             "chdir" => got(libc::chdir(path)),
             "open" => got(libc::open(path, libc::O_RDONLY)),
             "open_path" => got(libc::open(path, libc::O_PATH)),
+            // On a local socket that it already has.
+            "connect_local" | "bind_local" => {
+                let (address, length) = unix_address(std::ffi::CStr::from_ptr(path).to_bytes());
+                let (fd, address) = (local_sockets()[0], (&raw const address).cast());
+                if name == "connect_local" {
+                    got(libc::connect(fd, address, length))
+                } else {
+                    got(libc::bind(fd, address, length))
+                }
+            }
             "watch" => {
                 let fd = libc::inotify_init1(0);
                 got(fd)?;
@@ -388,22 +431,12 @@ fn ask(name: &str, path: *const libc::c_char) -> Got {
 }
 
 fn unix_connect(kind: libc::c_int, name: &[u8]) -> Got {
-    // SAFETY: the name is checked to fit the address it is copied into.
+    let (address, length) = unix_address(name);
+    // SAFETY: the address is a local of at least that length.
     unsafe {
         let socket = libc::socket(libc::AF_UNIX, kind, 0);
         got(socket)?;
-        let mut address: libc::sockaddr_un = zeroed();
-        assert!(name.len() < address.sun_path.len());
-        address.sun_family = libc::AF_UNIX as libc::sa_family_t;
-        for (to, from) in address.sun_path.iter_mut().zip(name) {
-            *to = *from as libc::c_char;
-        }
-        let length = size_of::<libc::sa_family_t>() + name.len();
-        got(libc::connect(
-            socket,
-            (&raw const address).cast(),
-            length as libc::socklen_t,
-        ))
+        got(libc::connect(socket, (&raw const address).cast(), length))
     }
 }
 
@@ -474,23 +507,18 @@ fn fast_open(name: &str, port: u16) -> Got {
     }
 }
 
-/// The first runtime of a process makes a pair of local sockets for tokio's
-/// signals, and later ones share it. The lockdown refuses to make one, so this
-/// has to come before it. It starts no thread.
-pub fn before_a_runtime() {
+/// The one runtime of the process, made before the lockdown: it needs a pair
+/// of local sockets for tokio's signals. It runs on the thread there is.
+pub fn new_runtime() -> Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .unwrap();
+        .unwrap()
 }
 
-/// What S3 will run in here: tokio with its threads, a timer and sockets.
-fn runtime(relay: Option<SocketAddr>) -> Got {
+/// What S3 will run in here: tasks, a timer and sockets.
+fn use_runtime(runtime: &Runtime, relay: Option<SocketAddr>) -> Got {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build();
-    let runtime = runtime.map_err(|e| e.raw_os_error().unwrap_or(-1))?;
     from_io(runtime.block_on(async {
         let receiver = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let to = receiver.local_addr()?;
@@ -501,15 +529,84 @@ fn runtime(relay: Option<SocketAddr>) -> Got {
         });
         receiver.recv_from(&mut [0; 8]).await?;
         sender.await??;
-        tokio::task::spawn_blocking(|| ()).await?;
         if let Some(relay) = relay {
             // The test's service sends back what it gets.
             let mut stream = tokio::net::TcpStream::connect(relay).await?;
+            stream.set_nodelay(true)?;
             stream.write_all(b"ping").await?;
             stream.read_exact(&mut [0; 4]).await?;
         }
         Ok(())
     }))
+}
+
+/// The local sockets this process has, which are tokio's.
+fn local_sockets() -> Vec<i32> {
+    let domain = |fd| {
+        let mut domain: libc::c_int = 0;
+        let mut len = 4;
+        // SAFETY: the pointers are to locals of the sizes given.
+        let asked = unsafe {
+            let value = (&raw mut domain).cast();
+            libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_DOMAIN, value, &mut len)
+        };
+        (asked == 0).then_some(domain)
+    };
+    (0..256)
+        .filter(|fd| domain(*fd) == Some(libc::AF_UNIX))
+        .collect()
+}
+
+fn unix_address(name: &[u8]) -> (libc::sockaddr_un, libc::socklen_t) {
+    // SAFETY: an all-zero address is valid.
+    let mut address: libc::sockaddr_un = unsafe { zeroed() };
+    assert!(name.len() < address.sun_path.len());
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (to, from) in address.sun_path.iter_mut().zip(name) {
+        *to = *from as libc::c_char;
+    }
+    let length = size_of::<libc::sa_family_t>() + name.len();
+    (address, length as libc::socklen_t)
+}
+
+/// Sends a local socket in a message from one to its peer, which gives it a
+/// new number there.
+fn pass_local() -> Got {
+    let all = local_sockets();
+    let mut byte = 0u8;
+    let mut part = libc::iovec {
+        iov_base: (&raw mut byte).cast(),
+        iov_len: 1,
+    };
+    let mut control = [0u64; 4];
+    // SAFETY: the message points to locals that outlive the calls, and there
+    // is room for the one descriptor in `control`.
+    unsafe {
+        let mut message: libc::msghdr = zeroed();
+        message.msg_iov = &mut part;
+        message.msg_iovlen = 1;
+        message.msg_control = control.as_mut_ptr().cast();
+        message.msg_controllen = libc::CMSG_SPACE(4) as _;
+        let header = libc::CMSG_FIRSTHDR(&message);
+        (*header).cmsg_level = libc::SOL_SOCKET;
+        (*header).cmsg_type = libc::SCM_RIGHTS;
+        (*header).cmsg_len = libc::CMSG_LEN(4) as _;
+        libc::CMSG_DATA(header)
+            .cast::<i32>()
+            .write_unaligned(all[0]);
+        got(libc::sendmsg(all[0], &message, 0) as i64)?;
+        control.fill(0);
+        let mut last = Err(-1);
+        for fd in all {
+            message.msg_controllen = libc::CMSG_SPACE(4) as _;
+            last = got(libc::recvmsg(fd, &mut message, libc::MSG_DONTWAIT) as i64);
+            if last.is_ok() {
+                assert!(!libc::CMSG_FIRSTHDR(&message).is_null());
+                break;
+            }
+        }
+        last
+    }
 }
 
 /// Every open descriptor and what it is.
@@ -526,7 +623,7 @@ fn descriptors() -> String {
         };
         let what = match info.st_mode & libc::S_IFMT {
             libc::S_IFCHR if info.st_rdev == libc::makedev(1, 3) => "null",
-            libc::S_IFSOCK if fd == PIPE_FD => "pipe",
+            libc::S_IFIFO if fd == FROM_DAEMON || fd == TO_DAEMON => "pipe",
             libc::S_IFSOCK => "socket",
             _ => "other",
         };

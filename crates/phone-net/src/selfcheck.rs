@@ -3,6 +3,7 @@
 //! as a missing file, proves nothing.
 
 use std::ffi::{CStr, CString};
+use std::os::fd::RawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -20,7 +21,7 @@ pub(crate) fn files_refused(state_dir: &Path, error: i32) -> Result<(), Refusal>
 }
 
 /// After the whole lockdown. `EPERM` is the filter's answer.
-pub(crate) fn all_refused(start: &Start, tcp: Tcp) -> Result<(), Refusal> {
+pub(crate) fn all_refused(start: &Start, tcp: Tcp, local: &[RawFd]) -> Result<(), Refusal> {
     files_refused(start.state_dir, libc::EPERM)?;
     // SAFETY: each call takes numbers, or pointers to what lives through it.
     unsafe {
@@ -29,6 +30,13 @@ pub(crate) fn all_refused(start: &Start, tcp: Tcp) -> Result<(), Refusal> {
             libc::EPERM,
             Refusal::CheckLocalSockets,
         )?;
+        for fd in local {
+            refused(
+                result(libc::connect(*fd, std::ptr::null(), 0).into()),
+                libc::EPERM,
+                Refusal::CheckLocalSockets,
+            )?;
+        }
         // -1 is every process of this account, the daemon among them. Signal
         // 0 only asks whether it could be sent.
         refused(
@@ -45,9 +53,12 @@ pub(crate) fn all_refused(start: &Start, tcp: Tcp) -> Result<(), Refusal> {
             libc::EPERM,
             Refusal::CheckPrograms,
         )?;
-        let stream = result(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0).into());
         match tcp {
-            Tcp::Refused => refused(stream, libc::EPERM, Refusal::CheckTcp),
+            Tcp::Refused => {
+                // A socket, should there be one, ends with the process.
+                let stream = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+                refused(result(stream.into()), libc::EPERM, Refusal::CheckTcp)
+            }
             Tcp::AnyPort => Ok(()),
             Tcp::RelayPort => {
                 let other = if start.relay_port == Some(1) { 2 } else { 1 };

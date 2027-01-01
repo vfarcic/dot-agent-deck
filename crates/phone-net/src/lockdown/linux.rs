@@ -7,7 +7,8 @@
 //! What stays open: UDP to anywhere, this computer included, and TCP to the
 //! relay's port at any address, because Landlock's rule names a port only.
 
-use std::os::fd::{FromRawFd, OwnedFd};
+use std::io;
+use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::ptr;
 
 use landlock::{
@@ -17,7 +18,7 @@ use landlock::{
 
 use super::seccomp;
 use crate::selfcheck;
-use crate::{Applied, Layers, PIPE_FD, Refusal, Start, Tcp};
+use crate::{Applied, FROM_DAEMON, Layers, Refusal, Start, TO_DAEMON, Tcp};
 
 const MAX_ADDRESS_SPACE: u64 = 1 << 30;
 const MAX_DESCRIPTORS: u64 = 256;
@@ -26,53 +27,94 @@ const MAX_DESCRIPTORS: u64 = 256;
 /// refuse iroh every datagram until this module allows them.
 const NEWEST_LEVEL: u8 = 9;
 
-pub(crate) fn prepare() -> Result<OwnedFd, Refusal> {
-    check_pipe()?;
-    close_descriptors()?;
-    empty_environment()?;
-    // SAFETY: `check_pipe` saw that it is open, and nothing else here owns it.
-    Ok(unsafe { OwnedFd::from_raw_fd(PIPE_FD) })
-}
-
-/// A stream socket stays with its peer. A datagram socket could be connected
-/// to, or send to, any other local socket, and no later rule would stop it.
-fn check_pipe() -> Result<(), Refusal> {
-    let option = |name| {
-        let mut value: libc::c_int = 0;
-        let mut len = size_of_val(&value) as libc::socklen_t;
-        // SAFETY: the pointers are to locals of the sizes given.
-        let got = unsafe {
-            libc::getsockopt(
-                PIPE_FD,
-                libc::SOL_SOCKET,
-                name,
-                (&raw mut value).cast(),
-                &mut len,
-            )
-        };
-        (got == 0).then_some(value)
-    };
-    // SAFETY: an all-zero address is valid, and the length is its size.
-    let connected = unsafe {
-        let mut peer: libc::sockaddr_un = std::mem::zeroed();
-        let mut len = size_of_val(&peer) as libc::socklen_t;
-        libc::getpeername(PIPE_FD, (&raw mut peer).cast(), &mut len) == 0
-    };
-    if option(libc::SO_DOMAIN) == Some(libc::AF_UNIX)
-        && option(libc::SO_TYPE) == Some(libc::SOCK_STREAM)
-        && connected
-    {
-        Ok(())
-    } else {
-        Err(Refusal::Pipe)
+/// # Safety
+///
+/// As [`crate::prepare`].
+pub(crate) unsafe fn prepare() -> Result<(OwnedFd, OwnedFd), Refusal> {
+    one_thread()?;
+    unprivileged()?;
+    check_pipes()?;
+    // SAFETY: there is one thread, and the caller promises the rest.
+    unsafe {
+        close_descriptors()?;
+        empty_environment()?;
+        Ok((
+            OwnedFd::from_raw_fd(FROM_DAEMON),
+            OwnedFd::from_raw_fd(TO_DAEMON),
+        ))
     }
 }
 
-fn close_descriptors() -> Result<(), Refusal> {
-    // SAFETY: nothing in this process owns a descriptor yet: it is the first
-    // thing it does.
+/// `no_new_privs` keeps a process from getting privileges, and takes none
+/// away. With the right ones it could change this computer's firewall through
+/// an ordinary socket.
+fn unprivileged() -> Result<(), Refusal> {
+    // SAFETY: these calls take nothing.
+    if unsafe { libc::getuid() == 0 || libc::geteuid() == 0 } {
+        return Err(Refusal::Privileged);
+    }
+    if !may_be_given_up(held_capabilities()?) {
+        return Err(Refusal::Privileged);
+    }
+    capabilities(libc::SYS_capset, &mut [0; 6])?;
+    if held_capabilities()? == [0, 0] {
+        Ok(())
+    } else {
+        Err(Refusal::Privileged)
+    }
+}
+
+/// Lets a program wake the computer from sleep. systemd gives it to ordinary
+/// graphical sessions, so it is given up and not refused.
+const WAKE_ALARM: u64 = 1 << 35;
+
+fn may_be_given_up(held: [u64; 2]) -> bool {
+    held.iter().all(|set| set & !WAKE_ALARM == 0)
+}
+
+/// The effective and the permitted set.
+fn held_capabilities() -> Result<[u64; 2], Refusal> {
+    let mut sets = [u32::MAX; 6];
+    capabilities(libc::SYS_capget, &mut sets)?;
+    let set = |kind: usize| u64::from(sets[kind]) | u64::from(sets[kind + 3]) << 32;
+    Ok([set(0), set(1)])
+}
+
+/// `capget` or `capset`. Twice effective, permitted and inheritable: first the
+/// lower 32 capabilities, then the upper ones.
+fn capabilities(call: libc::c_long, sets: &mut [u32; 6]) -> Result<(), Refusal> {
+    // _LINUX_CAPABILITY_VERSION_3, and 0 for this process.
+    let mut header = [0x2008_0522u32, 0];
+    // SAFETY: both point to locals of the size this version has.
+    match unsafe { libc::syscall(call, header.as_mut_ptr(), sets.as_mut_ptr()) } {
+        0 => Ok(()),
+        _ => Err(Refusal::Privileged),
+    }
+}
+
+fn check_pipes() -> Result<(), Refusal> {
+    for (fd, mode) in [(FROM_DAEMON, libc::O_RDONLY), (TO_DAEMON, libc::O_WRONLY)] {
+        // SAFETY: an all-zero `stat` is valid, and the call fills it.
+        let fits = unsafe {
+            let mut info: libc::stat = std::mem::zeroed();
+            libc::fstat(fd, &mut info) == 0
+                && info.st_mode & libc::S_IFMT == libc::S_IFIFO
+                && libc::fcntl(fd, libc::F_GETFL) & libc::O_ACCMODE == mode
+        };
+        if !fits {
+            return Err(Refusal::Pipe);
+        }
+    }
+    Ok(())
+}
+
+/// # Safety
+///
+/// No value owns a descriptor.
+unsafe fn close_descriptors() -> Result<(), Refusal> {
+    // SAFETY: the caller's promise.
     unsafe {
-        if libc::close_range(PIPE_FD as u32 + 1, u32::MAX, 0) != 0 {
+        if libc::close_range(TO_DAEMON as u32 + 1, u32::MAX, 0) != 0 {
             return Err(Refusal::Descriptors);
         }
         let null = libc::open(c"/dev/null".as_ptr(), libc::O_RDWR);
@@ -91,11 +133,14 @@ fn close_descriptors() -> Result<(), Refusal> {
     Ok(())
 }
 
-fn empty_environment() -> Result<(), Refusal> {
+/// # Safety
+///
+/// There is one thread, and nothing points into the environment.
+unsafe fn empty_environment() -> Result<(), Refusal> {
     unsafe extern "C" {
         static environ: *const *const libc::c_char;
     }
-    // SAFETY: there is one thread, so nothing changes the list meanwhile.
+    // SAFETY: the caller's promise.
     unsafe {
         if !environ.is_null() && !(*environ).is_null() {
             return Err(Refusal::Environment);
@@ -109,6 +154,8 @@ fn empty_environment() -> Result<(), Refusal> {
 
 pub(crate) fn confine(start: &Start, layers: Layers) -> Result<Applied, Refusal> {
     one_thread()?;
+    // While `/proc` can still be read. Nothing opens another one below.
+    let local = local_sockets().map_err(|_| Refusal::Descriptors)?;
     limits()?;
     let level = landlock_level(layers)?;
     if level > 0 {
@@ -126,8 +173,9 @@ pub(crate) fn confine(start: &Start, layers: Layers) -> Result<Applied, Refusal>
         _ => Tcp::AnyPort,
     };
     if layers.seccomp {
-        seccomp::apply(start.relay_port.is_some(), layers.hole).map_err(|_| Refusal::Seccomp)?;
-        selfcheck::all_refused(start, tcp)?;
+        seccomp::apply(start.relay_port.is_some(), &local, layers.hole)
+            .map_err(|_| Refusal::Seccomp)?;
+        selfcheck::all_refused(start, tcp, &local)?;
     }
     Ok(Applied {
         landlock: level,
@@ -135,12 +183,48 @@ pub(crate) fn confine(start: &Start, layers: Layers) -> Result<Applied, Refusal>
     })
 }
 
-/// Both layers hold for a thread and what it starts, not for its siblings.
+/// Landlock holds for a thread and what it starts, not for its siblings.
 fn one_thread() -> Result<(), Refusal> {
-    match std::fs::read_dir("/proc/self/task").map(Iterator::count) {
+    let threads = std::fs::read_dir("/proc/self/task").and_then(count);
+    match threads {
         Ok(1) => Ok(()),
         _ => Err(Refusal::Threads),
     }
+}
+
+/// An entry that could not be read is an error, not one more or one less.
+fn count<T>(mut entries: impl Iterator<Item = io::Result<T>>) -> io::Result<usize> {
+    entries.try_fold(0, |so_far, entry| entry.map(|_| so_far + 1))
+}
+
+/// The local sockets that are open, which are tokio's.
+fn local_sockets() -> io::Result<Vec<RawFd>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir("/proc/self/fd")? {
+        let name = entry?.file_name();
+        let fd: RawFd = name
+            .to_str()
+            .and_then(|name| name.parse().ok())
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let mut domain: libc::c_int = 0;
+        let mut len = size_of_val(&domain) as libc::socklen_t;
+        // SAFETY: the pointers are to locals of the sizes given.
+        let asked = unsafe {
+            let value = (&raw mut domain).cast();
+            libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_DOMAIN, value, &mut len)
+        };
+        match (asked, domain) {
+            (0, libc::AF_INET | libc::AF_INET6) => {}
+            (0, _) => found.push(fd),
+            _ => {
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() != Some(libc::ENOTSOCK) {
+                    return Err(error);
+                }
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// The limits, and two settings that last: no new privileges, and not
@@ -152,6 +236,10 @@ fn limits() -> Result<(), Refusal> {
         (libc::RLIMIT_CORE, 0),
         (libc::RLIMIT_AS, MAX_ADDRESS_SPACE),
         (libc::RLIMIT_NOFILE, MAX_DESCRIPTORS),
+        // No thread and no process, should the filter let one through. The
+        // kernel compares it with all of this user's, so nothing between 0 and
+        // "no limit" would hold on a busy computer.
+        (libc::RLIMIT_NPROC, 0),
     ] {
         let mut now = libc::rlimit {
             rlim_cur: u64::MAX,
@@ -222,4 +310,26 @@ fn landlock(level: u8, relay_port: Option<u16>) -> Result<RulesetStatus, Ruleset
         ruleset = ruleset.add_rule(NetPort::new(port, AccessNet::ConnectTcp))?;
     }
     Ok(ruleset.restrict_self()?.ruleset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_capability_is_refused_in_either_set() {
+        const NET_ADMIN: u64 = 1 << 12;
+        assert!(may_be_given_up([0, 0]));
+        assert!(may_be_given_up([WAKE_ALARM, WAKE_ALARM]));
+        assert!(!may_be_given_up([NET_ADMIN, 0]));
+        assert!(!may_be_given_up([0, NET_ADMIN | WAKE_ALARM]));
+    }
+
+    #[test]
+    fn a_thread_that_cannot_be_read_is_not_counted_as_one() {
+        let broken = || io::Error::other("broken");
+        assert_eq!(count([Ok(())].into_iter()).unwrap(), 1);
+        assert!(count([Err::<(), _>(broken())].into_iter()).is_err());
+        assert!(count([Ok(()), Err(broken())].into_iter()).is_err());
+    }
 }

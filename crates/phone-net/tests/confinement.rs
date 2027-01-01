@@ -4,8 +4,9 @@
 #![cfg(target_os = "linux")]
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, TcpListener};
+use std::io::{BufRead, BufReader, PipeWriter, Read, Write};
+use std::net::TcpListener;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixDatagram, UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -13,10 +14,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use dot_agent_deck_phone_net::{Refusal, command, spawn};
+use dot_agent_deck_phone_net::{Pipe, Refusal, command, spawn};
 use landlock::{AccessFs, CompatLevel, Compatible, Ruleset, RulesetAttr};
 use seccompiler::{
-    SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter, SeccompRule,
+    BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
+    SeccompRule,
 };
 use spec::spec;
 
@@ -36,6 +38,24 @@ enum Lockdown {
     Full,
     /// Landlock up to this level (0 for none), with or without seccomp.
     Part(u8, bool),
+}
+
+/// Reads with a limit, so that a process that says nothing is a failure.
+struct Patient<T>(T);
+
+impl<T: Read + AsRawFd> Read for Patient<T> {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        let mut waits = libc::pollfd {
+            fd: self.0.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one entry, which is a local.
+        match unsafe { libc::poll(&mut waits, 1, PATIENCE.as_millis() as i32) } {
+            0 => panic!("the process said nothing for {PATIENCE:?}"),
+            _ => self.0.read(bytes),
+        }
+    }
 }
 
 /// A process of ours that ends with the test.
@@ -68,18 +88,21 @@ impl Process {
 
 struct Run {
     process: Process,
-    pipe: UnixStream,
+    to_child: PipeWriter,
     lines: Vec<String>,
 }
 
 impl Run {
     /// Sends the request and reads until `done` or the end.
-    fn new(process: Process, pipe: UnixStream, request: &str) -> Self {
-        pipe.set_read_timeout(Some(PATIENCE)).unwrap();
+    fn new(process: Process, pipe: Pipe, request: &str) -> Self {
+        let Pipe {
+            mut to_child,
+            from_child,
+        } = pipe;
         // The process may have ended already, which its exit code will tell.
-        let _ = (&pipe).write_all(request.as_bytes());
+        let _ = to_child.write_all(request.as_bytes());
         let mut lines = Vec::new();
-        for line in BufReader::new(&pipe).lines() {
+        for line in BufReader::new(Patient(from_child)).lines() {
             let Ok(line) = line else { break };
             if line == "done" {
                 break;
@@ -88,7 +111,7 @@ impl Run {
         }
         Self {
             process,
-            pipe,
+            to_child,
             lines,
         }
     }
@@ -115,7 +138,7 @@ impl Run {
     }
 
     fn end(mut self) -> ExitStatus {
-        let _ = self.pipe.shutdown(Shutdown::Both);
+        drop(self.to_child);
         self.process.wait()
     }
 }
@@ -164,6 +187,8 @@ const QUESTIONS: &[&str] = &[
     "open",
     "open_path",
     "watch",
+    "connect_local",
+    "bind_local",
 ];
 const LOCAL_SOCKETS: &[&str] = &[
     "unix_stream",
@@ -171,6 +196,9 @@ const LOCAL_SOCKETS: &[&str] = &[
     "unix_abstract",
     "socketpair",
     "netlink",
+    "abstract_name",
+    "copy_local",
+    "pass_local",
 ];
 const SIGNALS: &[&str] = &[
     "signal_parent",
@@ -191,6 +219,7 @@ const SIGNALS: &[&str] = &[
 const PROCESSES: &[&str] = &[
     "fork",
     "fork3",
+    "thread",
     "spawn",
     "unshare",
     "memfd",
@@ -324,12 +353,14 @@ fn start_victim() -> (Process, (usize, usize)) {
         .spawn()
         .unwrap();
     let mut line = String::new();
-    BufReader::new(child.stdout.as_mut().unwrap())
+    let output = child.stdout.take().unwrap();
+    let process = Process(child);
+    BufReader::new(Patient(output))
         .read_line(&mut line)
         .unwrap();
     let (one, two) = line.trim().split_once(' ').unwrap();
     let addresses = (one.parse().unwrap(), two.parse().unwrap());
-    (Process(child), addresses)
+    (process, addresses)
 }
 
 /// A TCP service on this computer that sends back what it gets.
@@ -363,11 +394,7 @@ fn refused_only_when_confined(attempts: impl Fn(&Targets) -> Vec<String>) {
         let asked = attempts(&targets);
         let run = targets.run(Lockdown::Bare, &asked);
         for name in &asked {
-            assert_eq!(
-                run.answers().get(name),
-                Some(&Ok(())),
-                "{name}, not confined"
-            );
+            assert_works(name, run.answers().get(name), "not confined");
         }
         let targets = Targets::new(relay);
         let asked = attempts(&targets);
@@ -375,24 +402,126 @@ fn refused_only_when_confined(attempts: impl Fn(&Targets) -> Vec<String>) {
         for name in &asked {
             assert_eq!(
                 run.answers().get(name),
-                Some(&Err(refusal_of(name))),
+                Some(&Err(EPERM)),
                 "{name}, confined, relay: {relay}"
             );
         }
     }
 }
 
-fn refusal_of(name: &str) -> i32 {
-    match name {
-        "fork3" => libc::ENOSYS,
-        _ => EPERM,
+/// An attempt without the lockdown has to work, or its refusal proves nothing.
+/// The exception is a computer whose kernel or container does not offer what
+/// it needs. That is said by name, and is never accepted in CI.
+fn assert_works(name: &str, got: Option<&Got>, when: &str) {
+    if got == Some(&Ok(())) {
+        return;
     }
+    let in_ci = std::env::var_os("CI").is_some();
+    assert!(
+        matches!(got, Some(Err(_))) && !in_ci && is_missing_here(name),
+        "{name}, {when}: {got:?}"
+    );
+    eprintln!(
+        "NO BASELINE: this computer does not offer what `{name}` needs, so only its refusal is checked"
+    );
 }
 
-/// Scenario: The locked-down process tries to read, write, create, rename and
-/// delete files in a home and a state directory. Each attempt worked just
-/// before in the same process without the lockdown, and now each is refused
-/// and the files are unchanged.
+/// Asks the system itself, not the probe, whether an optional feature is
+/// missing. Each call is made so that it fails in a known way where the
+/// feature is there.
+fn is_missing_here(name: &str) -> bool {
+    // From 2 on, Yama leaves all of these to an administrator.
+    let looks_into = [
+        "trace",
+        "read_memory",
+        "write_memory",
+        "memory_file",
+        "take_descriptor",
+    ];
+    let scope = std::fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope");
+    if looks_into.contains(&name) && scope.is_ok_and(|scope| scope.trim() >= "2") {
+        return true;
+    }
+    let none = std::ptr::null::<libc::c_void>();
+    // SAFETY: the calls get no valid pointer, descriptor or process.
+    let (returned, if_there) = unsafe {
+        match name {
+            "add_key" => (
+                libc::syscall(libc::SYS_add_key, none, none, none, 0usize, 0),
+                libc::EFAULT,
+            ),
+            "fork3" => (libc::syscall(libc::SYS_clone3, none, 0usize), libc::EINVAL),
+            "take_descriptor" => (libc::syscall(libc::SYS_pidfd_getfd, -1, 0, 0), libc::EBADF),
+            "tcp_other_mptcp" => {
+                let socket = libc::socket(libc::AF_INET, libc::SOCK_STREAM, libc::IPPROTO_MPTCP);
+                if socket >= 0 {
+                    libc::close(socket);
+                    return false;
+                }
+                return true;
+            }
+            "trace" | "read_memory" | "write_memory" | "memory_file" => {
+                let call = match name {
+                    "read_memory" => libc::SYS_process_vm_readv,
+                    "write_memory" => libc::SYS_process_vm_writev,
+                    _ => libc::SYS_ptrace,
+                };
+                if call == libc::SYS_ptrace {
+                    let request = libc::PTRACE_SEIZE as usize;
+                    (
+                        libc::syscall(call, request, i32::MAX, 0usize, 0usize),
+                        libc::ESRCH,
+                    )
+                } else {
+                    // One local and one remote part, so that it gets to the
+                    // process, which does not exist.
+                    let part = libc::iovec {
+                        iov_base: std::ptr::null_mut(),
+                        iov_len: 0,
+                    };
+                    let part = &raw const part;
+                    (
+                        libc::syscall(call, i32::MAX, part, 1usize, part, 1usize, 0usize),
+                        0,
+                    )
+                }
+            }
+            _ => return false,
+        }
+    };
+    let error = std::io::Error::last_os_error().raw_os_error().unwrap();
+    returned < 0 && error != if_there && [libc::ENOSYS, EPERM, EACCES].contains(&error)
+}
+
+/// Scenario: This computer's `clone3` is switched off from outside, as some
+/// containers do. The missing baseline is recognised by asking the system
+/// again, and a feature that is there is never taken for missing.
+#[test]
+fn a_missing_baseline_is_seen_only_where_the_feature_is_missing() {
+    for name in [
+        "fork3",
+        "add_key",
+        "take_descriptor",
+        "trace",
+        "read_memory",
+        "write_memory",
+        "tcp_other_mptcp",
+    ] {
+        let targets = Targets::new(true);
+        let works = targets.run(Lockdown::Bare, &owned(&[name])).answers()[name].is_ok();
+        assert_eq!(is_missing_here(name), !works, "{name}");
+    }
+    assert!(!is_missing_here("fork"));
+    // For this thread alone.
+    let filter = answer_with(libc::SYS_clone3, None, libc::ENOSYS as u32);
+    seccompiler::apply_filter(&filter).unwrap();
+    assert!(is_missing_here("fork3"));
+}
+
+/// Scenario: The locked-down process tries thirteen ways to read, write,
+/// create, rename and delete files in a home and a state directory. Each works
+/// in a process without the lockdown, on files of its own. In the locked-down
+/// one each is refused, and the files are unchanged.
 #[spec("phone/confine/001")]
 #[test]
 fn confine_001_files_are_out_of_reach() {
@@ -418,9 +547,9 @@ fn listing(dir: &Path) -> Vec<(PathBuf, Option<String>)> {
 }
 
 /// Scenario: The process asks about a file that exists and about one that does
-/// not, in eleven ways such as its size or opening it. Without the lockdown
-/// the answers differ. With it they are the same, so it cannot tell which
-/// files there are.
+/// not, in thirteen ways: its size, opening it, or naming it to a local socket
+/// that tokio holds. Without the lockdown the answers differ. With it they are
+/// the same.
 #[spec("phone/confine/001")]
 #[test]
 fn confine_001_it_cannot_tell_which_files_exist() {
@@ -433,8 +562,7 @@ fn confine_001_it_cannot_tell_which_files_exist() {
     let bare = targets.run(Lockdown::Bare, &asked).answers();
     let confined = targets.run(Lockdown::Full, &asked).answers();
     for (there, missing) in &questions {
-        assert_eq!(bare[there], Ok(()));
-        assert_eq!(bare[missing], Err(libc::ENOENT), "{missing}");
+        assert_ne!(bare[there], bare[missing], "{there}");
         assert_eq!(confined[there], Err(EPERM), "{there}");
         assert_eq!(confined[missing], Err(EPERM), "{missing}");
     }
@@ -452,7 +580,8 @@ fn confine_002_files_cannot_be_changed() {
 /// Scenario: A listening socket file, a datagram socket file and an abstract
 /// socket wait for connections, as the deck's own socket does. The process
 /// reaches each without the lockdown; with it, it cannot even make a local
-/// socket.
+/// socket. Nor can it give those that tokio holds an abstract name, or copy
+/// or pass them on, which works without the lockdown.
 #[spec("phone/confine/003")]
 #[test]
 fn confine_003_local_sockets_are_out_of_reach() {
@@ -460,8 +589,8 @@ fn confine_003_local_sockets_are_out_of_reach() {
 }
 
 /// Scenario: The process sends signals to its parent, to everybody and to
-/// another process of the same user, in every way the system has, and tries to
-/// change that process's priority and limits. Each works without the lockdown,
+/// another process of the same user, in nine ways, and tries to read or change
+/// that process's priority, processors and limits. Each works without the lockdown,
 /// where the other processes die, and with it both are still running.
 #[spec("phone/confine/004")]
 #[test]
@@ -481,7 +610,7 @@ fn confine_004_other_processes_get_no_signal() {
     assert!(targets.victim.lives() && targets.second_victim.lives());
 }
 
-/// Scenario: The process tries to fork, to start a program in four ways, and
+/// Scenario: The process tries to fork, to start a thread or a program, and
 /// to read, write or trace another process's memory, environment and open
 /// files. Each works without the lockdown and is refused with it.
 #[spec("phone/confine/005")]
@@ -528,42 +657,50 @@ fn through_daemon(how: &str, request: &str) -> Vec<String> {
     input.write_all(request.as_bytes()).unwrap();
     drop(input);
     let output = daemon.0.stdout.take().unwrap();
-    let lines = BufReader::new(output).lines().map(Result::unwrap).collect();
+    let lines = BufReader::new(Patient(output))
+        .lines()
+        .map(Result::unwrap)
+        .collect();
     daemon.wait();
     lines
 }
 
 /// Scenario: A daemon with a secret in its environment and another connection
 /// open starts the process. The system shows an empty first environment for
-/// it, and the process holds the pipe and nothing else. Started carelessly it
-/// has both, and then it refuses to go on.
+/// it, and the process holds the two pipes and nothing else. Given the
+/// daemon's environment it has the secret, and refuses to go on.
 #[spec("phone/confine/006")]
 #[test]
-fn confine_006_it_starts_with_the_pipe_and_nothing_else() {
+fn confine_006_it_starts_with_the_pipes_and_nothing_else() {
     let targets = Targets::new(false);
     let request = targets.request(Lockdown::Full, &owned(&["descriptors"]));
+    let request = format!("runtime=no\n{request}");
     let lines = through_daemon("clean", &request);
     assert_eq!(
         lines,
         [
             "environment ",
             &format!("ready {} Refused", kernel_level()),
-            "descriptors 0=null 1=null 2=null 3=pipe",
+            "descriptors 0=null 1=null 2=null 3=pipe 4=pipe",
             "done",
             "exit 0",
         ]
     );
 
-    // The same when standard output is a connection too.
+    // The same with a relay, and when standard output is a connection too.
+    let targets = Targets::new(true);
     let (other, _kept) = UnixStream::pair().unwrap();
-    let run = start_with(&targets, "", &["descriptors"], move || {
+    let run = start_with(&targets, "runtime=no\n", &["descriptors"], move || {
         for standard in 0..=2 {
             // SAFETY: numbers only.
             unsafe { libc::dup2(std::os::fd::AsRawFd::as_raw_fd(&other), standard) };
         }
         Ok(())
     });
-    assert_eq!(run.lines[1], "descriptors 0=null 1=null 2=null 3=pipe");
+    assert_eq!(
+        run.lines[1],
+        "descriptors 0=null 1=null 2=null 3=pipe 4=pipe"
+    );
 
     let as_started = "mode=as-started\nrun=descriptors\n\n";
     let lines = through_daemon("leaky", as_started);
@@ -604,37 +741,47 @@ fn confine_007_memory_and_open_files_are_limited() {
     assert_eq!(limit(&confined, "Max core file size"), ["0", "0"]);
     assert_eq!(limit(&confined, "Max open files"), ["256", "256"]);
     assert_eq!(limit(&confined, "Max address space"), ["1073741824"; 2]);
+    assert_eq!(limit(&confined, "Max processes"), ["0", "0"]);
     // Not dumpable: nobody else of this user can look into it either.
     let memory = |run: &Run| std::fs::File::open(format!("/proc/{}/mem", run.process.0.id()));
     assert_eq!(memory(&confined).unwrap_err().raw_os_error(), Some(EACCES));
+}
+
+/// The rule that `argument` has this value.
+fn equal(argument: u8, value: u64) -> SeccompRule {
+    let (length, how) = (SeccompCmpArgLen::Dword, SeccompCmpOp::Eq);
+    let condition = SeccompCondition::new(argument, length, how, value).unwrap();
+    SeccompRule::new(vec![condition]).unwrap()
+}
+
+/// A system where `call` answers `error` instead of doing its work.
+fn answer_with(call: i64, when: Option<(u8, u64)>, error: u32) -> BpfProgram {
+    let when = when.map(|(argument, value)| equal(argument, value));
+    filter(
+        call,
+        when.into_iter().collect(),
+        SeccompAction::Errno(error),
+    )
+}
+
+fn filter(call: i64, when: Vec<SeccompRule>, then: SeccompAction) -> BpfProgram {
+    let arch = std::env::consts::ARCH.try_into().unwrap();
+    let rules = BTreeMap::from([(call, when)]);
+    let filter = SeccompFilter::new(rules, SeccompAction::Allow, then, arch).unwrap();
+    filter.try_into().unwrap()
 }
 
 /// A `phone-net` that starts inside a system made to fail: for `call`, the
 /// system answers `error`, where 0 claims that it worked. Opening a network
 /// socket would end it with SIGSYS.
 fn with_fault(targets: &Targets, call: i64, when: Option<(u8, u64)>, error: u32) -> Run {
-    let arch = || std::env::consts::ARCH.try_into().unwrap();
-    let equal = |argument, value| {
-        let how = (SeccompCmpArgLen::Dword, SeccompCmpOp::Eq);
-        let condition = SeccompCondition::new(argument, how.0, how.1, value).unwrap();
-        SeccompRule::new(vec![condition]).unwrap()
-    };
     let network = [libc::AF_INET, libc::AF_INET6].map(|family| equal(0, family as u64));
-    let tripwire = SeccompFilter::new(
-        BTreeMap::from([(libc::SYS_socket, network.to_vec())]),
-        SeccompAction::Allow,
+    let tripwire = filter(
+        libc::SYS_socket,
+        network.to_vec(),
         SeccompAction::KillProcess,
-        arch(),
     );
-    let when = when.map(|(argument, value)| equal(argument, value));
-    let fault = SeccompFilter::new(
-        BTreeMap::from([(call, when.into_iter().collect())]),
-        SeccompAction::Allow,
-        SeccompAction::Errno(error),
-        arch(),
-    );
-    let filters: [seccompiler::BpfProgram; 2] =
-        [tripwire, fault].map(|filter| filter.unwrap().try_into().unwrap());
+    let filters = [tripwire, answer_with(call, when, error)];
     start_with(targets, "", &["udp"], move || {
         for filter in &filters {
             seccompiler::apply_filter(filter).map_err(|_| std::io::Error::other("filter"))?;
@@ -650,14 +797,19 @@ fn start_with(
     attempts: &[&str],
     before: impl FnMut() -> std::io::Result<()> + Send + Sync + 'static,
 ) -> Run {
-    let (ours, theirs) = UnixStream::pair().unwrap();
-    let mut command = command(Path::new(PROBE), theirs);
+    let (from_daemon, to_child) = std::io::pipe().unwrap();
+    let (from_child, to_daemon) = std::io::pipe().unwrap();
+    let mut command = command(Path::new(PROBE), from_daemon.into(), to_daemon.into());
     // SAFETY: the closures make system calls only.
     unsafe { command.pre_exec(before) };
     let child = Process(command.spawn().unwrap());
     drop(command);
     let request = targets.request(Lockdown::Full, &owned(attempts));
-    Run::new(child, ours, &format!("{extra}{request}"))
+    let pipe = Pipe {
+        to_child,
+        from_child,
+    };
+    Run::new(child, pipe, &format!("{extra}{request}"))
 }
 
 fn assert_refused(run: Run, refusal: Refusal, what: &str) {
@@ -685,6 +837,18 @@ fn confine_008_without_its_lockdown_it_does_not_run() {
     let restrict = libc::SYS_landlock_restrict_self;
     let [enosys, eperm] = [libc::ENOSYS, EPERM].map(|e| e as u32);
     for (call, when, error, refusal) in [
+        (libc::SYS_getuid, None, 0, Refusal::Privileged),
+        (
+            libc::SYS_getsockopt,
+            Some((2, libc::SO_DOMAIN as u64)),
+            eperm,
+            Refusal::Descriptors,
+        ),
+        (libc::SYS_geteuid, None, 0, Refusal::Privileged),
+        (libc::SYS_capget, None, eperm, Refusal::Privileged),
+        // The answer claims to be there and is not: as if all were held.
+        (libc::SYS_capget, None, 0, Refusal::Privileged),
+        (libc::SYS_capset, None, eperm, Refusal::Privileged),
         (libc::SYS_close_range, None, enosys, Refusal::Descriptors),
         (libc::SYS_prlimit64, None, eperm, Refusal::Limits),
         (libc::SYS_prlimit64, None, 0, Refusal::Limits),
@@ -699,6 +863,10 @@ fn confine_008_without_its_lockdown_it_does_not_run() {
         (libc::SYS_seccomp, None, eperm, Refusal::Seccomp),
         (libc::SYS_seccomp, None, 0, Refusal::CheckFiles),
     ] {
+        if call == libc::SYS_landlock_add_rule && kernel_level() < 4 {
+            eprintln!("NOT TRIED: this kernel's Landlock has no rule for the relay's port");
+            continue;
+        }
         let run = with_fault(&targets, call, when, error);
         assert_refused(run, refusal, &format!("call {call} answers {error}"));
     }
@@ -738,6 +906,7 @@ fn confine_008_the_self_check_finds_a_hole() {
     for (call, refusal) in [
         (libc::SYS_openat, Refusal::CheckFiles),
         (libc::SYS_socket, Refusal::CheckLocalSockets),
+        (libc::SYS_connect, Refusal::CheckLocalSockets),
         (libc::SYS_kill, Refusal::CheckSignals),
         (libc::SYS_clone, Refusal::CheckPrograms),
         (libc::SYS_execve, Refusal::CheckPrograms),
@@ -748,42 +917,56 @@ fn confine_008_the_self_check_finds_a_hole() {
     }
 }
 
-/// Scenario: The pipe is a datagram socket, which could be pointed at any
-/// other local socket later. The process refuses to start with it.
+/// Scenario: The process is connected by local sockets in the place of its two
+/// pipes, by a stream socket and by a datagram socket, which could be pointed
+/// at other local sockets later, or gets the wrong end of each pipe. It
+/// refuses to start.
 #[spec("phone/confine/008")]
 #[test]
-fn confine_008_a_pipe_that_could_be_redirected_is_refused() {
-    let (ours, theirs) = UnixDatagram::pair().unwrap();
-    let mut command = command(
-        Path::new(PROBE),
-        UnixStream::from(std::os::fd::OwnedFd::from(theirs)),
-    );
-    let mut child = Process(command.spawn().unwrap());
-    // The probe reads its request byte by byte, which datagrams allow too.
-    for byte in b"run=\n\n" {
-        ours.send(&[*byte]).unwrap();
+fn confine_008_a_socket_in_the_place_of_a_pipe_is_refused() {
+    let stream = || UnixStream::pair().map(|(a, b)| (OwnedFd::from(a), OwnedFd::from(b)));
+    let datagram = || UnixDatagram::pair().map(|(a, b)| (OwnedFd::from(a), OwnedFd::from(b)));
+    for (ours, theirs) in [stream().unwrap(), datagram().unwrap()] {
+        let to_daemon = theirs.try_clone().unwrap();
+        let mut child = Process(
+            command(Path::new(PROBE), theirs, to_daemon)
+                .spawn()
+                .unwrap(),
+        );
+        // The probe reads its request byte by byte, which datagrams allow too.
+        let ours = std::fs::File::from(ours);
+        for byte in b"run=\n\n" {
+            (&ours).write_all(&[*byte]).unwrap();
+        }
+        assert_eq!(child.wait().code(), Some(Refusal::Pipe.exit_code()));
     }
-    assert_eq!(child.wait().code(), Some(Refusal::Pipe.exit_code()));
+
+    let targets = Targets::new(false);
+    // The exchange takes place after the probe has read its request.
+    let run = start_with(&targets, "mode=swapped\n", &[], || Ok(()));
+    assert_refused(run, Refusal::Pipe, "the ends are exchanged");
 }
 
 /// Scenario: Two TCP services run on this computer, one of them at the relay's
 /// port. Without the lockdown the process reaches both. With a relay it still
-/// reaches that one, sends datagrams and runs its async runtime, and the other
-/// is refused by every route; without a relay it cannot use TCP at all.
+/// reaches that one, sends datagrams, runs its async runtime and sets the
+/// socket options of QUIC, but no other; the other service is refused by six
+/// routes (two of them from Landlock level 4). Without a relay it cannot use
+/// TCP at all.
 #[spec("phone/confine/009")]
 #[test]
 fn confine_009_only_the_relay_port_is_reachable() {
-    let works = owned(&["tcp_allowed", "udp", "runtime"]);
-    let all = [works.clone(), owned(OTHER_TCP)].concat();
+    let works = owned(&["tcp_allowed", "udp", "runtime", "options"]);
+    let mut all = [works.clone(), owned(OTHER_TCP)].concat();
+    all.push("other_option".into());
     let targets = Targets::new(true);
     let bare = targets.run(Lockdown::Bare, &all);
-    assert!(
-        bare.answers().values().all(Result::is_ok),
-        "{:?}",
-        bare.lines
-    );
+    for name in &all {
+        assert_works(name, bare.answers().get(name), "not confined");
+    }
 
     let confined = targets.run(Lockdown::Full, &all).answers();
+    assert_eq!(confined["other_option"], Err(EPERM));
     for name in &works {
         assert_eq!(confined[name], Ok(()), "{name}");
     }
@@ -823,7 +1006,9 @@ fn kernel_level() -> u8 {
         .min(9)
 }
 
-/// All attempts that come back, and do not change what a later one needs.
+/// The attempts of `001` to `005` and `009` that come back and leave the
+/// targets alive. Not in it: `exec`, `execveat`, ending the victims, the
+/// 32-bit call and the questions about missing files.
 fn everything(targets: &Targets) -> Vec<String> {
     let mut all = targets.on_files(CHANGES);
     all.extend(targets.questions().into_iter().map(|(there, _)| there));
@@ -849,9 +1034,9 @@ fn still_work(targets: &Targets, lockdown: Lockdown) -> Vec<String> {
 }
 
 /// Scenario: The process confines itself with each Landlock level this kernel
-/// has, from the lowest, and makes every attempt of these tests. At level 1
-/// everything is refused but TCP to other ports when there is a relay, and
-/// from level 4 that is refused too.
+/// has, from the lowest, and makes the attempts listed in `everything`. At
+/// level 1 they are refused except TCP to other ports when there is a relay,
+/// and from level 4 that is refused too.
 #[spec("phone/confine/009")]
 #[test]
 fn confine_009_what_each_landlock_level_refuses() {
@@ -868,7 +1053,7 @@ fn confine_009_what_each_landlock_level_refuses() {
     }
 }
 
-/// Scenario: The process makes every attempt with one half of the lockdown
+/// Scenario: The process makes the same attempts with one half of the lockdown
 /// left out. Each half alone leaves something open that the other refuses, and
 /// Landlock alone still keeps file contents out of reach.
 #[spec("phone/confine/009")]
@@ -881,10 +1066,10 @@ fn confine_009_each_half_refuses_something_the_other_does_not() {
     let level = kernel_level();
     let without_seccomp = still_work(&Targets::new(true), Lockdown::Part(level, false));
     println!("without seccomp, level {level}: {without_seccomp:?}");
-    for open in ["mode", "stat", "socketpair", "fork"] {
+    for open in ["mode", "stat", "socketpair", "memfd"] {
         assert!(without_seccomp.iter().any(|n| n == open), "{open}");
     }
-    for refused in ["read", "write", "create", "delete", "list"] {
+    for refused in ["read", "write", "create", "delete", "list", "fork", "fork3"] {
         assert!(!without_seccomp.iter().any(|n| n == refused), "{refused}");
     }
     if level >= 6 {

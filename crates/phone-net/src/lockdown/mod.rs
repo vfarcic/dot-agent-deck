@@ -14,7 +14,7 @@ mod unsupported {
 
     use crate::{Applied, Layers, Refusal, Start};
 
-    pub(crate) fn prepare() -> Result<OwnedFd, Refusal> {
+    pub(crate) unsafe fn prepare() -> Result<(OwnedFd, OwnedFd), Refusal> {
         Err(Refusal::UnsupportedOs)
     }
 
@@ -24,7 +24,9 @@ mod unsupported {
 
     #[test]
     fn a_system_without_a_lockdown_is_refused() {
-        assert_eq!(crate::prepare().unwrap_err(), Refusal::UnsupportedOs);
+        // SAFETY: it does nothing here.
+        let prepared = unsafe { crate::prepare() };
+        assert_eq!(prepared.unwrap_err(), Refusal::UnsupportedOs);
     }
 }
 #[cfg(not(target_os = "linux"))]

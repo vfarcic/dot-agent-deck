@@ -22139,13 +22139,13 @@ The types and byte formats that the daemon and the phone app share, and both end
 
 ### Phone network process (PRD #3113)
 
-`phone-net`, the one process that talks to the internet for paired phones, and its lockdown. Kept with the code under `crates/`. Each attempt runs without the lockdown first and has to work there.
+`phone-net`, the one process that talks to the internet for paired phones, and its lockdown. Kept with the code under `crates/`. Each attempt also runs without the lockdown, in a process of its own, and has to work there. Outside CI, where this computer does not offer an optional kernel feature (key rings, `clone3`, `pidfd_getfd`, tracing, MPTCP), the test says so by name and checks the refusal alone; in CI that is a failure.
 
 ##### phone/confine/001 — The confined process reaches no file and cannot tell which exist.
 
 - **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`): a real process, started as the daemon will start it.
 - **Agent:** none.
-- **Asserts:** thirteen ways to read, write, create, link, rename and delete in a home and a state directory work without the lockdown and answer `EPERM` with it, and the files are unchanged; eleven ways to ask about a file (`stat`, `access`, `readlink`, opening it and others) answer the same for one that exists and one that does not.
+- **Asserts:** thirteen ways to read, write, create, link, rename and delete in a home and a state directory work without the lockdown and answer `EPERM` with it, and the files are unchanged; thirteen ways to ask about a file (`stat`, `access`, `readlink`, opening it, naming it to a local socket that tokio holds, and others) answer the same for one that exists and one that does not.
 - **Does not assert:** files that iroh may need later (step S3).
 - **Platform coverage:** linux; macOS comes with step S2.
 
@@ -22161,7 +22161,7 @@ The types and byte formats that the daemon and the phone app share, and both end
 
 - **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`): a real process, started as the daemon will start it.
 - **Agent:** none.
-- **Asserts:** connecting to a stream socket file, a datagram socket file and an abstract socket, and making a socket pair or a netlink socket, work without the lockdown and answer `EPERM` with it.
+- **Asserts:** connecting to a stream socket file, a datagram socket file and an abstract socket, making a socket pair or a netlink socket, and giving the local sockets that tokio holds an abstract name, copying them or passing them on, work without the lockdown and answer `EPERM` with it.
 - **Does not assert:** the deck's own socket, for which a listening socket stands in.
 - **Platform coverage:** linux; macOS comes with step S2.
 
@@ -22177,15 +22177,15 @@ The types and byte formats that the daemon and the phone app share, and both end
 
 - **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`): a real process, started as the daemon will start it.
 - **Agent:** none.
-- **Asserts:** fork by `clone` and `clone3`, `posix_spawn`, `execve` and `execveat`, tracing another process and reading its memory, environment and descriptors, and `unshare`, `memfd_create`, `add_key`, `personality` and `prctl`, work without the lockdown and are refused with it; a system call in the 32-bit convention ends the process. Calls that some systems switch off themselves, such as `io_uring` and `bpf`, are checked to be missing from the filter's list.
+- **Asserts:** a thread, fork by `clone` and `clone3`, `posix_spawn`, `execve` and `execveat`, tracing another process and reading its memory, environment and descriptors, and `unshare`, `memfd_create`, `add_key`, `personality` and `prctl`, work without the lockdown and are refused with it; a system call in the 32-bit convention ends the process. Calls that some systems switch off themselves, such as `io_uring` and `bpf`, are checked to be missing from the filter's list.
 - **Does not assert:** attacks on the kernel through the calls that are open.
 - **Platform coverage:** linux; macOS comes with step S2.
 
-##### phone/confine/006 — The process starts with an empty environment and holds only the pipe.
+##### phone/confine/006 — The process starts with an empty environment and holds only its two pipes.
 
 - **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`): a real process, started as the daemon will start it.
 - **Agent:** none.
-- **Asserts:** `/proc/<pid>/environ` of a process started by a parent with a marker is empty, and its descriptors are `/dev/null` three times and the pipe, also when the parent left connections open. Started without the library it has the marker and the connection, and refuses to go on.
+- **Asserts:** `/proc/<pid>/environ` of a process started by a parent with a marker is empty, and its descriptors are `/dev/null` three times and the two pipes, with and without a relay, also when the parent left a connection open. Started with the parent's environment it has the marker, and refuses to go on.
 - **Does not assert:** the daemon itself, for which a parent in the test stands in.
 - **Platform coverage:** linux; macOS comes with step S2.
 
@@ -22193,7 +22193,7 @@ The types and byte formats that the daemon and the phone app share, and both end
 
 - **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`): a real process, started as the daemon will start it.
 - **Agent:** none.
-- **Asserts:** 2 GiB of addresses and 400 descriptors can be had without the lockdown and not with it; it cannot set its limits; the core size is 0, and no other process of the same user can open its memory.
+- **Asserts:** 2 GiB of addresses and 400 descriptors can be had without the lockdown and not with it; it cannot set its limits; the core size and the number of further processes and threads are 0, and no other process of the same user can open its memory.
 - **Does not assert:** the limits on processor time and resident memory, and that an agent's pane goes on: the daemon samples and restarts the process from step S9.
 - **Platform coverage:** linux; macOS comes with step S2.
 
@@ -22201,15 +22201,15 @@ The types and byte formats that the daemon and the phone app share, and both end
 
 - **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`): a real process, started as the daemon will start it.
 - **Agent:** none.
-- **Asserts:** when a step of the lockdown fails, or claims to work and does nothing, or the filter leaves one of five calls open, the process ends with the reason as its exit code, before it reports `ready` and before it opens a network socket; so it does with a second thread, a pipe that is a datagram socket, or no state directory to check with.
-- **Does not assert:** what the clients show for the reason.
+- **Asserts:** when a step of the lockdown fails, or claims to work and does nothing, or the filter leaves one of six calls open, or it runs as root or with capabilities (the system's answers are faked), the process ends with the reason as its exit code, before it reports `ready` and before it opens a network socket; so it does with a second thread, a local socket or the wrong end in the place of a pipe, or no state directory to check with.
+- **Does not assert:** what the clients show for the reason; a real start as root. Where the kernel's Landlock has no rule for TCP ports (below level 4), the failure of that rule is not tried, and the test says so.
 - **Platform coverage:** linux; macOS comes with step S2.
 
 ##### phone/confine/009 — The process reaches no TCP service but the relay's port.
 
 - **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`): a real process, started as the daemon will start it.
 - **Agent:** none.
-- **Asserts:** with a relay, TCP to its port, UDP and a tokio runtime work, and another port is refused over IPv4, an IPv6 socket, MPTCP and TCP Fast Open; without a relay no TCP socket can be made. At each Landlock level the kernel has, everything in `phone/confine/001`–`005` is refused, and the other port from level 4. Each half of the lockdown refuses something the other does not.
+- **Asserts:** with a relay, TCP to its port, UDP, a tokio runtime and the socket options of QUIC work, another option is refused, and another port is refused (below Landlock level 4 only over MPTCP and Fast Open) over IPv4, an IPv6 socket, MPTCP and TCP Fast Open; without a relay no TCP socket can be made. At each Landlock level the kernel has, the attempts of `phone/confine/001`–`005` are refused, except `execve`, `execveat`, ending the other processes, the 32-bit call and the questions about missing files, which are not made there; the other port is refused from level 4. Each half of the lockdown refuses something the other does not.
 - **Does not assert:** UDP to services on this computer and TCP to the relay's port there, which stay open; iroh itself (step S3).
 - **Platform coverage:** linux; macOS comes with step S2.
 

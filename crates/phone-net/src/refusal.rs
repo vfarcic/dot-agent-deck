@@ -7,7 +7,7 @@ pub enum Refusal {
     UnsupportedOs = 100,
     #[error("the environment was not empty")]
     Environment,
-    #[error("the pipe to the daemon is not a connected stream socket")]
+    #[error("what connects it to the daemon is not two pipes")]
     Pipe,
     #[error("the inherited descriptors could not be closed")]
     Descriptors,
@@ -35,10 +35,12 @@ pub enum Refusal {
     CheckPrograms,
     #[error("other TCP ports can still be reached")]
     CheckTcp,
+    #[error("the process runs as root or with capabilities")]
+    Privileged,
 }
 
 impl Refusal {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 16] = [
         Self::UnsupportedOs,
         Self::Environment,
         Self::Pipe,
@@ -54,6 +56,7 @@ impl Refusal {
         Self::CheckSignals,
         Self::CheckPrograms,
         Self::CheckTcp,
+        Self::Privileged,
     ];
 
     pub fn exit_code(self) -> i32 {
@@ -69,6 +72,7 @@ impl Refusal {
         match self {
             Self::UnsupportedOs => "unsupported_os",
             Self::NoLandlock => "kernel_too_old",
+            Self::Privileged => "runs_as_root",
             _ => "confinement_failed",
         }
     }
