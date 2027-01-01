@@ -195,11 +195,10 @@ async fn wait_until_released(client: &DaemonClient) -> Result<(), String> {
         })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn this_build_takes_over_only_for_its_own_version_and_a_copy_that_is_not_it() {
         use RestartRefusalReason as R;
@@ -214,7 +213,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_daemon_whose_environment_names_its_service_or_a_relative_state_is_not_replaceable() {
         // A live pid whose parent is neither pid 1 nor a service manager.
@@ -253,7 +251,6 @@ mod tests {
     /// #3150): the JSON is what that release writes, spelled out rather than
     /// built from this build's types. It leaves its endpoint once it accepted.
     /// Returns what it was asked.
-    #[cfg(unix)]
     async fn bundled_0_52_4_daemon(
         listener: crate::platform::ipc::IpcListener,
         path: std::path::PathBuf,
@@ -325,7 +322,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_running_0_52_4_started_from_the_app_bundle_is_replaced_by_this_build() {
         let dir = tempfile::tempdir().unwrap();
@@ -374,7 +370,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_build_that_cannot_start_after_the_daemon_left_is_not_reported_as_accepted() {
         let dir = tempfile::tempdir().unwrap();
