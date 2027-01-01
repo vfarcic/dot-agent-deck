@@ -356,6 +356,12 @@ mod tests {
         let text = "git add .\n\n\tgit commit\u{202e}\r\n";
         assert_eq!(sanitize_tool_text(text), "git add . git commit");
         assert_eq!(display_line(text, 200), "git add . git commit");
+        for line_break in [
+            "\n", "\r\n", "\t", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}",
+        ] {
+            let text = format!("first{line_break}second");
+            assert_eq!(one_safe_line(&text), "first second", "{line_break:?}");
+        }
         assert_eq!(sanitize_tool_text("  ls  "), "  ls  ");
         assert_eq!(sanitize_tool_text("Run:\r\n\u{202e}\u{2028}"), "Run:");
         assert_eq!(

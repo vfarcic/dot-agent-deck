@@ -344,12 +344,16 @@ describe("stopping from the overview (PRD #1223 U4)", () => {
     });
   });
 
-  /// Scenario (PRD #2829): three roles run and the dashboard shows one of them, once through a filter and once through Needs you only. Close on the group's header still names all three, looks at the worktree of all three, and closes all three.
+  /// Scenario (PRD #2829): three roles run and the dashboard shows one of them, once through a filter and once through Needs you only. A team of the same name runs on the same deck and another on a second deck. Close on the group's header still names all three, looks at the worktree of all three, and closes all three, and no role of the other teams.
   it.each(["a filter", "Needs you only"])("closes and names the roles %s hides too", async (hiddenBy) => {
     const runAction = vi.fn(async (): Promise<DeckActionResult> => ({ ok: true }));
+    const other = role(FIXTURE_REMOTE_DAEMON_ID, "51", "writer", 0);
+    const sameName = { ...other, tab: { ...other.tab, orchestrationId: "orc-loop-again" } } as AgentSession;
     const fleet = fleetWithOrchestration().map((deck) => deck.connection.deckId === FIXTURE_REMOTE_DAEMON_ID
-      ? { ...deck, agents: [...deck.agents.map((agent) => agent.id === "42" && agent.tab.kind === "orchestration" ? { ...agent, status: "needs_input" as const } : agent), role(FIXTURE_REMOTE_DAEMON_ID, "43", "tester", 2)] }
-      : deck);
+      ? { ...deck, agents: [...deck.agents.map((agent) => agent.id === "42" && agent.tab.kind === "orchestration" ? { ...agent, status: "needs_input" as const } : agent), role(FIXTURE_REMOTE_DAEMON_ID, "43", "tester", 2), sameName] }
+      : deck.connection.deckId === FIXTURE_DAEMON_ID
+        ? { ...deck, agents: [...deck.agents, role(FIXTURE_DAEMON_ID, "61", "writer", 0)] }
+        : deck);
     const preview = vi.fn(async () => undefined);
     render(<AgentOverview runtime={{ ...runtime(runAction, fleet), previewWorktreeClose: preview } as unknown as DeckRuntimeState} onNavigate={vi.fn()} />);
     if (hiddenBy === "a filter") fireEvent.change(screen.getByRole("textbox", { name: "Filter agents" }), { target: { value: "builder" } });

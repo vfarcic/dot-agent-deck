@@ -29716,6 +29716,36 @@ mod tests {
         event
     }
 
+    /// PRD #2829: a question is cleared by the stop of the subagent that asked
+    /// it, also where that subagent's id holds a character that text shown on
+    /// one line turns into a space.
+    #[test]
+    fn a_subagents_stop_clears_its_question_whatever_its_id_holds() {
+        for id in ["child-1", "child\u{2028}one", "child\u{2029}one"] {
+            let mut state = AppState::default();
+            state.register_pane("pane-q".to_string());
+            state.apply_event(quota_event(EventType::Thinking, 1));
+            let question = serde_json::from_value(serde_json::json!({
+                "id": "q-1", "kind": "permission", "raised_at_ms": 2,
+                "channel": "unsupported", "subagent_id": id,
+                "questions": [{
+                    "prompt": "Run it?", "multi_select": false,
+                    "options": [{ "index": 1, "label": "Yes", "role": "allow_once" }],
+                }],
+            }))
+            .expect("a question");
+            let mut asks = subagent_event(EventType::PermissionRequest, id, 2);
+            asks.set_question(&question);
+            state.apply_event(asks);
+            assert!(
+                state.sessions["gen-q"].pending_question.is_some(),
+                "{id:?}: the question is not there"
+            );
+            state.apply_event(subagent_event(EventType::SubagentStop, id, 3));
+            assert_eq!(state.sessions["gen-q"].pending_question, None, "{id:?}");
+        }
+    }
+
     /// Issue #697 (Qodo on #1559): more subagents waiting at once than a
     /// [`SubagentWait`] remembers by id must not end the wait while one of
     /// them still has its prompt open. One more subagent than

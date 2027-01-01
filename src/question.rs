@@ -307,6 +307,15 @@ fn clean_opt(raw: Option<String>, max_bytes: usize) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// An id of the agent's own, without control and bidi characters. It is
+/// compared with the id on the agent's other events, so unlike text that is
+/// shown ([`clean`]), nothing in it is replaced.
+fn clean_id(raw: &str) -> Option<String> {
+    let stripped = crate::untrusted_text::strip_control_and_bidi(raw, false);
+    let id = crate::submitted_prompt::truncate_on_char_boundary(stripped.trim(), MAX_LABEL_BYTES);
+    (!id.is_empty()).then_some(id)
+}
+
 impl PendingQuestion {
     /// The question with every text field capped and stripped of control and
     /// bidi characters, or `None` when it cannot be used at all: a bad id, no
@@ -386,7 +395,7 @@ impl PendingQuestion {
             } else {
                 self.channel
             },
-            subagent_id: clean_opt(self.subagent_id, MAX_LABEL_BYTES),
+            subagent_id: self.subagent_id.as_deref().and_then(clean_id),
             revision: self.revision,
         })
     }
@@ -1454,10 +1463,6 @@ mod tests {
         }
     }
 
-    /// Scenario: A pending question with every optional field set is written
-    /// to JSON and read back unchanged; a snapshot written without a pending
-    /// question omits the key, and one read without it holds no question.
-    #[spec("question/model/001")]
     /// PRD #2829: a one-line field of several lines keeps its words apart.
     #[test]
     fn a_one_line_field_keeps_the_words_of_its_lines_apart() {
@@ -1468,6 +1473,10 @@ mod tests {
         assert_eq!(clean("first\nsecond", 200, true), "first\nsecond");
     }
 
+    /// Scenario: A pending question with every optional field set is written
+    /// to JSON and read back unchanged; a snapshot written without a pending
+    /// question omits the key, and one read without it holds no question.
+    #[spec("question/model/001")]
     #[test]
     fn question_model_001_round_trips_and_is_additive_on_the_snapshot() {
         let mut question = form();

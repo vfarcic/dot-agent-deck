@@ -7,7 +7,7 @@ import type { AgentBackground, ConnectionView } from "../types";
  * orchestration and role names, active tool names and details, the daemon's own
  * status message — originates in an agent process, so it is attacker-influenced
  * by prompt injection from any file an agent reads. The daemon-side scrub does
- * NOT close this: `src/daemon_client.rs` calls `strip_control_chars`, whose
+ * NOT close this: `src/daemon_client.rs` calls `on_one_line`, whose
  * `char::is_control` test covers general category `Cc` only, so the bidi
  * formatting codepoints (category `Cf`) reach the webview intact.
  *
@@ -232,7 +232,7 @@ export function onOneLine(value: string): string {
   if (!LINE_BREAK.test(value)) return sanitizeText(value);
   return value.split(LINE_BREAK).map((line) => sanitizeText(line).trim()).filter((line) => line !== "").join(" ");
 }
-const LINE_BREAK = /[\n\r\t\v\f]/;
+const LINE_BREAK = /[\n\r\t\v\f\u0085\u2028\u2029]/;
 
 /** Put on one line, sanitise, then clamp. The display copy of any daemon-supplied string. */
 export function displayText(value: string, max: number): string {
