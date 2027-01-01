@@ -1194,6 +1194,9 @@ impl InboxHub {
         hub.pause_waiter_delivery = std::env::var(ENV_TEST_PAUSE_WAITER_DELIVERY)
             .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"));
         if hub.pause_waiter_delivery {
+            // Only under the knob: a destructor may build the hub, where the
+            // lock must not be taken.
+            hub.lock().receipts.paused = true;
             warn!(
                 variable = ENV_TEST_PAUSE_WAITER_DELIVERY,
                 "inbox: waiters are being handed nothing (test knob)"

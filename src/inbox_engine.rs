@@ -380,6 +380,9 @@ pub(super) struct Receipts {
     /// Issue #2944: when the person last interrupted each generation, while
     /// that still holds its messages back ([`Self::interrupt_hold_until`]).
     pub(super) interrupts: HashMap<AgentKey, Instant>,
+    /// TEST knob ([`super::ENV_TEST_PAUSE_WAITER_DELIVERY`]): [`dispatch`]
+    /// hands nothing over, whoever calls it, the clock included.
+    pub(super) paused: bool,
 }
 
 impl Receipts {
@@ -399,6 +402,7 @@ impl Receipts {
             exited_turns: VecDeque::new(),
             interrupt_hold: interrupt_hold_from_env(),
             interrupts: HashMap::new(),
+            paused: false,
         }
     }
 
@@ -1109,6 +1113,9 @@ fn issue_to(
 /// reserved for it, so its caps files are written off the lock before it is
 /// released ([`release`]).
 pub(super) fn dispatch(st: &mut HubState, key: &AgentKey, now: Instant, out: &mut Outbox) {
+    if st.receipts.paused {
+        return;
+    }
     let Some(generation) = st.receipts.gens.get(key) else {
         return;
     };

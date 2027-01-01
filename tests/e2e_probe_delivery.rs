@@ -1109,10 +1109,11 @@ fn probe_047_submit_and_clear_recover_suspension_but_do_not_grant_empty() {
             "the deck must not have submitted its line yet"
         );
         f.emit(b"\x1b[2J\x1b[HUNRECOGNISED-SCREEN");
-        fs::write(root.join("after-line.release"), "").unwrap();
+        // Releases the barrier and ends its budget, which only keeps the test
+        // ahead of the barrier's own timeout.
+        drop(budget);
         wait_hold(&f, "uncertain_input");
         f.stable(&first);
-        drop(budget);
         let mut human = f.connect();
         human.write(if submit { "\r" } else { "\x15" });
         let id = if submit {

@@ -348,7 +348,11 @@ fn dispatch_010_an_agent_dispatches_with_an_approved_image_alone() {
 fn start_038_a_person_is_told_what_to_do_when_there_is_no_room() {
     const ASK: &str = "ask a dispatcher that already runs";
     let (mut deck, boss) = deck_with(None, Some("dispatcher"));
-    std::fs::write(deck.root.join(FULL), "no worker at all").unwrap();
+    // Refused a second later: refused at once, the refusal can reach the deck
+    // before it has answered the start, and it then closes the agent and
+    // answers with the reason instead of leaving a pane that says it.
+    let words = "no worker at all after a second";
+    std::fs::write(deck.root.join(FULL), words).unwrap();
     let person = |deck: &DeckProcess, pane: &str, kind: Option<&str>| {
         let mut body = start_request(&format!("sh {ROLE}"), pane, URL);
         body["repository"]
