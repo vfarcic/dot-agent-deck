@@ -586,6 +586,11 @@ impl Meter {
     }
 
     #[cfg(feature = "test-openings")]
+    pub(crate) fn knows(&self) -> bool {
+        self.0.lock().unwrap().is_some()
+    }
+
+    #[cfg(feature = "test-openings")]
     pub(crate) fn pid(&self) -> Option<u32> {
         self.process()?.0.try_into().ok()
     }
