@@ -1835,14 +1835,20 @@ impl TuiDeck {
     ///
     /// Not for the filter and rename fields, which show no mode.
     pub fn leave_pane_input(&self) {
+        self.leave_pane_input_within(WAIT_TIMEOUT);
+    }
+
+    /// [`Self::leave_pane_input`] with a limit of the caller's, for a test that
+    /// runs on a budget of its own.
+    pub fn leave_pane_input_within(&self, timeout: Duration) {
         leave_pane_input_on(
             || self.snapshot_grid(),
             |keys| self.send_keys(keys),
-            WAIT_TIMEOUT,
+            timeout,
             GRID_POLL_INTERVAL,
         )
         .unwrap_or_else(|grid| {
-            panic!("the deck was not in command mode within {WAIT_TIMEOUT:?}.\nFinal grid:\n{grid}")
+            panic!("the deck was not in command mode within {timeout:?}.\nFinal grid:\n{grid}")
         });
     }
 
