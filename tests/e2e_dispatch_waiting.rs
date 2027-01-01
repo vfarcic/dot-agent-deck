@@ -21,3 +21,28 @@ fn dispatch_waiting_001_single_unit_waiting_for_the_user_tells_its_dispatcher_on
 fn dispatch_waiting_002_orchestration_unit_waiting_for_the_user_tells_its_dispatcher_once() {
     route::dispatch_waiting(2);
 }
+
+/// The deletes of a line the deck took back late are left out of what it
+/// typed; a delete that is not exactly that stays and is refused.
+#[test]
+fn only_a_late_withdrawals_own_deletes_are_left_out() {
+    let ring = "(fzggfm) dot-agent-deck: message m-1 waiting, run: deck inbox fetch";
+    let deletes = |n| "\u{7f}".repeat(n);
+    let n = ring.chars().count();
+    assert_eq!(
+        inbox::without_late_withdrawals(&format!("{ring}\r{}{ring}\r", deletes(n))),
+        format!("{ring}\r{ring}\r")
+    );
+    for unexpected in [
+        format!("{ring}\r{}", deletes(n - 1)),
+        format!("{ring}\r{}", deletes(n + 1)),
+        format!("typed by nobody\r{}", deletes(15)),
+        format!("{ring}\r{}\r{}", deletes(n), deletes(n)),
+        deletes(n),
+    ] {
+        assert!(
+            inbox::without_late_withdrawals(&unexpected).contains('\u{7f}'),
+            "{unexpected:?}"
+        );
+    }
+}

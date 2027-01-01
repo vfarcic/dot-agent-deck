@@ -6,6 +6,7 @@ use std::fs;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use common::TuiDeck;
 use dot_agent_deck::platform::paths::TEST_LEGACY_ENDPOINT_ROOT_ENV;
@@ -138,7 +139,7 @@ fn launch_fallback_deck(temp_dir: &Path, legacy: &LegacyEndpointPaths, log_path:
         .with_env("TMPDIR", temp_dir.to_string_lossy())
         .with_env(TEST_LEGACY_ENDPOINT_ROOT_ENV, legacy.root.to_string_lossy())
         .with_env("DOT_AGENT_DECK_LOG", log_path.to_string_lossy())
-        .with_env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "30")
+        .with_env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", TEST_LIFETIME_SECS)
         .launch_with_fixture("minimal")
 }
 
@@ -206,6 +207,41 @@ fn legacy_spellings_left_unbound(legacy: &LegacyEndpointPaths, arm: &str) -> Vec
         .collect()
 }
 
+/// How long a daemon that took a stop may take to exit, before
+/// [`common::load_scaled`] widens it, sixfold at most.
+const STOPPED_DAEMON_EXIT: Duration = Duration::from_secs(10);
+
+/// What ends a daemon this file's decks leave behind. Longer than the widest
+/// [`STOPPED_DAEMON_EXIT`] after a slow start, so a daemon that ignored its
+/// stop fails the test rather than going away by itself in time.
+const TEST_LIFETIME_SECS: &str = "150";
+
+/// The pid in `daemon stop`'s report that the daemon it asked to stop was
+/// still there when it stopped watching.
+fn still_stopping(stderr: &str) -> Option<i32> {
+    let (_, rest) = stderr.split_once("daemon (pid ")?;
+    let (pid, rest) = rest.split_once(')')?;
+    rest.starts_with(" did not exit cleanly within")
+        .then(|| pid.parse().ok())
+        .flatten()
+}
+
+#[test]
+fn only_a_stop_still_under_way_names_a_daemon_to_wait_for() {
+    let report = |pid| {
+        format!(
+            "daemon stop: {}\n",
+            dot_agent_deck::daemon_stop::StopError::TimedOut { pid }
+        )
+    };
+    assert_eq!(still_stopping(&report(42)), Some(42));
+    assert_eq!(
+        still_stopping("daemon stop: kill syscall failed: EPERM"),
+        None
+    );
+    assert_eq!(still_stopping(""), None);
+}
+
 fn stop_resolved_daemon(
     temp_dir: &Path,
     legacy: &LegacyEndpointPaths,
@@ -227,9 +263,34 @@ fn stop_resolved_daemon(
         command.env("XDG_RUNTIME_DIR", runtime_dir);
     }
     command.env("DOT_AGENT_DECK_STATE_DIR", temp_dir.join("stop-state"));
-    let output = command
-        .output()
-        .map_err(|error| format!("run fallback daemon stop: {error}"))?;
+    let run = |command: &mut Command| {
+        command
+            .output()
+            .map_err(|error| format!("run fallback daemon stop: {error}"))
+    };
+    let mut output = run(&mut command)?;
+    // `daemon stop` watches the daemon for five seconds. The daemon has taken
+    // the stop by then, and nothing in the product bounds how long its
+    // teardown takes on a starved machine, so wait for that process to exit
+    // and ask again. The second stop must find no daemon: one that stops a
+    // daemon succeeds too, and that would be another daemon, which took the
+    // endpoint meanwhile.
+    if let Some(pid) = still_stopping(&String::from_utf8_lossy(&output.stderr)) {
+        if !common::wait_until(common::load_scaled(STOPPED_DAEMON_EXIT), || {
+            !common::process_running(pid)
+        }) {
+            return Err(format!(
+                "the daemon (pid {pid}) took the stop and never exited"
+            ));
+        }
+        output = run(&mut command)?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if output.status.success() && stdout.trim() != "no daemon running" {
+            return Err(format!(
+                "after the daemon (pid {pid}) exited, another one held its endpoint: {stdout}"
+            ));
+        }
+    }
     if output.status.success() {
         Ok(())
     } else {
@@ -274,7 +335,7 @@ fn socket_009_fallback_endpoints_use_owner_only_uid_directory() {
         .with_env(TEST_LEGACY_ENDPOINT_ROOT_ENV, legacy.root.to_string_lossy())
         .with_env("XDG_RUNTIME_DIR", runtime.path().to_string_lossy())
         .with_env("DOT_AGENT_DECK_LOG", xdg_log.to_string_lossy())
-        .with_env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "30")
+        .with_env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", TEST_LIFETIME_SECS)
         .launch_with_fixture("minimal");
     xdg_deck.wait_for_string(DASHBOARD_EMPTY_STATE);
     failures.extend(legacy_spellings_left_unbound(&legacy, "XDG_RUNTIME_DIR"));

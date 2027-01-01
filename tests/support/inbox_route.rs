@@ -429,7 +429,8 @@ pub fn fetched(
         "producer typed message content instead of a fixed doorbell"
     );
     let captured = String::from_utf8(inbox::bytes(pane)).expect("fixture input is UTF-8");
-    let automated = captured.replace("human-draft-route\u{15}", "");
+    let automated =
+        inbox::without_late_withdrawals(&captured.replace("human-draft-route\u{15}", ""));
     assert!(
         automated
             .split('\r')
@@ -455,10 +456,9 @@ pub fn notice(endpoint: &impl Endpoint, orch: &Pane, needle: &str) -> Value {
         "notice sender label: {reply}"
     );
     assert!(
-        inbox::bytes(orch)
-            .split(|byte| *byte == b'\r')
-            .all(|line| line.is_empty()
-                || inbox::token_led(&String::from_utf8_lossy(line)).is_some()),
+        inbox::without_late_withdrawals(&String::from_utf8_lossy(&inbox::bytes(orch)))
+            .split('\r')
+            .all(|line| line.is_empty() || inbox::token_led(line).is_some()),
         "notice prose typed into orchestrator: {:?}",
         inbox::bytes(orch)
     );
@@ -962,6 +962,21 @@ pub fn cli_command(
     command
 }
 
+/// Run `command`, a deck CLI, again for as long as it reports that the daemon
+/// was late to answer (`[unanswered]`): it then sent nothing, so a repeat is
+/// the first time the daemon sees it. Any other outcome is the caller's to
+/// judge, and so is a daemon that never answers.
+fn answered(command: &mut std::process::Command) -> std::process::Output {
+    let deadline = std::time::Instant::now() + common::load_scaled(Duration::from_secs(30));
+    loop {
+        let out = command.output().unwrap();
+        let late = String::from_utf8_lossy(&out.stderr).contains("[unanswered]");
+        if !late || std::time::Instant::now() >= deadline {
+            return out;
+        }
+    }
+}
+
 /// The real CLI as `pane`'s agent runs it, whatever its outcome.
 pub fn cli_output(
     endpoint: &impl Endpoint,
@@ -969,7 +984,7 @@ pub fn cli_output(
     cwd: &Path,
     args: &[&str],
 ) -> std::process::Output {
-    cli_command(endpoint, pane, cwd, args).output().unwrap()
+    answered(&mut cli_command(endpoint, pane, cwd, args))
 }
 
 pub fn cli(endpoint: &impl Endpoint, pane: &Pane, cwd: &Path, args: &[&str]) {
@@ -1518,7 +1533,7 @@ pub fn dispatch_waiting(case: u8) {
             Some(value) => command.env(name, value),
             None => command.env_remove(name),
         };
-        let out = command.output().unwrap();
+        let out = answered(&mut command);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "{name}: {stderr}");
         assert!(stderr.contains(&format!("[{code}]")), "{name}: {stderr}");

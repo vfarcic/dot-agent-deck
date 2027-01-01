@@ -36,6 +36,10 @@ pub enum Phase {
     Starting,
     /// It is stopped, failed, not installed, or serves other sockets.
     Settled,
+    /// systemd had not answered in time, so this says nothing about the
+    /// service. It is not [`Phase::Settled`]: on a starved machine that
+    /// started a daemon beside a service systemd was still stopping.
+    Unanswered,
 }
 
 /// How long a start waits for the service before it goes ahead anyway.
@@ -47,15 +51,22 @@ pub struct Bounds {
     /// is "starting" again every `RestartSec`, so this is what ends the wait
     /// for one that never comes up.
     pub starting: Duration,
+    /// Since systemd first did not answer, when it has never said what the
+    /// service is doing. This is what lets a daemon start on a machine whose
+    /// systemd never answers.
+    pub unanswered: Duration,
 }
 
 /// `total` covers systemd's default 90 s stop, which units installed before
 /// `TimeoutStopSec` was written into them have, plus the restart. `starting`
 /// covers `RestartSec` and the work a daemon does before it listens.
+/// `unanswered` is three or four questions, each of which waits three seconds
+/// ([`phase_at`]), and half of what a client gives a remote deck's start.
 pub const BOUNDS: Bounds = Bounds {
     total: Duration::from_secs(120),
     starting: crate::daemon_attach::DAEMON_START_POLL_TIMEOUT
         .saturating_add(Duration::from_secs(5)),
+    unanswered: Duration::from_secs(10),
 };
 
 /// One wait for the service, bounded by [`Bounds`].
@@ -64,6 +75,9 @@ pub struct ServiceWait {
     bounds: Bounds,
     began: Instant,
     starting_since: Option<Instant>,
+    unanswered_since: Option<Instant>,
+    /// What systemd last said, when that was a reason to wait.
+    last: Option<Phase>,
 }
 
 impl ServiceWait {
@@ -72,14 +86,27 @@ impl ServiceWait {
             bounds,
             began: Instant::now(),
             starting_since: None,
+            unanswered_since: None,
+            last: None,
         }
     }
 
     /// Whether to go on waiting, given that nothing answers at the sockets and
-    /// the service is in `phase`.
+    /// the service is in `phase`. While systemd does not answer, what it last
+    /// said stands, under that phase's own bounds.
     pub fn goes_on(&mut self, phase: Phase) -> bool {
+        let phase = match (phase, self.last) {
+            (Phase::Unanswered, Some(last)) => last,
+            (said, _) => said,
+        };
         match phase {
             Phase::Settled => return false,
+            Phase::Unanswered => {
+                let since = *self.unanswered_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= self.bounds.unanswered {
+                    return false;
+                }
+            }
             Phase::Stopping => {}
             Phase::Starting => {
                 let since = *self.starting_since.get_or_insert_with(Instant::now);
@@ -87,6 +114,9 @@ impl ServiceWait {
                     return false;
                 }
             }
+        }
+        if phase != Phase::Unanswered {
+            self.last = Some(phase);
         }
         self.began.elapsed() < self.bounds.total
     }
@@ -112,8 +142,8 @@ fn wait_for_service(
             told = true;
             tracing::info!(
                 unit = crate::daemon_service::SYSTEMD_UNIT,
-                "systemd is still stopping or starting the deck's service; waiting for its \
-                 daemon instead of starting one beside it (issue #2861)"
+                "systemd is still stopping or starting the deck's service, or has not answered; \
+                 waiting for its daemon instead of starting one beside it (issue #2861)"
             );
         }
         std::thread::sleep(poll);
@@ -156,19 +186,22 @@ pub fn under_service_manager() -> bool {
 
 /// The service's [`Phase`], for a deck whose hook or attach socket is
 /// `socket`. [`Phase::Settled`] when the service's daemon listens elsewhere,
-/// and when systemd cannot be asked: a start must not depend on it. Blocks on
-/// `systemctl` for up to three seconds.
+/// and when systemd cannot be asked: a start must not depend on it.
+/// [`Phase::Unanswered`] when it was asked and had not answered after three
+/// seconds, which is how long this blocks at most.
 pub fn phase_at(socket: &Path) -> Phase {
     #[cfg(target_os = "linux")]
     {
-        let Ok(shown) = crate::run_cgroup::systemctl_show(
-            crate::run_cgroup::Manager::User,
+        use crate::run_cgroup::{Manager, ShowError, systemctl_show};
+        match systemctl_show(
+            Manager::User,
             crate::daemon_service::SYSTEMD_UNIT,
             &["ActiveState", "Environment", "EnvironmentFiles"],
-        ) else {
-            return Phase::Settled;
-        };
-        phase_from(&shown, socket, crate::platform::paths::current_uid())
+        ) {
+            Ok(shown) => phase_from(&shown, socket, crate::platform::paths::current_uid()),
+            Err(ShowError::TimedOut) => Phase::Unanswered,
+            Err(ShowError::Failed(_)) => Phase::Settled,
+        }
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -253,6 +286,7 @@ mod tests {
         Bounds {
             total: Duration::from_millis(total),
             starting: Duration::from_millis(starting),
+            unanswered: Duration::from_millis(30),
         }
     }
 
@@ -292,6 +326,72 @@ mod tests {
             assert!(waited >= Duration::from_millis(30), "{phase:?}: {waited:?}");
             assert!(waited < Duration::from_secs(30), "{phase:?}: {waited:?}");
         }
+    }
+
+    /// A systemd that answers late, as on a starved machine, has not said that
+    /// the service is gone: the wait goes on under what it said before, past
+    /// the bound for one that never answered, and ends with the service's
+    /// daemon.
+    #[test]
+    fn a_late_systemd_does_not_end_the_wait_for_a_stopping_service() {
+        let asked = Cell::new(0);
+        let came_up = wait_for_service(
+            bounds(60_000, 60_000),
+            Duration::from_millis(5),
+            || {
+                asked.set(asked.get() + 1);
+                match asked.get() {
+                    1 => Phase::Stopping,
+                    _ => Phase::Unanswered,
+                }
+            },
+            || asked.get() >= 20,
+        );
+        assert!(came_up, "gave up after {} questions", asked.get());
+    }
+
+    /// One late answer at the start does not end the wait either, and a
+    /// systemd that never answers does not leave the user without a daemon.
+    #[test]
+    fn a_systemd_that_has_not_answered_yet_is_asked_again_for_a_while() {
+        let asked = Cell::new(0);
+        assert!(wait_for_service(
+            Bounds {
+                unanswered: Duration::from_secs(60),
+                ..bounds(60_000, 60_000)
+            },
+            POLL,
+            || {
+                asked.set(asked.get() + 1);
+                match asked.get() {
+                    1 => Phase::Unanswered,
+                    _ => Phase::Stopping,
+                }
+            },
+            || asked.get() >= 5,
+        ));
+
+        let began = Instant::now();
+        assert!(!wait_for_service(
+            bounds(60_000, 60_000),
+            POLL,
+            || Phase::Unanswered,
+            || false
+        ));
+        let waited = began.elapsed();
+        assert!(waited >= Duration::from_millis(30), "{waited:?}");
+        assert!(waited < Duration::from_secs(30), "{waited:?}");
+    }
+
+    /// The bound for a systemd that has not answered runs inside the one for
+    /// the whole wait, and does not extend it.
+    #[test]
+    fn an_unanswered_question_does_not_outlast_the_whole_wait() {
+        let mut over = ServiceWait::new(Bounds {
+            unanswered: Duration::from_secs(60),
+            ..bounds(0, 60_000)
+        });
+        assert!(!over.goes_on(Phase::Unanswered));
     }
 
     #[test]

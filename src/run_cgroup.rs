@@ -199,7 +199,7 @@ pub fn belongs_to(pid: u32, child: u32, stat_of: impl Fn(u32) -> Option<(u32, u3
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) use linux::systemctl_show;
+pub(crate) use linux::{ShowError, systemctl_show};
 #[cfg(target_os = "linux")]
 pub use linux::{init, place};
 
@@ -276,7 +276,8 @@ mod linux {
         let unit = unit_cgroup(path).ok_or_else(|| {
             format!("the daemon's cgroup {path} is not a systemd service or scope")
         })?;
-        let show = systemctl_show(unit.manager, &unit.unit, &["Delegate"])?;
+        let show =
+            systemctl_show(unit.manager, &unit.unit, &["Delegate"]).map_err(|e| e.to_string())?;
         if !delegated(&show) {
             return Err(format!(
                 "systemd has not delegated {} (Delegate=no)",
@@ -349,13 +350,32 @@ mod linux {
         })
     }
 
+    /// Why [`systemctl_show`] has no answer.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) enum ShowError {
+        /// It had not answered within the bound, which says nothing about the
+        /// unit: a starved machine is enough.
+        TimedOut,
+        /// It could not be run, or it failed; why.
+        Failed(String),
+    }
+
+    impl std::fmt::Display for ShowError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::TimedOut => f.write_str("systemctl show did not answer in time"),
+                Self::Failed(why) => f.write_str(why),
+            }
+        }
+    }
+
     /// `systemctl [--user] show -p <property>… <unit>`, one `name=value` line
     /// per property, bounded by [`SHOW_TIMEOUT`].
     pub(crate) fn systemctl_show(
         manager: Manager,
         unit: &str,
         properties: &[&str],
-    ) -> Result<String, String> {
+    ) -> Result<String, ShowError> {
         let mut cmd = Command::new("systemctl");
         if manager == Manager::User {
             cmd.arg("--user");
@@ -369,13 +389,14 @@ mod linux {
     }
 
     /// What `cmd`, a `systemctl show`, prints, if it succeeds within `timeout`.
-    fn output_within(mut cmd: Command, timeout: Duration) -> Result<String, String> {
+    fn output_within(mut cmd: Command, timeout: Duration) -> Result<String, ShowError> {
+        let failed = ShowError::Failed;
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         let mut child = cmd
             .spawn()
-            .map_err(|e| format!("cannot run systemctl ({e})"))?;
+            .map_err(|e| failed(format!("cannot run systemctl ({e})")))?;
         // Read while it runs: an answer larger than the pipe blocks it.
         let stdout = child.stdout.take();
         let answer = std::thread::spawn(move || {
@@ -389,22 +410,24 @@ mod linux {
         loop {
             match child.try_wait() {
                 Ok(Some(status)) if status.success() => break,
-                Ok(Some(status)) => return Err(format!("systemctl show exited with {status}")),
+                Ok(Some(status)) => {
+                    return Err(failed(format!("systemctl show exited with {status}")));
+                }
                 Ok(None) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 Ok(None) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err("systemctl show did not answer in time".into());
+                    return Err(ShowError::TimedOut);
                 }
-                Err(e) => return Err(format!("cannot wait for systemctl ({e})")),
+                Err(e) => return Err(failed(format!("cannot wait for systemctl ({e})"))),
             }
         }
         answer
             .join()
-            .map_err(|_| "cannot read systemctl's answer".to_string())?
-            .map_err(|e| format!("cannot read systemctl's answer ({e})"))
+            .map_err(|_| failed("cannot read systemctl's answer".into()))?
+            .map_err(|e| failed(format!("cannot read systemctl's answer ({e})")))
     }
 
     /// Move the agent `child_pid` just started into a cgroup of its own:
@@ -549,6 +572,20 @@ mod linux {
             cmd.args(["-c", "head -c 300000 /dev/zero | tr '\\0' x"]);
             let out = output_within(cmd, Duration::from_secs(60)).expect("the answer");
             assert_eq!(out.len(), 300_000);
+        }
+
+        /// A `systemctl` that is late is told apart from one that failed: only
+        /// the second says something about the service manager.
+        #[test]
+        fn a_late_answer_is_not_a_failed_one() {
+            let mut late = Command::new("sleep");
+            late.arg("60");
+            assert_eq!(
+                output_within(late, Duration::from_millis(50)),
+                Err(ShowError::TimedOut)
+            );
+            let failed = output_within(Command::new("false"), Duration::from_secs(60));
+            assert!(matches!(failed, Err(ShowError::Failed(_))), "{failed:?}");
         }
 
         #[test]
