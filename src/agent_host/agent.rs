@@ -1614,7 +1614,7 @@ mod tests {
     #[spec("substrate/host/008")]
     #[tokio::test(flavor = "multi_thread")]
     async fn host_008_a_peer_outside_the_running_generation_is_refused() {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        use tokio::io::AsyncWriteExt as _;
         let dir = crate::test_temp::tempdir().expect("a scratch dir");
         let options = super::super::HostOptions {
             listen: super::super::Listen::Tcp("127.0.0.1:0".parse().unwrap()),
@@ -1662,10 +1662,11 @@ mod tests {
         }
         let mut outsider = tokio::net::UnixStream::connect(&socket).await.unwrap();
         let _ = outsider.write_all(b"OUTSIDER-2662\n").await;
-        let _ = outsider.shutdown().await;
-        let mut rest = Vec::new();
-        let closed =
-            tokio::time::timeout(Duration::from_secs(10), outsider.read_to_end(&mut rest)).await;
+        let closed = tokio::time::timeout(
+            Duration::from_secs(10),
+            super::super::test_support::finish_and_read(outsider),
+        )
+        .await;
         assert!(closed.is_ok(), "the outsider's connection was not closed");
         tokio::time::sleep(Duration::from_millis(200)).await;
         let leader = host.agent.pgid();
@@ -1682,7 +1683,7 @@ mod tests {
     #[spec("substrate/host/009")]
     #[tokio::test(flavor = "multi_thread")]
     async fn host_009_no_running_leader_refuses_and_a_hook_carries_its_generation() {
-        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        use tokio::io::AsyncWriteExt as _;
         let dir = crate::test_temp::tempdir().expect("a scratch dir");
         let options = super::super::HostOptions {
             listen: super::super::Listen::Tcp("127.0.0.1:0".parse().unwrap()),
@@ -1721,10 +1722,11 @@ mod tests {
         };
         let mut outsider = tokio::net::UnixStream::connect(&socket).await.unwrap();
         let _ = outsider.write_all(b"UNCHECKED-2662\n").await;
-        let _ = outsider.shutdown().await;
-        let mut rest = Vec::new();
-        let closed =
-            tokio::time::timeout(Duration::from_secs(10), outsider.read_to_end(&mut rest)).await;
+        let closed = tokio::time::timeout(
+            Duration::from_secs(10),
+            super::super::test_support::finish_and_read(outsider),
+        )
+        .await;
         assert!(closed.is_ok(), "the unchecked connection was not closed");
         assert!(
             !hooks(&host)

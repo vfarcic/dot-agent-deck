@@ -1097,6 +1097,30 @@ pub(crate) mod test_support {
         }
     }
 
+    /// Finish sending on `stream`, then read it until its other end finishes,
+    /// at most [`STEP`]: [`read_to_eof`] for a test on a runtime. It reads on a
+    /// thread of its own, because a runtime asks the socket again only when it
+    /// is told that there is something to read, the wake-up that can be lost.
+    /// What was read comes back with the error that ended it, if one did.
+    pub(crate) async fn finish_and_read(
+        stream: tokio::net::UnixStream,
+    ) -> (std::io::Result<()>, String) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut stream = stream.into_std().expect("the test's own socket");
+        std::thread::spawn(move || {
+            let mut seen = String::new();
+            // A peer that already closed refuses the half-close on macOS; the
+            // read below says what it left.
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            let ended = read_to_eof(&mut stream, &mut seen);
+            let _ = tx.send((ended, seen));
+        });
+        tokio::time::timeout(STEP, rx)
+            .await
+            .unwrap_or_else(|_| panic!("the other end did not finish within {STEP:?}"))
+            .expect("the reading thread answers")
+    }
+
     /// A `python3` to run inside a generation, `None` when there is none.
     pub(crate) fn python3() -> Option<std::path::PathBuf> {
         ["/usr/bin/python3", "/bin/python3"]

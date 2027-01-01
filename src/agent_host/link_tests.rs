@@ -335,9 +335,8 @@ async fn a_hook_and_an_attach_connection_are_carried_whole() {
         let agent = tokio::spawn(async move {
             let mut stream = super::test_support::connect(&socket).await;
             stream.write_all(b"request\n").await.unwrap();
-            stream.shutdown().await.unwrap();
-            let mut reply = Vec::new();
-            stream.read_to_end(&mut reply).await.unwrap();
+            let (ended, reply) = super::test_support::finish_and_read(stream).await;
+            ended.unwrap();
             reply
         });
         let Sequenced::ConnOpen {
@@ -364,7 +363,7 @@ async fn a_hook_and_an_attach_connection_are_carried_whole() {
         })
         .unwrap();
         end.push(Sequenced::ConnEof { conn }).unwrap();
-        assert_eq!(agent.await.unwrap(), b"answer\n", "{kind:?}");
+        assert_eq!(agent.await.unwrap(), "answer\n", "{kind:?}");
         assert_eq!(
             next_conn_frame(&mut rx).await,
             Sequenced::ConnClose { conn },
@@ -403,16 +402,13 @@ async fn an_oversized_hook_is_refused_and_the_next_one_arrives() {
     let payload = vec![b'x'; crate::agent_link::frame::MAX_HOOK_BYTES + 1];
     // The host may close before every byte is written.
     let _ = big.write_all(&payload).await;
-    let _ = big.shutdown().await;
-    let mut rest = Vec::new();
-    let _ = big.read_to_end(&mut rest).await;
+    let _ = super::test_support::finish_and_read(big).await;
 
     let small = tokio::spawn(async move {
         let mut stream = tokio::net::UnixStream::connect(hook_socket).await.unwrap();
         stream.write_all(b"{\"small\":1}\n").await.unwrap();
-        stream.shutdown().await.unwrap();
-        let mut reply = Vec::new();
-        stream.read_to_end(&mut reply).await.unwrap();
+        let (ended, reply) = super::test_support::finish_and_read(stream).await;
+        ended.unwrap();
         reply
     });
     let (mut seen, mut events) = (String::new(), Vec::new());
@@ -438,7 +434,7 @@ async fn an_oversized_hook_is_refused_and_the_next_one_arrives() {
         fin: true,
         bytes: b"ack\n".to_vec(),
     });
-    assert_eq!(small.await.unwrap(), b"ack\n", "the daemon's reply");
+    assert_eq!(small.await.unwrap(), "ack\n", "the daemon's reply");
     pump.abort();
 }
 
@@ -1223,10 +1219,7 @@ async fn restart_008_a_command_the_old_daemon_ran_is_not_run_again_and_its_calle
     let caller = tokio::spawn(async move {
         let mut stream = super::test_support::connect(&attach_relay).await;
         stream.write_all(b"make-it-so\n").await.unwrap();
-        stream.shutdown().await.unwrap();
-        let mut reply = Vec::new();
-        let _ = stream.read_to_end(&mut reply).await;
-        reply
+        super::test_support::finish_and_read(stream).await.1
     });
     // The old daemon reads the command whole and carries it out once.
     let mut effects = 0;
@@ -1386,16 +1379,14 @@ async fn restart_010_status_reported_while_the_deck_was_down_reaches_the_next_da
     // Until the host has seen the daemon go.
     tokio::time::sleep(Duration::from_millis(200)).await;
     for n in 0..3 {
-        let relay = hook_relay.clone();
+        // The relay may still be starting, which is not the hook's wait.
+        let mut stream = super::test_support::connect(&hook_relay).await;
         tokio::time::timeout(Duration::from_secs(5), async move {
-            let mut stream = super::test_support::connect(&relay).await;
             stream
                 .write_all(format!("{{\"probe\":\"status-{n}\"}}\n").as_bytes())
                 .await
                 .unwrap();
-            stream.shutdown().await.unwrap();
-            let mut reply = Vec::new();
-            let _ = stream.read_to_end(&mut reply).await;
+            let _ = super::test_support::finish_and_read(stream).await;
         })
         .await
         .expect("a hook returns while no daemon is attached");
