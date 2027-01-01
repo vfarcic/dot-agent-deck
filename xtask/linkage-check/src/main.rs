@@ -371,6 +371,9 @@ mod skill_frontmatter;
 /// assertions Linux-only because they read `/proc`.
 #[cfg(all(test, unix))]
 mod tag_release_cleanup;
+#[cfg(test)]
+#[path = "../../../src/test_git.rs"]
+mod test_git;
 /// Issue #688: a `src/` unit test that spawns a hook emitter — a
 /// Wrapper-strategy `agent_type`, or a command naming an agent or the deck —
 /// pins that child's deck endpoints through `src/test_isolation.rs`. Like

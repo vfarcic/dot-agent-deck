@@ -3337,23 +3337,23 @@ mod path_anchor_tests {
         let invoked_from = root.join("a").join("b");
         std::fs::create_dir_all(&invoked_from).expect("invoking dir");
         let origin = root.join("origin.git");
+        let mut init = git(&root);
+        crate::test_git::isolate(&mut init, &root);
         must_run(
-            git(&root)
-                .args(["init", "--quiet", "--bare"])
-                .arg(&origin)
-                .env("GIT_CONFIG_GLOBAL", root.join("no-config"))
-                .env("GIT_CONFIG_NOSYSTEM", "1"),
+            init.args(["init", "--quiet", "--bare"]).arg(&origin),
             "git init --bare",
         )
         .expect("a bare origin");
 
         let exe = std::env::current_exe().expect("current_exe: this is a test binary");
-        let out = Command::new(&exe)
+        let mut child = Command::new(&exe);
+        // The clone in the child is production code, which keeps the operator's
+        // git settings, so they are taken off the child itself.
+        crate::test_git::isolate(&mut child, &root);
+        let out = child
             .args([CHILD_TEST, "--exact", "--nocapture", "--test-threads=1"])
             .current_dir(&invoked_from)
             .env(CHILD, format!("file://{}", origin.display()))
-            .env("GIT_CONFIG_GLOBAL", root.join("no-config"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
             .expect("re-exec this test binary");
         let stdout = String::from_utf8_lossy(&out.stdout);

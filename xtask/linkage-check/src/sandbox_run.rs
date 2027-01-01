@@ -165,14 +165,8 @@ impl Fixture {
     /// The ambient git environment switched off, for the fixtures' own git
     /// commands and for the script's.
     fn isolate(&self, cmd: &mut Command) {
-        for var in AMBIENT_LOCATION_VARS {
-            cmd.env_remove(var);
-        }
-        cmd.env("GIT_CEILING_DIRECTORIES", self.root.parent().unwrap())
-            .env("GIT_CONFIG_GLOBAL", self.root.join("no-such-gitconfig"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env_remove("GIT_CONFIG_PARAMETERS")
-            .env_remove("GIT_CONFIG_COUNT");
+        crate::test_git::isolate(cmd, &self.root);
+        cmd.env("GIT_CEILING_DIRECTORIES", self.root.parent().unwrap());
     }
 
     fn git(&self, args: &[&str]) -> String {

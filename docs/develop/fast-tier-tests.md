@@ -16,9 +16,11 @@ Read this page before you add a test that runs in `cargo test-fast`, above all o
 
 **Run git** only when git's own behaviour, or the tracked file list, is what the test needs, and then isolate it. An inherited `GIT_DIR`, which a rebase, a bisect or a commit hook sets, outranks both `current_dir` and `git -C`, and has made a fixture commit into the repository it named (#834). So every git command in such a test:
 
-- clears `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_NAMESPACE` and `GIT_DISCOVERY_ACROSS_FILESYSTEM`;
+- starts from `test_git::isolate` (`src/test_git.rs`, which `tests/` and `xtask/` include with `#[path]`). It removes every inherited `GIT_*` variable, and points the global and system configuration at a path that does not exist. A list of names is not enough: `GIT_CONFIG` made `git config` in a fixture write to the developer's own file, and `GIT_TEMPLATE_DIR` installed their hooks (#3123);
 - sets `GIT_CEILING_DIRECTORIES` to the **parent** of the fixture's root, because naming the root itself does not stop the search;
-- points `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` at a path that does not exist, sets `GIT_CONFIG_NOSYSTEM=1`, and clears `GIT_CONFIG_PARAMETERS` and `GIT_CONFIG_COUNT`.
+- sets `HOME` inside the fixture, and the commit identity through `GIT_AUTHOR_*` and `GIT_COMMITTER_*`.
+
+A command that only reads the real checkout needs the first two alone, and `checkout_git` below still lists the variables it clears.
 
 Copy an existing helper instead of writing your own:
 

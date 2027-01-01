@@ -52,19 +52,6 @@ fn tool_present(tool: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Git's location-discovery variables, cleared for every command here. A copy
-/// of `repo_state.rs`'s list, which is private to a test module of its own.
-const AMBIENT_LOCATION_VARS: &[&str] = &[
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_COMMON_DIR",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_NAMESPACE",
-    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-];
-
 const GH_STUB: &str = r#"#!/usr/bin/env bash
 # Offline `gh`: answers the two `gh pr list` calls cleanup.sh makes with the
 # lines their `--jq` filters would have produced. A `gh-fail` fixture makes
@@ -95,7 +82,7 @@ impl Sandbox {
     fn new() -> Sandbox {
         let dir = TempDir::new().expect("tempdir");
         let root = dir.path().canonicalize().expect("canonicalize tempdir");
-        for d in ["home", "empty-template", "bin", "fixtures", "work"] {
+        for d in ["home", "bin", "fixtures", "work"] {
             fs::create_dir_all(root.join(d)).expect("mkdir");
         }
         let gh = root.join("bin/gh");
@@ -142,21 +129,16 @@ impl Sandbox {
             self.at("bin").display(),
             std::env::var("PATH").unwrap_or_default()
         );
+        crate::test_git::isolate(cmd, &self.root);
         cmd.env("PATH", path)
             .env("HOME", self.at("home"))
+            .env("GIT_TEMPLATE_DIR", "")
             .env("XDG_CONFIG_HOME", self.at("home/.config"))
-            .env("GIT_CONFIG_GLOBAL", self.at("no-such-gitconfig"))
-            .env("GIT_CONFIG_SYSTEM", self.at("no-such-gitconfig"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_TEMPLATE_DIR", self.at("empty-template"))
-            .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_AUTHOR_NAME", "linkage-check tests")
             .env("GIT_AUTHOR_EMAIL", "tests@example.invalid")
             .env("GIT_COMMITTER_NAME", "linkage-check tests")
             .env("GIT_COMMITTER_EMAIL", "tests@example.invalid")
             .env("CLEANUP_TEST_FIXTURES", self.at("fixtures"))
-            .env_remove("GIT_DEFAULT_HASH")
-            .env_remove("GIT_DEFAULT_REF_FORMAT")
             .env_remove("CLEANUP_PROC_ROOT")
             // The parent, not the root: git never excludes its own cwd, so
             // only the parent bounds a walk that starts at the root.
@@ -164,9 +146,6 @@ impl Sandbox {
                 "GIT_CEILING_DIRECTORIES",
                 self.root.parent().unwrap_or(&self.root),
             );
-        for var in AMBIENT_LOCATION_VARS {
-            cmd.env_remove(var);
-        }
     }
 
     fn git(&self, cwd: &Path, args: &[&str]) -> String {

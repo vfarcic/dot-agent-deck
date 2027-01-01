@@ -30,9 +30,9 @@ mod published_docs;
 mod whats_new_entries;
 
 use build_version_resolve::{
-    VersionSource, build_needs_git, escape_for_cargo_warning, git_watch_names,
-    is_single_line_directive_value, normalize_build_id, normalize_version, ref_ancestor_dirs,
-    resolve_build_id, resolve_version,
+    VersionSource, build_needs_git, escape_for_cargo_warning, git_watch_paths,
+    is_single_line_directive_value, normalize_build_id, normalize_version, resolve_build_id,
+    resolve_version,
 };
 
 fn main() {
@@ -130,43 +130,21 @@ fn main() {
     );
     emit_rustc_env("DAD_BUILD_ID", &build_id);
 
-    // Re-run if HEAD changes (new commit, branch switch, detached-HEAD move).
-    // `.git/HEAD` alone is necessary but not sufficient on a normal branch —
-    // the file contents `ref: refs/heads/<branch>` don't change when commits
-    // land on that branch. PRD #103 M1.0 prescribes also watching the
-    // resolved ref file, the index (dirty/clean transitions), and
-    // packed-refs (post-`git gc` fallback).
+    // Re-run when the checkout moves to another commit. `git_watch_names`
+    // documents which file catches what, and `git_watch_paths` which of them
+    // are watched: HEAD, its reflog, the index (a staged dirty/clean flip), the
+    // branch's ref file, and where a branch lives that has neither a ref file nor
+    // a reflog.
     //
     // In a git worktree, `.git` is a *file* containing
-    // `gitdir: <main-repo>/.git/worktrees/<name>`, not a directory. The
-    // literal `.git/HEAD` / `.git/index` paths then point at nothing and
-    // `cargo:rerun-if-changed` silently no-ops, which means cached
-    // `DAD_BUILD_ID` doesn't invalidate on commit (violates PRD invariant
-    // 6). Resolve each path through `git rev-parse --git-path <name>` so
-    // we watch the real file under `.git/worktrees/<name>/...` (or the
-    // shared `commondir` for packed-refs). Fall back to the literal path
-    // only if `git rev-parse` fails — matches the existing degrade-to-
-    // unknown discipline elsewhere in this file.
-    //
-    // Issue #2072: `git_watch_names` documents which file catches what, and
-    // why a path that does not exist is not emitted.
+    // `gitdir: <main-repo>/.git/worktrees/<name>`, not a directory, so a literal
+    // `.git/HEAD` points at nothing. `resolve_git_path` finds the real file
+    // under `.git/worktrees/<name>/...`, or in the shared git directory for the
+    // refs.
     if use_git {
         let head_ref = parse_head_ref_path();
-        for name in git_watch_names(head_ref.as_deref()) {
-            let emitted = emit_rerun_if_changed_git_path(&name);
-            // A branch whose loose ref file does not exist yet (a packed
-            // branch, or one with no commit) gets that file on its next
-            // commit or reset, creating any missing directories on the way:
-            // watch the nearest of its directories that exists.
-            if !emitted && head_ref.as_deref() == Some(name.as_str()) {
-                let existing = ref_ancestor_dirs(&name)
-                    .iter()
-                    .filter_map(|dir| resolve_git_path(dir))
-                    .find(|dir| Path::new(dir).is_dir());
-                if let Some(dir) = existing {
-                    emit_rerun_if_changed_path(Path::new(&dir));
-                }
-            }
+        for path in git_watch_paths(head_ref.as_deref(), &resolve_git_path) {
+            emit_rerun_if_changed_path(&path);
         }
     }
 }
@@ -295,32 +273,10 @@ fn emit_rustc_env(name: &str, value: &str) {
     println!("cargo:rustc-env={name}={value}");
 }
 
-/// Emit `cargo:rerun-if-changed` for a git-internal path resolved via
-/// `git rev-parse --git-path <relative>`. In a worktree this returns the
-/// real path under `.git/worktrees/<name>/...` (for HEAD/index) or the
-/// shared `commondir` for `packed-refs` and `refs/heads/<branch>`.
-///
-/// Falls back to the literal `.git/<relative>` path if `git rev-parse`
-/// fails (no git, shallow tarball, ...).
-///
-/// Emits nothing for a path that does not exist (issue #2072): cargo treats a
-/// missing `rerun-if-changed` path as changed on every build, so watching one
-/// re-ran this script, and rebuilt the root crate, on every `cargo` command.
-/// Returns whether it emitted the directive.
-fn emit_rerun_if_changed_git_path(relative: &str) -> bool {
-    match resolve_git_path(relative) {
-        Some(resolved) if Path::new(&resolved).exists() => {
-            println!("cargo:rerun-if-changed={resolved}");
-            true
-        }
-        _ => false,
-    }
-}
-
 /// `relative` resolved through `git rev-parse --git-path`, or the literal
 /// `.git/<relative>` when that fails; `None` when the result is not a single
 /// safe directive line.
-fn resolve_git_path(relative: &str) -> Option<String> {
+fn resolve_git_path(relative: &str) -> Option<PathBuf> {
     let resolved = Command::new("git")
         .args(["rev-parse", "--git-path", relative])
         .output()
@@ -344,7 +300,7 @@ fn resolve_git_path(relative: &str) -> Option<String> {
         // stale-build-id risk; emitting it is a directive-injection one.
         return None;
     }
-    Some(resolved)
+    Some(PathBuf::from(resolved))
 }
 
 /// Read `name` from the build environment, treating unset, empty and
