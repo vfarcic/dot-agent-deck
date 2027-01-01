@@ -1955,10 +1955,12 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
         // Issue #2436: the whole deck's roles, not only the rows a dashboard filter shows.
         setConfirm(stopAgentConfirmation(agent, deck.connection, runtime.runAction, undefined, runtime.previewWorktreeClose, orchestrationOf(agent, deck.agents.map(toOverviewAgent))));
       },
-      closeOrchestration: (group) => {
-        const deckId = group.agents[0]?.daemonId;
+      closeOrchestration: (shown) => {
+        const deckId = shown.agents[0]?.daemonId;
         const deck = deckId === undefined ? undefined : deckOf(deckId);
         if (deckId === undefined || !deck) return;
+        // The whole deck's roles, not only the rows a filter or Needs you only shows.
+        const group = groupAgents(deck.agents.map(toOverviewAgent)).find((whole) => whole.key === shown.key) ?? shown;
         const { title, body, label, roles } = orchestrationCloseOf(group, deck.connection);
         setConfirm({
           title: `Close ${title}?`,
