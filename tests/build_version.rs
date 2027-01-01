@@ -703,6 +703,29 @@ fn a_packed_branch_is_not_disturbed_by_another_worktrees_branches() {
     );
 }
 
+/// Git packs the branch while the list is being built, with the HEAD reflog
+/// off. The list still holds the branch's file, which cargo then finds missing
+/// and runs the script again.
+#[test]
+fn a_branch_packed_while_the_list_is_built_is_still_watched() {
+    let dir = test_temp::tempdir().expect("make the git directory");
+    let name = "refs/heads/main";
+    let file = dir.path().join(name);
+    std::fs::create_dir_all(file.parent().expect("its directory")).expect("make refs/heads");
+    std::fs::write(&file, "").expect("write the ref file");
+    let looks = std::cell::Cell::new(0);
+    let paths = git_watch_paths(Some(name), &|asked| {
+        if asked == name {
+            looks.set(looks.get() + 1);
+            if looks.get() == 2 {
+                std::fs::remove_file(&file).expect("pack the branch");
+            }
+        }
+        Some(dir.path().join(asked))
+    });
+    assert!(paths.contains(&file), "{paths:?}");
+}
+
 /// Staging moves the `-dirty` suffix, which the TUI's handshake compares
 /// (PRD #103). An unstaged edit writes no git file, so it has never been caught.
 #[test]
@@ -773,10 +796,12 @@ fn a_fixture_ignores_the_git_environment_it_inherits() {
         );
         let config = std::fs::read_to_string(at.join(".git/config")).expect("its own config");
         assert!(config.contains("logAllRefUpdates"), "{config}");
-        assert!(
-            !at.join(".git/sentinel").exists(),
-            "the template was copied"
-        );
+        // `Repos::new` names a template of its own, which outranks the
+        // variable, so only an `init` that names none shows that it is gone.
+        r.git(r.root.path(), &["init", "-q", "plain"]);
+        let plain = r.root.path().join("plain/.git");
+        assert!(plain.is_dir(), "no repository of its own");
+        assert!(!plain.join("sentinel").exists(), "the template was copied");
         assert!(
             at.join(".git/refs/heads/main").is_file(),
             "not a file per ref"

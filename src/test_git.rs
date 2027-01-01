@@ -22,9 +22,11 @@ use std::process::Command;
 ///   hooks and configuration from, so a fixture runs the developer's hooks
 ///   (issue #3123).
 ///
-/// `git init` then uses the template git was installed with, whose hooks are
-/// inactive samples. Fixtures rely on the `.git/info/` it makes; one that wants
-/// an empty repository sets `GIT_TEMPLATE_DIR` to the empty string afterwards.
+/// `git init` then uses the template git was installed with. Git ships that one
+/// with inactive sample hooks only; an installation that changed it has its own,
+/// and this does not switch them off. Fixtures rely on the `.git/info/` it
+/// makes; one that wants an empty repository sets `GIT_TEMPLATE_DIR` to the
+/// empty string afterwards.
 ///
 /// What is left for the caller: `HOME`, the commit identity, and a
 /// `GIT_CEILING_DIRECTORIES` above the fixture. It does not switch off hooks

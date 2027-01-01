@@ -300,11 +300,19 @@ pub fn git_watch_paths(
 ) -> Vec<PathBuf> {
     // A file: packing a branch can leave an empty directory under its name.
     let existing = |name: &str| resolve(name).filter(|path| path.is_file());
-    let caught =
-        head_ref.is_some_and(|name| existing(name).is_some()) || existing("logs/HEAD").is_some();
+    // Each of these two is looked for once: git can pack the branch between two
+    // looks, and neither its file nor the fallback below would be watched. One
+    // that has gone since makes cargo run the script again, which is safe.
+    let ref_file = head_ref.and_then(existing);
+    let reflog = existing("logs/HEAD");
+    let caught = ref_file.is_some() || reflog.is_some();
     let mut paths: Vec<PathBuf> = git_watch_names(head_ref, caught)
         .iter()
-        .filter_map(|name| existing(name))
+        .filter_map(|name| match name.as_str() {
+            "logs/HEAD" => reflog.clone(),
+            name if Some(name) == head_ref => ref_file.clone(),
+            name => existing(name),
+        })
         .collect();
     // A branch with no ref file of its own gets one on its next commit or reset,
     // creating any missing directories on the way.
