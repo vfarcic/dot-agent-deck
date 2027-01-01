@@ -532,23 +532,8 @@ pub struct Pane<'a> {
 impl Pane<'_> {
     /// Wait for `text` in what the pane shows, and forget what came before it.
     pub fn wait_for(&mut self, text: &str, limit: Duration) -> Result<(), String> {
-        let deadline = Instant::now() + limit;
-        loop {
-            if let Some(at) = self.shown.find(text) {
-                self.shown.drain(..at + text.len());
-                return Ok(());
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            match self.runtime.block_on(self.output.next(left)) {
-                Next::Output(bytes) => self.shown.push_str(&String::from_utf8_lossy(&bytes)),
-                other => {
-                    return Err(format!(
-                        "the pane never showed {text:?} ({other:?}); it shows {:?}",
-                        self.shown
-                    ));
-                }
-            }
-        }
+        self.runtime
+            .block_on(self.output.wait_for(&mut self.shown, text, limit))
     }
 
     /// The next output of the pane, or `None` when none comes in time. A

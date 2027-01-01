@@ -6,7 +6,7 @@
 //! is lost, and the next read takes its bytes for a header. So a task of its
 //! own reads the frames, and a wait only takes what the task has read.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dot_agent_deck::daemon_protocol::{
     KIND_GEOMETRY, KIND_STREAM_END, KIND_STREAM_OUT, KIND_STREAM_REJECT, read_frame,
@@ -20,7 +20,8 @@ pub enum Next {
     Output(Vec<u8>),
     /// Nothing came in time. What comes later is not lost.
     Quiet,
-    /// The stream is over, and why.
+    /// The stream is over, or the deck refused input, and why. Nothing is read
+    /// after either.
     Ended(String),
 }
 
@@ -37,7 +38,11 @@ impl PaneOutput {
             loop {
                 let next = match read_frame(&mut rd).await {
                     Ok(Some((KIND_STREAM_OUT, bytes))) => Next::Output(bytes),
-                    Ok(Some((KIND_GEOMETRY | KIND_STREAM_REJECT, _))) => continue,
+                    Ok(Some((KIND_GEOMETRY, _))) => continue,
+                    Ok(Some((KIND_STREAM_REJECT, why))) => Next::Ended(format!(
+                        "the deck refused input: {:?}",
+                        String::from_utf8_lossy(&why)
+                    )),
                     Ok(Some((KIND_STREAM_END, why))) => Next::Ended(format!(
                         "the deck ended it: {:?}",
                         String::from_utf8_lossy(&why)
@@ -55,12 +60,44 @@ impl PaneOutput {
         Self { frames, reader }
     }
 
-    /// The pane's next output, waiting for it up to `limit`.
+    /// The pane's next output, waiting for it up to `limit`. With no time left
+    /// it takes nothing, even where output is queued: a caller that waits for
+    /// one thing among others would else run on for as long as the pane writes.
     pub async fn next(&mut self, limit: Duration) -> Next {
+        if limit.is_zero() {
+            return Next::Quiet;
+        }
         match tokio::time::timeout(limit, self.frames.recv()).await {
             Ok(Some(next)) => next,
             Ok(None) => Next::Ended("it had ended before".into()),
             Err(_) => Next::Quiet,
+        }
+    }
+
+    /// Wait up to `limit` for `text` in `shown`, to which the pane's output is
+    /// added, and drop what comes before it and the text itself. What `shown`
+    /// holds already is searched whatever the limit is.
+    pub async fn wait_for(
+        &mut self,
+        shown: &mut String,
+        text: &str,
+        limit: Duration,
+    ) -> Result<(), String> {
+        let deadline = Instant::now() + limit;
+        loop {
+            if let Some(at) = shown.find(text) {
+                shown.drain(..at + text.len());
+                return Ok(());
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.next(left).await {
+                Next::Output(bytes) => shown.push_str(&String::from_utf8_lossy(&bytes)),
+                other => {
+                    return Err(format!(
+                        "the pane never showed {text:?} ({other:?}); it shows {shown:?}"
+                    ));
+                }
+            }
         }
     }
 }

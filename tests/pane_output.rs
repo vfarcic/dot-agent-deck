@@ -6,7 +6,9 @@ mod pane_output;
 
 use std::time::Duration;
 
-use dot_agent_deck::daemon_protocol::{KIND_STREAM_END, KIND_STREAM_OUT, write_frame};
+use dot_agent_deck::daemon_protocol::{
+    KIND_GEOMETRY, KIND_STREAM_END, KIND_STREAM_OUT, KIND_STREAM_REJECT, write_frame,
+};
 use pane_output::{Next, PaneOutput};
 use tokio::io::AsyncWriteExt as _;
 
@@ -84,5 +86,61 @@ async fn a_payload_cut_short_is_an_end_and_not_output() {
     assert!(
         matches!(&next, Next::Ended(why) if why.contains("UnexpectedEof")),
         "{next:?}"
+    );
+}
+
+/// A wait with no time left takes none of the output that is queued, so a pane
+/// that keeps writing something else cannot hold it past its limit. What it
+/// left is there for the next wait, and what is shown already is still found.
+#[tokio::test]
+async fn a_wait_ends_at_its_limit_whatever_is_queued() {
+    let (mut deck, viewer) = tokio::io::duplex(1024);
+    let mut output = PaneOutput::read(viewer);
+    for bytes in ["first", "other", "other", "wanted"] {
+        write_frame(&mut deck, KIND_STREAM_OUT, bytes.as_bytes())
+            .await
+            .unwrap();
+    }
+    let mut shown = String::new();
+    output.wait_for(&mut shown, "first", LIMIT).await.unwrap();
+    // Time for the reader to queue the rest.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let late = output.wait_for(&mut shown, "wanted", Duration::ZERO).await;
+    assert!(
+        matches!(&late, Err(why) if why.contains("Quiet")),
+        "{late:?}"
+    );
+    assert_eq!(shown, "");
+    assert_eq!(output.next(Duration::ZERO).await, Next::Quiet);
+
+    output.wait_for(&mut shown, "other", LIMIT).await.unwrap();
+    shown.push_str("already here");
+    output
+        .wait_for(&mut shown, "already", Duration::ZERO)
+        .await
+        .unwrap();
+    output.wait_for(&mut shown, "wanted", LIMIT).await.unwrap();
+}
+
+/// Input the deck refused fails the wait with the deck's reason, whatever the
+/// pane writes after it. A frame about the pane's size does not.
+#[tokio::test]
+async fn refused_input_ends_the_wait_with_the_reason() {
+    let (mut deck, viewer) = tokio::io::duplex(1024);
+    let mut output = PaneOutput::read(viewer);
+    for (kind, bytes) in [
+        (KIND_GEOMETRY, &b"size"[..]),
+        (KIND_STREAM_OUT, b"before"),
+        (KIND_STREAM_REJECT, b"history-only"),
+        (KIND_STREAM_OUT, b"after"),
+    ] {
+        write_frame(&mut deck, kind, bytes).await.unwrap();
+    }
+    assert_eq!(output.next(LIMIT).await, Next::Output(b"before".to_vec()));
+    let refused = output.wait_for(&mut String::new(), "after", LIMIT).await;
+    assert!(
+        matches!(&refused, Err(why) if why.contains("refused") && why.contains("history-only")),
+        "{refused:?}"
     );
 }
