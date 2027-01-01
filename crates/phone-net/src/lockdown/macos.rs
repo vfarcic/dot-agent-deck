@@ -315,8 +315,10 @@ impl Listener {
 
     fn made() -> std::io::Result<Self> {
         // Not in the state directory, whose path can be too long for an
-        // address. `mkdtemp` makes it for this account alone.
-        let template = format!("/tmp/phone-net-{}-XXXXXX", std::process::id());
+        // address. Not `/tmp`, which is a link: the lockdown refuses to read
+        // the link, with the same error, and the check would find no hole.
+        // `mkdtemp` makes it for this account alone.
+        let template = format!("/private/tmp/phone-net-{}-XXXXXX", std::process::id());
         let dir = CString::new(template)?.into_raw();
         // SAFETY: the text is writable and ends in a zero byte. It is taken
         // back once.

@@ -560,6 +560,10 @@ fn confine_008_the_self_check_finds_a_hole() {
             "rules=(allow file-read*) (allow syscall-unix (syscall-number 5 398))",
             Refusal::CheckFiles,
         ),
+        (
+            "rules=(allow network-outbound (remote unix-socket))",
+            Refusal::CheckLocalSockets,
+        ),
         ("rules=(allow signal)", Refusal::CheckSignals),
         (
             "rules=(allow process-fork) (allow syscall-unix (syscall-number 2))",
