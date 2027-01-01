@@ -780,14 +780,78 @@ async fn delegate_022_delegate_during_an_in_flight_close_brings_the_role_back() 
 /// an order of magnitude slower than this box and then some — while staying 6x
 /// under the 30 s a reverted EOF-driven wait would cost. It is deliberately not
 /// tighter: this is an upper bound on a fast event, so it IS the load-sensitive
-/// direction, and headroom is the only mitigation available.
+/// direction.
+///
+/// **It runs from [`ReplacementLaunch::durable`], not from the delegate** (PRD
+/// #3113). Those measurements were taken under a busy CPU. A busy disk is
+/// different: before the daemon looks at the replacement at all it syncs that
+/// agent's launch record, the file and then its directory, and with 2 s a sync
+/// the notice came, correct, after the 5 s. The second delegate also waited out
+/// `DEFAULT_ROLE_START_SPACING`, 3 s, inside the same budget. Neither is the
+/// promptness this bounds, so neither counts against it, and the bound itself
+/// did not have to grow.
 const DEAD_REPLACEMENT_NOTICE_BUDGET: Duration = Duration::from_secs(5);
+
+/// The next agent a daemon starts, seen through the launch record it writes for
+/// it. Taken before the delegate that starts it.
+struct ReplacementLaunch {
+    state_dir: std::path::PathBuf,
+    recorded: usize,
+}
+
+impl ReplacementLaunch {
+    fn expect(fx: &Fixture) -> Self {
+        let state_dir = fx.daemon.state_dir.clone();
+        let recorded = Self::recorded(&state_dir);
+        Self {
+            state_dir,
+            recorded,
+        }
+    }
+
+    fn recorded(state_dir: &std::path::Path) -> usize {
+        dot_agent_deck::launch_records::read_all(state_dir)
+            .expect("list the daemon's launch records")
+            .len()
+    }
+
+    /// Wait until the replacement has been started and its launch record is on
+    /// disk, so what is measured from here is the daemon and not the disk.
+    ///
+    /// The record's name appears after the sync of the file and before the sync
+    /// of the directory, which the daemon may still be in. This syncs the same
+    /// directory, and the daemon asked first, so both wait for the same disk.
+    async fn durable(self) {
+        // The start itself: a child's boot, after the spacing between two
+        // replacements when this is the second.
+        let budget = common::child_boot_budget()
+            + dot_agent_deck::role_start_pacing::DEFAULT_ROLE_START_SPACING;
+        let deadline = tokio::time::Instant::now() + budget;
+        while Self::recorded(&self.state_dir) <= self.recorded {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "precondition: the delegate started no replacement within {budget:?}: no launch \
+                 record beyond the {} there were",
+                self.recorded
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let records = self
+            .state_dir
+            .join(dot_agent_deck::launch_records::DIR_NAME);
+        tokio::task::spawn_blocking(move || std::fs::File::open(records)?.sync_all())
+            .await
+            .expect("the sync does not panic")
+            .expect("sync the launch records' directory");
+    }
+}
 
 /// Scenario: start an orchestration whose `clear = true` worker refuses to start
 /// while a marker file sits beside it, drop that marker once the first worker is
 /// confirmed up, then delegate. The replacement dies before it can announce
 /// itself, and the orchestrator must be TOLD — as a daemon notice in its inbox
-/// naming what to do next, within five seconds — instead of being left to wait
+/// naming what to do next, within five seconds of the replacement's start being
+/// on record — instead of being left to wait
 /// for a `work-done` that can never arrive. The daemon must not log that death as a readiness
 /// timeout either (issue #1243).
 #[tokio::test(flavor = "multi_thread")]
@@ -832,7 +896,7 @@ async fn delegate_023_a_replacement_that_dies_is_reported_to_the_orchestrator() 
         &fx.daemon.registry,
         ORCH_PANE,
         RAW_ORCHESTRATOR_READY,
-        Duration::from_secs(5),
+        common::child_boot_budget(),
     )
     .await;
     assert!(
@@ -844,7 +908,9 @@ async fn delegate_023_a_replacement_that_dies_is_reported_to_the_orchestrator() 
     std::fs::write(std::path::Path::new(&fx.cwd).join("die"), "")
         .expect("arm the stand-in's refusal to start again");
 
+    let replacement = ReplacementLaunch::expect(&fx);
     delegate(&fx, "list the files in this directory").await;
+    replacement.durable().await;
 
     // The user's altitude: a daemon notice in the orchestrator's inbox. PRD
     // #1666 S5: the replacement can die before the task is posted ("never came
@@ -930,7 +996,9 @@ async fn delegate_023_a_replacement_that_dies_is_reported_to_the_orchestrator() 
     // released, or the second failure is refused as a repeat of the user's draft
     // and the orchestrator is left waiting after all.
     fx.daemon.registry.note_user_input(ORCH_PANE);
+    let replacement = ReplacementLaunch::expect(&fx);
     delegate(&fx, "list the files in this directory").await;
+    replacement.durable().await;
     let deadline = tokio::time::Instant::now() + DEAD_REPLACEMENT_NOTICE_BUDGET;
     loop {
         let text = inbox_text(&fx.daemon.registry, ORCH_PANE);
@@ -940,7 +1008,8 @@ async fn delegate_023_a_replacement_that_dies_is_reported_to_the_orchestrator() 
         assert!(
             tokio::time::Instant::now() < deadline,
             "the SECOND dead-replacement report never reached the orchestrator within \
-             {DEAD_REPLACEMENT_NOTICE_BUDGET:?} of the user typing and a second delegate; \
+             {DEAD_REPLACEMENT_NOTICE_BUDGET:?} of the second replacement's start, after the \
+             user typed; \
              orchestrator inbox = {text:?}"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;

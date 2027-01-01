@@ -256,7 +256,10 @@ fn probe_012_production_reader_ignores_a_malformed_assumption() {
 /// One value per test, because each starts a daemon and fifteen agents, and one
 /// test for all three was killed at the 180 second limit with nothing to say
 /// where it was (issue #3077). The subprocess writes to this test's own output,
-/// so a run that is killed names the agent it was starting.
+/// so a run that is killed names the agent it was starting. One that names none
+/// never reached the first: so the three timeouts of PRD #3113 were not about
+/// the agents, but about what comes before them, where
+/// [`deck_under_test_features`] then read the whole deck twice, 480 MB.
 #[cfg(not(feature = "e2e"))]
 fn production_reader_ignores(test: &str, value: &str) {
     const ASSUME: &str = "DOT_AGENT_DECK_E2E_ASSUME_EDITOR_PROBE";
@@ -393,22 +396,92 @@ fn production_reader_ignores(test: &str, value: &str) {
 /// harness's frozen, contained copy ([`common::contained_deck_binary`]), not
 /// the mutable `target/<profile>/dot-agent-deck` a concurrent build may
 /// replace (PRD #1790 review R13). Cargo's records give them: the build of the
-/// deck that the contained copy is a hard link to (the same inode), or, where
-/// the harness had to copy it to another filesystem, the one build with the
-/// same bytes; then that build's fingerprint. `None` when the records do not
-/// say, so the caller goes on as without the check.
+/// deck that the contained copy is a hard link to (the same inode); or, where
+/// the temp base is on another filesystem, the build that the harness's shared
+/// copy of it is named after; or, where that copy could not be made either, the
+/// one build with the same bytes; then that build's fingerprint. `None` when the
+/// records do not say, so the caller goes on as without the check.
 #[cfg(all(not(feature = "e2e"), target_os = "linux"))]
 fn deck_under_test_features() -> Option<Vec<String>> {
     let built = std::path::Path::new(common::deck_binary_path());
-    recorded_features(built.parent()?, common::contained_deck_binary())
+    let contained = common::contained_deck_binary();
+    recorded_features(built.parent()?, contained, &shared_deck_dir()?)
+}
+
+/// Where the harness keeps its shared copies (`SHARED_DECK_DIR` there).
+#[cfg(all(not(feature = "e2e"), target_os = "linux"))]
+fn shared_deck_dir() -> Option<std::path::PathBuf> {
+    let base = common::harness_temp_root().parent()?;
+    Some(base.join("dad-deck-under-test"))
+}
+
+/// The names and metadata of the files in `dir`; none when it cannot be read.
+#[cfg(all(not(feature = "e2e"), target_os = "linux"))]
+fn shared_copies(dir: &std::path::Path) -> Vec<(String, std::fs::Metadata)> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|e| Some((e.file_name().into_string().ok()?, e.metadata().ok()?)))
+        .collect()
+}
+
+/// Whether `frozen`, the deck this process runs, is a hard link of the copy in
+/// `shared` that was made from the build `source`. The harness names such a copy
+/// by its source's device, inode, size and modification time
+/// (`common::link_through_shared_copy`), so this reads no byte of either deck.
+/// The time of the last status change is in the name too and is left out here:
+/// cargo linking the build again moves it, and not the contents.
+#[cfg(all(not(feature = "e2e"), target_os = "linux"))]
+fn is_shared_copy_of(
+    shared: &[(String, std::fs::Metadata)],
+    frozen: &std::fs::Metadata,
+    source: &std::fs::Metadata,
+) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let from = format!(
+        "-{:x}-{:x}-{:x}-{}.{:09}-",
+        source.dev(),
+        source.ino(),
+        source.size(),
+        source.mtime(),
+        source.mtime_nsec()
+    );
+    shared.iter().any(|(name, copy)| {
+        name.contains(&from) && copy.dev() == frozen.dev() && copy.ino() == frozen.ino()
+    })
+}
+
+/// Whether two files hold the same bytes, read side by side up to the first
+/// difference and never whole into memory: a deck is over 200 MB.
+#[cfg(all(not(feature = "e2e"), target_os = "linux"))]
+fn same_bytes(a: &std::path::Path, b: &std::path::Path) -> bool {
+    use std::io::Read;
+    let compare = || -> std::io::Result<bool> {
+        let (mut a, mut b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
+        let (mut ours, mut theirs) = (Vec::new(), Vec::new());
+        loop {
+            ours.clear();
+            theirs.clear();
+            (&mut a).take(1 << 20).read_to_end(&mut ours)?;
+            (&mut b).take(1 << 20).read_to_end(&mut theirs)?;
+            if ours != theirs {
+                return Ok(false);
+            }
+            if ours.is_empty() {
+                return Ok(true);
+            }
+        }
+    };
+    compare().unwrap_or(false)
 }
 
 /// The file cargo records a build of the `dot-agent-deck` binary in.
 #[cfg(all(not(feature = "e2e"), target_os = "linux"))]
 const DECK_RECORD: &str = "bin-dot-agent-deck.json";
 
-/// [`deck_under_test_features`] with cargo's profile directory and the deck
-/// given.
+/// [`deck_under_test_features`] with cargo's profile directory, the deck and
+/// the directory of the harness's shared copies given.
 ///
 /// Since cargo 1.100 each build of the package has a directory of its own,
 /// `build/dot-agent-deck/<hash>/`, with its record in `fingerprint/` and what it
@@ -420,6 +493,7 @@ const DECK_RECORD: &str = "bin-dot-agent-deck.json";
 fn recorded_features(
     profile: &std::path::Path,
     contained: &std::path::Path,
+    shared: &std::path::Path,
 ) -> Option<Vec<String>> {
     use std::os::unix::fs::MetadataExt;
     let frozen = contained.metadata().ok()?;
@@ -435,17 +509,19 @@ fn recorded_features(
             })
             .filter_map(|(record, deck)| Some((record, deck.metadata().ok()?, deck)))
             .collect();
-    let same_bytes = |path: &std::path::Path| {
-        let read = |p: &std::path::Path| std::fs::read(p).ok();
-        read(path).is_some_and(|theirs| read(contained).is_some_and(|ours| ours == theirs))
-    };
+    let shared = shared_copies(shared);
     let record = candidates
         .iter()
         .find(|(_, meta, _)| meta.dev() == frozen.dev() && meta.ino() == frozen.ino())
         .or_else(|| {
-            let mut same = candidates
+            candidates
                 .iter()
-                .filter(|(_, meta, path)| meta.len() == frozen.len() && same_bytes(path));
+                .find(|(_, meta, _)| is_shared_copy_of(&shared, &frozen, meta))
+        })
+        .or_else(|| {
+            let mut same = candidates.iter().filter(|(_, meta, path)| {
+                meta.len() == frozen.len() && same_bytes(path, contained)
+            });
             match (same.next(), same.next()) {
                 (Some(one), None) => Some(one),
                 _ => None,
@@ -459,13 +535,17 @@ fn recorded_features(
 /// The check `inbox/probe/012` makes of the deck it runs reads cargo's records
 /// and the builds they name, never the list of a build's `out/`, which also
 /// holds its debug files. So it works here with an `out/` nobody may list, for a
-/// deck that is a hard link of its build and for one that is a copy.
+/// deck that is a hard link of its build, for one that is a copy, and for a link
+/// of the harness's shared copy. That last one is told by the copy's name alone:
+/// its bytes are made to match no build, so reading the decks cannot answer.
 #[test]
 #[cfg(all(not(feature = "e2e"), target_os = "linux"))]
 fn the_deck_under_test_is_identified_without_listing_every_build_file() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let dir = common::harness_tempdir().unwrap();
     let profile = dir.path();
+    let shared = profile.join("shared");
+    std::fs::create_dir(&shared).unwrap();
     let unit = |hash: &str| profile.join("build/dot-agent-deck").join(hash);
     let deck = |hash: &str| unit(hash).join("out/dot_agent_deck");
     for (hash, bytes, features) in [
@@ -487,6 +567,22 @@ fn the_deck_under_test_is_identified_without_listing_every_build_file() {
     std::fs::copy(deck("aaaa"), &copied).unwrap();
     let unknown = profile.join("unknown");
     std::fs::write(&unknown, "other deck").unwrap();
+    // A link of the shared copy of "bbbb", beside one of an earlier build there.
+    let source = deck("bbbb").metadata().unwrap();
+    let copy_of = |ino: u64| {
+        shared.join(format!(
+            "dot-agent-deck-0123456789abcdef-{:x}-{ino:x}-{:x}-{}.{:09}-1.000000002",
+            source.dev(),
+            source.size(),
+            source.mtime(),
+            source.mtime_nsec()
+        ))
+    };
+    let (shared_link, stale_link) = (profile.join("shared-link"), profile.join("stale-link"));
+    for (ino, link) in [(source.ino(), &shared_link), (u64::MAX, &stale_link)] {
+        std::fs::write(copy_of(ino), "bytes of no build").unwrap();
+        std::fs::hard_link(copy_of(ino), link).unwrap();
+    }
     // Files in it can be opened by name; the directory cannot be listed.
     let allow = |mode: u32| {
         for hash in ["aaaa", "bbbb"] {
@@ -495,13 +591,48 @@ fn the_deck_under_test_is_identified_without_listing_every_build_file() {
         }
     };
     allow(0o300);
-    let found = [&linked, &copied, &unknown].map(|deck| recorded_features(profile, deck));
+    let found = [&linked, &copied, &unknown, &shared_link, &stale_link]
+        .map(|deck| recorded_features(profile, deck, &shared));
     allow(0o700);
     let list = |names: &[&str]| Some(names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
     assert_eq!(
         found,
-        [list(&["default", "e2e"]), list(&["default"]), None],
-        "a hard link, a copy, and a deck of no recorded build"
+        [
+            list(&["default", "e2e"]),
+            list(&["default"]),
+            None,
+            list(&["default", "e2e"]),
+            None
+        ],
+        "a hard link, a copy, a deck of no recorded build, a link of the shared copy, and one of \
+         a copy made from a build that is gone"
+    );
+}
+
+/// The harness names its shared copy the way [`is_shared_copy_of`] reads it.
+/// Were the two to part, `inbox/probe/012` would still pass, and would again
+/// read the whole deck twice before its daemon starts.
+#[test]
+#[cfg(all(not(feature = "e2e"), target_os = "linux"))]
+fn the_harness_names_its_shared_deck_after_the_build_it_copied() {
+    use std::os::unix::fs::MetadataExt;
+    let built = || std::fs::metadata(common::deck_binary_path()).unwrap();
+    let before = built();
+    let frozen = common::contained_deck_binary().metadata().unwrap();
+    let after = built();
+    if frozen.dev() == after.dev() || frozen.nlink() == 1 {
+        // Linked straight to the build, or a copy of this process's own.
+        return;
+    }
+    if (before.ino(), before.mtime_nsec()) != (after.ino(), after.mtime_nsec()) {
+        println!("SKIP: a concurrent build replaced the deck while it was being linked");
+        return;
+    }
+    assert!(
+        is_shared_copy_of(&shared_copies(&shared_deck_dir().unwrap()), &frozen, &after),
+        "no copy in {:?} is named after the build {}",
+        shared_deck_dir(),
+        common::deck_binary_path()
     );
 }
 
