@@ -2716,7 +2716,7 @@ struct UiState {
     /// default so the existing muscle memory does not become destructive.
     quit_confirm_selected: usize,
     /// PRD #2662 M9b: whether this TUI is attached to a deck in a cluster,
-    /// asked once of the deck. Its cluster keeps it running, so the quit
+    /// asked of the deck; `None` until it has answered. Its cluster keeps it running, so the quit
     /// dialog offers Detach and Cancel, and no Stop.
     deck_in_cluster: Option<bool>,
     /// PRD #1790: what Stop's restart does to each agent, by this build's
@@ -14574,8 +14574,16 @@ fn dispatch_action(
         // ===== PRD #80 global command actions (formerly inline in run_tui) =====
         // Ctrl+n: new pane (open directory picker, or on a deck in a cluster
         // the form that asks for a repository).
-        Action::NewPane if pane.deck_in_cluster() => repository_view::open(ui),
-        Action::NewPane => open_new_pane_dir_picker(ui),
+        Action::NewPane => match pane.deck_in_cluster() {
+            Some(true) => repository_view::open(ui),
+            Some(false) => open_new_pane_dir_picker(ui),
+            None => {
+                ui.status_message = Some((
+                    "The deck did not answer in time. Try again.".to_string(),
+                    std::time::Instant::now(),
+                ));
+            }
+        },
         // Ctrl+l: toggle the orchestration sidebar/pane-column split (PRD
         // #336). The split is GLOBAL — one press changes every orchestration
         // tab, open or opened later — but the chord is still only *actionable*
@@ -20099,7 +20107,7 @@ fn orchestrator_rearm_owner(
     use crate::pane::DaemonRearmFile;
     // PRD #2662 M9f: a deck in a cluster re-arms its own: its agents read no
     // file a client could write.
-    if pane.deck_in_cluster() {
+    if pane.deck_in_cluster() == Some(true) {
         return RearmOwner::Daemon;
     }
     if !recorded_by_daemon {
@@ -21647,7 +21655,7 @@ pub fn run_tui(
     let mut tick: u64 = 0;
     let mut ui = UiState::new(config, keybindings);
     // Asked before the first frame: a cluster deck's has other buttons.
-    ui.deck_in_cluster = Some(pane.deck_in_cluster());
+    ui.deck_in_cluster = pane.deck_in_cluster();
     ui.forecasts_live = true;
     // PRD #385: where a pane selection is copied to. Created here so the
     // native clipboard, once opened at the first copy, lives as long as the
@@ -23050,6 +23058,9 @@ pub fn run_tui(
             // PRD #2662: and the Substrate connection form's answers.
             substrate_view::drain(&mut ui);
             add_deck_view::drain(&mut ui);
+            if ui.deck_in_cluster.is_none() {
+                ui.deck_in_cluster = pane.deck_in_cluster_if_answered();
+            }
             add_deck_view::poll_attached(&mut ui);
             manage_deck_view::drain(&mut ui);
             // PRD #1885: a saved orchestration held back for approval asks now.

@@ -109,15 +109,30 @@ fn asked_of_a_repository_deck(
         } => Err(format!(
             "Error: the daemon did not accept this {subject}: {message} [{code}]"
         )),
-        Gated::NotConfirmed { why, .. } => Err(format!(
-            "Error: this {subject} was not sent: the deck's daemon did not confirm that it takes \
-             --repo, --cpu and --memory. An older one would ignore them.\n({why})"
-        )),
+        Gated::NotConfirmed { why, .. } => Err(repository_question_not_confirmed(subject, why)),
         Gated::Unconfirmed(why) => Err(format!(
             "Error: this {subject} was sent, but no answer came, so it may or may not have been \
              taken. Look for what it does before you send it again.\n({why})"
         )),
     }
+}
+
+/// What [`asked_of_a_repository_deck`] prints when `subject` was not sent and
+/// the daemon did not refuse it. A daemon that is only late is not called an
+/// older one (issue #3123).
+fn repository_question_not_confirmed(subject: &str, why: &str) -> String {
+    if why == dot_agent_deck::hook::GATED_NO_ANSWER {
+        return format!(
+            "Error: this {subject} was not sent: the deck's daemon did not answer in time whether \
+             it takes --repo, --cpu and --memory. It may be busy: run the same command again. If \
+             this keeps happening, the daemon may be older than this dot-agent-deck and need an \
+             upgrade.\n({why})"
+        );
+    }
+    format!(
+        "Error: this {subject} was not sent: the deck's daemon did not confirm that it takes \
+         --repo, --cpu and --memory. An older one would ignore them.\n({why})"
+    )
 }
 
 #[derive(Subcommand)]
@@ -9174,6 +9189,21 @@ mod tests {
             ..Default::default()
         });
         assert!(error.failed);
+    }
+
+    /// PRD #2662: a dispatch that names a repository or a size says that a
+    /// late daemon may be busy, and only of one that answered that it is older.
+    #[test]
+    fn a_late_daemon_is_not_called_too_old_for_a_repository() {
+        let late =
+            repository_question_not_confirmed("dispatch", dot_agent_deck::hook::GATED_NO_ANSWER);
+        assert!(
+            late.contains("was not sent") && late.contains("run the same command again"),
+            "{late}"
+        );
+        assert!(!late.contains("An older one would ignore them"), "{late}");
+        let old = repository_question_not_confirmed("dispatch", "the daemon did not confirm");
+        assert!(old.contains("An older one would ignore them"), "{old}");
     }
 
     /// Issue #1784: a daemon that does not confirm the verb was sent nothing,

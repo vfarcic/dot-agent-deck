@@ -1005,15 +1005,24 @@ pub struct DaemonLink {
     pub runtime: tokio::runtime::Handle,
 }
 
-impl DaemonLink {
-    /// Whether the daemon advertises `capability`, blocking the calling (TUI)
-    /// thread for at most `timeout`; `false` when it does not answer in time.
-    pub fn advertises(&self, capability: &str, timeout: Duration) -> bool {
-        self.runtime.block_on(async {
-            tokio::time::timeout(timeout, self.client.daemon_advertises(capability))
-                .await
-                .is_ok_and(|answer| answer.unwrap_or(false))
-        })
+fn says_in_cluster(capabilities: crate::daemon_client::DaemonCapabilities) -> bool {
+    capabilities.supports(crate::daemon_protocol::CAP_CLUSTER_DECK)
+}
+
+/// Whether the daemon says it is a deck in a cluster, blocking for at most
+/// `limit`; `None` when it has not answered by then. The question goes on after
+/// that, and its answer reaches `client`'s cache.
+fn in_cluster_within(
+    runtime: &tokio::runtime::Handle,
+    client: &DaemonClient,
+    limit: Duration,
+) -> Option<bool> {
+    let asked = client.clone();
+    let question = runtime.spawn(async move { asked.capabilities().await });
+    match runtime.block_on(async { tokio::time::timeout(limit, question).await }) {
+        Ok(Ok(Ok(capabilities))) => Some(says_in_cluster(capabilities)),
+        Ok(_) => Some(false),
+        Err(_) => None,
     }
 }
 
@@ -5951,14 +5960,14 @@ impl PaneController for EmbeddedPaneController {
     }
 
     /// Asked through the capability handshake (cached per endpoint). A daemon
-    /// that does not answer in time reads as one on a machine.
-    fn deck_in_cluster(&self) -> bool {
-        let client = self.client.clone();
-        self.runtime.block_on(async move {
-            let capabilities =
-                tokio::time::timeout(TRUST_REQUEST_TIMEOUT, client.capabilities()).await;
-            matches!(capabilities, Ok(Ok(caps)) if caps.supports(crate::daemon_protocol::CAP_CLUSTER_DECK))
-        })
+    /// that fails the question reads as one on a machine; one that is only late
+    /// does not (issue #3123), and its answer is cached when it comes.
+    fn deck_in_cluster(&self) -> Option<bool> {
+        in_cluster_within(&self.runtime, &self.client, TRUST_REQUEST_TIMEOUT)
+    }
+
+    fn deck_in_cluster_if_answered(&self) -> Option<bool> {
+        self.client.cached_capabilities().map(says_in_cluster)
     }
 
     /// Issue #929: asked of the daemon this controller attaches to, through
@@ -8949,6 +8958,49 @@ mod start_timeout_tests {
             }
         });
         (dir, path, stops)
+    }
+
+    /// PRD #2662: a daemon that is late to say where its agents run is not
+    /// taken for one on a machine, and what it then says is kept.
+    #[test]
+    fn a_late_deck_is_not_taken_for_one_on_a_machine() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build the test runtime");
+        let dir = crate::test_temp::tempdir().expect("scratch dir for the socket");
+        let path = dir.path().join("late.sock");
+        let listener = {
+            let _runtime = runtime.enter();
+            bind_attach_listener(&path).expect("bind the attach socket")
+        };
+        let (answer, held) = tokio::sync::oneshot::channel::<()>();
+        runtime.spawn(async move {
+            let mut stream = listener.accept().await.expect("the question's connection");
+            read_frame(&mut stream).await.expect("the question");
+            held.await.expect("told to answer");
+            let mut reply = AttachResponse::hello(PROTOCOL_VERSION).with_capabilities();
+            let capabilities = reply.capabilities.as_mut().expect("capabilities");
+            capabilities.push(crate::daemon_protocol::CAP_CLUSTER_DECK.into());
+            write_resp(&mut stream, &reply).await.expect("the answer");
+        });
+        let controller = EmbeddedPaneController::new(path, runtime.handle().clone());
+        let asked = in_cluster_within(
+            &controller.runtime,
+            &controller.client,
+            Duration::from_millis(50),
+        );
+        assert_eq!(asked, None, "late, so nothing is known yet");
+        assert_eq!(controller.deck_in_cluster_if_answered(), None);
+        answer.send(()).expect("the daemon waits");
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while controller.deck_in_cluster_if_answered().is_none() {
+            assert!(std::time::Instant::now() < deadline, "the answer is kept");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(controller.deck_in_cluster_if_answered(), Some(true));
+        assert_eq!(controller.deck_in_cluster(), Some(true));
     }
 
     /// Scenario: Open an agent pane against a daemon that starts the agent

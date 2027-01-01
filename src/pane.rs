@@ -548,9 +548,15 @@ pub trait PaneController: Send + Sync {
         None
     }
     /// PRD #2662: whether the daemon behind this controller is a deck in a
-    /// cluster, whose agents each run in a sandbox of their own.
-    fn deck_in_cluster(&self) -> bool {
-        false
+    /// cluster, whose agents each run in a sandbox of their own. It may block
+    /// for a few seconds; `None` when the daemon has not answered in time.
+    fn deck_in_cluster(&self) -> Option<bool> {
+        Some(false)
+    }
+    /// [`Self::deck_in_cluster`] if the daemon has answered already, without
+    /// waiting.
+    fn deck_in_cluster_if_answered(&self) -> Option<bool> {
+        Some(false)
     }
     /// Issue #929: whether an orchestration with `on_demand` set to
     /// `on_demand` may be opened through this controller —
