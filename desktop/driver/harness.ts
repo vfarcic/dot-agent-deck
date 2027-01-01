@@ -1099,14 +1099,19 @@ export class Deck {
 
   /**
    * PRD #3038 — press the display's own pointer, at CSS pixels of an app that
-   * is not zoomed, or keys, or one key down or up. WebDriver's actions go to the app's webview alone;
+   * is not zoomed, or move it there, or press where it is, or keys, or one key down or up.
+   * WebDriver's actions go to the app's webview alone;
    * these go to whatever is on the screen there, which over an agent's page is
    * another webview. After {@link setWindowFocus}, which finds the window.
+   *
+   * A move to where the pointer already is takes some 15 s: `xdotool --sync` waits for it to move.
    */
-  async onScreen(what: { press: { x: number; y: number } } | { keys: string } | { down: string } | { up: string }): Promise<void> {
+  async onScreen(what: { press: { x: number; y: number } } | { move: { x: number; y: number } } | { click: true } | { keys: string } | { down: string } | { up: string }): Promise<void> {
     const args = "keys" in what ? ["key", "--clearmodifiers", what.keys]
       : "down" in what ? ["keydown", what.down]
       : "up" in what ? ["keyup", what.up]
+      : "click" in what ? ["click", "1"]
+      : "move" in what ? ["mousemove", "--sync", "--window", String(this.appWindow), String(what.move.x), String(what.move.y)]
       : ["mousemove", "--sync", "--window", String(this.appWindow), String(what.press.x), String(what.press.y), "click", "1"];
     const { code, stderr } = await run(paths.xdotool, args, this.env);
     if (code !== 0) throw new Error(`xdotool ${args.join(" ")} exited ${code}: ${stderr}`);

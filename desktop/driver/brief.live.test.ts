@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { connect } from "node:net";
 import { delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
+import { steady } from "./brief-page.ts";
 import { type Deck, WAIT_MS, waitFor, withDeck } from "./harness.ts";
 import { ENTER } from "./webdriver.ts";
 import { type Auth, type Json, authForRun, daemon, enabled, HAIKU, quote, realClaude, required, root, run, seedClaude, turnTexts } from "./real-claude.ts";
@@ -144,10 +145,10 @@ test("brief_017 Haiku composes its own form and Mermaid and acts on the confirme
     assert.deepEqual(drawn.errors, [], "Mermaid drawing errors must fail the page");
     await waitFor("the page's author to finish composing", async () => (await read()).status === "idle");
     assert.equal(existsSync(join(deck.project, proof)), false, "composing acts on nothing");
-    const field = (await nativeTree(deck)).find(node => ["entry", "spin button", "text"].includes(node.role) && node.text === "10" && node.rect && node.rect.width > 0);
-    assert.ok(field?.rect, "the page exposes its percentage field at its initial value");
     const window = await deck.session.windowRect();
-    await deck.onScreen({ press: { x: Math.round(field.rect.x + field.rect.width / 2 - window.x), y: Math.round(field.rect.y + field.rect.height / 2 - window.y) } });
+    const field = await steady("the page's percentage field", async () => (await nativeTree(deck)).find(node => ["entry", "spin button", "text"].includes(node.role) && node.text === "10" && node.rect && node.rect.width > 0)?.rect);
+    assert.ok(field, "the page exposes its percentage field at its initial value");
+    await deck.onScreen({ press: { x: Math.round(field.x + field.width / 2 - window.x), y: Math.round(field.y + field.height / 2 - window.y) } });
     await deck.onScreen({ keys: "ctrl+a" }); await deck.onScreen({ keys: "2" }); await deck.onScreen({ keys: "5" }); await deck.onScreen({ keys: "Tab" }); await deck.onScreen({ keys: "Return" });
     assert.equal(await questionText(deck), "Roll out to 25%", "the form uses what the user typed");
     assert.equal(existsSync(join(deck.project, proof)), false, "the form cannot send before the deck's question");
@@ -244,8 +245,9 @@ test("brief_016 real ordinary Haiku composes Brief and acts on its exact page pr
     assert.equal(existsSync(join(deck.project, proof)), false, "composing acts on nothing");
     const clickPage = async (id: string, expected: string) => {
       await deck.setWindowFocus(true);
-      const frame = await deck.session.execute<{ x: number; y: number }>("const f=document.querySelector(arguments[0]);f.scrollIntoView({block:'nearest'});const r=f.getBoundingClientRect();return {x:r.x+f.clientLeft,y:r.y+f.clientTop}", [`${pane} iframe.fleet-page-frame`]);
-      let point: { x: number; y: number };
+      await deck.session.execute("document.querySelector(arguments[0]).scrollIntoView({block:'nearest'})", [`${pane} iframe.fleet-page-frame`]);
+      const frameAt = () => deck.session.execute<{ x: number; y: number }>("const f=document.querySelector(arguments[0]);const r=f.getBoundingClientRect();return {x:r.x+f.clientLeft,y:r.y+f.clientTop}", [`${pane} iframe.fleet-page-frame`]);
+      const pointAt = () => deck.session.execute<{ x: number; y: number }>("const b=document.getElementById(arguments[0]);const r=b.getBoundingClientRect();const x=r.x+r.width/2,y=r.y+r.height/2;if(document.elementFromPoint(x,y)?.closest('button')!==b) throw new Error('the intended page button is covered');return {x,y}", [id]);
       await deck.session.switchFrame(await deck.element(`${pane} iframe.fleet-page-frame`));
       try {
         // Scroll before waiting for the page's fresh-button guard.
@@ -256,9 +258,15 @@ test("brief_016 real ordinary Haiku composes Brief and acts on its exact page pr
         assert.equal(prompt, expected, "the user can inspect the complete instruction before pressing");
         assert.equal(await deck.session.execute("return document.getElementById(arguments[0]).getAttribute('data-fleet-decision')", [id]), null, "these fixture buttons are independent choices");
         await waitFor("the independent button to be visibly enabled", () => deck.session.execute<boolean>("const button = document.getElementById(arguments[0]); return !!button && !button.disabled && button.getAttribute('aria-disabled') !== 'true' && !button.hasAttribute('data-deck-held') && button.getBoundingClientRect().height > 0", [id]));
-        point = await deck.session.execute<{ x: number; y: number }>("const b=document.getElementById(arguments[0]);const r=b.getBoundingClientRect();const x=r.x+r.width/2,y=r.y+r.height/2;if(document.elementFromPoint(x,y)?.closest('button')!==b) throw new Error('the intended page button is covered');return {x,y}", [id]);
       } finally { await deck.session.switchFrame(null); }
-      const at = { x: Math.round(frame.x + point!.x), y: Math.round(frame.y + point!.y) };
+      const at = await steady("the page's button", async () => {
+        const frame = await frameAt();
+        await deck.session.switchFrame(await deck.element(`${pane} iframe.fleet-page-frame`));
+        try {
+          const point = await pointAt();
+          return { x: Math.round(frame.x + point.x), y: Math.round(frame.y + point.y) };
+        } finally { await deck.session.switchFrame(null); }
+      });
       assert.equal(await deck.session.execute<boolean>("return document.elementFromPoint(arguments[0],arguments[1])===document.querySelector(arguments[2])", [at.x, at.y, `${pane} iframe.fleet-page-frame`]), true, "the display press must land on the actual page iframe");
       await deck.onScreen({ press: at });
       await waitFor("the real page click to produce exactly one press receipt", async () => {
