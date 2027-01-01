@@ -6,9 +6,10 @@
 #
 # WHAT A SHARD RUNS (issues #2091, #2108). The archive is
 # `cargo nextest archive --workspace --features e2e`, so it holds every test
-# binary in the workspace, the library's and the non-e2e integration tests'
-# included. Those already run in the fast tier (`cargo test-fast`, the `test`
-# job); running them again here was 37% of the shards' summed test time.
+# binary in the workspace that needs no feature but `e2e`, the library's and the
+# non-e2e integration tests' included. Those already run in the fast tier
+# (`cargo test-fast`, the `test` job); running them again here was 37% of the
+# shards' summed test time.
 # So the shards select:
 #
 #   * every test in a `tests/e2e_*.rs` binary — `binary(/^e2e_/)`;

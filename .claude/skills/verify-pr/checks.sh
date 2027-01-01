@@ -186,9 +186,9 @@ wanted fmt && { run_step fmt "cargo fmt --check" || true; } || skip fmt "not in 
 
 # CLAUDE.md rule 2, and the Linux `clippy` job in ci.yml matches this exactly.
 # All four flags matter. Both of #407's: without `--all-targets` no test
-# target is built at all, and without `--features e2e` every `tests/e2e_*.rs`
-# compiles to an empty crate — so the bare `cargo clippy` this used to run
-# reported clean over a build that never contained the e2e code under review.
+# target is built at all, and without `--features e2e` cargo leaves every
+# `tests/e2e_*.rs` out (`required-features` in Cargo.toml) — so the bare
+# `cargo clippy` this used to run reported clean over a build that never contained the e2e code under review.
 # That is exactly the wrong answer for a PR review to give. And `--workspace`
 # (issue #436): without it cargo selects the root package alone, so a PR
 # touching only `xtask/*` — linkage-check, the docs generator, the `spec`
@@ -196,7 +196,7 @@ wanted fmt && { run_step fmt "cargo fmt --check" || true; } || skip fmt "not in 
 #
 # `e2e-live` (issue #502) is the same hole reopened for the real-agent
 # files, which open with
-# `#![cfg(all(feature = "e2e", feature = "e2e-live"))]` and are empty crates
+# `#![cfg(all(feature = "e2e", feature = "e2e-live"))]` and are left out
 # under `--features e2e` alone. This gate is where a reviewer catches a break in
 # them, and CI-side it is the only compilation of those files there is: they run
 # in no CI job — no test that reaches a real agent does — and the e2e step below

@@ -375,6 +375,11 @@ mod tag_release_cleanup;
 #[cfg(all(test, unix))]
 #[path = "../../../src/test_git.rs"]
 mod test_git;
+/// Issue #3123: every `tests/*.rs` file is built with the features its
+/// `#![cfg(...)]` needs and by the target it should be in, so none stops
+/// running in silence. Tests only: it reads `Cargo.toml` and `tests/`.
+#[cfg(test)]
+mod test_targets;
 /// Issue #688: a `src/` unit test that spawns a hook emitter — a
 /// Wrapper-strategy `agent_type`, or a command naming an agent or the deck —
 /// pins that child's deck endpoints through `src/test_isolation.rs`. Like

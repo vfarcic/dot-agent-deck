@@ -29,7 +29,8 @@ test-e2e = "nextest run --workspace --features e2e --config env.OTEL_SDK_DISABLE
 # already runs PLUS the credentialed ones. It is NOT a live-only run, and
 # there is deliberately no alias that selects the live subset alone: those
 # files open with `#![cfg(all(feature = "e2e", feature = "e2e-live"))]`, so
-# `e2e-live` without `e2e` compiles every e2e file to an empty crate.
+# `e2e-live` without `e2e` builds no e2e file at all (`required-features` in
+# `Cargo.toml`'s `test` list).
 #
 # So the three commands are: `test-fast` (fast tier, the per-task gate),
 # `test-e2e` (lane 1 — needs no agent credentials, which is why CI runs it on
