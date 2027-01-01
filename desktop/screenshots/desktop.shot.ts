@@ -1369,8 +1369,8 @@ async function openBriefAgent(page: Page, scene?: "page" | "empty"): Promise<Loc
 }
 
 /** What the deck lists next for {@link BRIEF_AGENT}, through the fixture's own hook: its status, the page it holds and when the deck asked for a fresh one. */
-async function relistBrief(page: Page, change: { status?: AgentStatus; html?: string; scripts?: boolean; askedAt?: string }): Promise<void> {
-  await page.evaluate(({ status, html, scripts, askedAt }) => {
+async function relistBrief(page: Page, change: { status?: AgentStatus; html?: string; scripts?: boolean; askedAt?: string; refs?: FleetDispatcher["checkedRefs"] }): Promise<void> {
+  await page.evaluate(({ status, html, scripts, askedAt, refs }) => {
     type Hook = { snapshot: () => FleetDispatcher; push: (next: FleetDispatcher) => void; setStatus: (status: AgentStatus) => void };
     // Through unknown: the browser specs declare the hook on Window with a type of their own.
     const hook = (window as unknown as { __dadFixtureBrief: Hook }).__dadFixtureBrief;
@@ -1379,6 +1379,7 @@ async function relistBrief(page: Page, change: { status?: AgentStatus; html?: st
     // A Brief row carries the daemon's own word, where the agent's record says `running`.
     if (status === "running") next.status = "working";
     if (askedAt !== undefined) next.askedAt = askedAt;
+    if (refs !== undefined) next.checkedRefs = refs;
     if (html !== undefined) {
       next.view = {
         revision: 5,
@@ -1475,6 +1476,28 @@ desktopScenario("brief-scripts-browser", async (page) => {
   await relistBrief(page, { html: "<h1>Roll out</h1><form><input id=\"share\"><button>Start</button></form><script>/* the form's own */</script>", scripts: true });
   await pane.getByRole("tab", { name: "Brief", exact: true }).click();
   await expect(pane.getByTestId("fleet-view-page-needs-app-root")).toBeVisible();
+});
+
+// The badges the deck fills in, each of which opens what it names, with the
+// keyboard's focus on the first.
+desktopScenario("brief-badges", async (page) => {
+  const pane = await openBriefAgent(page, "page");
+  const reference = (kind: string, number: number, title: string, result: Record<string, unknown>) => ({ type: "reference", kind, claim: `acme/storefront#${number}`, repo: "acme/storefront", number, url: `https://github.com/acme/storefront/${kind === "issue" ? "issues" : "pull"}/${number}`, result: { status: "checked", title, stale: false, ...result } });
+  await relistBrief(page, {
+    html: `<!doctype html><html><head><style>body{margin:0;padding:18px 22px 22px;background:var(--deck-bg);color:var(--deck-text);font:14px/1.5 var(--deck-font)} h1{margin:0 0 12px;font-size:24px} li{margin:8px 0}</style></head><body><h1>Checkout retry is ready to review</h1><ul><li>The change: <span data-fleet-ref="pr:214"></span></li><li>What it fixes: <span data-fleet-ref="issue:198"></span></li><li>Who tests it: <span data-fleet-ref="agent:tester"></span></li></ul></body></html>`,
+    refs: {
+      "pr:214": reference("pull_request", 214, "Keep the basket when a payment fails", { state: "open", verdict: "needs_review" }),
+      "issue:198": reference("issue", 198, "A failed payment loses the order", { state: "open" }),
+      "agent:tester": { type: "agent", agent: "tester", agent_id: "tester", status: "working" },
+    },
+  });
+  await pane.getByRole("tab", { name: "Brief", exact: true }).click();
+  const frame = pane.getByTestId("fleet-view-page-root").frameLocator("iframe");
+  await expect(frame.getByRole("link")).toHaveText([/#214/, /#198/, /tester/]);
+  await frame.getByRole("heading").click();
+  await page.keyboard.press("Tab");
+  await expect(frame.getByRole("link", { name: /#214/ })).toBeFocused();
+  await expect(pane.getByTestId("fleet-view-page-hover-root")).toHaveText("Opens pull request #214 in your browser");
 });
 
 // Go with A under keyboard focus: the dock under the page shows the exact text

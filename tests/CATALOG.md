@@ -20774,7 +20774,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Platform coverage:** mac+linux.
 
 ##### fleet-view/cli/003 — Catalog three adds an agent-designed HTML page without retiring older catalogs.
-- **Script catalog extension:** `fleet_view_cli_003_script_catalog_teaches_pages_and_bundled_libraries` asks the public catalog builders for version four and checks ScriptPage, the offline page model, deck.send and its three answers, deck-update, library paths and versions from `PageLibrary::version()`, and form/chart/diagram examples. `fleet_view_cli_003_legacy_catalog_text_is_unchanged` compares versions one through three with pre-change text fixtures (trailing whitespace excluded).
+- **Script catalog extension:** `fleet_view_cli_003_script_catalog_teaches_pages_and_bundled_libraries` asks the public catalog builders for version four and checks ScriptPage, the offline page model, deck.send and its three answers, deck-update, library paths and versions from `PageLibrary::version()`, and form/chart/diagram examples. `fleet_view_cli_003_legacy_catalog_text_is_unchanged` compares versions one through three with pre-change text fixtures (trailing whitespace excluded). `fleet_view_cli_003_script_catalog_says_once_how_to_open_something` checks that version four, as text and as JSON, says in one section that an `http(s)` link or `data-fleet-open` on any element opens something and that a pressed badge opens its target.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_cli_003_html_catalog_is_additive_and_needs_no_daemon`).
 - **Agent:** none.
 - **Asserts:** explicit catalog versions three, one and two print without starting a daemon; only three offers HtmlPage with html, data-fleet-prompt and data-fleet-open; structured Item and PromptButton remain offered in three; the text and JSON html prop do not advertise scripts, and both formats explain scripts do not run and warn against 100vh and height: 100% on html/body.
@@ -21634,6 +21634,22 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 - **Layer:** desktop jsdom (`desktop/src/components/brief-agent.test.tsx`).
 - **Asserts:** the missing brief capability produces an update sentence, distinct from not-answering, without a read or compose request.
 
+##### desktop/fleet-view/065 — The first scroll over a page scrolls the Brief.
+
+- **Layer:** desktop Playwright (`desktop/e2e/brief-scroll.spec.ts`) and the native Tauri/WebKitGTK driver (`desktop/driver/agent-page.test.ts`, `agent_page_006`).
+- **Agent:** none; a catalog-three HTML fixture in the browser, and an ordinary shell stand-in that publishes an HtmlPage and then a ScriptPage in the driver.
+- **Asserts:** with a page taller than the tab, one turn of the wheel over it scrolls the Brief and moves nothing inside the page's frame, as one turn above the page does; in the app's own window, one notch of the display's wheel scrolls the Brief under an HtmlPage, and a ScriptPage in its own view.
+- **Does not assert:** a trackpad's gesture or its momentum, macOS or Windows, or a page whose content lies outside its body.
+- **Platform coverage:** Chromium and WebKit; WebKitGTK on Linux.
+
+##### desktop/fleet-view/066 — A page's badge opens what it names.
+
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, `desktop/src/lib/fleetPage.test.ts`) and Playwright (`desktop/e2e/brief-badge.spec.ts`). A page with scripts is `desktop/agent-page/018`.
+- **Agent:** none; facts for a pull request, an issue and an agent in `checkedRefs`.
+- **Asserts:** a pressed pull request or issue badge opens the page the deck checked in the browser, and an agent's badge its pane, which its preview says; Enter does what a click does, once, and not with Ctrl; a badge the deck has not filled in, or can no longer check, opens nothing and is as the page wrote it; a badge that changes keeps the focus; a badge inside a button, a deck link, a web link, a `<summary>`, a `<label>` or an element with `role="button"` leaves the press to it and is no stop for Tab; `data-fleet-open` on a card or a table row is reached and pressed with the keyboard. In both engines and both themes the badge is underlined, shows the hand, lights up under the pointer and draws a ring when Tab reaches it.
+- **Does not assert:** a real GitHub page, or what a screen reader says.
+- **Platform coverage:** Chromium and WebKit; browser-independent bridge behavior.
+
 ## Desktop agent pages (webview)
 
 ##### desktop/agent-page/001 — Executable page content selects the separate native view.
@@ -21781,7 +21797,7 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 
 - **Layer:** desktop jsdom (`desktop/src/lib/agent-page-bridge.test.ts`).
 - **Agent:** none.
-- **Asserts:** a declared prompt with its decision and its button's key, a deck link and a web link become requests; of two buttons that send the same text, the key is the pressed one's; a link the page's script handles, a link within the page and a `javascript:` link do not.
+- **Asserts:** a declared prompt with its decision and its button's key, a deck link and a web link become requests, and so does a badge once the deck filled it in, pressed or with Enter; what a script draws to open something is a stop for Tab at once, and a body that opens something stays one in the next version; of two buttons that send the same text, the key is the pressed one's; a link the page's script handles, a link within the page and a `javascript:` link do not.
 - **Does not assert:** a real press (`desktop/driver/agent-page.test.ts` makes one), or what the deck does with a request (024, 026).
 - **Platform coverage:** browser-independent script behavior.
 
