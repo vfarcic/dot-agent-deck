@@ -254,6 +254,13 @@ pub const NOT_CONFIRMED: &str = "Error: this deck daemon did not confirm it supp
      work-done reports; nothing was reported. Restart the deck daemon on this release, or run \
      work-done with the dot-agent-deck the daemon runs.";
 
+/// The CLI's line when the daemon did not answer in time whether it takes
+/// task-scoped completion ([`crate::hook::GATED_NO_ANSWER`]).
+pub const NO_ANSWER: &str = "Error: this deck daemon did not confirm in time that it takes task \
+     work-done reports; nothing was reported. It may be busy: run the same command again. If \
+     this keeps happening, the daemon may be older than this dot-agent-deck: restart the deck \
+     daemon on this release, or run work-done with the dot-agent-deck the daemon runs.";
+
 /// What the CLI says when the report was sent and its outcome is unknown:
 /// for a task (`task_id`), a unit's terminal report (`terminal`), or a note.
 pub fn unconfirmed(task_id: Option<&str>, terminal: bool) -> String {

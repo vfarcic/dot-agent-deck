@@ -11,27 +11,15 @@
 //! and the accepted case is proved to print what it should.
 //!
 //! The script is a git caller (it builds its commit with plumbing and pushes
-//! it), so the tests run git, isolated the way `sandbox_run.rs` does it: the
-//! eight discovery variables cleared, `GIT_CEILING_DIRECTORIES` bounding the
-//! upward walk at the fixture root's parent, no global or system config, and
-//! `GIT_ALLOW_PROTOCOL=file`, so a refusal that regressed could not reach
-//! GitHub. Unix-only; where `bash` or `git` cannot be spawned the tests print
+//! it), so the tests run git, isolated the way `sandbox_run.rs` does it: by
+//! `test_git::isolate`, with `GIT_CEILING_DIRECTORIES` bounding the upward walk
+//! at the fixture root's parent, and `GIT_ALLOW_PROTOCOL=file`, so a refusal
+//! that regressed could not reach GitHub. Unix-only; where `bash` or `git` cannot be spawned the tests print
 //! `SKIP:` and return.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-
-const DISCOVERY: [&str; 8] = [
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_COMMON_DIR",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_NAMESPACE",
-    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-];
 
 /// The eight bytes every PNG starts with, then a few more: what the script's
 /// content check reads.
@@ -83,20 +71,14 @@ impl Sandbox {
     }
 
     fn isolate(&self, cmd: &mut Command) {
-        for var in DISCOVERY {
-            cmd.env_remove(var);
-        }
+        crate::test_git::isolate(cmd, &self.root);
         cmd.env("GIT_CEILING_DIRECTORIES", self.root.parent().unwrap())
-            .env("GIT_CONFIG_GLOBAL", self.root.join("no-such-gitconfig"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_ALLOW_PROTOCOL", "file")
             .env("HOME", self.root.join("home"))
             .env("GIT_AUTHOR_NAME", "t")
             .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
             .env("GIT_COMMITTER_NAME", "t")
             .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
-            .env_remove("GIT_CONFIG_PARAMETERS")
-            .env_remove("GIT_CONFIG_COUNT")
             .env_remove("PR_SCREENSHOTS_REPO")
             .env_remove("PR_SCREENSHOTS_REMOTE");
     }

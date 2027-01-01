@@ -1608,3 +1608,18 @@ fn probe_035_fixture_npm_codex_shapes_launch_their_native_child() {
         f.expect(b"NPM-SHAPE-ALIVE");
     }
 }
+
+/// The answer to `start-agent` is waited for longer than any other, at every
+/// load: `wait` is the ordinary ceiling, which `load_scaled` widens from
+/// [`WAIT`] to at most six times that. The daemon's first installed spawn copies
+/// its helper before it answers, which outlasted the ordinary one on a starved
+/// disk.
+#[test]
+fn a_start_is_waited_for_longer_than_any_other_answer() {
+    for wait in [WAIT, WAIT * 3, WAIT * 6] {
+        let start = inbox::answer_budget(&json!({"op":"start-agent"}), wait);
+        assert!(start >= wait * 2, "{wait:?}: {start:?}");
+        assert!(start < Duration::from_secs(180), "nextest's own limit");
+        assert_eq!(inbox::answer_budget(&json!({"op":"snapshot"}), wait), wait);
+    }
+}

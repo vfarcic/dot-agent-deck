@@ -55,6 +55,7 @@ Close the orphaned panes and start the orchestration again. To avoid it, let orc
 
 | Message | What to do |
 |---|---|
+| `Error: this deck daemon did not confirm in time that it takes task work-done reports; nothing was reported. …` | The daemon is busy: run the same command again. If it keeps happening, treat it as the next row. |
 | `Error: this deck daemon did not confirm it supports task work-done reports; nothing was reported.` | The daemon is older than the agent's `dot-agent-deck`: [recycle it](troubleshooting.md#recycling-the-daemon), or run the daemon's `dot-agent-deck`. |
 | `Error: nothing was reported: the deck does not know task <id> …` | Check the id in the task's instructions. |
 | `Error: nothing was reported: task <id> was replaced by task <id> …` | Report the newer task, if your work answers it. |

@@ -6,15 +6,30 @@
 //! resolution logic lives in `build_version_resolve.rs` at the repo root,
 //! which `build.rs` and this file both compile as an out-of-line module (a
 //! module rather than an `include!` so rustfmt — which does not follow
-//! `include!` — covers the shared file too). The functions are pure — they
-//! take the env value and the git output as parameters — so these tests never
-//! mutate the process environment and never shell out to git.
+//! `include!` — covers the shared file too). The functions take the env value
+//! and the git output as parameters, so these tests never mutate the process
+//! environment.
+//!
+//! The tests of the watch list (issue #3123) are the ones that run git:
+//! which file git writes for a commit, a switch or a packed ref is the question,
+//! so each makes a repository, takes the list a build would watch, changes the
+//! repository, and compares.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[path = "../src/test_temp.rs"]
+mod test_temp;
+
+#[path = "../src/test_git.rs"]
+mod test_git;
 
 #[path = "../build_version_resolve.rs"]
 mod build_version_resolve;
 
 use build_version_resolve::{
-    VersionSource, build_needs_git, escape_for_cargo_warning, git_watch_names,
+    VersionSource, build_needs_git, escape_for_cargo_warning, git_watch_names, git_watch_paths,
     is_single_line_directive_value, normalize_build_id, normalize_version, ref_ancestor_dirs,
     resolve_build_id, resolve_version,
 };
@@ -320,25 +335,20 @@ fn git_is_needed_unless_both_values_are_validly_injected() {
     ));
 }
 
-/// Issue #2072: the watched git files. `logs/HEAD` is what still catches a
-/// commit on a branch whose loose ref file did not exist at the last build,
-/// now that `build.rs` emits only paths that exist; the branch ref comes last
-/// and only when HEAD is on a branch.
+/// Issues #2072 and #3123: the watched git files. `packed-refs`, which every
+/// worktree shares, is watched only when nothing else would show the branch's
+/// next commit; the branch ref comes last and only when HEAD is on a branch.
 #[test]
-fn git_watch_names_cover_head_reflog_index_packed_refs_and_the_branch_ref() {
+fn git_watch_names_leave_out_a_packed_refs_that_does_not_matter() {
+    let always = ["HEAD", "logs/HEAD", "index", "reftable/tables.list"];
+    assert_eq!(git_watch_names(None, false), always);
     assert_eq!(
-        git_watch_names(Some("refs/heads/main")),
-        [
-            "HEAD",
-            "logs/HEAD",
-            "index",
-            "packed-refs",
-            "refs/heads/main"
-        ]
+        git_watch_names(Some("refs/heads/main"), true),
+        [&always[..], &["refs/heads/main"]].concat()
     );
     assert_eq!(
-        git_watch_names(None),
-        ["HEAD", "logs/HEAD", "index", "packed-refs"]
+        git_watch_names(Some("refs/heads/main"), false),
+        [&always[..], &["packed-refs", "refs/heads/main"]].concat()
     );
 }
 
@@ -355,4 +365,500 @@ fn ref_ancestor_dirs_run_nearest_first_and_stop_at_the_namespace() {
     assert_eq!(ref_ancestor_dirs("refs/heads/main"), ["refs/heads"]);
     assert!(ref_ancestor_dirs("refs/heads").is_empty());
     assert!(ref_ancestor_dirs("HEAD").is_empty());
+}
+
+/// Throwaway repositories: `main`, with one commit tagged `v1.0.0`, and a
+/// worktree linked to it on the branch `agent/linked`.
+struct Repos {
+    root: tempfile::TempDir,
+}
+
+impl Repos {
+    /// With the `files` ref format, which keeps every ref in a file of its own
+    /// or in `packed-refs`.
+    fn new() -> Self {
+        Self::init(&[]).expect("git init")
+    }
+
+    /// `None` when git refuses `options`.
+    fn init(options: &[&str]) -> Option<Self> {
+        let repos = Repos {
+            root: test_temp::tempdir().expect("make the fixture's directory"),
+        };
+        std::fs::create_dir(repos.main()).expect("make the main checkout");
+        std::fs::create_dir(repos.empty()).expect("make the empty directory");
+        let template = format!("--template={}", repos.empty().display());
+        let init = ["init", "-q", "-b", "main", template.as_str()];
+        repos.try_git(&repos.main(), &[&init[..], options].concat())?;
+        repos.commit(&repos.main(), "one");
+        repos.git(&repos.main(), &["tag", "v1.0.0"]);
+        let linked = repos.linked();
+        let linked = linked.to_str().expect("a UTF-8 fixture path");
+        repos.git(
+            &repos.main(),
+            &["worktree", "add", "-q", "-b", "agent/linked", linked],
+        );
+        repos.commit(&repos.linked(), "two");
+        Some(repos)
+    }
+
+    fn main(&self) -> PathBuf {
+        self.root.path().join("main")
+    }
+
+    fn linked(&self) -> PathBuf {
+        self.root.path().join("linked")
+    }
+
+    /// A directory with nothing in it: no template and no hook.
+    fn empty(&self) -> PathBuf {
+        self.root.path().join("empty")
+    }
+
+    fn try_git(&self, at: &Path, args: &[&str]) -> Option<String> {
+        let mut git = Command::new("git"); // linkage-check:allow-bare-git
+        test_git::isolate(&mut git, self.root.path());
+        let out = git
+            .current_dir(at)
+            .env("HOME", self.root.path())
+            .env("XDG_CONFIG_HOME", self.root.path())
+            .env("GIT_CEILING_DIRECTORIES", self.root.path())
+            .env("GIT_AUTHOR_NAME", "T")
+            .env("GIT_AUTHOR_EMAIL", "t@t.t")
+            .env("GIT_COMMITTER_NAME", "T")
+            .env("GIT_COMMITTER_EMAIL", "t@t.t")
+            // No background gc: it would pack refs in the middle of a test.
+            .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
+            // And no helper program, whatever the repository's own config says.
+            .arg("-c")
+            .arg(format!("core.hooksPath={}", self.empty().display()))
+            .args(["-c", "core.fsmonitor=false"])
+            .args(["-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false"])
+            .args(args)
+            .output()
+            .unwrap_or_else(|e| panic!("start git {args:?}: {e}"));
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    fn git(&self, at: &Path, args: &[&str]) -> String {
+        self.try_git(at, args)
+            .unwrap_or_else(|| panic!("git {args:?} failed in {}", at.display()))
+    }
+
+    /// Commit `text` as the content of the one tracked file.
+    fn commit(&self, at: &Path, text: &str) {
+        std::fs::write(at.join("file"), text).expect("write the tracked file");
+        self.git(at, &["add", "file"]);
+        self.git(at, &["commit", "-q", "-m", text]);
+    }
+
+    fn pack(&self) {
+        self.git(&self.main(), &["pack-refs", "--all", "--prune"]);
+    }
+
+    /// The tag and the commit `build.rs` would put in the build id.
+    fn id(&self, at: &Path) -> (Option<String>, Option<String>) {
+        (
+            self.try_git(at, &["describe", "--tags", "--abbrev=0"]),
+            self.try_git(at, &["rev-parse", "--short", "HEAD"]),
+        )
+    }
+
+    /// What a build in `at` watches, as `build.rs` works it out.
+    fn watched(&self, at: &Path) -> Vec<PathBuf> {
+        let head_ref = self.try_git(at, &["symbolic-ref", "-q", "HEAD"]);
+        git_watch_paths(head_ref.as_deref(), &|name| {
+            let path = self.try_git(at, &["rev-parse", "--git-path", name])?;
+            Some(at.join(path))
+        })
+    }
+
+    /// Run `change`, and say whether the next build in `at` runs `build.rs`
+    /// again. Contents stand in for the timestamps cargo compares, so that two
+    /// writes within one tick of the clock are told apart.
+    fn reruns(&self, at: &Path, change: impl FnOnce()) -> bool {
+        let watched = self.watched(at);
+        assert!(
+            !watched.is_empty(),
+            "nothing is watched in {}",
+            at.display()
+        );
+        for path in &watched {
+            // cargo reruns the script on every build for a missing one.
+            assert!(path.exists(), "watched and missing: {}", path.display());
+        }
+        let read = || -> Vec<BTreeMap<PathBuf, Vec<u8>>> {
+            watched.iter().map(|path| contents(path)).collect()
+        };
+        let before = read();
+        change();
+        before != read()
+    }
+
+    /// `change` moves the build id, and the next build picks it up.
+    #[track_caller]
+    fn catches(&self, at: &Path, what: &str, change: impl FnOnce()) {
+        let before = self.id(at);
+        assert!(
+            self.reruns(at, change),
+            "{what}: build.rs does not run again"
+        );
+        assert_ne!(before, self.id(at), "{what}: the fixture moved nothing");
+    }
+}
+
+/// Every file at or under `path`; empty when it is gone.
+fn contents(path: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut todo = vec![path.to_path_buf()];
+    while let Some(path) = todo.pop() {
+        if let Ok(entries) = std::fs::read_dir(&path) {
+            todo.extend(entries.map(|e| e.expect("list a git directory").path()));
+        } else if let Ok(bytes) = std::fs::read(&path) {
+            out.insert(path, bytes);
+        }
+    }
+    out
+}
+
+#[test]
+fn a_commit_and_an_amend_are_caught() {
+    let r = Repos::new();
+    for at in [r.main(), r.linked()] {
+        r.catches(&at, "commit", || r.commit(&at, "commit"));
+        r.catches(&at, "amend", || {
+            r.git(&at, &["commit", "-q", "--amend", "-m", "amended"]);
+        });
+        r.catches(&at, "empty commit", || {
+            r.git(&at, &["commit", "-q", "--allow-empty", "-m", "empty"]);
+        });
+    }
+}
+
+#[test]
+fn a_branch_switch_is_caught() {
+    let r = Repos::new();
+    r.git(&r.main(), &["branch", "older"]);
+    r.commit(&r.main(), "newer");
+    r.catches(&r.main(), "switch", || {
+        r.git(&r.main(), &["checkout", "-q", "older"]);
+    });
+    r.catches(&r.linked(), "switch in a linked worktree", || {
+        r.git(&r.linked(), &["checkout", "-q", "main"]);
+    });
+}
+
+#[test]
+fn a_detached_head_is_caught() {
+    let r = Repos::new();
+    for at in [r.main(), r.linked()] {
+        r.commit(&at, "before");
+        r.catches(&at, "detach at another commit", || {
+            r.git(&at, &["checkout", "-q", "--detach", "HEAD~1"]);
+        });
+        r.catches(&at, "commit on a detached HEAD", || r.commit(&at, "after"));
+    }
+}
+
+/// A ref file that git deletes when it packs the branch counts as changed, so
+/// the next build runs `build.rs` once and watches where the branch is now.
+#[test]
+fn a_ref_that_is_packed_and_becomes_loose_again_is_caught() {
+    let r = Repos::new();
+    for at in [r.main(), r.linked()] {
+        r.commit(&at, "loose");
+        assert!(r.reruns(&at, || r.pack()), "packing the branch");
+        r.catches(&at, "commit on a packed branch", || r.commit(&at, "again"));
+        r.catches(&at, "commit, then packed, in one go", || {
+            r.commit(&at, "and packed");
+            r.pack();
+        });
+        r.catches(&at, "packed, loose and packed again in one go", || {
+            r.commit(&at, "twice");
+            r.pack();
+        });
+    }
+}
+
+/// With the reflog off, only the branch's own ref shows a commit.
+#[test]
+fn a_commit_without_a_reflog_is_caught() {
+    let r = Repos::new();
+    let at = r.main();
+    r.git(
+        &at,
+        &["config", "--local", "core.logAllRefUpdates", "false"],
+    );
+    std::fs::remove_dir_all(at.join(".git/logs")).expect("remove the reflogs");
+    r.catches(&at, "commit on a loose branch", || r.commit(&at, "loose"));
+    r.pack();
+    r.catches(&at, "commit on a packed branch", || r.commit(&at, "packed"));
+}
+
+/// The version comes from the newest tag HEAD can reach. A tag that arrives with
+/// its commit is caught by the commit. One added to a commit already checked out
+/// writes a file under `refs/tags/`, which is not watched.
+#[test]
+fn a_new_tag_is_caught_by_the_commit_that_brings_it() {
+    let r = Repos::new();
+    for (at, tag) in [(r.main(), "v2.0.0"), (r.linked(), "v3.0.0")] {
+        r.commit(&at, "untagged");
+        let older = r.id(&at).0;
+        assert!(
+            !r.reruns(&at, || {
+                r.git(&at, &["tag", tag]);
+            }),
+            "a tag alone"
+        );
+        assert_ne!(older, r.id(&at).0, "the tag does move the version");
+        r.catches(&at, "the next commit", || r.commit(&at, tag));
+    }
+}
+
+/// A tag change that reaches only `packed-refs` is not caught on a packed branch
+/// (issue #3123): that file is every worktree's, so watching it cost a recompile
+/// whenever one of them deleted a packed branch. The next commit catches up.
+#[test]
+fn a_tag_change_in_packed_refs_is_caught_by_the_next_commit_only() {
+    for checkout in [Repos::main, Repos::linked] {
+        let r = Repos::new();
+        let at = checkout(&r);
+        let change = |what: &str, change: &dyn Fn()| {
+            r.commit(&at, what);
+            r.pack();
+            let before = r.id(&at).0;
+            assert!(!r.reruns(&at, change), "{what}");
+            assert_ne!(before, r.id(&at).0, "{what}: the version does change");
+            r.catches(&at, "the next commit", || r.commit(&at, "next"));
+        };
+        change("added and packed", &|| {
+            r.git(&at, &["tag", "v2.0.0"]);
+            r.pack();
+        });
+        // From the first commit to this one, where it is nearer than v2.0.0.
+        let target = || r.git(&at, &["rev-parse", "v1.0.0"]);
+        let old = target();
+        change("moved and packed", &|| {
+            r.git(&at, &["tag", "-f", "v1.0.0"]);
+            r.pack();
+        });
+        assert_ne!(old, target(), "the tag did not move");
+        change("deleted", &|| {
+            r.git(&at, &["tag", "-d", "v1.0.0"]);
+        });
+    }
+}
+
+/// `HEAD` and its reflog are the worktree's own, the branch ref is in the shared
+/// git directory, and neither moves with another worktree's work.
+#[test]
+fn a_linked_worktree_watches_its_own_head_and_not_the_other_worktrees() {
+    let r = Repos::new();
+    let shared = r.main().join(".git");
+    let own = shared.join("worktrees").join("linked");
+    let watched: Vec<PathBuf> = r
+        .watched(&r.linked())
+        .iter()
+        .map(|path| path.canonicalize().expect("a watched path exists"))
+        .collect();
+    for path in [
+        own.join("HEAD"),
+        own.join("logs/HEAD"),
+        shared.join("refs/heads/agent/linked"),
+    ] {
+        let path = path.canonicalize().expect("git made it");
+        assert!(watched.contains(&path), "{path:?} is not in {watched:?}");
+    }
+
+    r.git(&r.main(), &["branch", "gone"]);
+    r.pack();
+    r.commit(&r.linked(), "loose again");
+    assert!(
+        !r.reruns(&r.linked(), || {
+            r.commit(&r.main(), "elsewhere");
+            r.git(&r.main(), &["branch", "-q", "-D", "gone"]);
+        }),
+        "a commit and a packed branch's deletion in the main checkout"
+    );
+}
+
+/// The worktrees' `agent/…` branches share `packed-refs` and
+/// `refs/heads/agent/`, and a packed branch has no ref file of its own to watch
+/// instead: a sibling's work must still not reach this worktree's build
+/// (issue #3123).
+#[test]
+fn a_packed_branch_is_not_disturbed_by_another_worktrees_branches() {
+    let r = Repos::new();
+    r.git(&r.main(), &["branch", "gone"]);
+    r.pack();
+    assert!(
+        !r.reruns(&r.linked(), || {
+            r.git(&r.main(), &["checkout", "-q", "-b", "agent/sibling"]);
+            r.commit(&r.main(), "sibling");
+            r.git(&r.main(), &["branch", "-q", "-D", "gone"]);
+        }),
+        "a sibling's branch, its commit and a packed branch's deletion"
+    );
+}
+
+/// Git packs the branch while the list is being built, with the HEAD reflog
+/// off. The list still holds the branch's file, which cargo then finds missing
+/// and runs the script again.
+#[test]
+fn a_branch_packed_while_the_list_is_built_is_still_watched() {
+    let dir = test_temp::tempdir().expect("make the git directory");
+    let name = "refs/heads/main";
+    let file = dir.path().join(name);
+    std::fs::create_dir_all(file.parent().expect("its directory")).expect("make refs/heads");
+    std::fs::write(&file, "").expect("write the ref file");
+    let looks = std::cell::Cell::new(0);
+    let paths = git_watch_paths(Some(name), &|asked| {
+        if asked == name {
+            looks.set(looks.get() + 1);
+            if looks.get() == 2 {
+                std::fs::remove_file(&file).expect("pack the branch");
+            }
+        }
+        Some(dir.path().join(asked))
+    });
+    assert!(paths.contains(&file), "{paths:?}");
+}
+
+/// Staging moves the `-dirty` suffix, which the TUI's handshake compares
+/// (PRD #103). An unstaged edit writes no git file, so it has never been caught.
+#[test]
+fn a_staged_edit_and_its_undoing_are_caught() {
+    let r = Repos::new();
+    for at in [r.main(), r.linked()] {
+        assert!(
+            !r.reruns(&at, || {
+                std::fs::write(at.join("file"), "edited").expect("edit the tracked file");
+            }),
+            "an unstaged edit"
+        );
+        assert!(
+            r.reruns(&at, || {
+                r.git(&at, &["add", "file"]);
+            }),
+            "staging it"
+        );
+        assert!(
+            r.reruns(&at, || {
+                r.git(&at, &["checkout", "-q", "HEAD", "--", "file"]);
+            }),
+            "undoing it"
+        );
+    }
+}
+
+/// The `reftable` ref format has no file per branch and no `logs/HEAD`. Without
+/// its table list, a commit that leaves the index alone would be missed. In a
+/// linked worktree this depends on the HEAD reflog, which is on here: see
+/// [`git_watch_paths`] for what is missed without it.
+#[test]
+fn a_commit_in_a_reftable_repository_is_caught() {
+    let Some(r) = Repos::init(&["--ref-format=reftable"]) else {
+        eprintln!("SKIP: this git has no `reftable` ref format");
+        return;
+    };
+    for at in [r.main(), r.linked()] {
+        r.catches(&at, "commit", || r.commit(&at, "commit"));
+        r.catches(&at, "amend", || {
+            r.git(&at, &["commit", "-q", "--amend", "-m", "amended"]);
+        });
+        r.catches(&at, "empty commit", || {
+            r.git(&at, &["commit", "-q", "--allow-empty", "-m", "empty"]);
+        });
+        r.catches(&at, "detach at another commit", || {
+            r.git(&at, &["checkout", "-q", "--detach", "HEAD~1"]);
+        });
+    }
+}
+
+/// Set in the process that [`a_fixture_ignores_the_git_environment_it_inherits`]
+/// starts.
+const HOSTILE: &str = "DAD_TEST_BUILD_VERSION_HOSTILE_GIT";
+
+/// A developer's exported git settings reach no fixture, and no fixture writes to
+/// them (issue #3123). The test starts itself again with a `GIT_CONFIG`, a
+/// template and a repository of its own in the environment, makes the fixture
+/// there, and looks at what became of them.
+#[test]
+fn a_fixture_ignores_the_git_environment_it_inherits() {
+    if std::env::var_os(HOSTILE).is_some() {
+        let r = Repos::new();
+        let at = r.main();
+        r.git(
+            &at,
+            &["config", "--local", "core.logAllRefUpdates", "false"],
+        );
+        let config = std::fs::read_to_string(at.join(".git/config")).expect("its own config");
+        assert!(config.contains("logAllRefUpdates"), "{config}");
+        // `Repos::new` names a template of its own, which outranks the
+        // variable, so only an `init` that names none shows that it is gone.
+        r.git(r.root.path(), &["init", "-q", "plain"]);
+        let plain = r.root.path().join("plain/.git");
+        assert!(plain.is_dir(), "no repository of its own");
+        assert!(!plain.join("sentinel").exists(), "the template was copied");
+        assert!(
+            at.join(".git/refs/heads/main").is_file(),
+            "not a file per ref"
+        );
+        assert_eq!(r.git(&at, &["log", "-1", "--format=%s"]), "one");
+        return;
+    }
+
+    let scratch = test_temp::tempdir().expect("make the sentinels' directory");
+    let root = scratch.path();
+    let config = root.join("sentinel-config");
+    let template = root.join("sentinel-template");
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir(&template).expect("make the template");
+    std::fs::write(template.join("sentinel"), "").expect("fill the template");
+    std::fs::write(&config, "").expect("write the config");
+
+    // What the two variables do to a git that has them: `isolate` comes first
+    // here, so that this command cannot reach a real repository either.
+    let control = |args: &[&str]| {
+        let mut git = Command::new("git"); // linkage-check:allow-bare-git
+        test_git::isolate(&mut git, root);
+        let status = git
+            .current_dir(root)
+            .env("HOME", root)
+            .env("GIT_CEILING_DIRECTORIES", root)
+            .env("GIT_CONFIG", &config)
+            .env("GIT_TEMPLATE_DIR", &template)
+            .args(args)
+            .status()
+            .expect("start git");
+        assert!(status.success(), "git {args:?}: {status}");
+    };
+    control(&["init", "-q", "elsewhere"]);
+    control(&["config", "sentinel.reached", "true"]);
+    assert!(elsewhere.join(".git/sentinel").is_file());
+    let before = std::fs::read_to_string(&config).expect("read the config");
+    assert!(before.contains("reached"), "{before}");
+    let repository = contents(&elsewhere);
+
+    let out = Command::new(std::env::current_exe().expect("this test binary"))
+        .args([
+            "a_fixture_ignores_the_git_environment_it_inherits",
+            "--nocapture",
+        ])
+        .env(HOSTILE, "1")
+        .env("GIT_CONFIG", &config)
+        .env("GIT_TEMPLATE_DIR", &template)
+        .env("GIT_DEFAULT_REF_FORMAT", "reftable")
+        .env("GIT_DIR", elsewhere.join(".git"))
+        .env("GIT_WORK_TREE", &elsewhere)
+        .output()
+        .expect("start this test again");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    assert!(stdout.contains("1 passed"), "it ran no test: {stdout}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+    assert_eq!(contents(&elsewhere), repository, "it wrote to GIT_DIR");
 }

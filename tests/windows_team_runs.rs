@@ -13,6 +13,8 @@
 
 #[path = "support/pane_stand_in.rs"]
 mod pane_stand_in;
+#[path = "../src/test_git.rs"]
+mod test_git;
 #[path = "support/windows_deck.rs"]
 mod windows_deck;
 #[path = "support/windows_folders.rs"]
@@ -75,12 +77,12 @@ fn git_program() -> PathBuf {
 
 /// Git with `args` in `dir`, with nobody's settings; what it printed.
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new(git_program())
+    let mut git = Command::new(git_program());
+    test_git::isolate(&mut git, dir);
+    let output = git
         .args(["-c", "user.name=T", "-c", "user.email=t@t.t"])
         .args(args)
         .current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", "NUL")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .expect("run git");
     assert!(output.status.success(), "git {args:?}: {output:?}");
