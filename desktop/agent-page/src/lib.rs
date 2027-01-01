@@ -261,11 +261,11 @@ pub mod probe {
         page.view.meter().bytes()
     }
 
-    /// Whether the crate knows which process to measure. Unlike [`process_id`] and
+    /// Whether the crate knows which process to measure, which may be over. Unlike [`process_id`] and
     /// [`memory`] this does not ask WebKit, so it changes nothing.
     #[cfg(target_os = "macos")]
     pub fn knows_process(id: PageId) -> bool {
-        live(id).is_some_and(|page| page.view.meter().pid().is_some())
+        live(id).is_some_and(|page| page.view.meter().knows())
     }
 
     /// The memory of the process that draws for every view, where there is one.
@@ -509,10 +509,7 @@ fn shape<'a>(builder: WebViewBuilder<'a>, core: &Rc<Core>, page: &Page) -> WebVi
             // The page's process asks, so it is there, and the first time it asks for
             // the page itself, whose scripts have not run yet. By the next beat they
             // could be past the memory limit.
-            // TEMPORARY, issue #3131: every other process goes without, as a control.
-            let without = std::process::id() % 2 == 1;
-            println!("without the early look: {without}");
-            if let Some(page) = live(id).filter(|_| !without) {
+            if let Some(page) = live(id) {
                 page.view.refresh();
             }
             if loads() {

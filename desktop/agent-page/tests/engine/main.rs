@@ -161,12 +161,6 @@ fn main() -> ExitCode {
             }
         };
     }
-    // TEMPORARY, issue #3131: only the pages that grow in a loop, ten times each.
-    let chosen: Vec<Test> = chosen
-        .iter()
-        .filter(|test| test.name().starts_with("a_page_that_grows"))
-        .flat_map(|test| [*test; 10])
-        .collect();
     let mut failed = 0;
     for test in &chosen {
         let started = Instant::now();

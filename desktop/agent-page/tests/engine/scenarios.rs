@@ -767,9 +767,9 @@ fn runs_on(run: &Run) -> Vec<String> {
 
 /// A page that takes memory it writes to until it has enough, and then says so and
 /// how long that took. `start` calls `grow` until it says that this is enough, and
-/// then `grown`. Enough is half as much again as a page may have where it is let, and
-/// three times that much where it must be ended: on GitHub's macOS runner a page got
-/// past the half within one late sleep of the thread that measures it.
+/// then `grown`. Enough is half as much again as a page may have where nothing ends
+/// it, and three times what it may have where something must: on GitHub's macOS runner
+/// a page took that half within one late sleep of the thread that measures it.
 fn grow(run: &Run, start: &str) -> String {
     let limited = !run.off.contains(&Boundary::Memory);
     let enough = MAX_PAGE_MEMORY / 2 * if limited { 6 } else { 3 };
