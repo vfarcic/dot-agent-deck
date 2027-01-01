@@ -322,6 +322,8 @@ The columns are tab-separated (`column -t -s $'\t'` aligns them). `-` means no v
 | `LABEL` | The pane's display name. |
 | `CWD` | The directory the agent was started in. |
 
+An agent with messages the deck cannot get to it yet has a line under the table: its pane id, `messages held`, a code for the cause and what to do ([Why a message is waiting](orchestration-delivery.md#why-a-message-is-waiting)).
+
 An agent the deck started again that [waits for your answer](interrupted-work-restore.md#when-an-agent-asks-you-something-first) gets a line under the table: its pane id, then `Started again, and waiting for your answer in its pane.`
 
 With no agents it prints `no managed agents` and exits 0.
@@ -347,6 +349,7 @@ dot-agent-deck daemon status --json
 - `schema_version` increases when a field is removed or changes meaning; new fields can appear without it, so ignore keys you do not recognise.
 - Every field except `agent_id` is omitted when it has no value, so read with a fallback, for example `jq -r '.agents[] | "\(.pane_id)\t\(.status // "unknown")\t\(.active_tool.name // "-")"'`.
 - `restore_waiting` is `true` for an agent the deck started again that waits for your answer in its pane, and omitted otherwise.
+- `inbox.wake_hold` and `inbox.hold_detail.cause` say why messages wait for an agent, while they do.
 - With no agents it prints `{"schema_version":2,"agents":[]}` and exits 0. Neither form includes prompt text or tool arguments.
 
 ### When the daemon is unreachable

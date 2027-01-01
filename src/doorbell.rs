@@ -387,6 +387,46 @@ pub fn ring_admitted(
             .is_none_or(|at| now >= at + config.arm_grace)
 }
 
+/// Issue #2468: whether a message [`ring_admitted`] keeps from the doorbell is
+/// left to an integration that takes it: not one that waits out the person's
+/// interrupt, nor one whose integration the deck refuses.
+fn integration_takes(inbox: &DoorbellFacts, now: Instant) -> bool {
+    !inbox.blocked && !interrupt_holds(inbox, now)
+}
+
+/// Issue #2468: whether the agent took the deck's line. One that was typed and
+/// withdrawn counts as a ring ([`ring_effect`]), but the agent never had it.
+fn agent_took(outcome: RingOutcome) -> bool {
+    outcome == RingOutcome::Txn(crate::doorbell_txn::Outcome::Submitted)
+}
+
+/// Issue #2468: why the last ring wrote nothing, and why the last check of the
+/// box was refused.
+type Verdicts = (Option<RingOutcome>, Option<&'static str>);
+
+/// The verdicts behind `shown`, as the log keeps them: a line is due when they
+/// differ from the `logged` ones, or when what is shown `changed`. While it has
+/// not, a verdict that is missing is a try under way, which is no change.
+fn verdicts_to_log(
+    shown: Option<crate::inbox_display::WakeHold>,
+    refused_try: Option<RingOutcome>,
+    check_refused: Option<&'static str>,
+    changed: bool,
+    logged: Verdicts,
+) -> Verdicts {
+    use crate::inbox_display::WakeHold;
+    let (ring, check) = match shown {
+        Some(WakeHold::CannotCheck) => (None, check_refused),
+        Some(WakeHold::AwaitingPrompt | WakeHold::NotWoken) => (refused_try, None),
+        _ => (None, None),
+    };
+    if changed {
+        (ring, check)
+    } else {
+        (ring.or(logged.0), check.or(logged.1))
+    }
+}
+
 /// Issue #2944: whether an interrupt still holds the agent's messages back.
 fn interrupt_holds(inbox: &DoorbellFacts, now: Instant) -> bool {
     inbox.interrupt_hold_until.is_some_and(|until| now < until)
@@ -870,6 +910,109 @@ fn unrecognised_after(outcome: RingOutcome, before: bool) -> bool {
     }
 }
 
+/// Issue #2468: the screen a ring that ended in `outcome` refused, for the
+/// outcomes [`unrecognised_after`] holds on.
+fn screen_refused(outcome: RingOutcome) -> Option<crate::inbox_display::HoldCause> {
+    use crate::doorbell_txn::{NotTyped, Outcome};
+    use crate::inbox_display::HoldCause;
+    let RingOutcome::Txn(Outcome::NothingWritten(why)) = outcome else {
+        return None;
+    };
+    match why {
+        NotTyped::AwaitingPrompt => Some(HoldCause::ScreenNotReady),
+        NotTyped::Dialog(_) => Some(HoldCause::ScreenDialog),
+        NotTyped::Layout => Some(HoldCause::ScreenChanged),
+        NotTyped::PasteModeOff => Some(HoldCause::PasteModeOff),
+        _ => None,
+    }
+}
+
+/// Issue #2468: what a tick found in front of an agent generation's waiting
+/// messages, from which [`WhyHeld::cause`] names the cause shown beside a
+/// hold. Decides nothing about a ring.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct WhyHeld {
+    /// The clause the deck may not type into the generation for
+    /// ([`HoldFacts::cannot_type`]).
+    clause: Option<&'static str>,
+    /// The agent itself reports that it waits for input.
+    waiting_for_input: bool,
+    /// The screen the last try refused.
+    screen: Option<crate::inbox_display::HoldCause>,
+    /// The deck could not start a check of the input box.
+    check_refused: bool,
+    /// The last check of the input box failed.
+    check_failing: bool,
+    /// The deck reads a status for the agent.
+    has_status: bool,
+    /// That status is an error.
+    errored: bool,
+    /// The pane takes live input.
+    live: bool,
+    /// A message the user sent from the deck is still to be typed.
+    behind_press: bool,
+    after_dialog: bool,
+    settling: bool,
+    /// The agent has shown that it takes input.
+    ready: bool,
+    /// The agent's own integration is to take the message.
+    receiver: bool,
+    /// The last try typed nothing.
+    try_failed: bool,
+    /// The agent took the deck's line for a message that is still queued.
+    rang: bool,
+}
+
+impl WhyHeld {
+    /// The cause to show beside `hold`, or `None` when the hold's own words
+    /// say all the deck knows.
+    fn cause(
+        &self,
+        hold: crate::inbox_display::WakeHold,
+    ) -> Option<crate::inbox_display::HoldCause> {
+        use crate::inbox_display::{HoldCause, WakeHold};
+        match hold {
+            WakeHold::CannotType => match self.clause {
+                Some(clause) => HoldCause::of_clause(clause),
+                // No clause: the box was touched and no check can read it.
+                None => Some(HoldCause::BoxNotChecked),
+            },
+            WakeHold::AwaitingPrompt if self.waiting_for_input => None,
+            WakeHold::AwaitingPrompt => Some(self.screen.unwrap_or(HoldCause::ScreenChanged)),
+            // A refusal is forgotten once a check is written, so one still
+            // held came after the last check that ran.
+            WakeHold::CannotCheck if self.check_refused => Some(HoldCause::CheckRefused),
+            WakeHold::CannotCheck if self.check_failing => Some(HoldCause::CheckFailing),
+            WakeHold::NotWoken => [
+                (self.errored, HoldCause::AgentError),
+                (!self.live, HoldCause::NoLiveTerminal),
+                (self.behind_press, HoldCause::PressFirst),
+                (self.after_dialog, HoldCause::AfterDialog),
+                (self.settling, HoldCause::Settling),
+                (!self.has_status || !self.ready, HoldCause::NotReported),
+                (self.receiver, HoldCause::IntegrationWaiting),
+                (self.try_failed, HoldCause::TryFailed),
+                (self.rang, HoldCause::Unanswered),
+            ]
+            .into_iter()
+            .find_map(|(holds, cause)| holds.then_some(cause)),
+            _ => None,
+        }
+    }
+}
+
+/// The shortest time a settle window must hold before it is named as why
+/// nothing woke the agent: far longer than any window lasts once the deck has
+/// seen the agent's empty box, and it has no end while the deck never does.
+const SETTLE_STUCK: Duration = Duration::from_secs(30);
+
+/// Whether a stalled wake with no hold in front of it is shown as
+/// [`crate::inbox_display::WakeHold::NotWoken`]. A settle window pauses the
+/// hold clock, so inside an ordinary one nothing is shown.
+fn not_woken(stalled: bool, settling_for: Option<Duration>, stall_after: Duration) -> bool {
+    stalled && settling_for.is_none_or(|held| held >= stall_after.max(SETTLE_STUCK))
+}
+
 /// How long after each Enter the agent did not take the doorbell may ring
 /// again. An empty box does not prove that the agent did not submit the line,
 /// and a Codex on a loaded machine reported one 9 s after its ring (measured
@@ -1104,8 +1247,24 @@ struct Slot {
     rewake: RewakeClock,
     /// PRD #1666 part 3, round 5-wake.
     hold: HoldEpisode,
-    /// The detail last shown beside a `cannot_type` hold.
-    typing_detail: Option<crate::inbox_display::HoldDetail>,
+    /// The hold and its detail last told to the inbox ([`WhyHeld`]).
+    told: (
+        Option<crate::inbox_display::WakeHold>,
+        Option<crate::inbox_display::HoldDetail>,
+    ),
+    /// Since when the start-up or after-dialog window has held, without a
+    /// break ([`not_woken`]).
+    settling_since: Option<Instant>,
+    /// Issue #2468: what the last ring that typed nothing ended in, until one
+    /// types or the queue empties.
+    refused_try: Option<RingOutcome>,
+    /// Issue #2468: the first message the agent took a line of the deck's for,
+    /// and when, while it is still queued.
+    submitted: Option<(String, Instant)>,
+    /// Issue #2468: the last verdicts written to the log beside `told`.
+    logged: Verdicts,
+    /// Issue #2468: the screen [`Self::unrecognised`] was set for.
+    refused_screen: Option<crate::inbox_display::HoldCause>,
     /// The last ring found no screen it could type into, and none has written
     /// since.
     unrecognised: bool,
@@ -1250,6 +1409,7 @@ async fn run_tick(
         bool,
         Option<(crate::state::SessionStatus, crate::state::CardActivity)>,
         bool,
+        bool,
     );
     let admissions: Vec<Admission> = {
         let state = state.read().await;
@@ -1266,13 +1426,16 @@ async fn run_tick(
                     hooked,
                     state.agent_status_and_activity(agent, pane),
                     state.doorbell_hooks_off(agent, pane),
+                    // Issue #2468: for the reason shown, not for the ring,
+                    // whose admission already asks it.
+                    state.pane_writable(pane) == crate::event::Writable::Live,
                 )
             })
             .collect()
     };
     #[cfg(not(feature = "e2e"))]
     let now = Instant::now();
-    for ((pane, agent), (admission, busy_admission, hooked, live, hooks_off)) in
+    for ((pane, agent), (admission, busy_admission, hooked, live, hooks_off, writable)) in
         keys.into_iter().zip(admissions)
     {
         let (status, activity) = live.map_or((None, None), |(status, at)| (Some(status), Some(at)));
@@ -1466,27 +1629,93 @@ async fn run_tick(
                 silent,
                 passed_over,
             };
-            let changed = slot.hold.observe(&hold, now, config.wake_stall_after);
-            let shown = slot.hold.published;
-            // Issue #2956: a found key binding can take over from another
-            // `cannot_type` reason, which the episode reads as the same hold.
-            let typing_detail = (shown == Some(crate::inbox_display::WakeHold::CannotType))
-                .then(|| match refused {
-                    Some(clause) => crate::inbox_display::HoldCause::of_clause(clause)
-                        .map(|cause| crate::inbox_display::HoldDetail::new(cause, None, None)),
-                    None => ring_refused.as_ref().and_then(|r| r.detail.clone()),
-                })
-                .flatten();
-            if changed.is_some() || typing_detail != slot.typing_detail {
-                info!(pane_id = %pane, agent_id = %agent, hold = ?shown, ?hold, "doorbell hold");
+            slot.hold.observe(&hold, now, config.wake_stall_after);
+            if !queued {
+                slot.refused_try = None;
+            }
+            // Issue #2620: a press the user made goes first; the doorbell
+            // rings once the generation's typed queue is empty.
+            let behind_press = registry.typed_deliveries().has_open(&pane, &agent);
+            // Issue #2468: a wake that stalled with no hold to explain it is
+            // a hold of its own, so an idle agent's waiting mail always says
+            // what the deck last found.
+            slot.settling_since = settling.then(|| slot.settling_since.unwrap_or(now));
+            let settled_for = slot.settling_since.map(|since| now - since);
+            if slot
+                .submitted
+                .as_ref()
+                .is_some_and(|(id, _)| !inbox.queued.contains(id))
+            {
+                slot.submitted = None;
+            }
+            // A ring under way, or one the agent took a moment ago, may still
+            // wake it.
+            let ringing = slot.busy
+                || slot.submitted.as_ref().is_some_and(|(_, at)| {
+                    now.saturating_duration_since(*at) < config.wake_stall_after
+                });
+            let shown = slot.hold.published.or_else(|| {
+                (queued
+                    && !ringing
+                    && not_woken(slot.stall.raised, settled_for, config.wake_stall_after))
+                .then_some(crate::inbox_display::WakeHold::NotWoken)
+            });
+            let check_refused = registry.composer_probe_refused_why(&agent);
+            let why = WhyHeld {
+                clause: hold.cannot_type,
+                waiting_for_input: hold.waiting_for_input,
+                screen: slot.refused_screen.filter(|_| slot.unrecognised),
+                check_refused: check_refused.is_some(),
+                check_failing: failing,
+                has_status: status.is_some(),
+                errored: status == Some(crate::state::SessionStatus::Error),
+                live: writable,
+                behind_press,
+                after_dialog,
+                settling,
+                ready,
+                receiver: receiver && integration_takes(&inbox, now),
+                try_failed: slot.refused_try.is_some(),
+                rang: slot.submitted.is_some(),
+            };
+            let detail = shown.and_then(|shown| {
                 // Q35-27: a box the deck can't check because it refused the
-                // agent's export directory says which directory and why.
-                let detail = if shown == Some(crate::inbox_display::WakeHold::CannotCheck) {
-                    registry.doorbell_hold_detail(&pane, &agent)
-                } else {
-                    typing_detail.clone()
+                // agent's export directory says which directory and why; a
+                // key binding's detail comes with the refusal.
+                let specific = match shown {
+                    crate::inbox_display::WakeHold::CannotCheck => {
+                        registry.doorbell_hold_detail(&pane, &agent)
+                    }
+                    crate::inbox_display::WakeHold::CannotType if refused.is_none() => {
+                        ring_refused.as_ref().and_then(|r| r.detail.clone())
+                    }
+                    _ => None,
                 };
-                slot.typing_detail = typing_detail;
+                specific.or_else(|| {
+                    why.cause(shown)
+                        .map(|cause| crate::inbox_display::HoldDetail::new(cause, None, None))
+                })
+            });
+            let changed = slot.told != (shown, detail.clone());
+            let verdicts =
+                verdicts_to_log(shown, slot.refused_try, check_refused, changed, slot.logged);
+            if changed || slot.logged != verdicts {
+                info!(
+                    pane_id = %pane,
+                    agent_id = %agent,
+                    hold = ?shown,
+                    cause = ?detail.as_ref().map(|d| d.cause),
+                    refused_try = ?slot.refused_try,
+                    ?check_refused,
+                    ?hold,
+                    "doorbell hold"
+                );
+                slot.told = (shown, detail.clone());
+                slot.logged = verdicts;
+            }
+            // Every tick a reason stands: the inbox drops a `not_woken` with
+            // the message it was about, and does nothing for one it has.
+            if changed || shown.is_some() {
                 hub.set_wake_hold_with_detail(&pane, &agent, shown, detail);
             }
             if slot.busy {
@@ -1504,9 +1733,6 @@ async fn run_tick(
                 || settling
                 || suspended
                 || slot.not_taken.is_some_and(|n| n.holds(now));
-            // Issue #2620: a press the user made goes first; the doorbell
-            // rings once the generation's typed queue is empty.
-            let behind_press = registry.typed_deliveries().has_open(&pane, &agent);
             let facts = Facts {
                 inbox,
                 // `inbox/doorbell/008`: a generation whose own hooks have not
@@ -1633,7 +1859,12 @@ async fn run_tick(
             };
             slot.busy = false;
             slot.unrecognised = unrecognised_after(report.outcome, slot.unrecognised);
+            slot.refused_screen = screen_refused(report.outcome).or(slot.refused_screen);
             let effect = ring_effect(report.outcome, report.cr_reached);
+            slot.refused_try = (!effect.rang).then_some(report.outcome);
+            if agent_took(report.outcome) && slot.submitted.is_none() {
+                slot.submitted = Some((id.to_string(), Instant::now()));
+            }
             if effect.rang {
                 slot.bell.rang(Instant::now(), covered);
                 registry.inbox().note_ring(&pane, &agent);
@@ -2057,6 +2288,204 @@ mod tests {
         HoldFacts {
             queued,
             ..HoldFacts::default()
+        }
+    }
+
+    /// Issue #2468: the cause beside a hold follows what the tick found: it
+    /// is set, changes and clears with the verdict, and a wake that stalled
+    /// with no hold in front of it names the first thing that explains it.
+    #[test]
+    fn the_cause_beside_a_hold_follows_the_verdict() {
+        use crate::doorbell_txn::{NotTyped, Outcome};
+        use crate::inbox_display::{HoldCause, WakeHold};
+        let fit = WhyHeld {
+            has_status: true,
+            live: true,
+            ready: true,
+            ..WhyHeld::default()
+        };
+        let cannot = |clause| WhyHeld { clause, ..fit }.cause(WakeHold::CannotType);
+        assert_eq!(
+            cannot(Some("scanner_geometry")),
+            Some(HoldCause::ScannerGeometry)
+        );
+        assert_eq!(cannot(Some("turned_off")), Some(HoldCause::TurnedOff));
+        assert_eq!(cannot(None), Some(HoldCause::BoxNotChecked));
+
+        // A check that failed, one that could not start, and one that has done
+        // neither, whose hold's own words say all there is.
+        let check = |check_refused, check_failing| {
+            WhyHeld {
+                check_refused,
+                check_failing,
+                ..fit
+            }
+            .cause(WakeHold::CannotCheck)
+        };
+        assert_eq!(check(true, true), Some(HoldCause::CheckRefused));
+        assert_eq!(check(false, true), Some(HoldCause::CheckFailing));
+        assert_eq!(check(true, false), Some(HoldCause::CheckRefused));
+        assert_eq!(check(false, false), None);
+
+        // The screen the last try refused; a dialog the agent reports itself
+        // needs no cause, and nor do the holds whose words say it all.
+        let refused = |why| screen_refused(RingOutcome::Txn(Outcome::NothingWritten(why)));
+        for (why, cause) in [
+            (NotTyped::AwaitingPrompt, HoldCause::ScreenNotReady),
+            (NotTyped::Dialog("trust"), HoldCause::ScreenDialog),
+            (NotTyped::Layout, HoldCause::ScreenChanged),
+            (NotTyped::PasteModeOff, HoldCause::PasteModeOff),
+        ] {
+            assert_eq!(refused(why), Some(cause));
+            let screen = WhyHeld {
+                screen: Some(cause),
+                ..fit
+            };
+            assert_eq!(screen.cause(WakeHold::AwaitingPrompt), Some(cause));
+            assert_eq!(screen.cause(WakeHold::PossibleDraft), None);
+        }
+        assert_eq!(refused(NotTyped::WriteFailed), None);
+        let reported = WhyHeld {
+            waiting_for_input: true,
+            screen: Some(HoldCause::ScreenDialog),
+            ..fit
+        };
+        assert_eq!(reported.cause(WakeHold::AwaitingPrompt), None);
+
+        // Nothing woke an idle agent: the first thing that explains it, and
+        // no cause once none does.
+        let not_woken = |why: WhyHeld| why.cause(WakeHold::NotWoken);
+        let mut why = WhyHeld {
+            rang: true,
+            try_failed: true,
+            settling: true,
+            ..fit
+        };
+        assert_eq!(not_woken(why), Some(HoldCause::Settling));
+        why.settling = false;
+        assert_eq!(not_woken(why), Some(HoldCause::TryFailed));
+        why.try_failed = false;
+        assert_eq!(not_woken(why), Some(HoldCause::Unanswered));
+        why.rang = false;
+        assert_eq!(not_woken(why), None);
+        assert_eq!(
+            not_woken(WhyHeld {
+                has_status: false,
+                ..fit
+            }),
+            Some(HoldCause::NotReported)
+        );
+    }
+
+    /// Issue #2468: a stalled wake is shown at once outside a settle window,
+    /// not inside an ordinary one, and again once a window has held so long
+    /// that it will not end by itself.
+    #[test]
+    fn a_settle_window_is_named_only_once_it_is_stuck() {
+        let stall = Duration::from_millis(150);
+        assert!(!not_woken(false, None, stall));
+        assert!(not_woken(true, None, stall));
+        assert!(!not_woken(true, Some(Duration::from_secs(1)), stall));
+        assert!(not_woken(true, Some(SETTLE_STUCK), stall));
+        let long = 4 * SETTLE_STUCK;
+        assert!(!not_woken(true, Some(SETTLE_STUCK), long));
+        assert!(not_woken(true, Some(long), long));
+    }
+
+    /// Issue #2468: the log gets a line when the verdict behind a hold
+    /// changes, and none for the same one again or for a try under way.
+    #[test]
+    fn the_log_follows_a_changed_verdict_and_not_a_repeated_one() {
+        use crate::inbox_display::WakeHold;
+        let check = |why, changed, logged| {
+            verdicts_to_log(Some(WakeHold::CannotCheck), None, why, changed, logged)
+        };
+        let screen = check(Some("the screen"), true, (None, None));
+        assert_eq!(screen, (None, Some("the screen")));
+        assert_eq!(check(Some("the screen"), false, screen), screen);
+        assert_eq!(check(None, false, screen), screen, "a try under way");
+        assert_ne!(check(Some("the writer"), false, screen), screen);
+        let refused = Some(RingOutcome::NotReading);
+        assert_eq!(
+            verdicts_to_log(Some(WakeHold::NotWoken), refused, Some("x"), true, screen),
+            (refused, None),
+            "only what is behind the hold shown"
+        );
+    }
+
+    /// Issue #2468: a line the deck withdrew is not one the agent ignored.
+    #[test]
+    fn only_a_submitted_line_was_taken_by_the_agent() {
+        use crate::doorbell_txn::Outcome;
+        assert!(agent_took(RingOutcome::Txn(Outcome::Submitted)));
+        for outcome in [Outcome::Withdrawn, Outcome::Retired] {
+            assert!(!agent_took(RingOutcome::Txn(outcome)));
+        }
+        assert!(!agent_took(RingOutcome::NotReading));
+    }
+
+    /// Issue #2468: a message held back after an interrupt, or from an
+    /// integration the deck refuses, is not said to wait for an integration.
+    #[test]
+    fn an_interrupts_hold_is_not_an_integrations() {
+        let now = Instant::now();
+        let mut inbox = facts(&["m-1"]).inbox;
+        assert!(integration_takes(&inbox, now));
+        inbox.interrupt_hold_until = Some(now + Duration::from_secs(5));
+        assert!(!integration_takes(&inbox, now));
+        assert!(integration_takes(&inbox, now + Duration::from_secs(5)));
+        inbox.blocked = true;
+        assert!(!integration_takes(&inbox, now + Duration::from_secs(5)));
+    }
+
+    /// Issue #2468: every clause the deck may refuse to type for has a cause,
+    /// so none of them reads as a `cannot_type` without a reason.
+    #[test]
+    fn every_cannot_type_clause_has_a_cause() {
+        use crate::composer_probe::ring_keys::RingKeysHold;
+        use crate::doorbell_activation::NoGo;
+        use crate::input_mode::ModeClause;
+        let mut clauses = vec!["attempt_exhausted", "no_submit_route", "key_binding"];
+        clauses.push(RingKeysHold::Unreadable.clause());
+        clauses.extend(crate::doorbell_txn::paste_refusal("\u{1b}"));
+        clauses.extend(crate::doorbell_txn::paste_refusal(&"x".repeat(5000)));
+        clauses.extend(
+            [
+                NoGo::UnknownAgent,
+                NoGo::AgentNotSupported,
+                NoGo::TurnedOff,
+                NoGo::UnknownRelease,
+                NoGo::ReleaseConflict,
+                NoGo::ScannerGeometry,
+                NoGo::ScannerBudget,
+                NoGo::MissingMeasurement("echo"),
+                NoGo::UnverifiedMeasurement("echo"),
+                NoGo::FirstStageCommits {
+                    dialog: "trust".into(),
+                    key: b'y',
+                },
+                NoGo::SettleOverCap,
+            ]
+            .map(|no_go| no_go.clause()),
+        );
+        clauses.extend(
+            [
+                ModeClause::Unverified,
+                ModeClause::Cooked,
+                ModeClause::PasteAsKeys,
+                ModeClause::Stale,
+                ModeClause::Conflict,
+                ModeClause::ClockNamespace,
+                ModeClause::ClockNamespaceUnreadable,
+            ]
+            .map(ModeClause::as_str),
+        );
+        for clause in clauses {
+            let cause = crate::inbox_display::HoldCause::of_clause(clause);
+            assert!(
+                cause.is_some_and(|cause| cause.reason_words().is_some()),
+                "{clause}: {cause:?}"
+            );
         }
     }
 

@@ -239,7 +239,7 @@ Every process of the runtime scenario gets an environment built from an allowlis
 | `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME` | `HOME` alone does not cover them: `schedules_path()` consults an inherited `XDG_CONFIG_HOME` before `HOME`, so a sandbox daemon could otherwise read the operator's real schedules and fire them |
 | `DOT_AGENT_DECK_CONFIG`, `_SESSION`, `_SCHEDULES` | pinned to files under `$S/config`. The harness creates none of them except `config.toml` for a dispatch probe (one key, `default_command`; see [Branch-specific probes](#branch-specific-probes)); an absent schedules file is "no schedules". A TUI writes `session.toml` itself as it runs |
 | `DOT_AGENT_DECK_STATE_DIR`, `_LOCK_DIR` | per-user state and the per-endpoint lock |
-| `DOT_AGENT_DECK_LOG` | **resolved separately from the state dir.** Without it an otherwise-isolated daemon appends into the operator's real `~/.local/state/dot-agent-deck/deck.log` |
+| `DOT_AGENT_DECK_LOG` | **resolved separately from the state dir.** An exported one names the operator's own file, and an otherwise-isolated daemon appends into it; unset, a daemon writes `daemon-events.log` in its state dir and Tell 1 has no `deck.log` to read |
 | `DOT_AGENT_DECK_EXPERIMENTAL` | pinned explicitly (off by default, `--experimental` to turn it on) rather than inherited |
 | `DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS=0` | false green 2 above |
 | `DOT_AGENT_DECK_STARTUP_NOTICE=0` | a build's [startup notice](startup-notice.md) would take the keys typed at the dashboard |
