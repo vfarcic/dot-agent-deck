@@ -1085,14 +1085,15 @@ export class Deck {
 
   /**
    * PRD #3038 — press the display's own pointer, at CSS pixels of an app that
-   * is not zoomed, or keys, or one key down or up. WebDriver's actions go to the app's webview alone;
+   * is not zoomed, or turn its wheel down one notch there, or keys, or one key down or up. WebDriver's actions go to the app's webview alone;
    * these go to whatever is on the screen there, which over an agent's page is
    * another webview. After {@link setWindowFocus}, which finds the window.
    */
-  async onScreen(what: { press: { x: number; y: number } } | { keys: string } | { down: string } | { up: string }): Promise<void> {
+  async onScreen(what: { press: { x: number; y: number } } | { wheel: { x: number; y: number } } | { keys: string } | { down: string } | { up: string }): Promise<void> {
     const args = "keys" in what ? ["key", "--clearmodifiers", what.keys]
       : "down" in what ? ["keydown", what.down]
       : "up" in what ? ["keyup", what.up]
+      : "wheel" in what ? ["mousemove", "--sync", "--window", String(this.appWindow), String(what.wheel.x), String(what.wheel.y), "click", "5"]
       : ["mousemove", "--sync", "--window", String(this.appWindow), String(what.press.x), String(what.press.y), "click", "1"];
     const { code, stderr } = await run(paths.xdotool, args, this.env);
     if (code !== 0) throw new Error(`xdotool ${args.join(" ")} exited ${code}: ${stderr}`);

@@ -13,10 +13,11 @@
  *   follow the app's light and dark themes (`dot-agent-deck fleet catalog
  *   --catalog-version 3` lists them for the agent).
  * - The exact text each button sends as its hover title: a prompt button's
- *   `data-fleet-prompt`, a link button's `data-fleet-open`, an ordinary web
+ *   `data-fleet-prompt`, what a `data-fleet-open` opens, an ordinary web
  *   link's address (an `<a>`, an image map's `<area>` or an SVG link).
- * - The bridge ({@link FLEET_PAGE_BRIDGE}): a click on a declared button or a
- *   link posts `{type: FLEET_PAGE_ACTION, componentId, actionId, kind,
+ * - The bridge ({@link FLEET_PAGE_BRIDGE}): a click on a declared button, a
+ *   badge the deck filled in (issue #3152: it opens its target as
+ *   `data-fleet-open` does) or a link posts `{type: FLEET_PAGE_ACTION, componentId, actionId, kind,
  *   text | url}` to the app (a link's address as written, which the app opens
  *   when it is `http` or `https` and otherwise says why it did not; a link to
  *   a part of the page scrolls this document there instead, and posts
@@ -146,16 +147,30 @@ export function fleetPageBridge(parts: FleetPageBridgeParts): string {
     return href === null ? null : String(href).trim();
   }
   function web(href) { return href !== null && /^https?:\\/\\//i.test(href) ? href : null; }
-  /* The declared button or hyperlink an event's target is in. */
+  /* Whether an element does something of its own when pressed: a declared button or a hyperlink. */
+  function acts(el) { return declared(el) || hrefOf(el) !== null; }
+  /* Whether a badge is part of something else the user presses, whose press it is then. */
+  function within(el) {
+    for (var up = el.parentElement; up; up = up.parentElement) if (acts(up) || up.localName === "button") return true;
+    return false;
+  }
+  /* The target a press of an element opens: the one it declares, or the one its badge names once the deck filled that in, which it does only for a target it can open. */
+  function opening(el) {
+    if (el.hasAttribute("data-fleet-prompt")) return null;
+    var open = el.getAttribute("data-fleet-open");
+    if (open !== null) return open;
+    return badges.has(el) && !acts(el) && !within(el) ? el.getAttribute("data-fleet-ref") : null;
+  }
+  /* The declared button, badge or hyperlink an event's target is in. */
   function find(target) {
     for (var el = target instanceof Element ? target : null; el; el = el.parentElement) {
-      if (el.hasAttribute("data-fleet-prompt") || el.hasAttribute("data-fleet-open") || hrefOf(el) !== null) return el;
+      if (acts(el) || opening(el) !== null) return el;
     }
     return null;
   }
   function action(target) {
     var el = find(target);
-    if (!el || el.hasAttribute("data-fleet-prompt") || el.hasAttribute("data-fleet-open")) return el;
+    if (!el || declared(el) || opening(el) !== null) return el;
     return web(hrefOf(el)) === null ? null : el;
   }
   /*
@@ -351,7 +366,7 @@ export function fleetPageBridge(parts: FleetPageBridgeParts): string {
     if (!el) return;
 ${parts.link}    event.preventDefault();
     var prompt = el.getAttribute("data-fleet-prompt");
-    var open = el.getAttribute("data-fleet-open");
+    var open = opening(el);
     /* The frame decides what a press does: a held button, one whose press is unsettled, and one marked for review each send nothing on their own. */
     if (prompt !== null) {
       var press = { type: "dot-agent-deck:fleet-action", componentId: component, actionId: el.id || "", key: keyOf(el), decision: el.getAttribute("data-fleet-decision") || "", review: el.hasAttribute("data-fleet-review"), kind: "prompt", text: prompt };
@@ -364,6 +379,13 @@ ${parts.link}    event.preventDefault();
     if (href.charAt(0) === "#") { jump(href.slice(1)); return; }
     /* Every other address goes to the frame as written: it opens an http or https one, and says why it opened nothing otherwise. */
     post({ type: "dot-agent-deck:fleet-action", componentId: component, actionId: el.id || "", kind: "open", url: href });
+  }, true);
+  /* Enter on an element the bridge made reachable presses it, as a browser does for a link. */
+  document.addEventListener("keydown", function (event) {
+    var el = event.target;
+    if (event.key !== "Enter" || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !(el instanceof Element) || native(el) || opening(el) === null) return;
+    event.preventDefault();
+    el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
   }, true);
   document.addEventListener("submit", function (event) { event.preventDefault(); }, true);
   var hovered = null;
@@ -383,7 +405,7 @@ ${parts.link}    event.preventDefault();
     /* Its key too, as a press posts it, so the frame's preview says where that button's press is, with or without an id. */
     var key = declared(el) ? keyOf(el) : "";
     if (prompt !== null) post({ type: "dot-agent-deck:fleet-hover", componentId: component, actionId: el.id || "", key: key, kind: "prompt", text: prompt, top: rect.top, bottom: rect.bottom, preview: preview });
-    else post({ type: "dot-agent-deck:fleet-hover", componentId: component, actionId: el.id || "", key: key, kind: "open", url: el.hasAttribute("data-fleet-open") ? el.getAttribute("data-fleet-open") : web(hrefOf(el)), top: rect.top, bottom: rect.bottom, preview: preview });
+    else post({ type: "dot-agent-deck:fleet-hover", componentId: component, actionId: el.id || "", key: key, kind: "open", url: opening(el) !== null ? opening(el) : web(hrefOf(el)), top: rect.top, bottom: rect.bottom, preview: preview });
   }
   /* The frame says whether the preview of the focused button has more text than it shows; while it does, Page Down and Page Up on that button scroll the preview instead of the view, so the whole text is read before a press. */
   var previewScrolls = false;
@@ -420,6 +442,28 @@ ${parts.link}    event.preventDefault();
   window.addEventListener("blur", function () { show(null); });
   /* The deck's own marks on the page: the stage of each pressed button, drawn on that button as an icon and a colour (with words where the user must act, and why in its description), the buttons of a decision held, and each badge filled with the deck's checked fact. */
   var badges = new Map();
+  /* Whether the browser itself gives an element the keyboard, and a click for Enter. */
+  function native(el) { return /^(a|area|button|input|select|summary|textarea)$/.test(el.localName) && !(/^(a|area)$/.test(el.localName) && hrefOf(el) === null); }
+  /* Each element the bridge made reachable with the keyboard, with its own tabindex and role, given back when it opens nothing any more. */
+  var reached = new Map();
+  function give(el, name, value) { if (value === null) el.removeAttribute(name); else if (el.getAttribute(name) !== value) el.setAttribute(name, value); }
+  /* Whatever opens something takes the keyboard's focus, and says to a screen reader that it is a link; a part of a table or a list stays one. An element that keeps opening is left as it is, so it keeps the focus. */
+  function reach() {
+    reached.forEach(function (was, el) {
+      if (el.isConnected && opening(el) !== null) return;
+      give(el, "tabindex", was.tabindex);
+      give(el, "role", was.role);
+      reached.delete(el);
+    });
+    each("[data-fleet-open], [data-fleet-ref]", function (el) {
+      var opens = opening(el) !== null;
+      if (el.hasAttribute("data-fleet-ref")) give(el, "data-deck-opens", opens && badges.has(el) ? "" : null);
+      if (!opens || native(el) || reached.has(el)) return;
+      reached.set(el, { tabindex: el.getAttribute("tabindex"), role: el.getAttribute("role") });
+      if (el.tabIndex < 0) give(el, "tabindex", "0");
+      if (!el.hasAttribute("role") && !/^(td|th|tr|li|dt|dd)$/.test(el.localName)) give(el, "role", "link");
+    });
+  }
   /*
    * What keeps a stage label or icon shown and readable under the page's own rules, set on the element itself and
    * important: an inline important declaration wins over any rule of the page's, important or not, for the properties
@@ -603,18 +647,19 @@ ${parts.link}    event.preventDefault();
       var badge = own(marks.refs, (el.getAttribute("data-fleet-ref") || "").replace(/^[\\t\\n\\f\\r ]+|[\\t\\n\\f\\r ]+$/g, ""));
       var drawn = badges.get(el);
       if (badge && typeof badge.text === "string") {
-        if (drawn === undefined) badges.set(el, Array.prototype.slice.call(el.childNodes));
+        if (drawn === undefined) badges.set(el, { nodes: Array.prototype.slice.call(el.childNodes), title: el.getAttribute("title") });
         el.textContent = badge.text;
         el.setAttribute("data-deck-badge", typeof badge.tone === "string" ? badge.tone : "");
         if (typeof badge.title === "string") el.setAttribute("title", badge.title);
       } else if (drawn !== undefined) {
         el.textContent = "";
-        drawn.forEach(function (node) { el.appendChild(node); });
+        drawn.nodes.forEach(function (node) { el.appendChild(node); });
         el.removeAttribute("data-deck-badge");
-        el.removeAttribute("title");
+        give(el, "title", drawn.title);
         badges.delete(el);
       }
     });
+    reach();
   }
   /* What the page held as the deck last drew it, without the deck's own elements: a new page is compared with this, never with what the user changed since (an opened <details>, a typed field). */
   function markup(node) { return node.nodeType === 1 ? node.outerHTML : node.nodeType + ":" + node.nodeValue; }
@@ -814,7 +859,7 @@ ${parts.done}  }
  * policy and the app's (`desktop/src-tauri/tauri.conf.json`) both name it;
  * `fleetPage.test.ts` fails, naming the right value, when either is stale.
  */
-export const FLEET_PAGE_BRIDGE_HASH = "'sha256-KuWbPH7FSQVsUupl9s0KxRyvB2Sy51kjic6ur6izlLQ='";
+export const FLEET_PAGE_BRIDGE_HASH = "'sha256-sj5xs4trqUnT22yaFWlPtbr/Mu0n/50VgKuU+3SJdM0='";
 
 /**
  * The page's own content security policy, the first element of its head:
@@ -1038,11 +1083,11 @@ export function fleetPageTitle(el: Element): string | undefined {
   return /^https?:\/\//i.test(href) ? `Opens in your browser: ${href}` : undefined;
 }
 
-/** What a link button's hover title says: a web address opens in the browser, a deck target in the app. */
-function fleetPageOpenTitle(target: string): string {
+/** What an element that opens something says of it, as its hover title and in the preview: a web address, an issue and a pull request open in the browser, an agent's pane in the app. */
+export function fleetPageOpenTitle(target: string): string {
   const deck = fleetPageTarget(target);
   if (deck === undefined) return `Opens in your browser: ${target}`;
-  return deck.kind === "agent" ? `Opens the pane of agent ${deck.value}` : `Opens ${deck.kind === "pr" ? "pull request" : "issue"} #${deck.value} in the app`;
+  return deck.kind === "agent" ? `Opens the pane of agent ${deck.value}` : `Opens ${deck.kind === "pr" ? "pull request" : "issue"} #${deck.value} in your browser`;
 }
 
 /**
@@ -1059,7 +1104,7 @@ function fleetPageOpenTitle(target: string): string {
  */
 export const FLEET_PAGE_MARKS_CSS = [
   /* Issue #3010 — the page's controls show the hand the app's own buttons do, and the ones that cannot be used say so, without the page asking for it. A page's class can still set another on an ordinary control. */
-  "button, summary, select, input:is([type=button], [type=submit], [type=reset], [type=checkbox], [type=radio]), [data-fleet-prompt], [data-fleet-open] { cursor: pointer; }",
+  "button, summary, select, input:is([type=button], [type=submit], [type=reset], [type=checkbox], [type=radio]), [data-fleet-prompt], [data-fleet-open], [data-deck-opens] { cursor: pointer; }",
   "button:disabled, select:disabled, input:disabled, [data-fleet-prompt]:disabled, [data-fleet-open]:disabled, [aria-disabled=true] { cursor: not-allowed; }",
   "[data-deck=stage] { display: inline-block !important; visibility: visible !important; opacity: 1 !important; margin-left: .5em; padding: 0 .4em; border-radius: .8em; font: 600 .8em/1.6 var(--deck-font, system-ui); background: var(--deck-sunken); color: var(--deck-muted); white-space: normal; }",
   /* The pressed button itself takes its stage's colour, so the state reads at a glance beside its icon. */
@@ -1081,6 +1126,10 @@ export const FLEET_PAGE_MARKS_CSS = [
   "[data-deck-badge=attention] { border-color: var(--deck-attention); color: var(--deck-attention); }",
   "[data-deck-badge=danger] { border-color: var(--deck-danger); color: var(--deck-danger); }",
   "[data-deck-badge=info] { border-color: var(--deck-accent); color: var(--deck-accent); }",
+  /* Issue #3152 — a badge that opens what it names looks like it: underlined as a link is, and lit under the pointer or the keyboard's focus as the app's own pull request badge is. */
+  "[data-deck-badge][data-deck-opens] { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .2em; }",
+  "[data-deck-badge][data-deck-opens]:hover, [data-deck-badge][data-deck-opens]:focus-visible { border-color: var(--deck-accent); background: var(--deck-accent-soft); }",
+  "[data-deck-badge][data-deck-opens]:focus-visible { outline: 2px solid var(--deck-accent); outline-offset: 2px; }",
   "[data-fleet-changed] { outline: 2px solid var(--deck-accent); outline-offset: 2px; border-radius: var(--deck-radius, 4px); }",
 ].join("\n");
 

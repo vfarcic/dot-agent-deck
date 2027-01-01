@@ -752,10 +752,12 @@ pub fn catalog_command(version: u32) -> String {
 const ITEM_GUIDANCE: &str = "This is catalog version 2: version 1 plus `Item`. Prefer one `Item` for each thing that needs the user: it holds the reference, why it is here, your recommendation, its buttons and its details together.\n\nEach `Item`'s `actions` are one decision: once the user presses one of them, the others are held until your next view. A `PromptButton` placed directly in `details` is a decision of its own, and the buttons of a `Card` or `Item` inside `details` belong to that one. Put independent choices in their own `Item` or `Card`, not side by side in one `Item`'s `actions`.\n\n";
 
 /// The parts of the page guidance every version with pages prints: how the
-/// agent keeps the page current, and its buttons.
+/// agent keeps the page current, and its buttons. `$opening` is what the
+/// version says of opening something from the page.
 macro_rules! page_updates_and_buttons {
-    () => {
-        "## Keeping the page current\n\n\
+    ($opening:expr) => {
+        concat!(
+            "## Keeping the page current\n\n\
 Give each part of the page a stable `id` (`<section id=\"release-train\">`). The app updates the page in place: a section whose `id` and content are unchanged keeps what the user opened or scrolled in it, while a section you change is drawn anew. When you send a page again, keep the `HtmlPage` component's `id` and each button's `id`: by them the app knows which button was pressed and shows its press there.\n\n\
 - Update by section, not by rebuilding: run `dot-agent-deck brief get` to read the page the deck holds, then send only what changed with `dot-agent-deck brief send --sections <path>`, a file of the HTML of one or more elements, each replacing the page's element with the same `id`. The deck keeps the rest and refuses an `id` the page does not have. Send a whole page with `brief send --file` only when the deck asks for one or the layout itself changes.\n\
 - Send only in answer to the deck, its request or a press, or when the user asks you to. Never send unprompted, not even for something urgent: nobody may be looking, and the deck asks when the user opens the page. Say what is urgent in your conversation.\n\
@@ -766,9 +768,9 @@ Each button has a stable `id` of its own, of at most 256 characters, and one of 
 - `data-fleet-prompt=\"<exact text>\"`: pressing it sends exactly that text back to you, the agent that composed this page, as the user's own turn; the user sees the text on hover and the press's state on the button. Write it as an instruction to yourself; it must not start with `/`, `!` or `#`, and the deck refuses a page with a button that does. Example: `<button id=\"merge-41\" data-fleet-prompt=\"Merge PR #41 with squash, then watch main's CI\" data-fleet-decision=\"merge-pr-41\">Merge #41</button>`.\n\
   - Add `data-fleet-review` to a button whose action is hard to undo (a merge, a delete, a release): the app shows its exact text and asks the user to confirm before sending it.\n\
   - Give every button that answers a question `data-fleet-decision=\"<name>\"`, the same name on all buttons of that question, even if there is only one: once one is pressed, the others are held until the next view or section you send, whatever it changes. Name the question, not its subject (`merge-pr-41`, not `pr-41`), in at most 256 characters. Keep the name while the question stays the same and never reuse it for another one: a press that lands while your page changes is sent only if the new page has a button with the same text and name. Say in the text what it is about (`Merge PR #41 …`, not `Yes`). Buttons without a name are independent.\n\
-- `data-fleet-open=\"<target>\"`: pressing it opens the target. An `http` or `https` address opens in the user's browser; a deck target is one the deck checks: `pr:<number>` or `issue:<number>` of your repository opens in the user's browser, and `agent:<agent id>` shows that agent's pane. Example: `<button id=\"open-41\" data-fleet-open=\"pr:41\">Open #41</button>`.\n\n\
-`data-fleet-ref=\"<deck target>\"` on an empty element (`<span data-fleet-ref=\"pr:41\"></span>`) makes the app fill it with a badge the deck checks and keeps current: a PR's or issue's state and CI, an agent's status. Do not write those facts yourself.\n\n\
-"
+",
+            $opening
+        )
     };
 }
 
@@ -785,7 +787,11 @@ macro_rules! page_theme {
 pub const PAGE_GUIDANCE: &str = concat!(
     "This is catalog version 3: version 2 plus `HtmlPage`. Design the page freely in HTML by default: one `HtmlPage` under `root`, laid out for what is happening now and what the user needs from it. The deck decides no layout. A release day, three bugs in flight and a long PRD each deserve a different page: lead with what matters most, set apart the decisions that wait on the user, and put each action next to the thing it acts on. Do not fall back to a table of everything. The structured components below stay valid, beside the page or instead of it, when they fit better.\n\n\
 ",
-    page_updates_and_buttons!(),
+    page_updates_and_buttons!(
+        "- `data-fleet-open=\"<target>\"`: pressing it opens the target. An `http` or `https` address opens in the user's browser; a deck target is one the deck checks: `pr:<number>` or `issue:<number>` of your repository opens in the user's browser, and `agent:<agent id>` shows that agent's pane. Example: `<button id=\"open-41\" data-fleet-open=\"pr:41\">Open #41</button>`.\n\n\
+`data-fleet-ref=\"<deck target>\"` on an empty element (`<span data-fleet-ref=\"pr:41\"></span>`) makes the app fill it with a badge the deck checks and keeps current: a PR's or issue's state and CI, an agent's status. Do not write those facts yourself.\n\n\
+"
+    ),
     "An ordinary link with an `http` or `https` `href` also opens in the browser, and a `#section` link scrolls the page; the page does nothing else. Form fields cannot fill in a `data-fleet-prompt`, because scripts do not run: offer one button per choice, and leave free text to your terminal, where the user writes to you.\n\n\
 ## What the page can use\n\n\
 Your own CSS in `<style>`, inline SVG and `data:` images. Scripts of your own do not run in the app, and nothing loads from the network: no external stylesheets, fonts, images or requests. `<details>`/`<summary>` give collapsible sections without a script.\n\n\
@@ -813,8 +819,14 @@ Keep that order: your handlers in the first script, and each drawing in a script
 ```html\n{mermaid}```\n\n```html\n{chart}```\n\n```html\n{d3}```\n\n\
 Mermaid cannot read the CSS variables below: give a colour in a diagram, as in `style Build fill:#cde`, in hex. Put a label with punctuation in double quotes: `Build -->|\"10% (canary)\"| Test`.\n\n\
 **Updates.** Your next version is merged into the open page as below, and its scripts do not run again. After each merge, and each change of theme, `document` gets the event `deck-update`: listen for it to draw again from what the page now holds. A section you change is a new element, so do as the examples do: keep the data in the page and not in a script, look elements up when you need them, and listen on `document`. Have a script write only into elements with an `id`, and never into a `data-fleet-ref`. A version whose scripts differ opens the page anew and loses what the user typed, so keep the scripts as they are and change the sections.\n\n",
-    page_updates_and_buttons!(),
-    "An ordinary link with an `http` or `https` `href` also opens in the browser, and a `#section` link scrolls the page. From a `ScriptPage` the deck shows the address and asks the user first.\n\n\
+    page_updates_and_buttons!(
+        "- `data-fleet-open=\"<target>\"`: pressing it opens the target, as the next section says.\n\n\
+## Opening something\n\n\
+To make any part of the page open something, make it an `<a>` with an `http` or `https` `href`, or put `data-fleet-open=\"<target>\"` on the element the user presses, whatever it is: a button, a row, a card. A target is an `http` or `https` address, or a deck target, which the deck checks: `pr:<number>` or `issue:<number>` of your repository, or `agent:<agent id>`. An agent opens its pane, everything else the user's browser. Example: `<div class=\"card\" data-fleet-open=\"pr:41\">…</div>`.\n\n\
+`data-fleet-ref=\"<deck target>\"` on an empty element (`<span data-fleet-ref=\"pr:41\"></span>`) makes the app fill it with a badge the deck checks and keeps current: a PR's or issue's state and CI, an agent's status. Do not write those facts yourself. Pressing the badge opens its target, so it needs no button beside it for that. Inside a button, a link or an element with one of the attributes above, it only shows the state, and the press is that element's.\n\n\
+"
+    ),
+    "A `#section` link scrolls the page. From a `ScriptPage` the deck shows what would open and asks the user first.\n\n\
 ## What the page can use\n\n\
 Your own CSS in `<style>`, inline SVG and `data:` images, and in a `ScriptPage` scripts and the libraries above. Nothing loads from the network: no external stylesheets, fonts, images or requests. `<details>`/`<summary>` give collapsible sections without a script.\n\n",
     page_theme!(),

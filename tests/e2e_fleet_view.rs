@@ -619,6 +619,38 @@ fn fleet_view_cli_003_legacy_catalog_text_is_unchanged() {
     }
 }
 
+/// Scenario: An agent reads catalog four as text and JSON to learn how a page opens something. One section says that a web link, or data-fleet-open on any element, opens it, and that pressing a badge opens what the badge names; nothing outside that section explains it again.
+#[test]
+#[spec("fleet-view/cli/003")]
+fn fleet_view_cli_003_script_catalog_says_once_how_to_open_something() {
+    use dot_agent_deck::fleet_view;
+    let text = fleet_view::catalog_text_at(4);
+    let catalog = fleet_view::catalog_json_at(4);
+    for (format, body) in [
+        ("text", text.as_str()),
+        ("JSON guidance", catalog["guidance"].as_str().unwrap()),
+    ] {
+        let (before, rest) = body
+            .split_once("## Opening something\n")
+            .unwrap_or_else(|| panic!("{format} has a section on opening something: {body}"));
+        let (section, after) = rest.split_once("\n## ").unwrap();
+        for fact in [
+            "any part of the page",
+            "`<a>` with an `http` or `https` `href`",
+            "`data-fleet-open=\"<target>\"` on the element the user presses, whatever it is",
+            "Pressing the badge opens its target",
+        ] {
+            assert!(section.contains(fact), "{format} lacks {fact:?}: {section}");
+        }
+        for outside in [before, after] {
+            assert!(
+                !outside.contains("`pr:<number>`") && !outside.contains("`agent:<agent id>`"),
+                "{format} lists the targets a second time: {outside}"
+            );
+        }
+    }
+}
+
 /// Scenario: An agent reads catalog four as text and JSON before composing a page. It finds ScriptPage, the offline page model, the send outcomes and update event, the bundled library versions, and examples of forms, charts and diagrams.
 #[test]
 #[spec("fleet-view/cli/003")]

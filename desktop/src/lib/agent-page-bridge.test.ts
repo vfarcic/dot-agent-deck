@@ -132,6 +132,19 @@ describe("desktop/agent-page — the deck's side of a page with scripts", () => 
     expect(page.document.getElementById("go")!.title).toBe("Ship it");
   });
 
+  /// Scenario: the deck fills a badge in a page with scripts, and the user presses it, then presses Enter on it. Each asks the deck to open the badge's target, as a deck link does. Before the deck filled it in, a press asked for nothing.
+  it("desktop/agent-page/018: a filled badge asks to open its target", async () => {
+    const page = open('<span id="badge" data-fleet-ref="pr:12">?</span><script></script>');
+    await page.press("#badge");
+    expect(page.asks()).toEqual([]);
+    page.tell({ type: "marks", stages: [], holds: [], refs: { "pr:12": { text: "#12 merged", tone: "ok", title: "Merged" } } });
+    await page.press("#badge");
+    const badge = page.document.getElementById("badge")!;
+    expect(badge.tabIndex).toBe(0);
+    badge.dispatchEvent(new (page.window as unknown as typeof globalThis).KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    expect(page.asks()).toEqual([{ kind: "open", address: "pr:12" }, { kind: "open", address: "pr:12" }]);
+  });
+
   /// Scenario: press the second of two buttons that send the same text, once with ids and once without. The deck hears which of them was pressed, as it does from a page without scripts.
   it("desktop/agent-page/018: a press says which of two like buttons it was", async () => {
     const page = open(`<button id="one" data-fleet-prompt="Retry">1</button><button id="two" data-fleet-prompt="Retry">2</button>

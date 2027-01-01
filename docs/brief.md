@@ -139,7 +139,7 @@ A part your app cannot draw reads "This part needs a newer version of the app.";
 
 - **A pull request, issue or CI run** named in the page can carry a badge the deck fills in from GitHub: its number, title and state, such as open, draft, merged, conflicts, CI failing, changes requested, needs review or ready to merge.
 - **An agent** named in the page shows its live status.
-- **Opening one:** a pull request, issue or CI page opens in your browser, and an agent opens its pane. If the deck has not checked it, nothing opens and Brief says why.
+- **Opening one:** press the badge, or move to it with `Tab` and press `Enter`. A pull request, issue or CI page opens in your browser, and an agent opens its pane. An underlined badge opens something; one inside a button or a link only shows the state, and a press there is the press of that button or link. A page with forms, filters, diagrams or charts of its own asks you first. If the deck has not checked it, nothing opens and Brief says why.
 - **An ordinary link** opens in your browser, and shows its address before you press it. Only `http` and `https` links open.
 
 The deck keeps the badges current until the agent sends another page or stops. Some pages can change a badge after the deck filled it in, and you cannot tell by looking. **Before you act on a badge that matters**, open the link and check on GitHub; for an agent, look at the Dashboard.
