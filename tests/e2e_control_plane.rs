@@ -15,6 +15,9 @@ mod inbox;
 mod inbox_view;
 #[path = "support/work_journal.rs"]
 mod journal;
+#[cfg(target_os = "linux")]
+#[path = "support/sidebar_card.rs"]
+mod sidebar_card;
 #[path = "support/substrate_agent.rs"]
 #[allow(dead_code)] // This target uses only the shared link-cut helpers.
 mod substrate;
@@ -37,6 +40,11 @@ const STOP_KEEP_NOTICE: &str = "The person keeps stopping the deck to themselves
 const STOP_ALLOW_NOTICE: &str =
     "The person let agents stop the deck. Run the stop again if you still need it.";
 const STOP_BODY: &str = "Stopping the deck stops every agent it runs. DOT Deck now leaves this to you, in the TUI, the desktop app or a terminal outside the deck, unless you let agents do it too. DOT Deck remembers your answer and won't ask again.";
+const STOP_KEYS: &str = "k keep it to me · a let agents · Esc decide later";
+
+/// The columns [`Plane::start_request`] starts a pane with, before a TUI
+/// gives it its own.
+const START_COLS: u64 = 220;
 
 /// The deck log, under the plane's root, that its daemon writes its tracing
 /// lines to (`DOT_AGENT_DECK_LOG`).
@@ -218,7 +226,7 @@ impl Plane {
     fn start_request(&self, pane: &str, membership: Option<Value>) -> Value {
         let mut request = json!({"op":"start-agent", "command":self.command,
             "cwd":self.repo, "display_name":pane, "agent_type":"claude_code",
-            "rows":50, "cols":220, "env":[["DOT_AGENT_DECK_PANE_ID",pane]]});
+            "rows":50, "cols":START_COLS, "env":[["DOT_AGENT_DECK_PANE_ID",pane]]});
         if let Some(mut membership) = membership {
             membership["orchestration_cwd"] = json!(self.repo);
             request["tab_membership"] = membership;
@@ -419,6 +427,26 @@ fn stop_notice(plane: &Plane, pane: &str, notice: &str) {
         ),
         "answer notice must not repeat"
     );
+}
+
+/// The screen once it shows the whole stop question. The screen is drawn from
+/// the top, so its title is there before the rest is: wait for its last row,
+/// the keys, and give back that very picture to assert on.
+fn stop_question(tui: &common::TuiDeck) -> String {
+    let shown = RefCell::new(None);
+    let whole = tui.wait_for_grid_predicate_within(common::child_boot_budget(), |grid| {
+        let whole = grid.contains("Let agents stop the deck?") && grid.contains(STOP_KEYS);
+        if whole {
+            *shown.borrow_mut() = Some(grid.to_string());
+        }
+        whole
+    });
+    assert!(
+        whole,
+        "the whole stop question must appear in the TUI:\n{}",
+        tui.snapshot_grid()
+    );
+    shown.into_inner().unwrap()
 }
 
 fn assert_stop_warning(grid: &str) {
@@ -1165,7 +1193,7 @@ fn pane_001_every_role_is_marked_on_its_card_and_pane_after_clear() {
     check_role("orchestrator");
 }
 
-/// Scenario: Attach the TUI to a team on a cluster deck and wait for the worker's link to its sandbox to be up. The worker's sandbox host then restarts, taking the agent with it, so the deck cannot carry the link on: the worker ends, and its Exited card says Substrate · link lost, that its Substrate link was lost (not that its command exited), and why. The daemon's listing carries the same mark for the desktop.
+/// Scenario: Attach the TUI to a team on a cluster deck and wait for the worker's link to its sandbox to be up, and for its agent to have printed more than a card holds. The worker's sandbox host then restarts, taking the agent with it, so the deck cannot carry the link on: the worker ends, and its Exited card says Substrate · link lost, that its Substrate link was lost (not that its command exited), and why. The daemon's listing carries the same mark for the desktop.
 #[spec("substrate/pane/002")]
 #[cfg(target_os = "linux")]
 #[test]
@@ -1192,7 +1220,7 @@ fn pane_002_a_role_whose_substrate_link_is_lost_ends_marked_link_lost() {
     // The sidebar's 34% of the columns, so the pane beside a card is not read.
     let sidebar = |line: &str| line.chars().take(74).collect::<String>();
     // The worker's link is up: its agent said it is ready, through it.
-    plane.ready("worker");
+    let agent = plane.ready("worker")["agent"].as_str().unwrap().to_string();
     assert!(
         tui.wait_for_grid_predicate_within(substrate::LIMIT, |grid| {
             grid.lines()
@@ -1202,23 +1230,46 @@ fn pane_002_a_role_whose_substrate_link_is_lost_ends_marked_link_lost() {
         "the worker's card says Substrate, its link up:\n{}",
         tui.snapshot_grid()
     );
+    // Attaching, the TUI gives the pane its size, and the deck then forgets
+    // what the agent had printed: what the ended card lists under "Last
+    // output" depends on which came first. So have the agent print more than
+    // the card holds once the pane has the TUI's size, and wait for its end.
+    let cols = || {
+        let records = plane.records();
+        let worker = records.iter().find(|r| r["pane_id_env"] == "worker");
+        worker.and_then(|r| r["cols"].as_u64())
+    };
+    assert!(
+        common::wait_until(substrate::LIMIT, || cols()
+            .is_some_and(|cols| cols != START_COLS)),
+        "the TUI never sized the worker's pane: {:?}",
+        plane.records()
+    );
+    let help = plane.cli("worker", &["--help"], false, false);
+    let help = help["stdout"].as_str().unwrap();
+    assert!(help.lines().count() > dot_agent_deck::ended_role::MAX_LAST_OUTPUT_LINES);
+    let last = help.lines().rfind(|line| !line.trim().is_empty()).unwrap();
+    let printed = || {
+        let bytes = common::pane_snapshot_on(&plane.daemon.attach_socket, &agent);
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    assert!(
+        common::wait_until(substrate::LIMIT, || printed().contains(last.trim())),
+        "the deck has what the worker printed, to {last:?}; its pane: {:?}",
+        printed()
+    );
     let _host = direct_host_restart::restart(&direct_host_restart::current_host_dir(
         &plane.root.path().join("state"),
         "worker",
     ));
+    // The card is read to its own end: why the link was lost is the last row
+    // of its last output, below what the agent printed.
     let lost = |grid: &str| {
-        let rows = grid.lines().map(sidebar).skip_while(|line| {
-            !(line.contains(" worker  Substrate · link lost ") && line.contains("Exited"))
-        });
-        let rows: Vec<String> = rows.take(5).collect();
-        !rows.is_empty()
-            && rows[1..]
-                .iter()
-                .any(|line| line.contains("its Substrate link was lost"))
-            && rows[1..]
-                .iter()
-                .any(|line| line.contains("the agent host restarted"))
-            && !rows.iter().any(|line| line.contains("its command exited"))
+        let card = sidebar_card::link_lost_card(grid, "worker");
+        let says = |text: &str| card.iter().skip(1).any(|line| line.contains(text));
+        says("its Substrate link was lost")
+            && says("the agent host restarted")
+            && !card.iter().any(|line| line.contains("its command exited"))
     };
     assert!(
         tui.wait_for_grid_predicate_within(substrate::LIMIT, lost),
@@ -3193,14 +3244,19 @@ fn control_plane_lifecycle_003_restart_rebinds_both_endpoint_classes() {
 
 /// A relay a pane runs: each connection to `argv[1]` is carried to
 /// `argv[2]` from inside the pane's generation.
-const ATTACH_RELAY_PY: &str = r#"import socket,sys,threading
+/// It never blocks in `recv`, which macOS can leave asleep at the end of a
+/// stream.
+const ATTACH_RELAY_PY: &str = r#"import select,socket,sys,threading
 srv=socket.socket(socket.AF_UNIX)
 srv.bind(sys.argv[1])
 srv.listen(16)
 def pipe(a,b):
     while True:
+        select.select([a],[],[],0.05)
         try:
-            d=a.recv(65536)
+            d=a.recv(65536,socket.MSG_DONTWAIT)
+        except BlockingIOError:
+            continue
         except OSError:
             d=b""
         if not d:
@@ -4747,20 +4803,14 @@ fn control_plane_consent_tui_001_keep_from_the_visible_prompt() {
     tui.send_keys(b"\r");
     tui.wait_for_string("CONTROL-PLANE-READY");
     let reply = plane.cli("visible-stop-asker", &["daemon", "stop"], true, false);
-    assert!(
-        tui.wait_for_grid_predicate_within(common::child_boot_budget(), |grid| grid
-            .contains("Let agents stop the deck?")),
-        "the stop question must appear in the TUI:\n{}",
-        tui.snapshot_grid()
-    );
+    let grid = stop_question(&tui);
     assert!(
         reply.to_string().contains(STOP_PENDING),
         "an attached current client can ask; expected {STOP_PENDING:?}: {reply}"
     );
-    let grid = tui.snapshot_grid();
     for text in [
-        "Keep it to me",
-        "Let agents stop the deck",
+        "[ Keep it to me ]",
+        "[ Let agents stop the deck ]",
         "Stopping the deck stops every agent it runs.",
         "visible-stop-asker",
     ] {
@@ -4879,13 +4929,7 @@ fn control_plane_consent_tui_003_hostile_folder_cannot_displace_the_choices() {
         .launch_with_fixture("minimal");
     tui.wait_for_string("hostile-visible");
     stop_ask(&plane, "hostile-visible");
-    assert!(
-        tui.wait_for_grid_predicate_within(common::child_boot_budget(), |grid| grid
-            .contains("Let agents stop the deck?")),
-        "permission question must be visible:\n{}",
-        tui.snapshot_grid()
-    );
-    let grid = tui.snapshot_grid();
+    let grid = stop_question(&tui);
     let row = grid
         .lines()
         .find(|line| line.contains("Folder: “"))
@@ -4905,8 +4949,8 @@ fn control_plane_consent_tui_003_hostile_folder_cannot_displace_the_choices() {
             .any(|c| c.is_control() || matches!(c, '\u{202e}' | '\u{200b}' | '\u{feff}'))
     );
     for text in [
-        "Keep it to me",
-        "Let agents stop the deck",
+        "[ Keep it to me ]",
+        "[ Let agents stop the deck ]",
         "An agent in pane “hostile-visible” asked to stop the deck.",
     ] {
         assert!(grid.contains(text), "missing fixed text {text:?}:\n{grid}");

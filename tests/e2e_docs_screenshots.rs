@@ -45,6 +45,9 @@ mod journal;
 mod repository;
 #[path = "support/inbox_route.rs"]
 mod route;
+#[path = "support/sidebar_card.rs"]
+#[allow(dead_code)] // The ended card is read on Linux only.
+mod sidebar_card;
 #[cfg(target_os = "linux")]
 #[path = "support/substrate_restart.rs"]
 #[allow(dead_code)]
@@ -6841,26 +6844,7 @@ fn focus_substrate_role(deck: &TuiDeck, role: &str) {
 /// is not read.
 fn substrate_team_card(grid: &str, role: &str) -> Vec<String> {
     let needle = format!("· {role} ");
-    let cut = |line: &str| {
-        let mut row = String::new();
-        for (i, ch) in line.chars().enumerate() {
-            row.push(ch);
-            if i > 0 && matches!(ch, '┐' | '┓' | '│' | '┃' | '┘' | '┛') {
-                break;
-            }
-        }
-        row
-    };
-    let mut rows = Vec::new();
-    for line in grid.lines().skip_while(|line| !cut(line).contains(&needle)) {
-        let row = cut(line);
-        let bottom = row.contains('┘') || row.contains('┛');
-        rows.push(row);
-        if bottom {
-            break;
-        }
-    }
-    rows
+    sidebar_card::card(grid, |row| row.contains(&needle))
 }
 
 /// Whether `card` wears exactly the Substrate mark `badge`, after its name in
@@ -6941,13 +6925,9 @@ const SUBSTRATE_LINK_LOST_WAIT: Duration = Duration::from_secs(60);
 /// and saying its sandbox's host restarted.
 #[cfg(target_os = "linux")]
 fn substrate_role_lost(grid: &str, role: &str) -> bool {
-    let mut lines = grid.lines().skip_while(|line| {
-        !(line.contains(&format!(" {role}  Substrate · link lost ")) && line.contains("Exited"))
-    });
-    lines.next().is_some()
-        && lines
-            .take(6)
-            .any(|line| line.contains("the agent host restarted"))
+    sidebar_card::link_lost_card(grid, role)
+        .iter()
+        .any(|line| line.contains("the agent host restarted"))
 }
 
 /// Scenario: Start the same team, wait until each role is at work in its
