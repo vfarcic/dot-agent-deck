@@ -29,18 +29,44 @@ export async function questionText(deck: Deck): Promise<string> {
   return deck.session.execute<string>("return document.querySelector(arguments[0]).textContent", [`${QUESTION} .agent-page-question-text`]);
 }
 
+/** What `measure` finds, once two readings half a second apart agree. For a place to press that is not in the app's own document: the Brief's layout can still move it after the page is there. Press right after it. */
+export async function steady<T>(description: string, measure: () => Promise<T>): Promise<T> {
+  let last = await measure();
+  const { found } = await waitFor(`${description} to hold still`, async () => {
+    await new Promise((settle) => setTimeout(settle, 500));
+    const before = last;
+    last = await measure();
+    return JSON.stringify(last) === JSON.stringify(before) && { found: last };
+  });
+  return found;
+}
+
 /**
  * Wait for the deck's guard, then make one real pointer press outside the page.
  *
- * Only Send is guarded, but Cancel waits for it too. The question comes up
- * where the page is, and the page's native view is hidden a moment after it: a
- * press made at once can land on that view, and then answers nothing. Nothing
- * here can ask whether the view has gone.
+ * The question is in the app's document a moment before the page's native view is hidden, and the
+ * display's pointer stays with that view until it is. A user sees no button until then, but this can
+ * find it, and its press went to the page or to neither (issue #3136). So the pointer is moved onto
+ * the button first, until the app's document has it there, and only then pressed, once.
  */
 export async function answerQuestion(deck: Deck, name: "Send" | "Cancel"): Promise<void> {
-  const at = await waitFor("the deck's question to accept a deliberate press", () => deck.session.execute<{ x: number; y: number } | null>(
-    "const all = Array.from(document.querySelectorAll(arguments[0] + ' button')); if (all.length === 0 || all.some(b => b.disabled || b.getAttribute('aria-disabled') === 'true')) return null; const b = all.find(b => b.textContent.trim() === arguments[1]); if (!b) return null; const r = b.getBoundingClientRect(); return { x:r.x+r.width/2, y:r.y+r.height/2 }", [QUESTION, name]));
-  await deck.onScreen({ press: { x: Math.round(at.x), y: Math.round(at.y) } });
+  await deck.session.execute(`if (!window.__dadPointerAt) {
+    window.__dadPointerAt = {};
+    window.addEventListener("mousemove", (move) => { window.__dadPointerAt = { x: move.clientX, y: move.clientY, on: move.target }; }, true);
+  }`);
+  const button = "const b = Array.from(document.querySelectorAll(arguments[0] + ' button')).find(b => b.textContent.trim() === arguments[1]); if (!b || b.disabled || b.getAttribute('aria-disabled') === 'true') return null;";
+  let moves = 0;
+  await waitFor(`the app to have the pointer on the question's ${name}`, async () => {
+    const at = await deck.session.execute<{ x: number; y: number } | null>(
+      `${button} const r = b.getBoundingClientRect(); return { x:r.x+r.width/2, y:r.y+r.height/2 }`, [QUESTION, name]);
+    if (at === null) return false;
+    // Another pixel each time: a place the document heard of before says nothing of this move.
+    const to = { x: Math.round(at.x) + (moves++ % 7) - 3, y: Math.round(at.y) };
+    await deck.onScreen({ move: to });
+    return waitFor("the move to arrive", () => deck.session.execute<boolean>(
+      `${button} const at = window.__dadPointerAt; return at.x === arguments[2] && at.y === arguments[3] && b.contains(at.on)`, [QUESTION, name, to.x, to.y]), 1_000).catch(() => false);
+  });
+  await deck.onScreen({ click: true });
   await waitFor("the question to close after the one pointer press", async () => await deck.session.find(QUESTION) === null);
 }
 
