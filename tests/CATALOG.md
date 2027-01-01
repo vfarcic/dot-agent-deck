@@ -21997,7 +21997,7 @@ The types and byte formats that the daemon and the phone app share, and both end
 
 - **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs` and `crates/phone-client/tests/session.rs`).
 - **Agent:** none.
-- **Asserts:** padded or otherwise spelled base64, wrong lengths, compressed points, numbers above 2^53, fractions, `null` in the place of any value in the examples except a Brief's own content, texts that are too long and contradicting fields are refused while reading; a point off the curve and signatures that are cut, extended or not DER are refused when verified; `Debug` shows no secret, digits, text, name or Brief of any example message, also not in an answer that was not read further.
+- **Asserts:** padded or otherwise spelled base64, wrong lengths, compressed points, numbers above 2^53, fractions, `null` in the place of any value in the examples except a Brief's own content, texts that are too long and contradicting fields are refused while reading; a point off the curve and signatures that are cut, extended or not DER are refused when verified; `Debug` shows no secret, digits, text, name or Brief of any example message, refusals included, also not in an answer that was not read further.
 - **Does not assert:** the daemon's answer to them (`phone/session/005`).
 - **Platform coverage:** mac+linux+windows.
 
@@ -22013,7 +22013,7 @@ The types and byte formats that the daemon and the phone app share, and both end
 
 - **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
 - **Agent:** none.
-- **Asserts:** each list in a message is accepted at its limit and refused with one entry more, and such a list cannot be made either; an answer and events whose fields contradict each other, and a request with the number 0, cannot be written.
+- **Asserts:** each list that has a limit of its own is accepted at its limit and refused with one entry more, and such a list cannot be made either; an answer and events whose fields contradict each other, and a request with the number 0, cannot be written.
 - **Does not assert:** that the daemon or the app calls these writers.
 - **Platform coverage:** mac+linux+windows.
 
@@ -22021,8 +22021,8 @@ The types and byte formats that the daemon and the phone app share, and both end
 
 - **Layer:** fast tier, L1 test of the root package (`tests/phone_contract_limits.rs`).
 - **Agent:** none.
-- **Asserts:** the limits for a text, a component's id, a value's path, a decision, and a question's prompt, labels, descriptions, questions, options and id equal the daemon's constants; an answer holds the largest Brief and every delivery the daemon lists; the daemon's instance id fits.
-- **Does not assert:** names, roles and groups, which the daemon may hold longer and cuts for the phone.
+- **Asserts:** the limits for a text, a component's id, a value's path, a decision, and a question's prompt, labels, descriptions, questions, options and id equal the daemon's constants; the frame limit for an answer is above the daemon's limit for a Brief, and the list of deliveries takes as many as the daemon keeps; the daemon's instance id fits.
+- **Does not assert:** names, roles and groups, which the daemon may hold longer and cuts for the phone; that an answer with the largest Brief, its checked references and every delivery fits into one frame, which it may not.
 - **Platform coverage:** mac+linux+windows.
 
 ##### phone/contract/014 — A limit is checked before the work.

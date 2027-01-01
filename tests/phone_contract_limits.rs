@@ -64,7 +64,8 @@ fn contract_013_the_contract_has_the_daemons_limits() {
     assert!(id(question::MAX_ID_CHARS).is_ok());
     assert!(id(question::MAX_ID_CHARS + 1).is_err());
 
-    // Not the same value, but the larger has to hold the smaller.
+    // Not the same value, but the larger has to hold the smaller. An answer
+    // with the largest of everything may still be too long for one frame.
     const { assert!(wire::MAX_FROM_DECK > fleet_view::MAX_VIEW_BYTES) };
     const { assert!(message::MAX_DELIVERIES >= fleet_view_store::MAX_DELIVERIES) };
     assert!(Instance::new(daemon_protocol::daemon_instance_id()).is_ok());

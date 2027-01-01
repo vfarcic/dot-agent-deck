@@ -1085,9 +1085,11 @@ fn contract_010_what_is_private_does_not_show_in_a_log() {
         shown.push(format!("{:?}", FromDeck::read(&text).expect(name)));
         shown.push(reread_answer(name, &json).expect(name).1);
     }
-    for (name, json) in &examples("event") {
-        let event = FromDeck::read(&marked(json).1).expect(name);
-        shown.push(format!("{event:?}"));
+    for directory in ["event", "refusal"] {
+        for (name, json) in &examples(directory) {
+            let read = FromDeck::read(&marked(json).1).expect(name);
+            shown.push(format!("{read:?}"));
+        }
     }
     for kind in ["command", "files", "dialog", "other"] {
         let json = example(&format!("bytes/action_{kind}.json"));
@@ -1173,6 +1175,18 @@ fn contract_012_nothing_is_written_that_a_reader_refuses() {
         "/addresses",
         qr::MAX_ADDRESSES,
     );
+    // These have to be numbered from 0, so `limit` cannot repeat one.
+    for (count, fits) in [
+        (message::MAX_QUESTIONS, true),
+        (message::MAX_QUESTIONS + 1, false),
+    ] {
+        let mut json = example("request/answer.json");
+        json["answers"] = (0..count)
+            .map(|question| json!({"question": question, "options": [0]}))
+            .collect();
+        let read = Request::read(&serde_json::to_vec(&json).unwrap());
+        assert_eq!(read.is_ok(), fits, "{count} answers");
+    }
     assert!(List::<2, u8>::new(vec![1, 2]).is_ok());
     assert!(List::<2, u8>::new(vec![1, 2, 3]).is_err());
 
