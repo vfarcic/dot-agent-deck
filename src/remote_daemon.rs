@@ -456,13 +456,12 @@ impl<E: SshExecutor> SshDaemonPort<E> {
     /// The binary is a [`RemoteDeckBinary`], which by construction is either a
     /// validated absolute path or the `~/.local/bin` default, both free of
     /// shell metacharacters, and is left unquoted so the remote shell expands
-    /// the default's `~`. The socket is whatever the deck list holds, so it is
-    /// quoted as one shell word.
+    /// the default's `~`. The socket is whatever the deck list holds, so
+    /// [`Self::checked_socket`] checks it, and one it refuses ends the command
+    /// before anything is sent. A path is quoted as one shell word.
     ///
     /// On a Windows host (PRD #164) the line is written for `cmd.exe`
-    /// ([`crate::remote::cmd_line`]), and a socket that cannot sit inside its
-    /// double quotes ([`crate::remote::cmd_value_is_safe`]) refuses the
-    /// command before anything is sent.
+    /// ([`crate::remote::cmd_line`]).
     fn command(&self, args: &str) -> Result<String, RemoteDaemonError> {
         self.command_with("", args)
     }
@@ -471,22 +470,15 @@ impl<E: SshExecutor> SshDaemonPort<E> {
     /// and the binary. A Windows host takes no wrapper.
     fn command_with(&self, wrapper: &str, args: &str) -> Result<String, RemoteDaemonError> {
         let binary = self.binary.borrow();
+        let socket = self.checked_socket(binary.shell())?;
         if binary.shell() == crate::remote::RemoteShell::Cmd {
-            let mut env = Vec::new();
-            if let Some(socket) = self.socket.as_deref() {
-                if !crate::remote::cmd_value_is_safe(socket) {
-                    return Err(RemoteDaemonError::NotSent(format!(
-                        "the daemon socket `{}` cannot be passed on a cmd.exe command line",
-                        crate::remote::scrub_remote_text(socket)
-                    )));
-                }
-                env.push(("DOT_AGENT_DECK_ATTACH_SOCKET", socket));
-            }
+            let env: Vec<_> = socket
+                .map(|pipe| ("DOT_AGENT_DECK_ATTACH_SOCKET", pipe))
+                .into_iter()
+                .collect();
             return Ok(crate::remote::cmd_line(&env, binary.as_shell_word(), args));
         }
-        let env = self
-            .socket
-            .as_deref()
+        let env = socket
             .map(|socket| {
                 format!(
                     "env DOT_AGENT_DECK_ATTACH_SOCKET={} ",
@@ -495,6 +487,41 @@ impl<E: SshExecutor> SshDaemonPort<E> {
             })
             .unwrap_or_default();
         Ok(format!("{env}{wrapper}{} {args}", binary.as_shell_word()))
+    }
+
+    /// The configured socket, checked for a line written for `shell` (PRD
+    /// #2829). That line can reach a host running another shell, whose quotes
+    /// are not the ones written: the row's platform may be wrong or missing.
+    ///
+    /// A line for `cmd.exe` takes a named pipe the desktop app would take
+    /// ([`RemoteAttachAddress`](crate::remote_tunnel::RemoteAttachAddress)) and
+    /// nothing else. A line for a POSIX shell takes no pipe at all, least of
+    /// all one that rule refuses, which is why its row was not taken for a
+    /// Windows host's. Any other value there is a path, which may hold what the
+    /// app's rule does not, such as a space.
+    fn checked_socket(
+        &self,
+        shell: crate::remote::RemoteShell,
+    ) -> Result<Option<&str>, RemoteDaemonError> {
+        let Some(socket) = self.socket.as_deref() else {
+            return Ok(None);
+        };
+        let windows = shell == crate::remote::RemoteShell::Cmd;
+        if !windows && !socket.starts_with('\\') {
+            return Ok(Some(socket));
+        }
+        let why = match crate::remote_tunnel::RemoteAttachAddress::parse(socket) {
+            Ok(address) if windows && address.is_pipe() => return Ok(Some(socket)),
+            Ok(_) if windows => {
+                r"the daemon socket of a Windows host must be a named pipe: \\.\pipe\ and a name"
+                    .to_string()
+            }
+            Ok(_) => "the daemon socket is a named pipe, which only a Windows host has".to_string(),
+            Err(error) => error.to_string(),
+        };
+        Err(RemoteDaemonError::NotSent(format!(
+            "{why}; nothing was sent to that host"
+        )))
     }
 
     /// Run `<binary> <args>` bounded by `deadline` and the reply cap, and hand
@@ -787,6 +814,95 @@ mod tests {
             Err(RemoteDaemonError::NotSent(why)) if why.contains("daemon install")
         ));
         assert!(p.executor.commands.borrow().is_empty());
+    }
+
+    /// PRD #2829: a stored pipe that some shell would act on is refused by
+    /// every daemon verb before any ssh, whatever the row says of its host. A
+    /// refused pipe does not make its row a Windows one, and the line for a
+    /// POSIX shell quotes it in a way `cmd.exe` does not honour, so a row
+    /// without a known platform must not fall back to that line.
+    #[test]
+    fn a_pipe_some_shell_would_act_on_is_refused_whatever_the_platform() {
+        let platforms = [
+            None,
+            Some("beos-ppc"),
+            Some("windows-amd64"),
+            Some("linux-amd64"),
+        ];
+        for platform in platforms {
+            for socket in [
+                r"\\.\pipe\a$(id)",
+                r"\\.\pipe\a`id`",
+                r"\\.\pipe\a$b & calc",
+                "\\\\.\\pipe\\deck\u{201d}; id",
+                "\\\\.\\pipe\\deck\u{201c}name",
+                "\\\\.\\pipe\\deck\u{201e}name",
+            ] {
+                let row = RemoteEntry {
+                    platform: platform.map(str::to_string),
+                    ..windows_row(Some(socket))
+                };
+                let p = SshDaemonPort::for_entry(replying(0, "{}"), &row);
+                let refusals = [
+                    p.probe().err(),
+                    p.restart_installed(None, None).err(),
+                    p.start_detached().err(),
+                ];
+                assert!(
+                    refusals
+                        .iter()
+                        .all(|e| matches!(e, Some(RemoteDaemonError::NotSent(_)))),
+                    "{platform:?} {socket}: {refusals:?}"
+                );
+                let sent = p.executor.commands.borrow();
+                assert!(sent.is_empty(), "{platform:?} {socket}: {sent:?}");
+            }
+        }
+    }
+
+    /// PRD #2829: each kind of host takes its own kind of socket. A pipe in a
+    /// row without a known platform goes on a `cmd.exe` line, a path on one for
+    /// a POSIX shell, and a path for a Windows host or a pipe for a Unix one is
+    /// refused before any ssh.
+    #[test]
+    fn a_daemon_socket_goes_only_to_a_host_of_its_kind() {
+        let pipe = r"\\.\pipe\my deck (2) & more";
+        let path = "/run/deck/attach.sock";
+        let sent = |platform: Option<&str>, socket: &str| {
+            let row = RemoteEntry {
+                platform: platform.map(str::to_string),
+                ..windows_row(Some(socket))
+            };
+            let p = SshDaemonPort::for_entry(replying(0, "{}"), &row);
+            let refused = matches!(p.probe(), Err(RemoteDaemonError::NotSent(_)));
+            let commands = p.executor.commands.borrow().clone();
+            assert_eq!(
+                refused,
+                commands.is_empty(),
+                "{platform:?} {socket}: {commands:?}"
+            );
+            commands.into_iter().next()
+        };
+        for platform in [None, Some("beos-ppc"), Some("windows-amd64")] {
+            let line = sent(platform, pipe).expect("a pipe is sent");
+            assert!(
+                line.starts_with(&format!(
+                    r#"set "DOT_AGENT_DECK_ATTACH_SOCKET={pipe}" && ""#
+                )),
+                "{platform:?}: {line}"
+            );
+        }
+        for platform in [None, Some("beos-ppc"), Some("linux-amd64")] {
+            assert_eq!(
+                sent(platform, path).as_deref(),
+                Some(
+                    "env DOT_AGENT_DECK_ATTACH_SOCKET=/run/deck/attach.sock ~/.local/bin/dot-agent-deck daemon probe --json"
+                ),
+                "{platform:?}"
+            );
+        }
+        assert_eq!(sent(Some("windows-amd64"), path), None);
+        assert_eq!(sent(Some("linux-amd64"), pipe), None);
     }
 
     /// PRD #1487 review: a deck-list row that names the daemon's socket (the
