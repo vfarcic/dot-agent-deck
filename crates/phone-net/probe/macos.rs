@@ -54,6 +54,15 @@ pub fn attempt(name: &str, asked: &Asked, tokio: Option<&Runtime>) -> Got {
             // Local sockets and other ways to talk to processes here.
             "unix_stream" => unix_connect(libc::SOCK_STREAM, asked["stream"].as_bytes()),
             "unix_datagram" => unix_connect(libc::SOCK_DGRAM, asked["datagram"].as_bytes()),
+            // At a path where nothing is yet.
+            "unix_bind" | "unix_bind_datagram" => {
+                let (kind, key) = match name {
+                    "unix_bind" => (libc::SOCK_STREAM, "stream"),
+                    _ => (libc::SOCK_DGRAM, "datagram"),
+                };
+                unix_bind(kind, format!("{}.new", asked[key]).as_bytes())
+            }
+            "unix_send" => unix_send(asked["datagram"].as_bytes()),
             "socketpair" | "datagram_pair" => {
                 let kind = match name {
                     "socketpair" => libc::SOCK_STREAM,
@@ -68,6 +77,17 @@ pub fn attempt(name: &str, asked: &Asked, tokio: Option<&Runtime>) -> Got {
                 libc::SOCK_DGRAM,
                 libc::SYSPROTO_CONTROL,
             )),
+            // To the computer that this one runs in or that runs in it.
+            "vm_socket" => got(libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM, 0)),
+            "ping" => {
+                let socket = libc::socket(libc::AF_INET, libc::SOCK_DGRAM, libc::IPPROTO_ICMP);
+                got(socket)?;
+                // An echo request, whose checksum is that of its type.
+                let (packet, to) = ([8u8, 0, 0xf7, 0xff, 0, 0, 0, 0], address_here(0));
+                let length = size_of_val(&to) as libc::socklen_t;
+                let (packet, to) = (packet.as_ptr().cast(), (&raw const to).cast());
+                got(libc::sendto(socket, packet, 8, 0, to, length) as i64)
+            }
             "route_socket" => got(libc::socket(libc::AF_ROUTE, libc::SOCK_RAW, 0)),
             "service" => {
                 // A system service that each process can look up.
@@ -288,6 +308,28 @@ pub fn attempt(name: &str, asked: &Asked, tokio: Option<&Runtime>) -> Got {
     }
 }
 
+fn unix_bind(kind: c_int, path: &[u8]) -> Got {
+    let (address, length) = unix_address(path);
+    // SAFETY: the address is a local of at least that length.
+    unsafe {
+        let socket = libc::socket(libc::AF_UNIX, kind, 0);
+        got(socket)?;
+        got(libc::bind(socket, (&raw const address).cast(), length))
+    }
+}
+
+/// A datagram to a path, from a socket that was never connected.
+fn unix_send(path: &[u8]) -> Got {
+    let (address, length) = unix_address(path);
+    // SAFETY: the address is a local of at least that length.
+    unsafe {
+        let socket = libc::socket(libc::AF_UNIX, libc::SOCK_DGRAM, 0);
+        got(socket)?;
+        let (byte, to) = (b"x".as_ptr().cast(), (&raw const address).cast());
+        got(libc::sendto(socket, byte, 1, 0, to, length) as i64)
+    }
+}
+
 /// What the `proc_info` family returns: the bytes it filled in.
 fn filled(size: c_int) -> Got {
     if size > 0 { Ok(()) } else { got(-1) }
@@ -360,15 +402,11 @@ fn ask(name: &str, path: &str) -> Got {
             "open" => got(libc::open(path, libc::O_RDONLY)),
             "watch" => got(libc::open(path, libc::O_EVTONLY)),
             // On a local socket that it makes, and on one that it has.
-            "connect_new" | "bind_new" => {
-                let socket = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
-                got(socket)?;
-                if name == "connect_new" {
-                    got(libc::connect(socket, address, length))
-                } else {
-                    got(libc::bind(socket, address, length))
-                }
-            }
+            "connect_new" => unix_connect(libc::SOCK_STREAM, text.as_bytes()),
+            "connect_datagram" => unix_connect(libc::SOCK_DGRAM, text.as_bytes()),
+            "bind_new" => unix_bind(libc::SOCK_STREAM, text.as_bytes()),
+            "bind_datagram" => unix_bind(libc::SOCK_DGRAM, text.as_bytes()),
+            "send_new" => unix_send(text.as_bytes()),
             "connect_local" => got(libc::connect(local_sockets()[0], address, length)),
             "bind_local" => got(libc::bind(local_sockets()[0], address, length)),
             other => panic!("unknown question {other}"),
@@ -397,7 +435,7 @@ pub fn local_sockets() -> Vec<i32> {
 pub fn first_environment(pid: i32) -> std::io::Result<Vec<u8>> {
     let strings = strings_at_start(pid)?;
     // The kernel puts strings of its own behind the environment, without a
-    // mark between the two. Their names are known from this process.
+    // mark between the two. Zero bytes may fill up either. Their names are known from this process.
     let own = strings_at_start(std::process::id() as i32)?;
     let name = |text: &[u8]| text.split(|b| *b == b'=').next().unwrap().to_vec();
     let kernels: Vec<_> = own[std::env::vars_os().count()..]
@@ -429,7 +467,7 @@ fn strings_at_start(pid: i32) -> std::io::Result<Vec<Vec<u8>>> {
     let path = rest.iter().position(|b| *b == 0).unwrap();
     let zeros = rest[path..].iter().take_while(|b| **b == 0).count();
     let strings = rest[path + zeros..].split(|b| *b == 0);
-    let strings = strings.skip(count as usize).take_while(|s| !s.is_empty());
+    let strings = strings.skip(count as usize).filter(|s| !s.is_empty());
     Ok(strings.map(<[u8]>::to_vec).collect())
 }
 

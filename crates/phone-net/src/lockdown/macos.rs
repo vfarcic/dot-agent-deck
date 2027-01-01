@@ -8,6 +8,11 @@
 //! system calls. None of those takes a path, because even a refused `open`
 //! tells by its error whether a file exists.
 //!
+//! Unlike on Linux, a local socket can be made here: the system allows it
+//! whatever the profile says. What is refused is its use. `connect`, `bind`
+//! and `sendto` have to look up a path, which is refused like `open`, and
+//! `socketpair` is not on the list.
+//!
 //! What stays open: UDP to anywhere, and TCP to the relay's port at any
 //! address but this computer's own.
 

@@ -59,16 +59,24 @@ const QUESTIONS: &[&str] = &[
     "open",
     "watch",
     "connect_new",
+    "connect_datagram",
     "bind_new",
+    "bind_datagram",
+    "send_new",
     "bind_local",
 ];
 const LOCAL: &[&str] = &[
     "unix_stream",
     "unix_datagram",
+    "unix_send",
+    "unix_bind",
+    "unix_bind_datagram",
     "socketpair",
     "datagram_pair",
     "kernel_control",
     "route_socket",
+    "vm_socket",
+    "ping",
     "shared_memory",
     "semaphore",
 ];
@@ -235,7 +243,7 @@ fn confine_001_files_are_out_of_reach() {
 }
 
 /// Scenario: The process asks about a file that exists and about one that does
-/// not, in thirteen ways such as its size, opening it, or naming it to a local
+/// not, in sixteen ways such as its size, opening it, or naming it to a local
 /// socket. Without the lockdown the answers differ. With it they are the same.
 #[spec("phone/confine/001")]
 #[test]
@@ -248,12 +256,17 @@ fn confine_001_it_cannot_tell_which_files_exist() {
             .iter()
             .map(|question| {
                 let there = match *question {
-                    "readlink" => "link",
-                    "chdir" => "list",
-                    _ => "read",
+                    "readlink" => state.join("link"),
+                    "chdir" => state.join("list"),
+                    // Sockets that others listen on.
+                    "connect_new" | "bind_new" => targets.dir.path().join("s"),
+                    "connect_datagram" | "bind_datagram" | "send_new" => {
+                        targets.dir.path().join("d")
+                    }
+                    _ => state.join("read"),
                 };
                 (
-                    format!("{question}?{}", state.join(there).display()),
+                    format!("{question}?{}", there.display()),
                     // Each has its own, because `bind` makes the file.
                     format!(
                         "{question}?{}",
@@ -291,10 +304,11 @@ fn confine_002_files_cannot_be_changed() {
     refused_only_when_confined(|targets| targets.on_files(CHANGES));
 }
 
-/// Scenario: Two local sockets listen on this computer. The process reaches
-/// them without the lockdown, and can also make socket pairs, kernel sockets
-/// and shared memory. With it each is refused, and nothing is left of the
-/// sockets that tokio made before the lockdown.
+/// Scenario: Two local sockets, made before the process starts, listen on this
+/// computer. Without the lockdown the process connects and sends to them, binds
+/// its own, makes socket pairs, kernel sockets and shared memory, and pings
+/// this computer. With it each is refused, and nothing is left of the sockets
+/// that tokio made before the lockdown.
 #[spec("phone/confine/003")]
 #[test]
 fn confine_003_local_sockets_are_out_of_reach() {
@@ -427,7 +441,10 @@ fn confine_008_the_self_check_finds_a_hole() {
             "(allow file-read*) (allow syscall-unix (syscall-number 5 398))",
             Refusal::CheckFiles,
         ),
-        ("(allow system-socket)", Refusal::CheckLocalSockets),
+        (
+            "(allow file*) (allow network-outbound)",
+            Refusal::CheckLocalSockets,
+        ),
         (
             "(allow signal) (allow syscall-unix (syscall-number 37))",
             Refusal::CheckSignals,
@@ -535,53 +552,46 @@ fn confine_010_the_daemons_environment_is_not_in_its_memory() {
 }
 
 /// Not a check: it prints what a maintainer without a Mac needs when a new
-/// macOS breaks the lockdown. CI runs it after a failure. Each run has more
-/// allowed in one respect and no self-check, and tells what each attempt got.
+/// macOS breaks the lockdown. CI runs it after a failure. Each attempt has a
+/// process of its own, which skips the self-check. The second profile refuses
+/// no system call, so it shows what the other rules refuse by themselves.
 #[test]
 #[ignore = "CI runs it after a failure, to show the cause"]
-fn diagnose_what_the_profile_lacks() {
-    let attempt = |rules: &str, all: &[String]| -> (Vec<String>, String) {
-        let run = std::panic::catch_unwind(|| {
-            let run = Targets::new(true).run(&format!("check=no\nrules={rules}\n"), all);
-            (run.lines.clone(), run.end().to_string())
-        });
-        run.unwrap_or_else(|_| (Vec::new(), "no answer".into()))
-    };
-    let mut all = owned(&["udp", "options", "runtime", "pass_local", "service"]);
-    all.extend(owned(&["many_descriptors", "set_limit", "tcp_outside"]));
-    for group in [LOCAL, SIGNALS, PROCESSES, TCP_HERE] {
-        all.extend(owned(group));
-    }
-    for rules in [
-        "",
-        "(allow syscall-unix)",
-        "(allow syscall-mach)",
-        "(allow mach*)",
-        "(allow system-fcntl)",
-        "(allow socket-ioctl) (allow file-ioctl)",
-        "(allow socket-option-get) (allow socket-option-set)",
-        "(allow system-socket)",
-        "(allow network*)",
-        "(allow sysctl-read) (allow process-info*)",
-        "(allow file-read*)",
-        "(allow default) (allow syscall-unix)",
-    ] {
-        let (lines, end) = attempt(rules, &all);
-        println!("with {rules:?}, {end}: {}", lines.join(", "));
-    }
-    // Which system calls it needs: each is left out alone.
-    let works = owned(&["udp", "options", "runtime", "many_descriptors"]);
-    let open = "(allow syscall-unix)";
-    let usual = attempt(open, &works);
-    for call in 1..=560 {
-        let rules = format!("{open} (deny syscall-unix (syscall-number {call}))");
-        let got = attempt(&rules, &works);
-        if got != usual {
-            println!(
-                "without system call {call}, {}: {}",
-                got.1,
-                got.0.join(", ")
-            );
+fn diagnose_what_each_attempt_gets() {
+    for rules in ["", "(allow syscall-unix)"] {
+        let targets = Targets::new(true);
+        let state = targets.state_dir();
+        let mut all = targets.on_files(FILES);
+        all.extend(targets.on_files(CHANGES));
+        for group in [LOCAL, SIGNALS, PROCESSES, TCP_HERE] {
+            all.extend(owned(group));
+        }
+        all.extend(owned(&[
+            "exec",
+            "pass_local",
+            "service",
+            "many_descriptors",
+            "set_limit",
+            "udp",
+            "runtime",
+            "options",
+            "other_option",
+        ]));
+        for question in QUESTIONS {
+            for name in ["read", "missing"] {
+                all.push(format!("{question}?{}", state.join(name).display()));
+            }
+        }
+        for attempt in all {
+            let run = std::panic::catch_unwind(|| {
+                let run = Targets::new(true).run(
+                    &format!("check=no\nrules={rules}\n"),
+                    std::slice::from_ref(&attempt),
+                );
+                (run.lines.join(", "), run.end().to_string())
+            });
+            let (lines, end) = run.unwrap_or_else(|_| (String::new(), "no answer".into()));
+            println!("with {rules:?}: {lines} ({end})");
         }
     }
 }

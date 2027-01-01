@@ -43,6 +43,9 @@ fn phone_net() {
     let prepared = unsafe { prepare() }.unwrap_or_else(|refusal| refusal.exit());
     // As the real process will, so that its sockets are there to attack.
     let runtime = (text("runtime") != "no").then(attempts::new_runtime);
+    // Found before the lockdown, which takes them away.
+    #[cfg(target_os = "macos")]
+    system::local_sockets();
     if text("mode") == "bare" {
         attempts::run(&asked, runtime.as_ref());
         return finish();

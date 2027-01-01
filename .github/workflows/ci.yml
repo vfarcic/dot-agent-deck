@@ -1515,7 +1515,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test -p dot-agent-deck-phone-net --no-fail-fast -- --nocapture
       # For whoever has no Mac at hand when a new macOS breaks the lockdown.
-      - name: After a failure, what the profile lacks and what it refused
+      - name: After a failure, what each attempt gets and what the system refused
         if: ${{ failure() }}
         timeout-minutes: 12
         run: |

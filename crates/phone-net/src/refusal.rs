@@ -27,7 +27,7 @@ pub enum Refusal {
     CheckNoTarget,
     #[error("files can still be opened")]
     CheckFiles,
-    #[error("local sockets can still be made")]
+    #[error("local sockets can still be used")]
     CheckLocalSockets,
     #[error("other processes can still be signalled")]
     CheckSignals,
