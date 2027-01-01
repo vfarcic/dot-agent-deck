@@ -41,7 +41,7 @@ static OVERRIDES: RwLock<Vec<(&'static str, u64, Option<String>)>> = RwLock::new
 /// Read `name`: an override when a test installed one, the process environment
 /// otherwise. Same result shape as `std::env::var(name).ok()`, which is what
 /// every reader called before.
-pub(crate) fn var(name: &str) -> Option<String> {
+pub fn var(name: &str) -> Option<String> {
     if ACTIVE.load(Ordering::Acquire) {
         let overrides = OVERRIDES.read().unwrap_or_else(|e| e.into_inner());
         if let Some((_, _, value)) = overrides.iter().rev().find(|(key, _, _)| *key == name) {

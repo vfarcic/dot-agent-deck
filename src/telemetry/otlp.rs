@@ -307,7 +307,7 @@ fn decode_json_partial_success(
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub mod tests {
     use super::*;
     use crate::event::{AgentType, EventType};
     use crate::telemetry::config::{EnvMap, TelemetryConfig};

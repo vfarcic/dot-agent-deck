@@ -56,7 +56,7 @@ mod paste_questions;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(crate) use windows::is_cmd_exe;
+pub use windows::is_cmd_exe;
 
 /// How `cmd.exe` is started so that the batch file `program` hands the agent
 /// `args` as they are, or why it cannot be, in words for the pane (PRD #2828):

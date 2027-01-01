@@ -404,7 +404,7 @@ impl JobTicket {
     /// A handle that can settle the ticket `Cancelled` from the caller's side,
     /// at the moment the job is taken back. It shares the job's flag, so the
     /// take-back and the job's own report are one report between them.
-    pub(crate) fn handle(&self) -> TicketHandle {
+    pub fn handle(&self) -> TicketHandle {
         TicketHandle {
             ledger: Arc::clone(&self.ledger),
             ticket: self.ticket,
@@ -491,7 +491,7 @@ const DISPOSED: u8 = 3;
 /// before it started — the one case its caller, not the writer thread, ends
 /// it. A writer that later drops the taken-back job reports nothing more.
 #[derive(Debug, Clone)]
-pub(crate) struct TicketHandle {
+pub struct TicketHandle {
     ledger: Arc<IngressLedger>,
     ticket: u64,
     armed: Arc<AtomicU8>,

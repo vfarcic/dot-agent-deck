@@ -1997,7 +1997,7 @@ mod tunnel {
 
         /// Remove the file now, for a process that is about to exit and drops
         /// nothing (PRD #2829). No ssh may be started with it afterwards.
-        pub(crate) fn remove(&self) {
+        pub fn remove(&self) {
             remove_if_regular_file(&self.path);
         }
     }

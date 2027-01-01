@@ -238,13 +238,13 @@ pub use unix::{
     send_sigterm_to_child_group, terminate_child_with_grace_and_wait, terminate_pid,
 };
 #[cfg(unix)]
-pub(crate) use unix::{answer_signal_request, signal_group};
+pub use unix::{answer_signal_request, signal_group};
 #[cfg(windows)]
-pub(crate) use windows::ProbeJob;
+pub use windows::ProbeJob;
 #[cfg(windows)]
-pub(crate) use windows::join_wrap_job;
+pub use windows::join_wrap_job;
 #[cfg(all(test, windows))]
-pub(crate) use windows::lingering_launcher;
+pub use windows::lingering_launcher;
 #[cfg(windows)]
 pub use windows::{
     AgentProcessGroup, Detached, JobState, PinnedProcess, children_of, command_line_of,
@@ -256,7 +256,7 @@ pub use windows::{
     terminate_pid,
 };
 #[cfg(windows)]
-pub(crate) use windows::{Parameters, folder_and_variables_of, listed_processes};
+pub use windows::{Parameters, folder_and_variables_of, listed_processes};
 
 /// The process that started this one, or `None` when it is gone on a system
 /// where its number may name another process by now (Windows; on Unix an
@@ -945,7 +945,7 @@ pub(crate) mod test_child {
     /// complete, so a teardown thread can always be joined.
     #[cfg_attr(windows, allow(dead_code))] // portable; its callers are still Unix-only tests
     #[derive(Debug, Default)]
-    pub(crate) struct WedgeGate {
+    pub struct WedgeGate {
         released: std::sync::Mutex<bool>,
         wake: std::sync::Condvar,
     }
@@ -983,7 +983,7 @@ pub(crate) mod test_child {
         /// Set when either `wait` or `try_wait` actually collects an exit.
         pub(crate) reaped: std::sync::Arc<std::sync::atomic::AtomicBool>,
         /// Until released, `wait` blocks and `try_wait` reports no exit.
-        pub(crate) gate: std::sync::Arc<WedgeGate>,
+        pub gate: std::sync::Arc<WedgeGate>,
         /// Models a blocking `wait` that never returns even after `try_wait` can
         /// collect the child, proving the teardown uses nonblocking polling.
         pub(crate) wait_never_returns: bool,
@@ -991,7 +991,7 @@ pub(crate) mod test_child {
 
     #[cfg_attr(windows, allow(dead_code))] // portable; its callers are still Unix-only tests
     impl WedgedChild {
-        pub(crate) fn new(pid: Option<u32>, gate: std::sync::Arc<WedgeGate>) -> Self {
+        pub fn new(pid: Option<u32>, gate: std::sync::Arc<WedgeGate>) -> Self {
             Self {
                 pid,
                 kills: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -1084,7 +1084,7 @@ pub(crate) mod test_program {
 
     impl MainThreadExited {
         /// Start it, and wait until its main thread has exited.
-        pub(crate) fn start() -> Self {
+        pub fn start() -> Self {
             // `std::process::Command` cannot make this child: it waits for an
             // exec.
             let mut stack = vec![0u128; 4096];

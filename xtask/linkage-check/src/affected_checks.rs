@@ -129,7 +129,7 @@ pub(crate) struct TextClass {
     pub(crate) read_by: &'static str,
     pub(crate) patterns: &'static [Pattern],
     pub(crate) root_tests: &'static [RootTest],
-    /// Root-package lib modules (`embedded_docs` for `src/embedded_docs.rs`)
+    /// Root-package lib modules (`embedded_docs` for `src/app/embedded_docs.rs`)
     /// whose unit tests read these paths.
     pub(crate) root_lib_modules: &'static [&'static str],
 }
@@ -143,7 +143,7 @@ pub(crate) const TEXT_CLASSES: &[TextClass] = &[
     TextClass {
         name: "docs",
         read_by: "embedded into the binary by build.rs; read by the xtask/site tests, \
-                  src/embedded_docs.rs's unit tests, tests/embedded_docs_boundary.rs and \
+                  src/app/embedded_docs.rs's unit tests, tests/embedded_docs_boundary.rs and \
                   tests/e2e_cli_docs.rs",
         patterns: &[Pattern::Under("docs/")],
         root_tests: &[
@@ -853,7 +853,7 @@ mod tests {
 
     #[test]
     fn a_rust_change_runs_the_full_gates() {
-        assert_eq!(commands(&paths(&["src/ui.rs"])), full());
+        assert_eq!(commands(&paths(&["src/app/ui.rs"])), full());
         assert_eq!(
             commands(&paths(&["xtask/linkage-check/src/main.rs"])),
             full()
@@ -1461,7 +1461,7 @@ mod tests {
                 r#"fn f() { std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR")).join("docs"); }"#,
             ),
             (
-                "src/embedded_docs.rs",
+                "src/app/embedded_docs.rs",
                 r#"fn f() { concat!(env!("CARGO_MANIFEST_DIR"), "/docs/published.toml"); }"#,
             ),
             // Separators, not paths.
@@ -1582,7 +1582,7 @@ mod tests {
         let kind = |list: &[&str]| run_info(&paths(list), 0).plan;
         assert_eq!(kind(&[]), "none");
         assert_eq!(kind(&["docs/telemetry.md"]), "text");
-        assert_eq!(kind(&["docs/telemetry.md", "src/ui.rs"]), "full");
+        assert_eq!(kind(&["docs/telemetry.md", "src/app/ui.rs"]), "full");
     }
 
     /// Issue #1850: `execute` records one span per command it runs, with the
@@ -1592,7 +1592,7 @@ mod tests {
     fn execute_records_a_span_per_command_it_runs() {
         let mut trace = gate_telemetry::RunTrace::start(
             gate_telemetry::Began::now(),
-            run_info(&paths(&["src/ui.rs"]), 3),
+            run_info(&paths(&["src/app/ui.rs"]), 3),
         );
         let plan = vec![argv(&["true"]), argv(&["false"]), argv(&["true"])];
         let root = std::env::temp_dir();
@@ -1719,7 +1719,7 @@ mod tests {
     /// step is recognised.
     #[test]
     fn the_full_plan_formats_before_it_checks_formatting() {
-        let planned = plan(&paths(&["src/ui.rs"]));
+        let planned = plan(&paths(&["src/app/ui.rs"]));
         assert!(is_fmt_write(&planned[0]));
         assert_eq!(shell_line(&planned[1]), "cargo fmt --check");
         assert_eq!(
@@ -1794,11 +1794,11 @@ mod tests {
             fmt_report(&[]),
             "affected-checks: `cargo fmt` reformatted no file\n"
         );
-        let report = fmt_report(&paths(&["src/ui.rs", "src/a\nb.rs"]));
+        let report = fmt_report(&paths(&["src/app/ui.rs", "src/a\nb.rs"]));
         assert_eq!(
             report,
             "affected-checks: `cargo fmt` reformatted 2 file(s); stage them before you commit:\n\
-             affected-checks:   src/ui.rs\n\
+             affected-checks:   src/app/ui.rs\n\
              affected-checks:   src/a\\nb.rs\n"
         );
     }

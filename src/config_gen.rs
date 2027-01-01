@@ -221,7 +221,7 @@ pub(crate) struct ConfigChecks {
 }
 
 impl ConfigChecks {
-    pub(crate) fn new(permits: usize) -> Self {
+    pub fn new(permits: usize) -> Self {
         Self {
             limit: std::sync::Arc::new(tokio::sync::Semaphore::new(permits)),
             outstanding: Default::default(),

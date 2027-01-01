@@ -18,14 +18,14 @@ use crate::retained_store::{Now, RetainedStore, StoreConfig};
 use crate::spawn::{SpawnHandle, SpawnRequest, SpawnTarget};
 
 /// A notifier that discards everything.
-pub(super) struct Silent;
+pub struct Silent;
 
 impl crate::scheduler::Notifier for Silent {
     fn notify(&self, _: crate::scheduler::NotifyEvent) {}
 }
 
 /// A registry with a retained store and the daemon's live check installed.
-pub(super) struct Deck {
+pub struct Deck {
     pub(super) registry: Arc<AgentPtyRegistry>,
     pub(super) store: Arc<RetainedStore>,
     pub(super) root: tempfile::TempDir,

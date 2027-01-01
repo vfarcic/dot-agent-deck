@@ -257,7 +257,7 @@ pub(crate) struct MouseModes {
 impl MouseModes {
     /// Apply one directive. Returns whether `mode` names a mouse protocol or
     /// encoding at all, whether or not the state changed.
-    pub(crate) fn apply(&mut self, mode: u32, set: bool) -> bool {
+    pub fn apply(&mut self, mode: u32, set: bool) -> bool {
         if let Some(protocol) = MouseProtocol::for_mode(mode) {
             // One field, overwritten by a SET. A RESET clears reporting only
             // when it names the protocol actually in force — an app withdrawing

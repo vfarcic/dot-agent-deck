@@ -468,7 +468,7 @@ mod tests {
     #[test]
     fn a_hostile_folder_stays_on_one_quoted_row_and_cannot_displace_the_choices() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/agent-permission-labels.json"
+            "../../tests/fixtures/agent-permission-labels.json"
         ))
         .unwrap();
         let folder = format!(

@@ -442,7 +442,7 @@ fn refusal_message(endpoint: &Path, elevated: bool) -> String {
 
 /// A pipe at `endpoint` that is there and refuses every client.
 #[cfg(test)]
-pub(crate) fn pipe_nobody_may_open(endpoint: &Path) -> io::Result<NamedPipeServer> {
+pub fn pipe_nobody_may_open(endpoint: &Path) -> io::Result<NamedPipeServer> {
     let descriptor = crate::platform::fsperm::security_descriptor_from_sddl("D:P(D;;GA;;;WD)")?;
     let mut attrs = descriptor.security_attributes();
     // SAFETY: as in `create_secured_instance`: `attrs` points at `descriptor`,

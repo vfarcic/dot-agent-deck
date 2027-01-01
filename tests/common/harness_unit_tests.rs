@@ -5251,7 +5251,7 @@ fn no_test_prints_terminal_content_outside_the_redacting_panic_seam() {
 /// ignored. The `use` arm is separate because an import has no call
 /// parentheses to match on.
 ///
-/// `src/` is deliberately not scanned: those hooks (`src/ui.rs`'s terminal
+/// `src/` is deliberately not scanned: those hooks (`src/app/ui.rs`'s terminal
 /// restore, and two in-crate unit tests) live in the deck BINARY or in the
 /// lib's own test target, neither of which shares a process with this
 /// harness.

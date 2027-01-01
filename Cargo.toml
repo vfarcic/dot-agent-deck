@@ -1,6 +1,8 @@
 [workspace]
 members = [
     ".",
+    # Issue #3123: the library below the TUI and the CLI, everything the daemon runs.
+    "src",
     # PRD #3038: a page with scripts in a webview kept off the network.
     "desktop/agent-page",
     "desktop/src-tauri",
@@ -74,11 +76,6 @@ ratatui = "0.30"
 crossterm = "=0.29.0"
 clap = { version = "4", features = ["derive"] }
 toml = "1.0"
-# PRD #20 §4.1.3: FORMAT-PRESERVING edits of the user's real `~/.codex/config.toml`
-# (scoped Codex hook trust). A serde round-trip through `toml` would reformat the
-# file and strip every comment; `toml_edit` (cargo's own crate) inserts/replaces
-# only the `hooks.state."<key>"` tables and leaves every other byte intact.
-toml_edit = "0.25"
 # reqwest 0.13 renamed 0.12's `rustls-tls` feature to `rustls`, which now also
 # brings its own root-certificate source (rustls-platform-verifier, i.e. the OS
 # trust store). Deliberately NOT naming a roots feature here: 0.13.1 offered
@@ -108,11 +105,6 @@ semver = "1"
 # (`[patch.crates-io]` below), so a bump also means re-applying that patch.
 portable-pty = "=0.8.1"
 vt100 = "0.18"
-# PRD #1666 part 3, round 5-wake (Q25): `src/vt_work.rs` prices each byte with
-# the tokenizer `vt100` runs on, before `vt100` parses it. Already in the graph
-# through `vt100` 0.18; it must stay the one version `vt100` uses, which
-# `vt_work`'s `the_meter_and_vt100_share_one_vte` checks in `Cargo.lock`.
-vte = { version = "0.15", default-features = false }
 futures-util = "=0.3.34"
 regex = "1"
 open = "5"
@@ -128,10 +120,6 @@ open = "5"
 # once a ratatui-core release adds that 1 only when unicode-width reports the
 # mark as zero-width, together with the `unicode-width` rule in renovate.json.
 unicode-width = "=0.2.2"
-cron = "0.18.0"
-# The date type `cron` takes and returns. No time-zone features: `chrono` reads
-# the host's zone (`next_fire` in `src/scheduler.rs`).
-jiff = { version = "1", default-features = false, features = ["std"] }
 # Issue #1077: OS randomness for the per-spawn hook capability token
 # (`src/hook_provenance.rs`). Already in this workspace's dependency graph as a
 # transitive of `tempfile`/`rand`, so naming it directly adds no new code to the
@@ -145,11 +133,11 @@ getrandom = "0.4"
 # anything. Already in this workspace's lockfile (the desktop crate's graph
 # carries 0.10.9), so the version resolves to code the workspace builds today.
 sha2 = "0.11"
-# PRD #2974: parses the startup notice's Markdown (`src/startup_notice.rs`).
+# PRD #2974: parses the startup notice's Markdown (`src/app/startup_notice.rs`).
 # Already in this workspace's lockfile through `xtask/site`, at this version;
 # no default features, which add only a command-line tool and an HTML writer.
 pulldown-cmark = { version = "0.13", default-features = false }
-# Issue #2936: the line and word comparison `src/trust_diff.rs` shows in Review
+# Issue #2936: the line and word comparison `src/app/trust_diff.rs` shows in Review
 # project commands. No default features, since only its slice comparison is
 # used, plus `std`: without it a deadline is `()` and is never enforced.
 similar = { version = "3.2", default-features = false, features = ["std"] }
@@ -158,12 +146,8 @@ similar = { version = "3.2", default-features = false, features = ["std"] }
 # copying any of it. Already in the graph as reqwest's own dependency, so
 # naming it adds no new code to the build.
 bytes = "1"
-# Issue #1884: `src/pty_open_retry.rs` implements `portable_pty::PtySystem`,
-# whose `openpty` returns `anyhow::Result`. Already in the graph through
-# `portable-pty` itself, so this adds no crate to the build.
-anyhow = "1"
 # PRD #385: copying a pane selection writes the native system clipboard
-# (`src/clipboard.rs`) as well as sending OSC 52, which several common
+# (`src/app/clipboard.rs`) as well as sending OSC 52, which several common
 # terminals ignore. Already in this workspace's lockfile through the desktop
 # crate's `tauri-plugin-clipboard-manager`, at the version that builds there.
 # `default-features = false` drops `image-data` (the `image` crate and its
@@ -176,6 +160,10 @@ anyhow = "1"
 arboard = { version = "3.7", default-features = false, features = [
   "wayland-data-control",
 ] }
+# Everything below the TUI and the CLI. Its library has this one's name, so log
+# targets, `RUST_LOG` filters and `scripts/rustc-gate.sh` read as before; hence the
+# rename.
+dot_agent_deck_core = { package = "dot-agent-deck-core", path = "src" }
 
 # Issue #250: `build.rs` validates an injected `DAD_VERSION` with the EXACT
 # parser `src/version.rs` uses (`semver::Version::parse`), so the set of
@@ -193,7 +181,6 @@ toml = "1.0"
 
 [dev-dependencies]
 tempfile = "3"
-tokio-test = "0.4"
 serial_test = "4"
 # PRD #201 `pi/live/002`: the injection-seeded orchestration e2e stages a
 # `session.toml` with an `OrchestrationSnapshot` by serializing a real
@@ -223,10 +210,8 @@ dot-agent-deck-test-harness = { path = "tests/common" }
 # `tauri-utils`, with the same `default-features = false`, so this adds no
 # crate to the build.
 ctor = { version = "1.0", default-features = false }
-# PRD #1589: `src/agent_pty.rs`'s PTY-less test master implements
-# `portable_pty::MasterPty`, whose methods return `anyhow::Error`. Already in the
-# lockfile through `portable-pty` itself, so this adds no crate to the build.
-anyhow = "1"
+tokio-test = "0.4"
+dot_agent_deck_core = { package = "dot-agent-deck-core", path = "src", features = ["test-support"] }
 
 # PRD #42 M1: `libc` is Unix-only. Every `libc::` reference lives behind a
 # `#[cfg(unix)]` path (mostly `src/platform/*/unix.rs`), so on Windows the
@@ -309,8 +294,6 @@ windows = { version = "0.101", features = [
     "Win32_System_TaskScheduler",
     "Win32_System_Variant",
 ] }
-# `%USERPROFILE%` / `%LOCALAPPDATA%` resolution for `src/platform/paths.rs`.
-dirs = "7"
 
 # Integration tests don't inherit the package's `[dependencies]`, so the
 # harness/L2 tests need `libc` listed here to call `kill(2)` directly (process-
@@ -336,7 +319,7 @@ libc = "0.2"
 # Issue #2083: it also turns on the test harness's own `e2e` feature, because
 # the harness is now a separate crate and parts of it exist only in an e2e
 # build.
-e2e = ["dot-agent-deck-test-harness/e2e"]
+e2e = ["dot_agent_deck_core/e2e", "dot-agent-deck-test-harness/e2e"]
 
 # Issue #502 — selects the credentialed SUBSET of the L2 suite. The
 # `tests/e2e_*.rs` files that reach a REAL AGENT to pass (a `check_*_available`
@@ -364,7 +347,12 @@ e2e = ["dot-agent-deck-test-harness/e2e"]
 # warnings`. Do not "simplify" `e2e-live` out of that command — it is all that
 # stands between these files and a type error nobody sees until someone runs
 # them locally.
-e2e-live = []
+e2e-live = ["dot_agent_deck_core/e2e-live"]
+
+# The TUI and the CLI. `src/lib.rs` is the core package's.
+[lib]
+name = "dot_agent_deck"
+path = "src/app/lib.rs"
 
 [[example]]
 name = "send_event"

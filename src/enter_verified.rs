@@ -90,11 +90,7 @@ const EXIT_USAGE: u8 = 2;
 ///
 /// The child's `argv[0]` stays the command's own first word, as
 /// `portable-pty` sets it.
-pub(crate) fn wrap(
-    cmd: &mut CommandBuilder,
-    cwd: &OsStr,
-    expected: InodeIdentity,
-) -> Result<(), String> {
+pub fn wrap(cmd: &mut CommandBuilder, cwd: &OsStr, expected: InodeIdentity) -> Result<(), String> {
     let deck = deck_program().ok_or_else(|| {
         "the deck's own executable, which a prepared start on this platform is entered \
          through, is no longer at the path this daemon was started from (an upgrade that \

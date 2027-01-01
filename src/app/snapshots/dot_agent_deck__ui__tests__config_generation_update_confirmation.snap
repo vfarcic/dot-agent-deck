@@ -1,5 +1,5 @@
 ---
-source: src/ui.rs
+source: src/app/ui.rs
 expression: dialog
 ---
  dot-agent-deck — 1 agent(s)

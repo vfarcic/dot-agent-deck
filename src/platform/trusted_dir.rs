@@ -24,7 +24,7 @@ fn refused(what: impl std::fmt::Display) -> io::Error {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EntryKind {
+pub enum EntryKind {
     File,
     Dir,
     /// A symlink, FIFO, socket, device or reparse point: never opened.
@@ -32,13 +32,13 @@ pub(crate) enum EntryKind {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct EntryInfo {
-    pub(crate) kind: EntryKind,
-    pub(crate) len: u64,
+pub struct EntryInfo {
+    pub kind: EntryKind,
+    pub len: u64,
 }
 
 /// A file name inside one directory: no separator, not `.` or `..`.
-pub(crate) fn plain(name: &OsStr) -> io::Result<()> {
+pub fn plain(name: &OsStr) -> io::Result<()> {
     #[cfg(unix)]
     let bad = {
         use std::os::unix::ffi::OsStrExt as _;
@@ -69,9 +69,9 @@ pub(crate) fn plain(name: &OsStr) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-pub(crate) use unix::{DirStream, TrustedDir};
+pub use unix::{DirStream, TrustedDir};
 #[cfg(windows)]
-pub(crate) use windows::{DirStream, TrustedDir};
+pub use windows::{DirStream, TrustedDir};
 
 /// Set a file this module just created owner-only: the one call
 /// `create_new_owner_only` makes after the file exists, with a test seam that
@@ -233,7 +233,7 @@ mod unix {
     /// relative to it, so a path swapped above or beside it later cannot
     /// redirect one.
     #[derive(Debug)]
-    pub(crate) struct TrustedDir {
+    pub struct TrustedDir {
         fd: OwnedFd,
     }
 
@@ -313,7 +313,7 @@ mod unix {
             Ok(TrustedDir { fd })
         }
 
-        pub(crate) fn try_clone(&self) -> io::Result<Self> {
+        pub fn try_clone(&self) -> io::Result<Self> {
             Ok(TrustedDir {
                 fd: self.fd.try_clone()?,
             })
@@ -361,7 +361,7 @@ mod unix {
             Ok(())
         }
 
-        pub(crate) fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
             let (from, to) = (OsStr::new(from), OsStr::new(to));
             plain(from)?;
             plain(to)?;
@@ -374,7 +374,7 @@ mod unix {
 
         /// Make this directory's entries durable: `fsync` on the held
         /// descriptor.
-        pub(crate) fn sync(&self) -> io::Result<()> {
+        pub fn sync(&self) -> io::Result<()> {
             #[cfg(test)]
             if crate::platform::trusted_dir::test_seams::take_sync_failure() {
                 return Err(io::Error::from_raw_os_error(libc::EIO));
@@ -445,7 +445,7 @@ mod unix {
             Ok(())
         }
 
-        pub(crate) fn remove_file(&self, name: impl AsRef<OsStr>) -> io::Result<()> {
+        pub fn remove_file(&self, name: impl AsRef<OsStr>) -> io::Result<()> {
             let name = name.as_ref();
             plain(name)?;
             let c = cstr(name)?;
@@ -455,7 +455,7 @@ mod unix {
             Ok(())
         }
 
-        pub(crate) fn remove_dir(&self, name: impl AsRef<OsStr>) -> io::Result<()> {
+        pub fn remove_dir(&self, name: impl AsRef<OsStr>) -> io::Result<()> {
             let name = name.as_ref();
             plain(name)?;
             let c = cstr(name)?;
@@ -465,7 +465,7 @@ mod unix {
         }
 
         /// What `name` is, without following a link or opening it.
-        pub(crate) fn entry(&self, name: impl AsRef<OsStr>) -> io::Result<EntryInfo> {
+        pub fn entry(&self, name: impl AsRef<OsStr>) -> io::Result<EntryInfo> {
             let name = name.as_ref();
             plain(name)?;
             let c = cstr(name)?;
@@ -496,7 +496,7 @@ mod unix {
         /// The device and inode `name` names now, without following a link:
         /// a lock file's holder compares it with its open file's, so a name
         /// unlinked and created again since it was opened is told apart.
-        pub(crate) fn identity(&self, name: impl AsRef<OsStr>) -> io::Result<(u64, u64)> {
+        pub fn identity(&self, name: impl AsRef<OsStr>) -> io::Result<(u64, u64)> {
             let name = name.as_ref();
             plain(name)?;
             let c = cstr(name)?;
@@ -567,7 +567,7 @@ mod unix {
     }
 
     #[derive(Debug)]
-    pub(crate) struct DirStream {
+    pub struct DirStream {
         dir: *mut libc::DIR,
     }
 
@@ -695,7 +695,7 @@ mod windows {
     /// remove that already went through a redirected path, and a junction
     /// installed and removed between the two checks is not seen.
     #[derive(Debug)]
-    pub(crate) struct TrustedDir {
+    pub struct TrustedDir {
         path: PathBuf,
         held: Arc<Held>,
     }
@@ -793,7 +793,7 @@ mod windows {
             Ok(self.below(path, dir))
         }
 
-        pub(crate) fn try_clone(&self) -> io::Result<Self> {
+        pub fn try_clone(&self) -> io::Result<Self> {
             Ok(TrustedDir {
                 path: self.path.clone(),
                 held: self.held.clone(),
@@ -824,7 +824,7 @@ mod windows {
             self.guarded(|dir| std::fs::hard_link(dir.join(from), dir.join(to)))
         }
 
-        pub(crate) fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
             plain(OsStr::new(from))?;
             plain(OsStr::new(to))?;
             self.guarded(|dir| std::fs::rename(dir.join(from), dir.join(to)))
@@ -832,7 +832,7 @@ mod windows {
 
         /// A documented no-op: Windows has no directory `fsync`; a rename's
         /// durability is the filesystem's.
-        pub(crate) fn sync(&self) -> io::Result<()> {
+        pub fn sync(&self) -> io::Result<()> {
             Ok(())
         }
 
@@ -877,17 +877,17 @@ mod windows {
             moved
         }
 
-        pub(crate) fn remove_file(&self, name: impl AsRef<OsStr>) -> io::Result<()> {
+        pub fn remove_file(&self, name: impl AsRef<OsStr>) -> io::Result<()> {
             plain(name.as_ref())?;
             self.guarded(|dir| std::fs::remove_file(dir.join(name.as_ref())))
         }
 
-        pub(crate) fn remove_dir(&self, name: impl AsRef<OsStr>) -> io::Result<()> {
+        pub fn remove_dir(&self, name: impl AsRef<OsStr>) -> io::Result<()> {
             plain(name.as_ref())?;
             self.guarded(|dir| std::fs::remove_dir(dir.join(name.as_ref())))
         }
 
-        pub(crate) fn entry(&self, name: impl AsRef<OsStr>) -> io::Result<EntryInfo> {
+        pub fn entry(&self, name: impl AsRef<OsStr>) -> io::Result<EntryInfo> {
             plain(name.as_ref())?;
             let meta = self.guarded(|dir| std::fs::symlink_metadata(dir.join(name.as_ref())))?;
             let reparse = meta.file_type().is_symlink()
@@ -909,7 +909,7 @@ mod windows {
 
         /// The volume and file number `name` names now, without following a
         /// link ([`super::identity_of`]).
-        pub(crate) fn identity(&self, name: impl AsRef<OsStr>) -> io::Result<(u64, u64)> {
+        pub fn identity(&self, name: impl AsRef<OsStr>) -> io::Result<(u64, u64)> {
             use windows_sys::Win32::Storage::FileSystem::{
                 FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
             };
@@ -957,7 +957,7 @@ mod windows {
     }
 
     #[derive(Debug)]
-    pub(crate) struct DirStream {
+    pub struct DirStream {
         dir: TrustedDir,
         iter: Option<std::fs::ReadDir>,
     }

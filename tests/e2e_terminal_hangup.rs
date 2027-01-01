@@ -9,7 +9,7 @@
 //! session leader alone, so the deck was never signalled, and it could not
 //! notice for itself: crossterm's Unix event source has no `Ok(0)` break, so
 //! `event::poll` does not return `false` on a hung-up terminal — it does not
-//! return at all (`src/terminal_hangup.rs` has the upstream code and the
+//! return at all (`src/app/terminal_hangup.rs` has the upstream code and the
 //! `strace` counts).
 //!
 //! That is why this is L2 and not only L1. `terminal_hangup`'s unit tests prove

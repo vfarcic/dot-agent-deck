@@ -175,7 +175,7 @@ fn safety_001_ctrl_c_always_quits() {
 /// dot-agent-deck?") must still open — `Ctrl+C` is never routed through
 /// the config tab-cycle path, so it can never be turned into a tab
 /// switch. Regression guard for FIX2 (the `!is_ctrl_c` gate on the
-/// Normal-mode move_left/move_right dispatch in src/ui.rs): before that
+/// Normal-mode move_left/move_right dispatch in src/app/ui.rs): before that
 /// fix, `move_left = "Ctrl+C"` would have matched the tab-cycle branch
 /// and consumed the keypress, so the quit modal would not open and this
 /// would have been RED.

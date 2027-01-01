@@ -1255,15 +1255,15 @@ fn windows_launch(args: &[String], folder: &Path, variables: &[(OsString, OsStri
 /// One process of a Windows snapshot.
 #[cfg(any(test, windows))]
 #[derive(Debug, Clone)]
-pub(crate) struct Listed {
+pub struct Listed {
     pub(crate) pid: u32,
     /// The recorded parent, which may have ended since.
     pub(crate) parent: u32,
     /// The file name of its program, which the snapshot holds also for a
     /// process this user may not look into.
-    pub(crate) program: String,
+    pub program: String,
     /// When it started; `None` where Windows doesn't say.
-    pub(crate) started: Option<u64>,
+    pub started: Option<u64>,
 }
 
 /// The processes at or below `child` that run Codex on Windows, by the name of

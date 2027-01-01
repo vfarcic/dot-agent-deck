@@ -464,7 +464,7 @@ fn label_style() -> Style {
 /// flags.
 ///
 /// `Color::Reset`, the terminal's own foreground, which contrasts with the
-/// terminal's own background whatever the theme (`src/palette.rs`'s module
+/// terminal's own background whatever the theme (`src/app/palette.rs`'s module
 /// docs). It was `Color::White`, ANSI 15, which a light theme shows at about
 /// 1:1 on its background (issue #2518).
 fn value_style() -> Style {

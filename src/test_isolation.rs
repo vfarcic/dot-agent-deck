@@ -776,7 +776,7 @@ mod tests {
         }
         let mut paths = Vec::new();
         walk(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &std::path::Path::new(env!("DAD_REPO_ROOT")).join("src"),
             &mut paths,
         );
         assert!(

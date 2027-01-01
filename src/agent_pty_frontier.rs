@@ -56,7 +56,7 @@ const POLLERR: i16 = libc::POLLERR;
 const POLLNVAL: i16 = libc::POLLNVAL;
 
 /// What the reader polls and reads.
-pub(super) trait ReaderIo {
+pub trait ReaderIo {
     /// `poll([master POLLIN, wake POLLIN], -1)`, the wake left out when
     /// `wake` is false: the master's and the wake's `revents`.
     fn wait(&mut self, wake: bool) -> io::Result<(i16, i16)>;
@@ -237,7 +237,7 @@ impl Frontier {
 
 /// The `e2e` build's controls and the unit tests' seams. Empty otherwise.
 #[derive(Default)]
-pub(super) struct Control {
+pub struct Control {
     /// `DOT_AGENT_DECK_E2E_FRONTIER_GATE`: pause before each zero poll.
     #[cfg(feature = "e2e")]
     pub(super) gate: Option<Gate>,
@@ -255,7 +255,7 @@ pub(super) struct Control {
 
 /// [`Control::published`]'s seam.
 #[cfg(test)]
-pub(super) type Published = Box<dyn FnMut(&[Arc<Request>]) + Send>;
+pub type Published = Box<dyn FnMut(&[Arc<Request>]) + Send>;
 
 impl Control {
     #[cfg_attr(not(feature = "e2e"), allow(unused_variables))]
@@ -326,7 +326,7 @@ impl Control {
 /// attempt's number to `<dir>/arrived` and wait until `<dir>/release` holds a
 /// number at least as large.
 #[cfg(feature = "e2e")]
-pub(super) struct Gate {
+pub struct Gate {
     dir: std::path::PathBuf,
     attempt: u64,
 }
@@ -361,7 +361,7 @@ impl Gate {
 /// The reader's loop, to the end of the stream, after which every
 /// outstanding request is `Missing` (the generation is retiring). See the
 /// module documentation.
-pub(super) fn run(
+pub fn run(
     io: &mut impl ReaderIo,
     bus: &AgentBus,
     generation: u64,

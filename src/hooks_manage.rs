@@ -1007,7 +1007,7 @@ const HOOK_COMMAND_SUFFIX: &str = "hook --agent claude-code";
 /// fork alike; the crate name itself is never renamed). Every hook rule written
 /// before this fix carries exactly this as its executable's basename in the
 /// LEGACY `<path> hook` shape — see [`is_legacy_deck_rule`].
-const DEFAULT_BINARY_NAME: &str = env!("CARGO_PKG_NAME");
+const DEFAULT_BINARY_NAME: &str = "dot-agent-deck";
 
 /// The deck's hook command for `binary_path`, as every rule [`make_rule`]
 /// builds carries it.

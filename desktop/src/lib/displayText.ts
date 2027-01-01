@@ -575,7 +575,7 @@ function uptimeLabel(elapsed: number): string {
  * subagent · 3h 12m` — or `undefined` when there is nothing to show.
  *
  * **The words are the TUI card's, character for character** (CLAUDE.md rule
- * 22): `background_work_label` in `src/ui.rs` builds the same sentence, so a
+ * 22): `background_work_label` in `src/app/ui.rs` builds the same sentence, so a
  * zero kind is omitted, each kind is singular at one, and the duration is
  * {@link elapsedSpanLabel}, a port of the TUI's `format_elapsed`. It is NOT
  * `uptimeLabel`: that one floors to a single unit (`3h`), and the two clients
@@ -598,7 +598,7 @@ export function displayBackgroundWork(background: AgentBackground | undefined, n
 }
 
 /**
- * The TUI's `format_elapsed` (`src/ui.rs`), ported: whole seconds under a
+ * The TUI's `format_elapsed` (`src/app/ui.rs`), ported: whole seconds under a
  * minute (`0s`, `42s`), minutes and seconds under an hour (`4m`, `4m 30s`),
  * hours and minutes beyond (`3h`, `3h 12m`). Floored, so it never claims more
  * time than has passed.

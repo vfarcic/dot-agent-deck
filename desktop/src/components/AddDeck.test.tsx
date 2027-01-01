@@ -238,7 +238,7 @@ describe("Add a deck from the Dashboard", () => {
 
   /// Scenario: Read the name `remote setup` gives the agent, from the Rust source, and press Add a deck with one agent installed. The started agent carries that same name, so its card reads the same whichever client or command started it.
   it("desktop/add-deck/008: names the started agent as remote setup does", async () => {
-    const source = readFileSync(resolve("../src/remote_setup.rs"), "utf8");
+    const source = readFileSync(resolve("../src/app/remote_setup.rs"), "utf8");
     const shared = /pub const DISPLAY_NAME: &str = "([^"]+)";/.exec(source)?.[1];
     expect(shared).toBe("add a deck");
     expect(ADD_DECK_AGENT_NAME).toBe(shared);

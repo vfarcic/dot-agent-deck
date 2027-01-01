@@ -88,7 +88,7 @@ impl AgentReport {
     }
 
     /// Its summary and question texts, joined.
-    pub(crate) fn text(&self) -> String {
+    pub fn text(&self) -> String {
         let mut text = self.summary.clone().unwrap_or_default();
         for question in &self.questions {
             if !text.is_empty() {

@@ -7,13 +7,13 @@ import { expect } from "vitest";
  * wire word the desktop receives — read from the Rust source rather than
  * restated, so the desktop cannot drift from it again. `session_status_name`
  * (the desktop crate's dto) gives each `SessionStatus` its wire word;
- * `status_style` (`src/ui.rs`) gives the word the TUI's card shows for it.
+ * `status_style` (`src/app/ui.rs`) gives the word the TUI's card shows for it.
  * Every value is lower-cased, the case the desktop's labels carry before CSS
  * capitalises them.
  */
 export function tuiStatusWords(): Record<string, string> {
   const dto = readFileSync(resolve("src-tauri/src/dto.rs"), "utf8");
-  const ui = readFileSync(resolve("../src/ui.rs"), "utf8");
+  const ui = readFileSync(resolve("../src/app/ui.rs"), "utf8");
   const body = (source: string, fn: string) => {
     const start = source.indexOf(`fn ${fn}(`);
     expect(start, `fn ${fn} not found`).toBeGreaterThan(-1);

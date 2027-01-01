@@ -61,7 +61,7 @@ mod windows;
 use crate::platform::transport::{AttachTransport, TransportReadHalf, TransportWriteHalf};
 
 #[cfg(all(unix, test))]
-pub(crate) use unix::tests::{QueueFull, SaturatedListener};
+pub use unix::tests::{QueueFull, SaturatedListener};
 #[cfg(unix)]
 pub use unix::{Duplex, IpcClient, IpcListener, IpcReadHalf, IpcStream, IpcWriteHalf, peer_closed};
 /// The longest path a daemon endpoint can have on this platform, in bytes
@@ -72,9 +72,9 @@ pub fn max_endpoint_path_len() -> usize {
 }
 // The fsperm seam binds Linux sockets itself, to `fchmod` them first (#2734).
 #[cfg(target_os = "linux")]
-pub(crate) use unix::sockaddr_un;
+pub use unix::sockaddr_un;
 #[cfg(all(windows, test))]
-pub(crate) use windows::pipe_nobody_may_open;
+pub use windows::pipe_nobody_may_open;
 #[cfg(windows)]
 pub use windows::{
     Duplex, IpcClient, IpcListener, IpcReadHalf, IpcStream, IpcWriteHalf, explain_refusal,

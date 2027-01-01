@@ -676,7 +676,7 @@ pub fn advertised_protocol_version() -> u32 {
 /// (`ui::send_daemon_request_blocking_with_timeout`) decodes the same 5-byte
 /// header without the async reader, and used to allocate straight off the u32.
 /// Both sides now read the one constant — do not re-spell the 16 MiB literal.
-pub(crate) const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
+pub const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // PRD #819: capability strings, and the project verbs' bounded error codes.
@@ -3203,7 +3203,7 @@ pub enum AttachRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seed: Option<String>,
         /// PRD #1223 M6: start this role **from its prepared config**, the way
-        /// the TUI's orchestration launch spawns it (`src/tab.rs`), rather than
+        /// the TUI's orchestration launch spawns it (`src/app/tab.rs`), rather than
         /// with a command the client supplies. `false` — and absent, which is
         /// every sender before this field — is the verb exactly as it was.
         ///
@@ -8551,7 +8551,7 @@ async fn handle_connection(
             }
 
             // PRD #1223 M6: an opted-in prepared start runs the role the way the
-            // TUI's orchestration launch does (`src/tab.rs`), from the role the
+            // TUI's orchestration launch does (`src/app/tab.rs`), from the role the
             // check above matched in the config read it passed — so the command
             // that runs is the one this preparation approved. The normalisation
             // already refused a request that supplied `command`, `agent_type` or

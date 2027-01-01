@@ -4107,10 +4107,10 @@ struct PendingStatus {
 /// One generation's OSC 7501 signals waiting in a [`StatusSignalQueue`], each
 /// with when its pane's reader read it: the receipt-order witness a signal is
 /// applied under ([`report_status_update`]).
-pub(crate) struct PendingSignals {
-    pub(crate) pane_id: String,
-    pub(crate) agent_id: String,
-    pub(crate) agent_type: crate::event::AgentType,
+pub struct PendingSignals {
+    pub pane_id: String,
+    pub agent_id: String,
+    pub agent_type: crate::event::AgentType,
     /// In the order they were written, each with the reader epoch it was
     /// read under.
     pub(crate) signals: Vec<(crate::status_osc::OscSignal, std::time::Instant, u64)>,
@@ -4119,7 +4119,7 @@ pub(crate) struct PendingSignals {
 impl StatusSignalQueue {
     /// Queue `signals`, coalesced into what the same generation already has
     /// waiting.
-    pub(crate) fn push(&self, signals: crate::agent_pty::StatusSignals) {
+    pub fn push(&self, signals: crate::agent_pty::StatusSignals) {
         {
             let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             let key = (signals.pane_id.clone(), signals.agent_id.clone());
@@ -4174,7 +4174,7 @@ impl StatusSignalQueue {
     /// Everything waiting, each generation's signals in the order they were
     /// written and the generations in the order they first had any waiting,
     /// with how many signals the bounds dropped since the last take.
-    pub(crate) fn take(&self) -> (Vec<PendingSignals>, u64) {
+    pub fn take(&self) -> (Vec<PendingSignals>, u64) {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         let mut batches: Vec<(u64, PendingSignals)> = pending
             .by_generation
@@ -4191,7 +4191,7 @@ impl StatusSignalQueue {
 
     /// How many signals are waiting.
     #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         let pending = self.pending.lock().unwrap();
         pending
             .by_generation
@@ -23996,7 +23996,7 @@ mod question_hold_tests {
     async fn question_detect_012_one_parse_yields_the_announced_status_and_the_question() {
         let fixture = |name: &str| {
             std::fs::read_to_string(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                std::path::Path::new(env!("DAD_REPO_ROOT"))
                     .join("tests/fixtures/agent-questions")
                     .join(name),
             )
@@ -25080,7 +25080,7 @@ mod question_hold_tests {
         };
         let mut properties: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                std::path::Path::new(env!("DAD_REPO_ROOT"))
                     .join("tests/fixtures/agent-questions/opencode-permission-asked.json"),
             )
             .unwrap(),
@@ -25820,7 +25820,7 @@ mod status_signal_order_tests {
         /// at `read_at`, then the event is applied.
         async fn hook(&self, fixture: &str, read_at: Instant) {
             let input = std::fs::read_to_string(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                std::path::Path::new(env!("DAD_REPO_ROOT"))
                     .join("tests/fixtures/antigravity")
                     .join(fixture),
             )
@@ -26029,7 +26029,7 @@ mod status_signal_park_tests {
         async fn hook(&self, index: usize, fixture: &str) -> UnixStream {
             let (pane, agent) = &self.panes[index];
             let input = std::fs::read_to_string(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                std::path::Path::new(env!("DAD_REPO_ROOT"))
                     .join("tests/fixtures/antigravity")
                     .join(fixture),
             )
@@ -26495,7 +26495,7 @@ mod status_signal_park_tests {
         deck.thinking(0).await;
         let (pane, agent) = deck.panes[0].clone();
         let input = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            std::path::Path::new(env!("DAD_REPO_ROOT"))
                 .join("tests/fixtures/antigravity/pre-tool-use-run-command.json"),
         )
         .unwrap();

@@ -870,7 +870,7 @@ pub struct GhFailure {
 
 impl GhFailure {
     /// A failure of no more specific reason.
-    pub(crate) fn error(detail: String) -> Self {
+    pub fn error(detail: String) -> Self {
         Self {
             reason: GhFailureReason::Error,
             detail,
@@ -1267,7 +1267,7 @@ where
     K: Clone + Eq + std::hash::Hash + Send + 'static,
     T: Send + 'static,
 {
-    pub(crate) fn new(permits: Arc<tokio::sync::Semaphore>) -> Self {
+    pub fn new(permits: Arc<tokio::sync::Semaphore>) -> Self {
         Self {
             jobs: tokio::task::JoinSet::new(),
             running: HashMap::new(),
@@ -1291,18 +1291,18 @@ where
         }
     }
 
-    pub(crate) fn is_running(&self, id: &K) -> bool {
+    pub fn is_running(&self, id: &K) -> bool {
         self.running.contains_key(id)
     }
 
     /// Jobs started and neither finished nor cancelled, waiting for a permit
     /// or running.
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.running.len()
     }
 
     /// Start `job` for `id`, cancelling one already running for it.
-    pub(crate) fn spawn<F>(&mut self, id: K, job: F)
+    pub fn spawn<F>(&mut self, id: K, job: F)
     where
         F: std::future::Future<Output = T> + Send + 'static,
     {
@@ -1332,7 +1332,7 @@ where
     }
 
     /// Cancel every job whose id `keep` rejects.
-    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
+    pub fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
         self.running.retain(|id, (_, handle)| {
             let kept = keep(id);
             if !kept {
@@ -1344,7 +1344,7 @@ where
 
     /// The next job to finish, skipping cancelled and superseded ones. `None`
     /// once no job is left.
-    pub(crate) async fn next(&mut self) -> Option<(K, T)> {
+    pub async fn next(&mut self) -> Option<(K, T)> {
         while let Some(joined) = self.jobs.join_next().await {
             let Ok((id, generation, value)) = joined else {
                 continue;

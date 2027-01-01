@@ -232,7 +232,7 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Layer:** L1 (`tests/render_agent_permission_prompt.rs`), in-process render buffer and an insta snapshot.
 - **Agent:** none.
 - **Asserts:** at 40×3, 80×5, 7 rows at 40 columns, and 30 columns wide (where a stacked choice no longer fits), the prompt draws the "Enlarge the terminal to answer." notice with no choice and reports itself not answerable; at 80×6 and 40×8 it draws both choices and the folder row and reports itself answerable; at every width from 32 to 60 columns, coder and a long pane name with a long folder show whole labels or nonempty prefixes ending with an ellipsis inside their quotes, with both choices and the pane sentence's suffix visible, and coder stays whole where it fits.
-- **Does not assert:** that the keys refuse under the notice (the `agent_permission_` unit tests in `src/ui.rs` cover `a`, `k`, `Enter` and `Esc` there, and a resize into and out of it).
+- **Does not assert:** that the keys refuse under the notice (the `agent_permission_` unit tests in `src/app/ui.rs` cover `a`, `k`, `Enter` and `Esc` there, and a resize into and out of it).
 - **Platform coverage:** all.
 
 ##### control-plane/consent-render/005 — A label its character budget cuts ends with one ellipsis at every width.
@@ -1302,7 +1302,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/018 — Saved-workspace startup defers launches claimed by automatic restore and preserves older-daemon matching.
 
-- **Layer:** L1 unit of the TUI's saved-pane startup predicate, extending `tests/session_restore_precedence.rs` around the real SavedSession::load call in `src/ui.rs`.
+- **Layer:** L1 unit of the TUI's saved-pane startup predicate, extending `tests/session_restore_precedence.rs` around the real SavedSession::load call in `src/app/ui.rs`.
 - **Agent:** none; in-memory saved pane, interrupted list and launch records.
 - **Asserts:** for an older daemon with the experimental flag pinned off, saved-pane deferral matches directory, exact command, item work and resumable attempt, independent of the pane name. With an automatic plan, a claimed launch defers even after its item disappeared; changed directory or command still starts normally. Older-daemon Start-over, missing records and unrelated work preserve ordinary startup.
 - **Does not assert:** an actual PTY launch on this predicate (the production call site must use it); remote transport of the daemon's matching launch data; process liveness or the agent's actual resume (006/011/015).
@@ -1518,7 +1518,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/045 — An interrupted list the deck cannot read at startup defers no saved pane.
 
-- **Layer:** L1 unit of `saved_restore_deferral_from` (`tests/session_restore_precedence.rs`), the decision the daemon-empty saved-workspace restore in `src/ui.rs` takes from the daemon's answer.
+- **Layer:** L1 unit of `saved_restore_deferral_from` (`tests/session_restore_precedence.rs`), the decision the daemon-empty saved-workspace restore in `src/app/ui.rs` takes from the daemon's answer.
 - **Agent:** none; in-memory answers and launch records.
 - **Asserts:** no answer within the bound, a failed request, or launch records that cannot be read each defer nothing and name a reason; an older daemon that does not list interrupted work or offers no resume defers nothing without a reason; a readable answer offering a resume defers by it. A readable automatic plan with claimed attempts retains deferral even with no interrupted item left.
 - **Does not assert:** the match between a saved pane and a launch record (`journal/restore/018`); the `warn!` line itself or a real slow daemon.
@@ -1905,7 +1905,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/135 — The running TUI card renders the daemon's launch warning.
 
-- **Layer:** L1 widget (`tests/render_dashboard.rs`), state-level startup hydration (`src/ui.rs`) and event ingestion (`src/state.rs`).
+- **Layer:** L1 widget (`tests/render_dashboard.rs`), state-level startup hydration (`src/app/ui.rs`) and event ingestion (`src/state.rs`).
 - **Agent:** synthetic Claude snapshot.
 - **Asserts:** the additive optional `AgentRecord.restore_warning` reason reaches the attached card in the exact shared sentence; an absent reason produces no warning. Captures both cards with insta. A delayed startup listing cannot erase a newer streamed warning or resurrect a warning cleared by the stream, including after another pane cycles through 1024 agent generations and when the target pane has no card yet; a fresh attach still takes the listing's warning. A generic producer event forwarded by an older daemon cannot author a card warning; a dedicated notice can, with bounded sanitized wording. Retained decisions bound warning and identifier bytes, both per notice and across many distinct-ID notices, including notices matching no card.
 - **Does not assert:** detection of a bypass or a real process launch.
@@ -2105,7 +2105,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/195 — An uncertain list or listed unit cannot authorize saved-team replay.
 
-- **Layer:** L1 actual saved-orchestration restore decision (`src/ui.rs`, `saved_restore_tests`).
+- **Layer:** L1 actual saved-orchestration restore decision (`src/app/ui.rs`, `saved_restore_tests`).
 - **Agent:** none.
 - **Asserts:** an unavailable list and a listed dispatched orchestration both hold the saved team's prompt back.
 - **Does not assert:** transport error classification; the current decision receives the same unavailable result for failure and timeout.
@@ -2137,7 +2137,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/199 — A hydrated team's display title suppresses saved replay.
 
-- **Layer:** L1 actual saved-orchestration restore decision (`src/ui.rs`, `saved_restore_tests`).
+- **Layer:** L1 actual saved-orchestration restore decision (`src/app/ui.rs`, `saved_restore_tests`).
 - **Agent:** none.
 - **Asserts:** a live tab with a custom display title and matching folder prevents replay after its interrupted row disappears.
 - **Does not assert:** duplicate display titles in different folders.
@@ -2505,7 +2505,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/260 — A reopened held shell the person closes stays closed.
 
-- **Layer:** L1 session save (`src/ui.rs`, `tests`): the New agent form's `adopt_opened_plain_pane`, then `SavedSession::snapshot` and `keep_held_trust_restores`, the two steps every session save composes. L1 rather than beside `journal/restore/258` at L2 because that fixture's synthetic daemon answers no close request and its New agent form would have to be driven through the folder picker to the saved shell's folder.
+- **Layer:** L1 session save (`src/app/ui.rs`, `tests`): the New agent form's `adopt_opened_plain_pane`, then `SavedSession::snapshot` and `keep_held_trust_restores`, the two steps every session save composes. L1 rather than beside `journal/restore/258` at L2 because that fixture's synthetic daemon answers no close request and its New agent form would have to be driven through the folder picker to the saved shell's folder.
 - **Agent:** none (synthetic saved panes).
 - **Asserts:** with a saved shell held back by a failed startup listing, a shell the person opens by hand with the same folder, name and command, then closes, is not in the next save.
 - **Does not assert:** the close key and its confirmation, the quit dialog, or the next start reading the file (`journal/restore/258` covers that half at L2).
@@ -2513,7 +2513,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/261 — A reopened held shell the person renames is saved once.
 
-- **Layer:** L1 session save (`src/ui.rs`, `tests`), as `journal/restore/260`.
+- **Layer:** L1 session save (`src/app/ui.rs`, `tests`), as `journal/restore/260`.
 - **Agent:** none (synthetic saved panes).
 - **Asserts:** with a saved shell held back by a failed startup listing, reopened by hand and then renamed, the save holds exactly one shell, under the new name.
 - **Does not assert:** the rename dialog, or the daemon learning the new name.
@@ -2521,7 +2521,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/262 — One reopened shell stands for one held shell.
 
-- **Layer:** L1 session save (`src/ui.rs`, `tests`), as `journal/restore/260`.
+- **Layer:** L1 session save (`src/app/ui.rs`, `tests`), as `journal/restore/260`.
 - **Agent:** none (synthetic saved panes).
 - **Asserts:** with two held saved shells of the same folder, name and command, reopening one by hand leaves the other held, so the save holds two shells.
 - **Does not assert:** which of two alike entries is handed over (they save the same), or saved orchestrations, which are carried by `carried_saved_teams`.
@@ -2529,7 +2529,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/263 — A shell already on screen stands for one held shell.
 
-- **Layer:** L1 session save (`src/ui.rs`, `tests`): `hold_unlisted_saved_panes`, then one render frame's `process_restart_drops` and `hand_over_held_saved_panes`, then the save as `journal/restore/260`.
+- **Layer:** L1 session save (`src/app/ui.rs`, `tests`): `hold_unlisted_saved_panes`, then one render frame's `process_restart_drops` and `hand_over_held_saved_panes`, then the save as `journal/restore/260`.
 - **Agent:** none (synthetic saved panes and a pane and card as startup hydration records them).
 - **Asserts:** when a start rebuilt a shell from the daemon's listing and then could not list the daemon again, and the saved session holds two shells alike, the save after the first frame holds the rebuilt shell once and the other one once.
 - **Does not assert:** the startup path that reaches that state (`journal/restore/223` covers the failed re-list at L2).
@@ -2545,7 +2545,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/265 — One live tab stands for one of two alike held teams.
 
-- **Layer:** L1 session save and tab close (`src/ui.rs`, `tests`): `keep_held_trust_restores`, then `close_tab_by_index` on a real orchestration tab.
+- **Layer:** L1 session save and tab close (`src/app/ui.rs`, `tests`): `keep_held_trust_restores`, then `close_tab_by_index` on a real orchestration tab.
 - **Agent:** none (synthetic saved orchestrations).
 - **Asserts:** with two held saved orchestrations of one project, configuration and title and one live tab of that team, a save keeps the tab and one held team; closing the tab consumes one held team and leaves the other.
 - **Does not assert:** how the two came to be held (`journal/restore/266`), the startup path, or an L2 run.
@@ -2553,7 +2553,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/266 — A rebuilt tab holds one of two alike saved teams.
 
-- **Layer:** L1 `carried_saved_teams` (`src/ui.rs`, `tests`).
+- **Layer:** L1 `carried_saved_teams` (`src/app/ui.rs`, `tests`).
 - **Agent:** none (synthetic saved orchestrations).
 - **Asserts:** a start that finds two saved orchestrations alike and one tab of that team the daemon rebuilt carries the second one forward.
 - **Does not assert:** the cold start's own verdict, which claims each rebuilt tab once in the same way (`SavedTeamDecider`), or what the daemon's list says of the second team (`journal/restore/274`).
@@ -2561,7 +2561,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/267 — A tab open at the carry neither hides nor consumes a held team.
 
-- **Layer:** L1 carry, session save and tab close (`src/ui.rs`, `tests`): `carried_saved_teams` and `mark_own_saved_team_tabs`, then `keep_held_trust_restores` and `close_tab_by_index`.
+- **Layer:** L1 carry, session save and tab close (`src/app/ui.rs`, `tests`): `carried_saved_teams` and `mark_own_saved_team_tabs`, then `keep_held_trust_restores` and `close_tab_by_index`.
 - **Agent:** none (synthetic saved orchestrations and a real orchestration tab).
 - **Asserts:** with the rebuilt tab holding one of two alike saved teams and the other carried, a save keeps both, and closing the rebuilt tab leaves the carried team held.
 - **Does not assert:** a tab reopened from its own saved entry later (marked the same way in `restore_orchestration_tab`), a start role that stops while the tab lives (`journal/restore/272`), or a start-role pane replaced while its tab lives (`journal/restore/273`).
@@ -2569,7 +2569,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/268 — A shell the restart took stands for no held shell.
 
-- **Layer:** L1 startup hold, restart cleanup and session save (`src/ui.rs`, `tests`): `hold_unlisted_saved_panes` after the event stream moved from daemon A to daemon B, then one render frame's `process_restart_drops` and `hand_over_held_saved_panes`, then `SavedSession::snapshot` and `keep_held_trust_restores`.
+- **Layer:** L1 startup hold, restart cleanup and session save (`src/app/ui.rs`, `tests`): `hold_unlisted_saved_panes` after the event stream moved from daemon A to daemon B, then one render frame's `process_restart_drops` and `hand_over_held_saved_panes`, then `SavedSession::snapshot` and `keep_held_trust_restores`.
 - **Agent:** none (a synthetic saved shell, and a pane, card and record as startup hydration leaves them).
 - **Asserts:** with daemon A's rebuilt shell still on screen when the start holds the saved shell, and the stream already on daemon B, the save after the first frame holds the saved shell once; without the restart, the rebuilt shell stands for the saved one and the save holds it once too.
 - **Does not assert:** the startup path that reaches that state through a real restart (`journal/restore/223` covers it at L2), or a restart that takes a pane later in the run, after it took a held entry (it goes as any pane the restart takes).
@@ -2577,7 +2577,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/269 — A held shell reopened elsewhere stays saved once after its close.
 
-- **Layer:** L1 render frame, close and session save (`src/ui.rs`, `tests`): a card that reaches the dashboard without a New agent form submission, one frame's `hand_over_held_saved_panes`, the Ctrl+W close and its confirmation through `dispatch_action`, then the save as `journal/restore/268`.
+- **Layer:** L1 render frame, close and session save (`src/app/ui.rs`, `tests`): a card that reaches the dashboard without a New agent form submission, one frame's `hand_over_held_saved_panes`, the Ctrl+W close and its confirmation through `dispatch_action`, then the save as `journal/restore/268`.
 - **Agent:** none (synthetic saved shells and card).
 - **Asserts:** with two alike saved shells held back by a failed listing and one of them reopened elsewhere, the pane takes neither: a save holds the two saved shells once each, and not the open one beside them; after the person closes the reopened card, the save still holds the two saved shells.
 - **Does not assert:** which client or path opened the pane (the desktop app, the Interrupted list, a schedule and the CLI all reach the TUI as such a card), or an L2 run (`journal/restore/275` is one).
@@ -2585,7 +2585,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/270 — A held shell reopened elsewhere and renamed is saved once, as it was.
 
-- **Layer:** L1 render frame, rename and session save (`src/ui.rs`, `tests`): as `journal/restore/269`, with `commit_rename` on the card instead of the close.
+- **Layer:** L1 render frame, rename and session save (`src/app/ui.rs`, `tests`): as `journal/restore/269`, with `commit_rename` on the card instead of the close.
 - **Agent:** none (a synthetic saved shell and card).
 - **Asserts:** with a saved shell held back by a failed listing, reopened elsewhere and renamed in the TUI, the open card takes its new name, and the save holds exactly one shell, the saved one under its saved name.
 - **Does not assert:** a rename made in the desktop app, or the daemon learning the new name.
@@ -2601,7 +2601,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/272 — A tab whose start role stopped still stands for its own saved team.
 
-- **Layer:** L1 carry, pane closure, session save and tab close (`src/ui.rs`, `tests`): `carried_saved_teams` and `mark_own_saved_team_tabs`, then `apply_pane_closure` on the start role, `keep_held_trust_restores` and `close_tab_by_index`.
+- **Layer:** L1 carry, pane closure, session save and tab close (`src/app/ui.rs`, `tests`): `carried_saved_teams` and `mark_own_saved_team_tabs`, then `apply_pane_closure` on the start role, `keep_held_trust_restores` and `close_tab_by_index`.
 - **Agent:** none (synthetic saved orchestrations and a real two-role orchestration tab).
 - **Asserts:** with a rebuilt tab holding one of two alike saved teams and the other carried, after the tab's start role stops while its other role runs on, a save still keeps the carried team, and closing the rest of the tab leaves it held.
 - **Does not assert:** a partial close that stopped the start role but failed to stop a worker (the same tab-level mark decides it), or an L2 run.
@@ -2609,7 +2609,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/273 — A new start-role pane keeps the tab standing for its own saved team.
 
-- **Layer:** L1 carry and session save (`src/ui.rs`, `tests`): as `journal/restore/272`, with the tab's start role moved to a new pane that carries the tab's saved snapshot, then `keep_held_trust_restores`.
+- **Layer:** L1 carry and session save (`src/app/ui.rs`, `tests`): as `journal/restore/272`, with the tab's start role moved to a new pane that carries the tab's saved snapshot, then `keep_held_trust_restores`.
 - **Agent:** none (synthetic saved orchestrations and a real orchestration tab).
 - **Asserts:** a save keeps both the tab, through its new start-role pane, and the carried team.
 - **Does not assert:** how a start role comes to run in a new pane, or an L2 run.
@@ -2617,7 +2617,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/274 — One listed team stands for one of two alike saved teams.
 
-- **Layer:** L1 cold-start verdict and carry (`src/ui.rs`, `saved_restore_tests`): `SavedTeamDecider::verdict` for each saved tab in turn, then `carried_saved_teams`.
+- **Layer:** L1 cold-start verdict and carry (`src/app/ui.rs`, `saved_restore_tests`): `SavedTeamDecider::verdict` for each saved tab in turn, then `carried_saved_teams`.
 - **Agent:** none (synthetic saved orchestrations and a synthetic Interrupted work list).
 - **Asserts:** with two saved tabs of one team alike, each with its own task, and a list showing that team as one item, the first is left to the daemon and the second is held and carried with its own task; with the team listed as two items, both are left to the daemon and nothing is carried.
 - **Does not assert:** the status-line warning that names the held team, the startup loop's other paths, or an L2 run.
@@ -2633,7 +2633,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/276 — A pane the TUI keeps no record of takes no held pane.
 
-- **Layer:** L1 render frame, close and session save (`src/ui.rs`, `tests`): as `journal/restore/269`, with a Claude card.
+- **Layer:** L1 render frame, close and session save (`src/app/ui.rs`, `tests`): as `journal/restore/269`, with a Claude card.
 - **Agent:** none (synthetic saved panes and card).
 - **Asserts:** with saved panes of one folder and name held (`claude --model opus` and `claude --model haiku`; `claude --model opus` alone; a plain shell; a bare `claude`), a Claude card of that folder and name opened outside the New agent form takes none of them, a save holds each held pane once, and so does a save after the person closes the card.
 - **Does not assert:** a pane opened from the New agent form (`journal/restore/260`-`262` cover it), or an L2 run.
@@ -2641,7 +2641,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/277 — A card that shows its agent later takes no held pane.
 
-- **Layer:** L1 render frames, close and session save (`src/ui.rs`, `tests`): as `journal/restore/269`, with the card's agent changed between two frames.
+- **Layer:** L1 render frames, close and session save (`src/app/ui.rs`, `tests`): as `journal/restore/269`, with the card's agent changed between two frames.
 - **Agent:** none (a synthetic saved Claude pane and card).
 - **Asserts:** a card opened outside the New agent form takes a held `claude` pane neither while it shows no agent nor once it shows Claude, and after the person closes it a save holds the saved `claude` pane once, as it was.
 - **Does not assert:** a real hook identifying the agent, or an L2 run.
@@ -2649,7 +2649,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/278 — A save before the restart cleanup holds the saved shell once.
 
-- **Layer:** L1 session save (`src/ui.rs`, `tests`): `build_session_snapshot`, the builder both the coalesced save and the final save (a terminal hangup's included) use, before the frame's `process_restart_drops`, then the frame and the save as `journal/restore/268`.
+- **Layer:** L1 session save (`src/app/ui.rs`, `tests`): `build_session_snapshot`, the builder both the coalesced save and the final save (a terminal hangup's included) use, before the frame's `process_restart_drops`, then the frame and the save as `journal/restore/268`.
 - **Agent:** none (a synthetic saved shell, and a pane, card and record as startup hydration leaves them).
 - **Asserts:** with daemon A's rebuilt shell on screen, the stream already on daemon B and the saved shell held, a save before the restart cleanup holds the saved shell once, and so does the save after it.
 - **Does not assert:** a real terminal hangup, or a PTY run.
@@ -2657,7 +2657,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/279 — A partly restored team stands for one of two alike saved teams.
 
-- **Layer:** L1 cold-start verdict and carry (`src/ui.rs`, `saved_restore_tests`): as `journal/restore/274`, with one tab rebuilt from the daemon under an orchestration instance and the list's item naming an instance on its role.
+- **Layer:** L1 cold-start verdict and carry (`src/app/ui.rs`, `saved_restore_tests`): as `journal/restore/274`, with one tab rebuilt from the daemon under an orchestration instance and the list's item naming an instance on its role.
 - **Agent:** none (synthetic saved orchestrations, a synthetic rebuilt tab and a synthetic Interrupted work list).
 - **Asserts:** with two saved tabs of one team alike, each with its own task, the team's tab open and its unreturned role listed under the same instance, the first saved tab is left to the daemon and the second is held and carried with its own task; the same when the listed role names no instance (an older daemon); with the listed role naming another instance, both are left to the daemon and nothing is carried.
 - **Does not assert:** the status-line warning that names the held team, the daemon's list carrying the instance (`journal/restore/002`'s seated case does), or an L2 run.
@@ -2665,7 +2665,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/280 — A save before the restart cleanup keeps a pane the cleanup keeps.
 
-- **Layer:** L1 session save and restart cleanup (`src/ui.rs`, `tests`): `build_session_snapshot` before the frame's `process_restart_drops` and after it, with a pane controller that reports the pane's attachment and the process it is on; both read the cleanup's one plan (`plan_restart_cleanup`).
+- **Layer:** L1 session save and restart cleanup (`src/app/ui.rs`, `tests`): `build_session_snapshot` before the frame's `process_restart_drops` and after it, with a pane controller that reports the pane's attachment and the process it is on; both read the cleanup's one plan (`plan_restart_cleanup`).
 - **Agent:** none (a synthetic recorded Claude pane, a card from daemon A, and a held placeholder from daemon C).
 - **Asserts:** with A's card on the pane dropped when the stream moved to daemon B, and the pane already attached to an agent of daemon C whose card is held for the stream, the restart cleanup keeps the pane's record, and a save before the cleanup and a save after it each hold the pane once.
 - **Does not assert:** three real daemon processes, or a PTY run.
@@ -2673,7 +2673,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/281 — A restart cleanup cleans up after every card it takes.
 
-- **Layer:** L1 restart cleanup and session save (`src/ui.rs`, `tests`): `process_restart_drops` with a pane controller whose first read of a pane's process queues a write of the event subscriber's on the state lock (learning daemon C, as `event_subscriber` does on a new process), then `build_session_snapshot`, another `process_restart_drops` and another save.
+- **Layer:** L1 restart cleanup and session save (`src/app/ui.rs`, `tests`): `process_restart_drops` with a pane controller whose first read of a pane's process queues a write of the event subscriber's on the state lock (learning daemon C, as `event_subscriber` does on a new process), then `build_session_snapshot`, another `process_restart_drops` and another save.
 - **Agent:** none (synthetic recorded shells, cards from daemons A and B, and a local attachment on B).
 - **Asserts:** with A's card waiting for the cleanup and the stream moving to daemon C while the cleanup runs, a save after the cleanup holds neither shell; the next frame's cleanup takes B's card, drops B's pane and its record, and a save then holds neither shell; the notice names both shells.
 - **Does not assert:** three real daemon processes, a real terminal hangup, or a PTY run.
@@ -2681,7 +2681,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/282 — The save on the way out holds no pane a restart took meanwhile.
 
-- **Layer:** L1 final session save and restart cleanup (`src/ui.rs`, `tests`): `final_session_snapshot`, which the save after the render loop writes, with a pane controller whose first read of the panes lost to a restart made while the state lock is held queues a write of the event subscriber's on that lock (learning daemon B, as `event_subscriber` does on a new process).
+- **Layer:** L1 final session save and restart cleanup (`src/app/ui.rs`, `tests`): `final_session_snapshot`, which the save after the render loop writes, with a pane controller whose first read of the panes lost to a restart made while the state lock is held queues a write of the event subscriber's on that lock (learning daemon B, as `event_subscriber` does on a new process).
 - **Agent:** none (a synthetic recorded shell, a card from daemon A, and a local attachment on A).
 - **Asserts:** with nothing waiting for the restart cleanup and the stream moving to daemon B while the save on the way out reads the state, the session it returns holds no shell, the shell's pane is dropped with its card, and its record goes.
 - **Does not assert:** that the session reaches the file on disk, a real terminal hangup, two real daemon processes, a card queued after the save's last look, or a PTY run.
@@ -2689,7 +2689,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/283 — The save on the way out sees a card queued while it checks whether to run again.
 
-- **Layer:** L1 final session save and restart cleanup (`src/ui.rs`, `tests`): `final_session_snapshot` with a pane controller whose second read of the panes lost to a restart made without the state lock (the check after the session is built; the first is the restart cleanup's) runs the event subscriber's write learning daemon B, which queues the shell's card.
+- **Layer:** L1 final session save and restart cleanup (`src/app/ui.rs`, `tests`): `final_session_snapshot` with a pane controller whose second read of the panes lost to a restart made without the state lock (the check after the session is built; the first is the restart cleanup's) runs the event subscriber's write learning daemon B, which queues the shell's card.
 - **Agent:** none (a synthetic recorded shell, a card from daemon A, and a local attachment on A).
 - **Asserts:** the card is queued during the check, and the session the save returns holds no shell, the shell's pane is dropped with its card, and its record goes.
 - **Does not assert:** that the session reaches the file on disk, a card queued after the check, the cap on attempts, two real daemon processes, or a PTY run.
@@ -2697,7 +2697,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/284 — The save on the way out saves no position on a tab and pane a restart took.
 
-- **Layer:** L1 final session save and restart cleanup (`src/ui.rs`, `tests`): `final_session_snapshot` with a one-role orchestration tab, active, whose role pane is attached on daemon A, after `track_session_focus` remembered that position as a frame does.
+- **Layer:** L1 final session save and restart cleanup (`src/app/ui.rs`, `tests`): `final_session_snapshot` with a one-role orchestration tab, active, whose role pane is attached on daemon A, after `track_session_focus` remembered that position as a frame does.
 - **Agent:** none (a synthetic card from daemon A and a local attachment on A).
 - **Asserts:** with daemon B's restart queuing the role's card before the save, the cleanup drops the orchestration tab with its pane, and the session the save returns carries no position.
 - **Does not assert:** that the session reaches the file on disk, what a restore does with a position, a tab that keeps another live pane, or a PTY run.
@@ -2825,7 +2825,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/300 — A refused restore names the agent in both clients.
 
-- **Layer:** L1 render of the interrupted-work list (`tests/render_interrupted_work.rs`), fast tier; the desktop's half is `desktop/src/components/InterruptedWork.test.tsx` ("confirms … exactly once while pending"), and the command line's is in `src/interrupted_cli_tests.rs`.
+- **Layer:** L1 render of the interrupted-work list (`tests/render_interrupted_work.rs`), fast tier; the desktop's half is `desktop/src/components/InterruptedWork.test.tsx` ("confirms … exactly once while pending"), and the command line's is in `src/app/interrupted_cli_tests.rs`.
 - **Agent:** none.
 - **Asserts:** a restore refused `not-recorded` shows the agent's name before the reason and the attempt's id nowhere. The command line keeps the id.
 - **Does not assert:** an agent the open list no longer has, which is still shown by its id.
@@ -2841,7 +2841,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/302 — A refused Start over of a dispatched team's lead shows the reason in every client.
 
-- **Layer:** L1 `TestBackend` through `run_interrupted_work_seam` at 80x24 (`tests/render_interrupted_work.rs`), fast tier. The command line's half is `a_refused_start_over_of_a_teams_lead_says_why` (`src/interrupted_cli_tests.rs`), and the real command's is journal/restore/014; the desktop's is in `desktop/src/lib/interruptedWork.test.ts`.
+- **Layer:** L1 `TestBackend` through `run_interrupted_work_seam` at 80x24 (`tests/render_interrupted_work.rs`), fast tier. The command line's half is `a_refused_start_over_of_a_teams_lead_says_why` (`src/app/interrupted_cli_tests.rs`), and the real command's is journal/restore/014; the desktop's is in `desktop/src/lib/interruptedWork.test.ts`.
 - **Agent:** none; injected `team-not-approved` refusals (PRD #2828).
 - **Asserts:** the list shows the whole reason, the approval command included, for a team that is not approved and for one gone from `.dot-agent-deck.toml`, and keeps its key hints.
 - **Does not assert:** that the command copies as one line from the TUI, which wraps it.
@@ -2961,7 +2961,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/159 — Delayed startup hydration brings back no card for a replaced agent.
 
-- **Layer:** L1 state-level startup hydration, fast tier (`src/ui.rs`, `src/state.rs`).
+- **Layer:** L1 state-level startup hydration, fast tier (`src/app/ui.rs`, `src/state.rs`).
 - **Agent:** synthetic Claude Code session starts and launch-warning notices; no process spawned.
 - **Asserts:** a startup listing naming a warned agent A on a pane, seeded after the same daemon streamed agent B starting there with B's own launch decision, leaves B's card alone on the pane with B's warning or none, and draws no card for A, whether or not the stream had shown A before B.
 - **Does not assert:** the desktop's fleet view, a reattach's resync path, or a listing from another daemon process.
@@ -2969,7 +2969,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/166 — A nested non-resumable agent preserves its running parent's warning.
 
-- **Layer:** L1 public launch reducer, fast tier (`tests/restore_warning.rs`), plus L1 state and TestBackend dashboard rendering (`src/ui.rs`).
+- **Layer:** L1 public launch reducer, fast tier (`tests/restore_warning.rs`), plus L1 state and TestBackend dashboard rendering (`src/app/ui.rs`).
 - **Agent:** synthetic Pi or Claude reports followed by a non-resumable agent's in the same untyped launcher pane; no process spawned.
 - **Asserts:** an ordinary Idle report of the nested agent or subagent-marked SessionStart keeps the still-running absolute-path parent's `outside-launcher` decision. Both map to the same reducer inputs as test 138's sequential report, so the decision is kept for both and the card hides it instead: while the nested agent is the pane's latest reporter the dashboard card shows no launcher warning, including on a TUI hydrated from the daemon's listing (whose snapshot names it as the reporter), and the warning is back once Pi reports again.
 - **Does not assert:** real nested-agent hook delivery, the desktop tile (covered by `agent_view::tests::a_non_resumable_reporter_hides_the_launch_warning_on_the_tile`), or a way to attribute a nested agent's report to its parent, which the deck does not have.
@@ -2977,7 +2977,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/167 — Startup hydration shows the live replacement even without its streamed start.
 
-- **Layer:** L1 startup hydration and TestBackend dashboard rendering, fast tier (`src/ui.rs`).
+- **Layer:** L1 startup hydration and TestBackend dashboard rendering, fast tier (`src/app/ui.rs`).
 - **Agent:** synthetic Claude session starts, launch-warning notices and a listed replacement; no process spawned.
 - **Asserts:** after streamed A is replaced by listed B on the same daemon and pane, the dashboard immediately shows B's directory alone with B's own warning or none, opposite to A's decision. B remains visible when its start never arrives and gap recovery lists it again; eventual B delivery is the control.
 - **Does not assert:** daemon/listing/subscriber scheduling, actual frame loss, real agents or desktop rendering; test 159 covers listed A followed by streamed B.
@@ -2985,7 +2985,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/174 — Shell activity preserves the latest real reporter's warning visibility.
 
-- **Layer:** L1 TestBackend dashboard rendering (`src/ui.rs`) and desktop tile DTO (`desktop/src-tauri/src/agent_view.rs`), fast tier.
+- **Layer:** L1 TestBackend dashboard rendering (`src/app/ui.rs`) and desktop tile DTO (`desktop/src-tauri/src/agent_view.rs`), fast tier.
 - **Agent:** synthetic Pi and non-resumable agent reports followed by sixty agent-less ShellBusy/ShellIdle events; no process spawned.
 - **Asserts:** a warned Pi followed by the non-resumable agent stays unwarned after journal churn without a pinned reporter; a TUI hydrated or desktop fetched while that agent last reported, followed by Pi, stays warned after the same churn. Pre-churn rendered/DTO controls pin the expected visibility.
 - **Does not assert:** live shell monitoring, actual nested-agent hook delivery or desktop webview rendering.
@@ -2993,7 +2993,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/175 — An unattested card cannot obstruct the reconnect listing's registry agent.
 
-- **Layer:** L1 provenance classification, stream admission and TestBackend dashboard rendering (`src/ui.rs`), fast tier.
+- **Layer:** L1 provenance classification, stream admission and TestBackend dashboard rendering (`src/app/ui.rs`), fast tier.
 - **Agent:** synthetic outside Claude Code report with id `50` or `zzzz`, admitted as Unattested against an empty registry, and listed registry agent `1`; no process spawned.
 - **Asserts:** after the outside card learns the named relaying stream's incarnation, same-process gap recovery lists agent `1` without delivering its start and draws its directory alone with its own warning or none, opposite to the outside card's decision.
 - **Does not assert:** hook-socket transport, actual disconnected delivery, registry process spawning or desktop rendering.
@@ -3001,7 +3001,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/182 — Delayed startup hydration preserves a newer reporter's warning.
 
-- **Layer:** L1 reconnect carding, startup hydration and TestBackend dashboard rendering (`src/ui.rs`), fast tier.
+- **Layer:** L1 reconnect carding, startup hydration and TestBackend dashboard rendering (`src/app/ui.rs`), fast tier.
 - **Agent:** synthetic snapshot of a non-resumable agent and a strictly newer Pi Idle report in one untyped launcher pane, registry agent `7` and one named daemon incarnation; no process spawned.
 - **Asserts:** reconnect creates the card from the captured snapshot with its stored Pi-launch warning hidden, a newer Pi report makes the warning visible, and applying the delayed startup snapshot keeps that warning visible. The same sequence without the delayed snapshot is the control, and the launcher card remains visible in both cases.
 - **Does not assert:** live subscriber/startup scheduling, hook transport, a different daemon incarnation or desktop webview rendering.
@@ -3009,7 +3009,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/189 — Delayed startup hydration preserves a successor daemon's warning with reused ids.
 
-- **Layer:** L1 reconnect carding, startup hydration and TestBackend dashboard rendering (`src/ui.rs`), fast tier.
+- **Layer:** L1 reconnect carding, startup hydration and TestBackend dashboard rendering (`src/app/ui.rs`), fast tier.
 - **Agent:** synthetic Claude Code listing and launch-warning notice from named daemon B after startup captured named daemon A; both use registry agent `7` and pane `1`; no process spawned.
 - **Asserts:** B's card keeps its own visible warning or lack of warning after delayed A hydration carrying the opposite decision, both under the placeholder key and under a streamed conversation key. B's directory remains visible and A's remains absent; the same cases without delayed hydration are controls.
 - **Does not assert:** live subscriber/startup scheduling, daemon transport, real agents or desktop rendering.
@@ -3049,7 +3049,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/164 — An unread automatic result preserves a later non-automatic restart's stopped notice.
 
-- **Layer:** L1 desktop render and dismiss controls (`desktop/src/RestartNoticePerDeck.test.tsx`), TUI production restart-drop/key/render unit harness (`src/ui.rs`, test module).
+- **Layer:** L1 desktop render and dismiss controls (`desktop/src/RestartNoticePerDeck.test.tsx`), TUI production restart-drop/key/render unit harness (`src/app/ui.rs`, test module).
 - **Agent:** none; injected fleet snapshots and automatic-restore status.
 - **Asserts:** an unread automatic outcome from process B stays visible when process C starts with automatic restore off; beta, which ran under B, is also named as stopped, and dismissing B's automatic outcome preserves beta's stopped notice. The TUI footer and opened notice name beta, and the dismiss key preserves its later stopped notice.
 - **Does not assert:** daemon persistence or actual agent restarts.
@@ -3097,7 +3097,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/172 — Pane-first restart detection preserves later stopped agents beside an older automatic notice.
 
-- **Layer:** L1 TUI real pane controller, restart fixture, production restart-drop/key/render harness (`src/ui.rs`, test module).
+- **Layer:** L1 TUI real pane controller, restart fixture, production restart-drop/key/render harness (`src/app/ui.rs`, test module).
 - **Agent:** synthetic pane fixture, no credential.
 - **Asserts:** an unread automatic result from A survives a restart into B with restore off, and beta started under B remains named when its pane detects C before the stream; the footer, opened notice, first dismiss key and later stream catch-up all preserve beta.
 - **Does not assert:** live-daemon persistence or desktop pane-loss ordering; the desktop derives stopped notices solely from fleet incarnation changes, with no independent terminal-loss input.
@@ -3105,7 +3105,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/173 — Queued restarts keep each stopped agent associated with its own restart.
 
-- **Layer:** L1 TUI queued stream drops and production restart-drop/key/render harness (`src/ui.rs`, test module).
+- **Layer:** L1 TUI queued stream drops and production restart-drop/key/render harness (`src/app/ui.rs`, test module).
 - **Agent:** none; injected cards and stream incarnations.
 - **Asserts:** beta stopped by B-to-C and gamma stopped by C-to-D are both named when processed together; D's automatic result for gamma leaves beta in the footer and opened notice and after the first dismiss key.
 - **Does not assert:** actual daemon restarts or agent restoration.
@@ -3268,7 +3268,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/180 — Missing an intermediate restart cannot hide or dismiss an unrelated stopped agent.
 
-- **Layer:** L1 TUI production restart-drop/key/render harness (`src/ui.rs`, test module) and desktop DOM render/dismiss vitest (`desktop/src/RestartNoticePerDeck.test.tsx`).
+- **Layer:** L1 TUI production restart-drop/key/render harness (`src/app/ui.rs`, test module) and desktop DOM render/dismiss vitest (`desktop/src/RestartNoticePerDeck.test.tsx`).
 - **Agent:** none; client observations B and D, with C deliberately never delivered.
 - **Asserts:** beta seen running on B remains visibly stopped beside D's automatic gamma-only result, including the TUI footer and opened notice; the first c or dismissal of gamma's desktop toast preserves beta. Desktop covers both the shown and after-dismissal checkpoints.
 - **Does not assert:** daemon persistence or planner decisions; C's off decision for B and gamma's start on C are the fixture premise, not snapshots secretly delivered to the client.
@@ -3701,28 +3701,28 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 #### dashboard/order
 
 ##### dashboard/order/001 — Agents the desktop app or `dispatch` created are listed in creation order (issue #1507).
-- **Layer:** L1 (in-module `src/ui.rs` test: `render_frame` into a ratatui `TestBackend`, inline `insta` snapshot of the card order).
+- **Layer:** L1 (in-module `src/app/ui.rs` test: `render_frame` into a ratatui `TestBackend`, inline `insta` snapshot of the card order).
 - **Agent:** none (twelve synthetic agents seeded through the TUI's startup hydration path, `AppState::seed_hydrated_session`, with daemon agent ids `1`..`12`).
 - **Asserts:** a desktop-created dispatcher (`desktop-9ff5ffc73955d0fe-0`) and eleven dispatched units (`sched-dispatch-…-N`), none with a numeric pane id, are drawn top to bottom in the order the daemon created them — dispatcher first — and a second render draws the same order. Before the fix every non-numeric pane id sorted as `u64::MAX`, so all twelve tied and took `HashMap` order; with twelve agents that matches creation order with odds of 1 in 12!.
 - **Does not assert:** the desktop app's own order (it renders the daemon's `ListAgents` order, which is sorted by the same numeric agent id); agents surfaced live to an already-attached TUI rather than hydrated (`dashboard/order/004`); filtering (`dashboard/filter/*`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/order/002 — TUI-created panes and daemon-spawned agents interleave in creation order (issue #1507).
-- **Layer:** L1 (in-module `src/ui.rs` test: `render_frame` into a ratatui `TestBackend`, inline `insta` snapshot of the card order).
+- **Layer:** L1 (in-module `src/app/ui.rs` test: `render_frame` into a ratatui `TestBackend`, inline `insta` snapshot of the card order).
 - **Agent:** none (five synthetic hydrated agents).
 - **Asserts:** agents created from the TUI (numeric pane ids `0`, `1`), the desktop app and `dispatch`, interleaved in time, are drawn in creation order rather than with every numeric pane first; and daemon agent id `10` is drawn after `9`, i.e. ids compare as numbers, as the daemon's own list does.
 - **Does not assert:** sessions with no daemon agent id (hook-only sessions from a legacy hook script), which keep the old pane-id / start-time fallback after every agent that has one.
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/order/003 — An orchestration tab keeps role order even when a role was respawned (issue #1507 control).
-- **Layer:** L1 (in-module `src/ui.rs` test on `filter_sessions` + `sort_by_role_order`, the same two steps the main loop scopes an orchestration tab with).
+- **Layer:** L1 (in-module `src/app/ui.rs` test on `filter_sessions` + `sort_by_role_order`, the same two steps the main loop scopes an orchestration tab with).
 - **Agent:** none (three synthetic role sessions).
 - **Asserts:** with an orchestrator that carries the newest daemon agent id of its three roles (a `clear = true` respawn), creation order alone puts it last, and the tab's role-order sort still puts it first, followed by the other roles in config order.
 - **Does not assert:** the rendered orchestration tab (`tabs/orchestration/*`); the respawn itself.
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/order/004 — An agent the daemon surfaces live to an attached TUI takes its creation position before its first hook (issue #1507).
-- **Layer:** L1 (in-module `src/ui.rs` test: the daemon's real `spawn::surface_attach_started_agent` broadcast applied through `AppState::apply_event`, then `render_frame` into a ratatui `TestBackend`, inline `insta` snapshot of the card order).
+- **Layer:** L1 (in-module `src/app/ui.rs` test: the daemon's real `spawn::surface_attach_started_agent` broadcast applied through `AppState::apply_event`, then `render_frame` into a ratatui `TestBackend`, inline `insta` snapshot of the card order).
 - **Agent:** none (a hydrated dispatcher, two live-surfaced units that have sent no hook, and a later TUI-created pane).
 - **Asserts:** the cards read dispatcher, unit, unit, TUI pane — the live-surfaced units are placed by the registry id their card-surfacing `SessionStart` names (`SURFACED_AGENT_ID_METADATA_KEY`), while the event's own `agent_id` stays `None`. Control: the same surface without that key, as a daemon predating it sends, falls back after every card that has an id.
 - **Does not assert:** the supersession of the surfaced card by the agent's real `SessionStart` (covered by the `status/supersede/*` tests); a live-surfaced orchestration tab, whose role order `dashboard/order/003` covers.
@@ -3931,7 +3931,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/filter/005 — A filter that matches no card says "No agents match filter." (issue #1369).
-- **Layer:** L1 (in-module `src/ui.rs` test: `render_frame` into a ratatui `TestBackend`, inline `insta` snapshot of the title and message rows).
+- **Layer:** L1 (in-module `src/app/ui.rs` test: `render_frame` into a ratatui `TestBackend`, inline `insta` snapshot of the title and message rows).
 - **Agent:** none (two synthetic dashboard cards).
 - **Asserts:** with two cards and a filter matching neither, the sidebar title reads `dot-agent-deck — 0/2 agent(s)` and the message reads `No agents match filter.` — the glossary's word (#1045), so a return to "sessions" fails the snapshot.
 - **Does not assert:** how the filter is typed or applied (covered by `dashboard/filter/001`-`004`); the zero-agent empty state.
@@ -3942,84 +3942,84 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 The status-line messages the glossary (#1045, PR #1342) reworded, pinned so a later terminology regression fails a test (issue #1369).
 
 ##### dashboard/status-message/001 — The digit-jump to a stale card reports "Removed stale agent" (issue #1369).
-- **Layer:** L1 (in-module `src/ui.rs` test: drives the branch against a mock `PaneController`, then draws the full frame with `render_frame` into a ratatui `TestBackend` and inline-`insta`-snapshots the bottom status row).
+- **Layer:** L1 (in-module `src/app/ui.rs` test: drives the branch against a mock `PaneController`, then draws the full frame with `render_frame` into a ratatui `TestBackend` and inline-`insta`-snapshots the bottom status row).
 - **Agent:** none.
 - **Asserts:** `focus_deck` on a card whose `focus_pane` fails and whose on-demand attach finds nothing removes the card and the status row reads ` COMMAND  Removed stale agent: Pane p0 not found`.
 - **Does not assert:** the attach retry itself (covered by `dashboard/selection/003`, `020` and `021`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/status-message/002 — The digit-jump to a card with no pane reports "No pane linked to agent" (issue #1369).
-- **Layer:** L1 (in-module `src/ui.rs` test: drives the branch against a mock `PaneController`, then draws the full frame with `render_frame` into a ratatui `TestBackend` and inline-`insta`-snapshots the bottom status row).
+- **Layer:** L1 (in-module `src/app/ui.rs` test: drives the branch against a mock `PaneController`, then draws the full frame with `render_frame` into a ratatui `TestBackend` and inline-`insta`-snapshots the bottom status row).
 - **Agent:** none.
 - **Asserts:** `focus_deck` on a live card whose `pane_id` is unset stays in command mode and the status row reads ` COMMAND  No pane linked to agent s0`.
 - **Does not assert:** how a card comes to lack a pane.
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/status-message/003 — Enter on a stale card reports "Removed stale agent" (issue #1369).
-- **Layer:** L1 (in-module `src/ui.rs` test: drives the branch against a mock `PaneController`, then draws the full frame with `render_frame` into a ratatui `TestBackend` and inline-`insta`-snapshots the bottom status row).
+- **Layer:** L1 (in-module `src/app/ui.rs` test: drives the branch against a mock `PaneController`, then draws the full frame with `render_frame` into a ratatui `TestBackend` and inline-`insta`-snapshots the bottom status row).
 - **Agent:** none.
 - **Asserts:** `dispatch_action(Action::Focus, …)` — Enter carries its own copy of the stale-card branch — removes the card and the status row reads ` COMMAND  Removed stale agent: Pane p0 not found`.
 - **Does not assert:** the attach retry itself (covered by `dashboard/selection/020` and `021`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/status-message/004 — Enter on a card with no pane reports "No pane linked to agent" (issue #1369).
-- **Layer:** L1 (in-module `src/ui.rs` test: drives the branch against a mock `PaneController`, then draws the full frame with `render_frame` into a ratatui `TestBackend` and inline-`insta`-snapshots the bottom status row).
+- **Layer:** L1 (in-module `src/app/ui.rs` test: drives the branch against a mock `PaneController`, then draws the full frame with `render_frame` into a ratatui `TestBackend` and inline-`insta`-snapshots the bottom status row).
 - **Agent:** none.
 - **Asserts:** `dispatch_action(Action::Focus, …)` on a live card whose `pane_id` is unset stays in command mode and the status row reads ` COMMAND  No pane linked to agent s0`.
 - **Does not assert:** how a card comes to lack a pane.
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/status-message/005 — Asking for the config-generation prompt with no card selected reports "No active agent to send prompt to." (issue #1369).
-- **Layer:** L1 (in-module `src/ui.rs` test: drives the branch against a mock `PaneController`, then draws the full frame with `render_frame` into a ratatui `TestBackend` and inline-`insta`-snapshots the bottom status row).
+- **Layer:** L1 (in-module `src/app/ui.rs` test: drives the branch against a mock `PaneController`, then draws the full frame with `render_frame` into a ratatui `TestBackend` and inline-`insta`-snapshots the bottom status row).
 - **Agent:** none.
 - **Asserts:** `dispatch_action(Action::RequestConfigGen, …)` with no selected card does not open the prompt and the status row reads ` COMMAND  No active agent to send prompt to.`.
 - **Does not assert:** the prompt itself when a target exists (covered by `dashboard/config-gen`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/status-message/006 — A successful plain-card spawn reports "Created agent … in …" (issue #1369).
-- **Layer:** L1 (in-module `src/ui.rs` test: drives the branch against a mock `PaneController`, then draws the full frame with `render_frame` into a ratatui `TestBackend` and inline-`insta`-snapshots the bottom status row).
+- **Layer:** L1 (in-module `src/app/ui.rs` test: drives the branch against a mock `PaneController`, then draws the full frame with `render_frame` into a ratatui `TestBackend` and inline-`insta`-snapshots the bottom status row).
 - **Agent:** none.
 - **Asserts:** `dispatch_action(Action::SpawnPane(…), …)` for a plain dashboard card that the controller creates enters `PaneInput` and the status row reads ` TYPING  Created agent mock-pane-0 in /work/card` with the `[Command Mode Ctrl+D]` button at its right edge.
 - **Does not assert:** which tab the card lands on (covered by `tabs/spawn/001`-`003`); the mode and orchestration spawn paths.
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/status-message/007 — A refused plain-card spawn reports "New agent failed" (issue #1369).
-- **Layer:** L1 (in-module `src/ui.rs` test: drives the branch against a mock `PaneController`, then draws the full frame with `render_frame` into a ratatui `TestBackend` and inline-`insta`-snapshots the bottom status row).
+- **Layer:** L1 (in-module `src/app/ui.rs` test: drives the branch against a mock `PaneController`, then draws the full frame with `render_frame` into a ratatui `TestBackend` and inline-`insta`-snapshots the bottom status row).
 - **Agent:** none.
 - **Asserts:** `dispatch_action(Action::SpawnPane(…), …)` for a plain dashboard card that the controller refuses does not enter `PaneInput` and the status row reads ` COMMAND  New agent failed: Command failed: daemon refused the start`, the `Command failed:` prefix being `PaneError::CommandFailed`'s own `Display`.
 - **Does not assert:** the orchestration refusal that reopens the form (covered by `orchestration/identity/009`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/status-message/008 — The startup hook install's note is on the status line, and a failure is kept for the exit report (PRD #91).
-- **Layer:** L1 (in-module `src/ui.rs` test: builds the note with `hooks_refresh::startup_note`, puts it on the `UiState` as `run_tui` does at start, then draws the full frame with `render_frame` into a ratatui `TestBackend` and inline-`insta`-snapshots the bottom status row).
+- **Layer:** L1 (in-module `src/app/ui.rs` test: builds the note with `hooks_refresh::startup_note`, puts it on the `UiState` as `run_tui` does at start, then draws the full frame with `render_frame` into a ratatui `TestBackend` and inline-`insta`-snapshots the bottom status row).
 - **Agent:** none.
 - **Asserts:** no note leaves the status line empty; an install that changed Claude Code's hooks reads ` COMMAND  Installed or repaired the deck's hooks for Claude Code.` and keeps nothing for exit; one that could not update them shows `Claude Code's hooks could not be updated: <reason>.` and keeps that line and the fix in `session_warnings`, which the TUI prints on exit; one that could not check Claude Code's version (issue #2946) shows that and keeps it there too.
 - **Does not assert:** that the real startup runs the install before the daemon (`hooks/install/021`); the exit flush itself (`flush_session_warnings` unit tests).
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/status-message/009 — A refused input names why, in the words the desktop shows (PRD #1666 part 3, Q15-2).
-- **Layer:** L1 (in-module `src/ui.rs` test: applies a daemon `KIND_STREAM_REJECT` to a focused pane in typing mode with `apply_stream_rejection_feedback`, then draws the full frame with `render_frame` into a ratatui `TestBackend` and inline-`insta`-snapshots the bottom status row).
+- **Layer:** L1 (in-module `src/app/ui.rs` test: applies a daemon `KIND_STREAM_REJECT` to a focused pane in typing mode with `apply_stream_rejection_feedback`, then draws the full frame with `render_frame` into a ratatui `TestBackend` and inline-`insta`-snapshots the bottom status row).
 - **Agent:** none.
 - **Asserts:** for `exited` and `write-failed` the deck leaves typing mode and the status row reads ` COMMAND  Input not delivered: the agent has exited` and ` COMMAND  Input not delivered: the agent's terminal did not take it`, each equal to `tests/fixtures/inbox-display.json`'s `inputRejected` word, which the desktop's own test (`stream_rejection_notice_uses_the_words_the_tui_shows` in `desktop/src-tauri/src/terminal.rs`) checks its in-tile notice against. For `history-only`, `stale` and `wrong-session` likewise: ` COMMAND  Input not delivered: this agent has no live terminal`, and ` COMMAND  Input not delivered: the agent in this pane was replaced or closed` for both of the others. Trying to type into a history-only or view-only card gives the fixture's `inputUnavailable` words (`Terminal input unavailable: this agent has no live terminal, only its history`, `Terminal input unavailable: this agent has no live terminal`), which the desktop tile's standing notice reads from the same fixture (`desktop/src/lib/terminalInput.test.ts`, `desktop/src/App.test.tsx`).
 - **Does not assert:** that a real daemon sends either reason (the writer's own units in `src/agent_pty.rs`); the desktop's rendering of the notice in xterm.
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/status-message/010 — A refusal longer than the terminal is wrapped, so its end can be read (PRD #2828).
-- **Layer:** L1 (in-module `src/ui.rs` test: drives the refused start against a mock `PaneController`, then draws the full frame with `render_frame` into a ratatui `TestBackend` at 80 and at 180 columns and compares the bottom bar's rows).
+- **Layer:** L1 (in-module `src/app/ui.rs` test: drives the refused start against a mock `PaneController`, then draws the full frame with `render_frame` into a ratatui `TestBackend` at 80 and at 180 columns and compares the bottom bar's rows).
 - **Agent:** none.
 - **Asserts:** in command mode at 80 columns the refusal of a second agent like one the deck just brought back takes the rows it needs and ends with the five minutes to wait; at 180 columns it is one row.
 - **Does not assert:** the status row while typing into a pane, which stays one row beside its button, or a message that needs more than half the screen's rows, whose rest is not shown.
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/status-message/011 — A refused approval, or a refused check of one, is told in the daemon's sentence (PRD #2828).
-- **Layer:** L1 (in-module `src/ui.rs` test: drives the start and the approval against a mock `PaneController`, then draws the full frame with `render_frame` into a ratatui `TestBackend` and compares the status row).
+- **Layer:** L1 (in-module `src/app/ui.rs` test: drives the start and the approval against a mock `PaneController`, then draws the full frame with `render_frame` into a ratatui `TestBackend` and compares the status row).
 - **Agent:** none.
 - **Asserts:** the status row shows why the approval could not be checked, and why it was not recorded, without the `unresolved` code the daemon puts in front.
 - **Does not assert:** the desktop app's dialog and message (`desktop/src/lib/projectTrust.test.tsx`), or the re-arm's refusal (`trust_prompt` unit tests).
 - **Platform coverage:** mac+linux+windows.
 
 ##### dashboard/status-message/012 — An open dialog leaves a wrapped message readable, never only its end (PRD #2828).
-- **Layer:** L1 (in-module `src/ui.rs` tests: draw the full frame with `render_frame` into an 80x24 ratatui `TestBackend`, with a trust prompt opened again by a mock `PaneController` that answers the text changed, with the directory picker and the New Agent form, and with dialogs that end above the message: the restart notice's list and the star prompt at 80x24 and the picker at 60x16; the stop question is drawn at 60x8).
+- **Layer:** L1 (in-module `src/app/ui.rs` tests: draw the full frame with `render_frame` into an 80x24 ratatui `TestBackend`, with a trust prompt opened again by a mock `PaneController` that answers the text changed, with the directory picker and the New Agent form, and with dialogs that end above the message: the restart notice's list and the star prompt at 80x24 and the picker at 60x16; the stop question is drawn at 60x8).
 - **Agent:** none.
 - **Asserts:** a dialog that ends above the message neither moves nor shrinks, and the whole message is shown; a review longer than the screen is laid out above the two-row message, which says "nothing was approved" in full, keeps its approve label and scrolls to its end; the picker is laid out above a message it would cover, where it has room; a dialog that has none keeps its buttons, and the message is cut to its beginning on the bar's last row; the stop question, measured in rows too few for it on every frame, still takes a key once its delay has passed.
 - **Does not assert:** the other dialogs, which take the form's path, the restart notice's rows (`lifecycle/handshake/013`), or that a cut message stays in view when another row, such as the experimental label, is below the bar: a tall dialog can cover it there.
@@ -4059,14 +4059,14 @@ The status-line messages the glossary (#1045, PR #1342) reworded, pinned so a la
 - **Layer:** L2 PTY + vt100, lane 1 (`tests/e2e_remote_rename.rs`): the real TUI and its own sandbox daemon; a second client on the deck's attach socket starts a named agent (`StartAgent`, as the desktop app's New agent does), then sends `SetAgentLabel` with a name and then with none.
 - **Agent:** none (a `sleep 600` agent; no credentials).
 - **Asserts:** the TUI shows the other client's agent as a card under its start name without opening its terminal; with no key pressed and the card never focused, the card then shows the new name, and after the clear it shows neither name.
-- **Does not assert:** a label from a replaced daemon process reaching the successor's cards under reused ids (the units `a_replaced_process_must_not_leave_its_queued_label_for_the_successor` and `a_daemon_label_renames_its_agents_cards_from_the_same_process_only` in `src/state.rs`, and `a_label_from_another_daemon_process_does_not_rename_a_pane_under_reused_ids` in `src/embedded_pane.rs`, cover it), a still-attached predecessor's label reaching its successor's card on the same pane (the units `an_old_attachment_does_not_rename_the_new_agents_card_on_the_same_process`, `a_surfaced_successor_is_not_renamed_by_its_predecessors_label` and `a_replaced_processs_surfaced_agent_does_not_claim_the_successors_card` in `src/state.rs`, and `a_stale_attachment_renames_neither_the_pane_nor_the_new_agents_card` and `a_stale_attachment_renames_no_card_the_daemon_surfaced_for_another_agent` in `src/ui.rs` cover it), a label taken off the queue before the stream moved to a successor process (the units `a_label_from_a_process_the_stream_moved_past_renames_no_card` in `src/state.rs` and `a_drained_label_from_a_replaced_process_renames_nothing_of_its_successor` in `src/ui.rs`), a label looked up before the pane was reattached (`dashboard/rename/008`), the saved workspace (`dashboard/rename/003`, `dashboard/rename/006`), or a rename made while the TUI's event stream is down.
+- **Does not assert:** a label from a replaced daemon process reaching the successor's cards under reused ids (the units `a_replaced_process_must_not_leave_its_queued_label_for_the_successor` and `a_daemon_label_renames_its_agents_cards_from_the_same_process_only` in `src/state.rs`, and `a_label_from_another_daemon_process_does_not_rename_a_pane_under_reused_ids` in `src/embedded_pane.rs`, cover it), a still-attached predecessor's label reaching its successor's card on the same pane (the units `an_old_attachment_does_not_rename_the_new_agents_card_on_the_same_process`, `a_surfaced_successor_is_not_renamed_by_its_predecessors_label` and `a_replaced_processs_surfaced_agent_does_not_claim_the_successors_card` in `src/state.rs`, and `a_stale_attachment_renames_neither_the_pane_nor_the_new_agents_card` and `a_stale_attachment_renames_no_card_the_daemon_surfaced_for_another_agent` in `src/app/ui.rs` cover it), a label taken off the queue before the stream moved to a successor process (the units `a_label_from_a_process_the_stream_moved_past_renames_no_card` in `src/state.rs` and `a_drained_label_from_a_replaced_process_renames_nothing_of_its_successor` in `src/app/ui.rs`), a label looked up before the pane was reattached (`dashboard/rename/008`), the saved workspace (`dashboard/rename/003`, `dashboard/rename/006`), or a rename made while the TUI's event stream is down.
 - **Platform coverage:** mac+linux.
 
 ##### dashboard/rename/006 — A name another client clears is saved cleared, not under the name the pane had before.
 - **Layer:** L2 PTY + vt100, lane 1 (`tests/e2e_remote_rename.rs`): the real TUI and its own sandbox daemon, its saved workspace redirected (`DOT_AGENT_DECK_SESSION`); a second client on the deck's attach socket sends `SetAgentLabel` with a name and then with none, as the desktop app's Rename does.
 - **Agent:** none (a `sleep 600` pane; no credentials).
 - **Asserts:** a pane opened under `person-name` is saved under it; after the other client's rename the card shows and the workspace saves `remote-name`; after its clear the card shows neither name and the saved workspace holds the pane with an empty name and neither old name.
-- **Does not assert:** a restore from that saved workspace (the saved name is what a restore reads, `session/restore/*`), a clear made in the TUI (`dashboard/rename/007`), or the L1 seam (`a_cleared_name_leaves_the_saved_pane_without_it` in `src/ui.rs`, which also covers a refused rename taken back to no name).
+- **Does not assert:** a restore from that saved workspace (the saved name is what a restore reads, `session/restore/*`), a clear made in the TUI (`dashboard/rename/007`), or the L1 seam (`a_cleared_name_leaves_the_saved_pane_without_it` in `src/app/ui.rs`, which also covers a refused rename taken back to no name).
 - **Platform coverage:** mac+linux.
 
 ##### dashboard/rename/007 — A name cleared in the TUI is saved cleared, not under the name the pane had before.
@@ -4080,7 +4080,7 @@ The status-line messages the glossary (#1045, PR #1342) reworded, pinned so a la
 - **Layer:** L2 process integration, lane 1 (`tests/e2e_remote_rename.rs`): the real TUI's sandbox daemon and a real `EmbeddedPaneController` on its attach socket, whose own IO worker reattaches the pane; a second client stops the pane's agent and starts a successor under the same pane id (`StopAgent`, `StartAgent`).
 - **Agent:** none (`printf …; sleep 600` panes; no credentials).
 - **Asserts:** the pane attached to the old agent is found for that agent's label; after the controller's IO worker has reattached the pane to the successor, committing the label found before (`rename_from_daemon`) answers `Refused` and the pane keeps the title it had.
-- **Does not assert:** the render loop naturally reaching that interleaving (the lookup and the commit are ordered by hand around a real reattach), the TUI's dashboard or saved names (the L1 units in `src/ui.rs` named under `dashboard/rename/005` cover the render loop's half), or the controller's check alone (`a_daemon_rename_is_refused_unless_the_pane_is_still_attached_to_its_agent` in `src/embedded_pane.rs`).
+- **Does not assert:** the render loop naturally reaching that interleaving (the lookup and the commit are ordered by hand around a real reattach), the TUI's dashboard or saved names (the L1 units in `src/app/ui.rs` named under `dashboard/rename/005` cover the render loop's half), or the controller's check alone (`a_daemon_rename_is_refused_unless_the_pane_is_still_attached_to_its_agent` in `src/embedded_pane.rs`).
 - **Platform coverage:** mac+linux.
 
 #### dashboard/help
@@ -4194,11 +4194,11 @@ The attached deck's host measurements, supplied by the daemon. Desktop browser c
 - **Layer:** L1, in-process action dispatch and rendered status row.
 - **Agent:** none.
 - **Asserts:** confirming generation shows the shared upgrade message and posts no locally composed fallback prompt; an unopened pane sends the agent identity captured when the dialog opened even if the card changes before Yes; a daemon refusal and a silent-daemon timeout show exactly the desktop's shared client error sentence in the status.
-- **Tests:** `config_gen_001_older_daemon_shows_upgrade_without_posting_a_fallback`, `config_gen_001_confirmation_keeps_the_agent_it_opened_for`, `config_gen_001_refusal_uses_the_desktop_failure_sentence`, and `config_gen_001_timeout_uses_the_desktop_failure_sentence` in `src/ui.rs`; mouse/keyboard dispatch and a scripted daemon exercise the real controller.
+- **Tests:** `config_gen_001_older_daemon_shows_upgrade_without_posting_a_fallback`, `config_gen_001_confirmation_keeps_the_agent_it_opened_for`, `config_gen_001_refusal_uses_the_desktop_failure_sentence`, and `config_gen_001_timeout_uses_the_desktop_failure_sentence` in `src/app/ui.rs`; mouse/keyboard dispatch and a scripted daemon exercise the real controller.
 - **Does not assert:** successful delivery (covered by `inbox/route/007`) or the shared-client capability gate (`daemon/config-gen/004`).
 - **Platform coverage:** mac+linux.
 
-The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in `src/ui.rs` also renders a daemon-hydrated card for absent, false, and true `project_config_exists` values, presses `g`, and checks the Generate/Update footer, dialog title, neutral Yes/No choices and existing-config question. The true case has an insta snapshot; no client-local filesystem inference is used.
+The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in `src/app/ui.rs` also renders a daemon-hydrated card for absent, false, and true `project_config_exists` values, presses `g`, and checks the Generate/Update footer, dialog title, neutral Yes/No choices and existing-config question. The true case has an insta snapshot; no client-local filesystem inference is used.
 
 ##### dashboard/config-gen/002 — Existing disabled automatic-prompt settings and recorded Never state remain readable.
 - **Layer:** pure-data, fast tier.
@@ -4469,7 +4469,7 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Layer:** L1 (two `SyntheticAgent` generations on one pane, applied through `AppState::apply_event`).
 - **Agent:** synthetic Pi identity (the only shipped agent with no `SessionStart`).
 - **Asserts:** after a `clear = true` respawn mints a new `agent_id`, the outgoing generation's card is retired by the incoming generation's first `agent-event` (`Thinking`), leaving exactly one session on the pane, carrying the new `agent_id`.
-- **Does not assert:** repeated respawns after the initial spawn-time placeholder → first-respawn transition (`status/supersede/005` covers the stable producer id reused by later generations); the orchestration deck's rendering of the duplicate (the unreachable-highlight consequence is pinned by the `sync_and_derive_selection` unit tests in `src/tab.rs`); the Pi extension's own state mapping (TS unit tests).
+- **Does not assert:** repeated respawns after the initial spawn-time placeholder → first-respawn transition (`status/supersede/005` covers the stable producer id reused by later generations); the orchestration deck's rendering of the duplicate (the unreachable-highlight consequence is pinned by the `sync_and_derive_selection` unit tests in `src/app/tab.rs`); the Pi extension's own state mapping (TS unit tests).
 - **Platform coverage:** mac+linux+windows.
 
 ##### status/agent-event/006 — A delayed event from the OUTGOING agent does not retire the incoming agent's live card.
@@ -4912,7 +4912,7 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Platform coverage:** mac+linux.
 
 ##### status/waiting/005 — Every reader of busy-versus-idle decides Waiting by one rule: its prompt is free, but its work is not done (issue #1757).
-- **Layer:** L1 unit (`waiting_status.rs`, `render_dashboard.rs`, `src/doorbell.rs`, `src/daemon_status.rs`; fast tier).
+- **Layer:** L1 unit (`waiting_status.rs`, `render_dashboard.rs`, `src/doorbell.rs`, `src/app/daemon_status.rs`; fast tier).
 - **Agent:** none.
 - **Asserts:** the bell never rings for Waiting, even with every switch on; its card's status dot does not blink where an Idle card's does; the close refusal counts it as busy; it has its own colour and ranks between the working states and Idle; telemetry publishes `awaiting_command` while Needs input keeps `waiting`; `daemon status` prints and publishes `Waiting` with schema version 2; the doorbell treats a Waiting agent as idle, and its queued messages as a stalled wake rather than one its status explains.
 - **Does not assert:** the doorbell loop's `working` hold fact (no seam reaches it below the running loop), the bell firing on the later Waiting → Idle edge (010), or the desktop (desktop tests).
@@ -4960,7 +4960,7 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Platform coverage:** linux (run locally; lane 2 runs nowhere in CI).
 
 ##### status/waiting/010 — The bell does not ring on the step to Waiting, and rings on its later step to Idle (issue #1757).
-- **Layer:** L1 unit (`src/ui.rs`, fast tier).
+- **Layer:** L1 unit (`src/app/ui.rs`, fast tier).
 - **Agent:** none; session fixtures fed to the TUI's bell transition check.
 - **Asserts:** with the idle bell on, Working → Waiting rings nothing and the later Waiting → Idle rings.
 - **Does not assert:** the terminal bell write, the desktop's notifications.
@@ -5025,7 +5025,7 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Platform coverage:** mac+linux+windows.
 
 ##### status/waiting/019 — A turn that ends as Waiting rings the idle bell once, at its final Idle (issue #1757).
-- **Layer:** L1 unit (`src/ui.rs`, fast tier).
+- **Layer:** L1 unit (`src/app/ui.rs`, fast tier).
 - **Agent:** none; one session fixture fed to the TUI's bell transition check every 100 ms on an injected clock, following the daemon's sequence for a command first sampled after the turn's `Idle`.
 - **Asserts:** with the idle bell on, Working → Idle → (500 ms later) Waiting → Idle rings exactly once, at the final Idle; through the first Idle the card is held as settling, which draws a steady dot; a plain Working → Idle rings once it has stayed Idle for the settle window (`bell_respects_config_toggle_on`).
 - **Does not assert:** the terminal bell write, the rendered dot on a live grid (the settling card's lit tick is chosen at the grid's call site), the desktop app (it has no idle bell, blink or notification).
@@ -5897,7 +5897,7 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 ##### prompt/quit/009 — A Stop the daemon does not answer says, in full, how to end that daemon (PRD #2828).
 - **Layer:** L1.
 - **Agent:** none.
-- **Asserts:** `quit_009_a_stuck_daemon_shows_whole_how_to_end_it` (`tests/render_quit_forecast.rs`): at 180×40, 80×24 and 44×20 the Stop dialog shows the whole of `STOP_UNCHECKED` and `STOP_UNCHECKED_HINT`, and OK, with the side borders intact. `quit_009_a_stop_that_was_not_answered_opens_the_dialog` (`src/ui.rs`): that answer to Stop keeps the TUI open in this dialog, and Enter returns to the deck.
+- **Asserts:** `quit_009_a_stuck_daemon_shows_whole_how_to_end_it` (`tests/render_quit_forecast.rs`): at 180×40, 80×24 and 44×20 the Stop dialog shows the whole of `STOP_UNCHECKED` and `STOP_UNCHECKED_HINT`, and OK, with the side borders intact. `quit_009_a_stop_that_was_not_answered_opens_the_dialog` (`src/app/ui.rs`): that answer to Stop keeps the TUI open in this dialog, and Enter returns to the deck.
 - **Does not assert:** that a stuck daemon gives that answer (`src/daemon_stop.rs`), or the desktop's dialog (`desktop/src/components/AgentOverviewStop.test.tsx`).
 - **Platform coverage:** every platform.
 
@@ -6134,7 +6134,7 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Layer:** L2 PTY-attached, lane 1 (`tests/e2e_paste_into_fields.rs`).
 - **Agent:** none (nothing is started).
 - **Asserts:** with the dashboard in command mode, a bracketed paste of `?` opens no help; two lines pasted into the `/` filter, and into the New Agent form's Name and Command, each show there as one line joined by a space; a pasted final line break neither applies the filter nor submits the form; after `Esc` the deck still has no agent.
-- **Does not assert:** the rename field and the directory picker's filter, the Mode row, the dialogs that ask a question, control characters, or a paste longer than the field (the `a_paste_…` units and `a_very_long_paste_is_drawn` in `src/ui.rs` cover these); how a Windows console's unmarked paste is recognised (`src/terminal_input_tests.rs`).
+- **Does not assert:** the rename field and the directory picker's filter, the Mode row, the dialogs that ask a question, control characters, or a paste longer than the field (the `a_paste_…` units and `a_very_long_paste_is_drawn` in `src/app/ui.rs` cover these); how a Windows console's unmarked paste is recognised (`src/terminal_input_tests.rs`).
 - **Platform coverage:** mac+linux.
 
 ### Focus / navigation
@@ -6264,14 +6264,14 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Agent:** none — the input is a label string, which is all the renderer sees.
 - **Asserts:** at width 80 the whole run label `dispatch-team · issue-960` paints. At width 33 — where the two-tab overhead of 5 leaves a per-tab cap of 14, one more than `dispatch-team` — the canonical orchestration name still reads, a `…` is present and `issue-960` is gone, so the run suffix is demonstrably what got elided. Then the CONTROL that makes the ordering load-bearing rather than arbitrary: the same two components in the opposite order (`issue-960 · dispatch-team`) LOSE the canonical name entirely at the identical width. Both narrow legs carry explicit preconditions (the `…` and the absent suffix), so a width that stopped truncating would fail loudly instead of passing vacuously.
 - **Why it exists:** `dispatched_orchestration_display_title`'s doc comment claims "`name` stays the PREFIX so the canonical label reads first and survives the tab strip's trailing-ellipsis truncation" — the entire reason for the field order — and nothing asserted it. `orchestration/dispatch/005` proves the label survives the daemon round trip as a STRING; this proves the string the user actually reads still names the orchestration once the strip runs out of room. Added in answer to a Greptile P2 on PR #961 asking for coverage of the visible label: it closes the string-vs-painted gap at the tier where the painting lives.
-- **Does not assert:** the round trip that produces the label (`orchestration/dispatch/005`); label COLOR or modifiers (`tabs/orchestration/009`, `/010`); the truncation arithmetic as a unit (`src/tab_layout.rs`'s own tests); the click-to-switch hit regions (`mouse/tabstrip/002`).
+- **Does not assert:** the round trip that produces the label (`orchestration/dispatch/005`); label COLOR or modifiers (`tabs/orchestration/009`, `/010`); the truncation arithmetic as a unit (`src/app/tab_layout.rs`'s own tests); the click-to-switch hit regions (`mouse/tabstrip/002`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### tabs/orchestration/014 — An orchestration tab rebuilt from daemon role metadata that no longer matches `.dot-agent-deck.toml` paints a `!` prefix and a `[config drift]` suffix around its name, only that tab does, and the prefix survives truncation (issue #554).
 - **Layer:** L1 widget (in-process `TestBackend` through the production `orchestration_tab_label` → `render_tab_bar_to_buffer` → `render_tab_strip` path; no subprocess, no PTY, no LLM).
 - **Agent:** none — the input is two orchestration tab labels.
 - **Asserts:** with one drifted and one matching orchestration tab, the strip paints `! review [active] [config drift]` for the drifted one and `build [active]` for the other, and the marker appears exactly once. Then, crowded to four tabs at width 60 — with the explicit precondition that the spelled-out suffix is truncated away and a `…` is present — the strip still reads `! review`: the one-column prefix exists because truncation keeps the head (Greptile on PR #1281), and the name still follows it.
-- **Does not assert:** WHEN a tab is drifted (the pure `orchestration_config_drift_warning` decision is unit-tested in `src/ui.rs`'s `config_drift_tests`, and the real reattach is `session/restore/020`); label color or modifiers (`tabs/orchestration/009`, `/010`).
+- **Does not assert:** WHEN a tab is drifted (the pure `orchestration_config_drift_warning` decision is unit-tested in `src/app/ui.rs`'s `config_drift_tests`, and the real reattach is `session/restore/020`); label color or modifiers (`tabs/orchestration/009`, `/010`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### tabs/orchestration/011 — In command mode `z` zooms the focused role pane to the whole frame with a `[Z]` marker on its kept border, while in PaneInput the same key is an ordinary character; every non-focused agent keeps running behind the zoom and a second `z` restores the previous view (PRD #313).
@@ -6291,35 +6291,35 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 #### tabs/selection
 
 ##### tabs/selection/001 — Each tab remembers its own selection by stable id across switch-away/switch-back (PRD #83 M1).
-- **Layer:** L1 (in-process unit test; `src/tab.rs`).
+- **Layer:** L1 (in-process unit test; `src/app/tab.rs`).
 - **Agent:** none (mock `PaneController`).
 - **Asserts:** stamping a distinct stable id on the Dashboard (`selected_session_id`) and two Orchestration tabs (`focused_role_pane_id`), then switching through every tab and back, leaves each tab holding its own id unchanged — selection is per-tab, not a single global value.
 - **Does not assert:** rendering of the selection; focus restore (covered by `tabs/selection/002`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### tabs/selection/002 — `switch_to` focus restore + capture round-trips an Orchestration tab's focused pane (PRD #83 M2).
-- **Layer:** L1 (in-process unit test; `src/tab.rs`).
+- **Layer:** L1 (in-process unit test; `src/app/tab.rs`).
 - **Agent:** none (mock `PaneController` records `focus_pane` calls).
 - **Asserts:** focusing the second role pane then switching out captures that pane id into the Orchestration tab; switching back calls `focus_pane` with the stored id; with the field cleared to `None`, switch-in instead focuses the start (orchestrator) role pane.
 - **Does not assert:** Dashboard focus restore (keyed by session id, handled in the UI loop, not `TabManager`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### tabs/selection/003 — Dashboard `selected_index` is derived from `selected_session_id` (PRD #83 M3).
-- **Layer:** L1 (in-process unit test; `src/tab.rs`).
+- **Layer:** L1 (in-process unit test; `src/app/tab.rs`).
 - **Agent:** none.
 - **Asserts:** `ui::sync_and_derive_selection` resolves a Dashboard `selected_session_id` to its card index, and adopts a focused pane that maps to a visible card.
 - **Does not assert:** the per-frame call site in `run_tui` (exercised by the L1 render test `dashboard/pane/005`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### tabs/selection/004 — Stale-id fallback clears the field and defaults (PRD #83 M4).
-- **Layer:** L1 (in-process unit test; `src/tab.rs`).
+- **Layer:** L1 (in-process unit test; `src/app/tab.rs`).
 - **Agent:** none.
 - **Asserts:** a remembered session/role id no longer in the filtered list is cleared and the selection falls back to index 0; two cards on one role pane can each hold the highlight.
 - **Does not assert:** controller-level focus.
 - **Platform coverage:** mac+linux+windows.
 
 ##### tabs/selection/005 — Multi-tab walkthrough: each switch-in restores that tab's own deck/pane (PRD #83 M2/M6).
-- **Layer:** L1 (in-process integration test; `src/tab.rs`).
+- **Layer:** L1 (in-process integration test; `src/app/tab.rs`).
 - **Agent:** none (mock `PaneController` records `focus_pane` calls).
 - **Asserts:** across a Dashboard and three Orchestration tabs, focusing a worker role pane on two of them and switching between tabs restores each destination tab's own remembered pane (or its default start-role pane) via a `focus_pane` call.
 - **Does not assert:** rendering; this drives the `TabManager` capture/restore path directly.
@@ -7481,7 +7481,7 @@ Issue #2051: the deck's OpenCode plugin under the real, pinned OpenCode binaries
 - **Platform coverage:** mac+linux.
 
 ##### lifecycle/handshake/014 — After a deck restart whose orchestration reuses the pane ids of an orchestration tab the TUI shows, the restarted deck's orchestration gets a tab of its own (issue #1913).
-- **Layer:** unit/in-process (`ui::restart_surface_tests`, `src/ui_restart_surface_tests.rs`): a scripted daemon restarted at the same socket under a new process identity with the same build, the real `EmbeddedPaneController`, `TabManager` and the render loop's surface, pane-closure and restart-drop drains run in the run loop's order.
+- **Layer:** unit/in-process (`ui::restart_surface_tests`, `src/app/ui_restart_surface_tests.rs`): a scripted daemon restarted at the same socket under a new process identity with the same build, the real `EmbeddedPaneController`, `TabManager` and the render loop's surface, pane-closure and restart-drop drains run in the run loop's order.
 - **Agent:** none (the restart fixture's scripted agent; no agent executable or credential).
 - **Asserts:** a tab built for the first process's orchestration goes with the restart notice once the stream reopens on the restarted process and resyncs from its listing, whether the old pane's reattach noticed the restart first or not, whether the old role held a card or not, and when the old slot holds no local pane at all; the restarted orchestration, listed in the same pane id under a new orchestration id, is then shown in its own tab (the Dashboard plus that tab), attached on the restarted process, with one card on the pane and its role placed.
 - **Does not assert:** the PTY-rendered tab bar (no L2 test drives a restart that reuses an orchestration's pane ids), an orchestration with more than one role, or compatibility with a previous-release binary.
@@ -7552,7 +7552,7 @@ Issue #2051: the deck's OpenCode plugin under the real, pinned OpenCode binaries
 #### resize/layout
 
 ##### resize/layout/002 — On a terminal wider than `PTY_RESIZE_DIM_MAX`, a pane's local vt100 parser lands on the same capped geometry the daemon gives the child (issue #747).
-- **Layer:** L1 (pure-data `compute_frame_layout` + the real `resize_panes_to_layout` sweep over inert seam panes; no PTY, no subprocess, no daemon). Lives in `src/ui.rs`'s own `#[cfg(test)]` module because `compute_frame_layout`, `FrameLayout::pane_target_dims` and `resize_panes_to_layout` are module-private, and because the public `render_orchestration_frame_to_buffer` seam clamps its width to `RENDER_SEAM_DIM_MAX` (1024) and so cannot reach the threshold at all.
+- **Layer:** L1 (pure-data `compute_frame_layout` + the real `resize_panes_to_layout` sweep over inert seam panes; no PTY, no subprocess, no daemon). Lives in `src/app/ui.rs`'s own `#[cfg(test)]` module because `compute_frame_layout`, `FrameLayout::pane_target_dims` and `resize_panes_to_layout` are module-private, and because the public `render_orchestration_frame_to_buffer` seam clamps its width to `RENDER_SEAM_DIM_MAX` (1024) and so cannot reach the threshold at all.
 - **Agent:** none (inert render/scroll seam panes).
 - **Asserts:** at 4200 cols ZOOMED (inner 4198) and at 6400 cols UNZOOMED under the 34/66 split (inner 4222) — the two thresholds issue #747 names — `pane_target_dims` reports the capped 4096 rather than the raw inner width, and after the sweep each pane's vt100 parser sits at exactly `(rows.min(4096), cols.min(4096))`, the geometry `AgentPtyRegistry::resize` applies to the child. The cap is restated inline rather than read from the production helper, so the test states the daemon's rule instead of echoing the code under test. Also drives the `resize_pane_pty` primitive directly, one over-cap axis at a time, since it is a `pub` method whose parser write and wire write must not be able to disagree even from a call site the layout sweep does not own. **Control:** the same sweep at 4200 cols UNZOOMED targets 2770 inner cols, under the cap, and must come through completely untouched — so a regression that clamped every pane rather than only over-cap ones fails here.
 - **Does not assert:** the daemon actually applying the clamp to a real child PTY (covered by `tests/daemon_protocol.rs`'s `assert_resize_clamps`, which reads it back through `stty size`); the rendered cells of an over-cap pane (covered by `render/widget/003`); the once-per-process `warn!` either clamp now emits (observability, not behaviour); any width a real terminal reaches — both fixtures are far past any physical display, which is the point.
@@ -7566,7 +7566,7 @@ Issue #2051: the deck's OpenCode plugin under the real, pinned OpenCode binaries
 - **Platform coverage:** mac+linux+windows.
 
 ##### resize/layout/004 — A terminal that shrinks while a frame is being drawn does not crash the TUI.
-- **Layer:** L1 (the run loop's own `draw_frame` — footer reservation, `compute_frame_layout`, `resize_panes_to_layout`, `render_frame`, the footer rows and `record_flushed_confirmation` — through a `Terminal` over a scripted-size `TestBackend`; no PTY, no subprocess, no daemon). Lives in `src/ui.rs`'s own `#[cfg(test)]` module because `draw_frame` and `FrameSources` are module-private.
+- **Layer:** L1 (the run loop's own `draw_frame` — footer reservation, `compute_frame_layout`, `resize_panes_to_layout`, `render_frame`, the footer rows and `record_flushed_confirmation` — through a `Terminal` over a scripted-size `TestBackend`; no PTY, no subprocess, no daemon). Lives in `src/app/ui.rs`'s own `#[cfg(test)]` module because `draw_frame` and `FrameSources` are module-private.
 - **Agent:** none.
 - **Asserts:** with the backend reporting 80x24 to the frame's first size read and 64x2 to every read after it — the shrink landing between the size the frame is laid out at and the size it is drawn into, the window `e2e_pane_close::close_confirm_010` occasionally hit on a loaded runner — the empty dashboard with the experimental footer on draws that frame and the next without a panic, and the next frame is 64x2 with `experimental: on` on its bottom row. Before the fix the frame panicked at `index is (10, 20)`, the bottom bar's `Button::render_text` writing at its 80x24 coordinates into the 64x2 buffer.
 - **Does not assert:** a real terminal's SIGWINCH (covered by `resize/sigwinch/*`); the layout's contents at either size (covered by `render/layout/*`); event-handling paths that read the frame area outside a draw, such as mouse hit tests, which write no cells.
@@ -7668,7 +7668,7 @@ Issue #2051: the deck's OpenCode plugin under the real, pinned OpenCode binaries
 The rendering-contract reproducers for the PRD #84 ([`prds/done/84-rendering-layer-rework.md`](https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/84-rendering-layer-rework.md))
 rework: one reproducer per known render-path defect, each the RED side of a TDD chain that
 goes GREEN at M4 (layout-driven PTY resize) or M5 (1:1 `TerminalWidget`). They target the
-`src/terminal_widget.rs` `min(area, screen)` col clamp + cursor-anchored row window (removed
+`src/app/terminal_widget.rs` `min(area, screen)` col clamp + cursor-anchored row window (removed
 in M5) and the scattered, per-path layout/resize math (unified in M3/M4). `render/widget/*`
 are deterministic L1/unit tests over `TerminalWidget` rendered against a `ratatui` buffer;
 `render/layout/*` drive the real spawned-binary layout-change pipelines and are invariant
@@ -7683,8 +7683,8 @@ note).
 - **Asserts:** given a vt100 screen taller than the widget's inner area with the cursor parked on the bottom row, the widget maps screen cell (r, c) → inner cell (r, c) so the inner top row shows screen row 0 — i.e. the top-of-screen marker is rendered at the top of the pane.
 - **Does not assert:** behaviour when the screen fits the area exactly (already correct today); colours / cursor-highlight styling; scrollback.
 - **Platform coverage:** mac+linux.
-- **M1 status (PRD #84):** **RED.** Current `src/terminal_widget.rs:96-117` anchors a row window on the cursor (`start_row = effective_rows - rows`), so with the cursor low it shows the *bottom* rows and the row-0 marker is absent → assertion fails today. Core gate for M5 (the 1:1 widget maps screen row 0 → area row 0). Deterministic at the widget level — the fixture intentionally violates the (future) upstream size contract to exercise the windowing heuristic M5 removes.
-- **Post-M5 resolution (PRD #84):** **GREEN.** M5 removed the cursor-anchored row window (and the `min(area, screen)` col clamp) from `src/terminal_widget.rs`, so the widget now maps screen cell (r, c) → inner cell (r, c) and renders 1:1 from row 0: the inner top row shows screen row 0 (`TOP_ROW_0`) and the assertion passes. Confirmed RED→GREEN post-M5 — the core M5 gate is met.
+- **M1 status (PRD #84):** **RED.** Current `src/app/terminal_widget.rs:96-117` anchors a row window on the cursor (`start_row = effective_rows - rows`), so with the cursor low it shows the *bottom* rows and the row-0 marker is absent → assertion fails today. Core gate for M5 (the 1:1 widget maps screen row 0 → area row 0). Deterministic at the widget level — the fixture intentionally violates the (future) upstream size contract to exercise the windowing heuristic M5 removes.
+- **Post-M5 resolution (PRD #84):** **GREEN.** M5 removed the cursor-anchored row window (and the `min(area, screen)` col clamp) from `src/app/terminal_widget.rs`, so the widget now maps screen cell (r, c) → inner cell (r, c) and renders 1:1 from row 0: the inner top row shows screen row 0 (`TOP_ROW_0`) and the assertion passes. Confirmed RED→GREEN post-M5 — the core M5 gate is met.
 
 ##### render/widget/002 — `TerminalWidget` tolerates an inner area larger than the PTY screen — falls back to drawing the available cells at the top-left, no panic, no out-of-bounds read.
 - **Layer:** unit (in-process `TerminalWidget` rendered into a `ratatui::buffer::Buffer`).
@@ -7826,7 +7826,7 @@ without depending on the config struct API.
 - **Layer:** L2 (PTY + vt100, the real binary; the warning is read from the raw output stream because it is printed before the TUI takes the screen).
 - **Agent:** none.
 - **Asserts:** with `[global] toggle_layout = "Alt+Shift+l"` and `[dashboard] help = "F1"`, the output carries the warning `'[global] toggle_layout' — ignored: the stacked/tiled layout toggle was removed`, the dashboard comes up (`No active agents`), `F1` opens help, and `Ctrl+t` produces no `Layout:` message.
-- **Does not assert:** the rest of the warning's wording (pinned by the `removed_toggle_layout_is_ignored_with_a_readable_warning` unit test in `src/keybindings.rs`); other unknown actions (their warning is unchanged).
+- **Does not assert:** the rest of the warning's wording (pinned by the `removed_toggle_layout_is_ignored_with_a_readable_warning` unit test in `src/app/keybindings.rs`); other unknown actions (their warning is unchanged).
 - **Platform coverage:** mac+linux.
 
 #### keybindings/safety
@@ -7876,7 +7876,7 @@ without depending on the config struct API.
 - **Platform coverage:** mac+linux+windows.
 
 ##### keybindings/letters/003 — `n` denies a pending permission, and starts a new agent otherwise.
-- **Layer:** unit (`handle_normal_key` in `src/ui.rs`).
+- **Layer:** unit (`handle_normal_key` in `src/app/ui.rs`).
 - **Agent:** none.
 - **Asserts:** with the selected card in `WaitingForInput`, `n` sends a deny; with it working, idle or unknown, or with no card, `n` returns `NewPane`; with `deny_permission` moved to another key, `n` is a new agent even on a waiting card; with `new_pane` remapped, `n` does nothing on an idle card.
 - **Does not assert:** the new-agent flow that follows (covered by its own tests).
@@ -7897,7 +7897,7 @@ without depending on the config struct API.
 - **Platform coverage:** mac+linux+windows.
 
 ##### keybindings/letters/006 — A `Ctrl` form performs its letter's command in command mode, and `Enter` still focuses.
-- **Layer:** unit (`handle_normal_key` and `handle_host_metrics_key` in `src/ui.rs`).
+- **Layer:** unit (`handle_normal_key` and `handle_host_metrics_key` in `src/app/ui.rs`).
 - **Agent:** none.
 - **Asserts:** with a card selected, `Ctrl+r`, `Ctrl+g`, `Ctrl+s`, `Ctrl+m` and `Ctrl+u` return `EnterRename`, `RequestConfigGen`, `OpenScheduledTasks`, `OpenHostMetrics` and `OpenUpgrade`; `Enter` returns `Focus`; with `rename` remapped `Ctrl+r` does nothing, and with `scroll_pane_up` on `Ctrl+u` it is not the upgrade dialog; `Ctrl+m` closes the open host overlay (PR #1672).
 - **Does not assert:** the dialogs those actions open (covered by their own tests); the live loop (covered by `keybindings/letters/007`).
@@ -8120,7 +8120,7 @@ without depending on the config struct API.
 - **Layer:** L2 (PTY-attached; the real binary under a `trap '' HUP` session leader, whose master this test then closes).
 - **Agent:** none — no pane is spawned at all, because the hangup is a property of the event loop rather than of anything running under it. Lane 1: no credential.
 - **Asserts:** the deck paints its dashboard and binds its daemon's attach socket; it is STILL running 1.5s later while the terminal is attached (the control — a watchdog that fired on an idle or input-pending terminal would pass the main assertion without fixing anything); and once the pseudo-terminal master is closed, the deck process is gone within 20s. Measured at ~0.5s, which is `terminal_hangup::ACK_WINDOW`; the bound is headroom for a loaded host, not an expected duration.
-- **Does not assert:** the exit status (the watchdog's own path reports 129, but a hangup that the event loop happens to acknowledge leaves by the ordinary detach path and reports 0 — both are correct and the test is about the process ending); that the session snapshot was written (the acknowledged path writes one, and it is the path that measurably does not win on crossterm 0.29 — see `src/terminal_hangup.rs`); the CPU burned during the bounded window before the exit; **macOS at all** — this is a lane-1 e2e test and `e2e-deterministic` is a Linux job, so nothing runs it there, and #1138 was never reproduced on macOS either. What macOS *does* run is the L1 half in `src/terminal_hangup.rs`, through `build-macos`'s `cargo nextest run --workspace`, and that half earned its place immediately: it failed on the first push because Apple's `poll` reports no hangup for an unrequested event, which would have shipped this fix as Linux-only.
+- **Does not assert:** the exit status (the watchdog's own path reports 129, but a hangup that the event loop happens to acknowledge leaves by the ordinary detach path and reports 0 — both are correct and the test is about the process ending); that the session snapshot was written (the acknowledged path writes one, and it is the path that measurably does not win on crossterm 0.29 — see `src/app/terminal_hangup.rs`); the CPU burned during the bounded window before the exit; **macOS at all** — this is a lane-1 e2e test and `e2e-deterministic` is a Linux job, so nothing runs it there, and #1138 was never reproduced on macOS either. What macOS *does* run is the L1 half in `src/app/terminal_hangup.rs`, through `build-macos`'s `cargo nextest run --workspace`, and that half earned its place immediately: it failed on the first push because Apple's `poll` reports no hangup for an unrequested event, which would have shipped this fix as Linux-only.
 - **Platform coverage:** linux (reproduced and exercised). Not mac: the file is not `cfg`'d off, but no macOS job enables the `e2e` feature, so a macOS regression in the real-binary path would surface only on a developer's own machine.
 
 ### On-demand orchestration workers
@@ -9109,35 +9109,35 @@ without depending on the config struct API.
 - **Platform coverage:** mac+linux+windows.
 
 ##### orchestration/identity/002 — Selecting the form's orchestration (Right arrow) suggests `<folder>-orchestrator-1` in the Name field in place of the bare directory basename it was pre-filled with, when no orchestration is live yet; a single further keystroke (Enter, no character typed) accepts it as-is at submit.
-- **Layer:** L1 (`src/ui.rs`'s own `#[cfg(test)] mod tests` — the real `handle_new_pane_form_key` path against a `NewPaneFormState` built with the bare-basename pre-fill `transition_after_dir_pick` produces today; no daemon, no PTY).
+- **Layer:** L1 (`src/app/ui.rs`'s own `#[cfg(test)] mod tests` — the real `handle_new_pane_form_key` path against a `NewPaneFormState` built with the bare-basename pre-fill `transition_after_dir_pick` produces today; no daemon, no PTY).
 - **Agent:** none.
 - **Asserts:** a form built with Name `"myproj"` (the basename pre-fill) and one orchestration, after a Right-arrow selects that orchestration, has `form.name == "myproj-orchestrator-1"`, not `"myproj"`; submitting from there (Enter Mode→Name, Enter to submit) with no further edit yields `Action::SpawnPane` carrying `req.name == "myproj-orchestrator-1"` unchanged.
 - **Does not assert:** the daemon round-trip `live_orchestration_cwds_and_titles()`/`transition_after_dir_pick` performs to learn live names (not unit-testable without a live daemon); rendering of the suggestion (no L1 render seam asserts the Name field's literal text here).
 - **Platform coverage:** mac+linux+windows.
 
 ##### orchestration/identity/003 — With `<folder>-orchestrator-1` already live (injected via a test-only `NewPaneFormState::with_live_orchestration_names` builder), selecting the orchestration suggests `<folder>-orchestrator-2` next, skipping the taken slot; submitting a name a live orchestration already holds is REFUSED — no `Action::SpawnPane`, form stays open.
-- **Layer:** L1 (`src/ui.rs`'s own `#[cfg(test)] mod tests`, as `orchestration/identity/002`).
+- **Layer:** L1 (`src/app/ui.rs`'s own `#[cfg(test)] mod tests`, as `orchestration/identity/002`).
 - **Agent:** none.
 - **Asserts:** a form built with Name `"myproj"`, one orchestration, and `with_live_orchestration_names(vec!["myproj-orchestrator-1".into()])`, after a Right-arrow selects the orchestration, has `form.name == "myproj-orchestrator-2"`; overwriting the Name field back to the taken `"myproj-orchestrator-1"` and submitting via `handle_new_pane_form_key` does NOT yield `Action::SpawnPane`, and `ui.mode` stays `UiMode::NewPaneForm`.
 - **Does not assert:** the exact refusal UI copy/rendering; what N is counted over across multiple cwds (scoped global-over-live); a real-binary/PTY-attached end-to-end pass (no L2 test accompanies this port).
 - **Platform coverage:** mac+linux+windows.
 
 ##### orchestration/identity/004 — Re-clicking the already-selected orchestration chip, or arrowing off it and back, must not clobber a Name the user has typed over the suggestion (Greptile P1; the suggestion must only ever replace a generated default, never a human edit).
-- **Layer:** L1 (`src/ui.rs`'s own `#[cfg(test)] mod tests` — the real `handle_new_pane_form_key` path plus a real `dispatch_action(Action::FormSelectMode(...))` dispatch against a `CapturingPaneController`/`TabManager`; no daemon, no PTY).
+- **Layer:** L1 (`src/app/ui.rs`'s own `#[cfg(test)] mod tests` — the real `handle_new_pane_form_key` path plus a real `dispatch_action(Action::FormSelectMode(...))` dispatch against a `CapturingPaneController`/`TabManager`; no daemon, no PTY).
 - **Agent:** none.
 - **Asserts:** a form with one plain mode and one orchestration, after selecting the orchestration and typing `"my-custom-name"` over the suggestion one keystroke at a time through the real key handler, dispatching `Action::FormSelectMode` at the SAME (already-selected) index leaves `form.name == "my-custom-name"` unchanged; a subsequent arrow-away-to-a-mode-and-back sequence (a genuine selection change, which a `idx != selection_index` guard would not catch) also leaves the name unchanged.
 - **Does not assert:** the click-to-`Action::FormSelectMode` routing itself (covered elsewhere); rendering of the Name field's literal text.
 - **Platform coverage:** mac+linux+windows.
 
 ##### orchestration/identity/005 — An empty Name field is checked against the RESOLVED title it will actually submit (the canonical config name), not the raw empty string — clearing the field can no longer silently bypass the collision guard.
-- **Layer:** L1 (`src/ui.rs`'s own `#[cfg(test)] mod tests` — the real `handle_new_pane_form_key` path for the state transition, plus the `render_new_pane_orchestration_name_collision_to_buffer` seam and a direct `render_overlay_to_buffer`/`render_new_pane_form` render of the driven form for the render assertions; no daemon, no PTY).
+- **Layer:** L1 (`src/app/ui.rs`'s own `#[cfg(test)] mod tests` — the real `handle_new_pane_form_key` path for the state transition, plus the `render_new_pane_orchestration_name_collision_to_buffer` seam and a direct `render_overlay_to_buffer`/`render_new_pane_form` render of the driven form for the render assertions; no daemon, no PTY).
 - **Agent:** none.
 - **Asserts:** a form with one orchestration and `with_live_orchestration_names(vec!["review".into()])`, after selecting the orchestration and clearing the Name field to empty via real `KeyCode::Backspace` events, `form.name_collision()` is `true` and submitting via `handle_new_pane_form_key` does NOT yield `Action::SpawnPane` (`ui.mode` stays `UiMode::NewPaneForm`); separately, rendering the dedicated collision seam with an empty typed name against a live title matching the seam's fixture orchestration name confirms `[Submit]` is absent from the action row (dropped, not dimmed); and rendering the form those keystrokes actually produced — focus on Name, the one field where Enter reaches the guard, which the seam does not cover because it opens focused on Mode — confirms the footer omits `Enter: submit` entirely (issue #589), while typing `review-2` over the empty name restores both `[Submit]` and the `Enter: submit` promise.
 - **Does not assert:** the daemon-side authoritative check, which issue #555 added behind this advisory one (`orchestration/identity/007`–`010`); a real-binary/PTY-attached end-to-end pass; the footer wording on a field where Enter only advances focus, or on the mode-locked schedule form (both covered by the `new_pane_form_footer_hint` unit test beside it).
 - **Platform coverage:** mac+linux+windows.
 
 ##### orchestration/identity/006 — Cycling away from an orchestration restores the directory-basename pre-fill for a plain pane or built-in authoring card (issue #638).
-- **Layer:** L1 (`src/ui.rs`'s own `#[cfg(test)] mod tests` — the real `handle_new_pane_form_key` arrow-key path against a `NewPaneFormState` built with the bare-basename pre-fill `transition_after_dir_pick` produces; no daemon, no PTY).
+- **Layer:** L1 (`src/app/ui.rs`'s own `#[cfg(test)] mod tests` — the real `handle_new_pane_form_key` arrow-key path against a `NewPaneFormState` built with the bare-basename pre-fill `transition_after_dir_pick` produces; no daemon, no PTY).
 - **Agent:** none.
 - **Asserts:** a form built with Name `"myproj"` and one orchestration, after Right selects the orchestration (control: `form.name == "myproj-orchestrator-1"`, so the failure below is attributable to the leave path and not to the whole suggestion), Left back to "No mode" restores `form.name == "myproj"` and submitting yields `Action::SpawnPane` with `req.name == "myproj"`; separately, two Rights landing on the built-in `schedule` option — the cycler orders orchestrations BEFORE it, so reaching it means passing over one — also leaves `form.name == "myproj"`.
 - **Does not assert:** that a name the user TYPED survives the same cycling (that is `orchestration/identity/004`, whose `name_touched` guard this shares and does not change); the render of the Name field's literal text; the daemon round-trip that learns live orchestration names.
@@ -9158,7 +9158,7 @@ without depending on the config struct API.
 - **Platform coverage:** mac+linux (unix-only — PTY stand-ins over a Unix socket).
 
 ##### orchestration/identity/009 — When the daemon refuses an orchestration start because its run title was just taken, the TUI puts the submitted form back with the existing collision warning instead of closing it on a generic failure (issue #555).
-- **Layer:** L1 (`src/ui.rs`'s own `#[cfg(test)] mod tests` — the real `handle_new_pane_form_key` submit and the real `dispatch_action(Action::SpawnPane)`, against a `PaneController` that fails every pane creation with the daemon's refusal text; plus a `render_new_pane_form` render of the restored form; no daemon, no PTY).
+- **Layer:** L1 (`src/app/ui.rs`'s own `#[cfg(test)] mod tests` — the real `handle_new_pane_form_key` submit and the real `dispatch_action(Action::SpawnPane)`, against a `PaneController` that fails every pane creation with the daemon's refusal text; plus a `render_new_pane_form` render of the restored form; no daemon, no PTY).
 - **Agent:** none.
 - **Asserts:** a form opened with nothing known live admits `myproj-orchestrator-1` (precondition — the form's own check cannot see the other client); after the refusal `ui.mode` is `NewPaneForm` again, the form keeps its name and orchestration selection, focus is on Name, `name_collision()` is true, the render shows `NAME_COLLISION_WARNING` and no `[Submit]`, and the kept form is not held for a later spawn. Control: a failure that is NOT a title refusal leaves the form closed, keeps nothing, and reports `Orchestration failed: …` as before. Verified load-bearing: disabling the restore leaves `ui.mode` at `Normal`.
 - **Does not assert:** the daemon's decision (`/007`, `/008`); the real binary and a real refusal on the wire (`/010`); the desktop, whose launch reports the daemon's sentence as it reports any other refusal.
@@ -9175,7 +9175,7 @@ without depending on the config struct API.
 - **Layer:** fast integration (the daemon's real `AttachRequest::StartAgent` handler over the attach socket through `DaemonClient::start_agent`, against an in-process daemon, as `orchestration/identity/007`; no LLM and no `e2e` feature gate).
 - **Agent:** none — `cat` stand-ins; what is under test is the accept/refuse decision.
 - **Asserts:** a token-less orchestration start with a role name, and one with an empty role name, are each refused with an error that starts with `START_ERR_ORCHESTRATION_ID_REQUIRED`, names `v0.35.0` and says nothing was started; no pane is spawned for either and neither registers a role (`pane_orchestration_map` and `pane_role_map` stay empty); control: the same start carrying a token starts and registers the pane under that token and the orchestration name. Verified load-bearing: with the daemon's refusal disabled the first token-less start succeeds and the test fails.
-- **Does not assert:** a real pre-v0.35.0 TUI against this daemon (the refusal reaches it as a plain error on the wire it already decodes); `start-prepared-agent`, which is normalised into the same handler arm before the check; the TUI's handling of a token-less record a daemon before #463 accepted (`partition_separates_same_name_cwd_orchestrations_by_instance_id` in `src/ui.rs`).
+- **Does not assert:** a real pre-v0.35.0 TUI against this daemon (the refusal reaches it as a plain error on the wire it already decodes); `start-prepared-agent`, which is normalised into the same handler arm before the check; the TUI's handling of a token-less record a daemon before #463 accepted (`partition_separates_same_name_cwd_orchestrations_by_instance_id` in `src/app/ui.rs`).
 - **Platform coverage:** mac+linux (unix-only — PTY stand-ins over a Unix socket).
 
 #### orchestration/guard
@@ -9194,7 +9194,7 @@ without depending on the config struct API.
 - **Agent:** none. The `ended-role-at-spawn` fixture's orchestrator is `cat`; its `reviewer` is `sh -c 'echo ended-role-sentinel-1965; exit 7'`, which prints a uniquely named sentinel line and exits at once, as a launcher that fails to load the agent does.
 - **Asserts:** after opening the orchestration through the `Ctrl+n` form, the reviewer's card names the role, reads `Exited`, says `its command exited (code 7)` and shows the sentinel under `Last output:`, and is not titled `pane-__dead`; pressing its number in command mode puts `reviewer exited: its command exited (code 7)` on the status line and keeps the card (no `Removed stale agent`). On a failure it prints the daemon's `ListAgents` `ended_roles`, which separates a daemon that never recorded the exit from a TUI that never showed it.
 - **Why it exists:** a role that died at spawn left a `No agent` card (`pane-__dead` when it was rebuilt as a dead slot) that selecting deleted as stale, with no word of which role died or why. Red before the fix: the card read `No agent · reviewer` for the whole wait while the daemon already listed the exit, because the role's pane keeps its attach open and nothing told the TUI the agent was gone; the daemon's `role_ended` broadcast is what closes it.
-- **Does not assert:** the dead-slot shape a reconnect or a daemon-started (dispatched) orchestration produces, which the L1 tests `the_card_grid_draws_a_reported_dead_slot_as_its_exited_role` and `enter_on_an_exited_role_keeps_its_card_and_says_why` in `src/ui.rs` cover; the desktop's row for the same role (`desktop/src/components/AgentOverview.test.tsx`); a real agent.
+- **Does not assert:** the dead-slot shape a reconnect or a daemon-started (dispatched) orchestration produces, which the L1 tests `the_card_grid_draws_a_reported_dead_slot_as_its_exited_role` and `enter_on_an_exited_role_keeps_its_card_and_says_why` in `src/app/ui.rs` cover; the desktop's row for the same role (`desktop/src/components/AgentOverview.test.tsx`); a real agent.
 - **Platform coverage:** mac+linux (unix-only PTY/UDS, `sh` stand-in role).
 
 #### orchestration/remit
@@ -9203,7 +9203,7 @@ without depending on the config struct API.
 - **Layer:** L2 (real-binary PTY via the vt100 `TuiDeck` harness; the daemon's own `AppState::apply_event` and `deliver_orchestrator_prompt` render-loop path handle the injected event and the redelivery for real).
 - **Agent:** none (`remit-reassert-orchestration` fixture — the `orchestrator` start role runs a synthetic script that declares itself live over the raw hook socket at boot and tees its stdin to `orchestrator-prompt.log`; `worker` is a plain `cat` stub; no LLM tokens spent).
 - **Asserts:** (PRD #1666 S5: the deck posts the prompt, task, remit or notice to the target pane's inbox instead of typing it, and the test reads that inbox over the attach socket; where this entry says it is delivered to, reaches or lands in a pane, read posted to that pane's inbox.) after the spawn-time remit pointer (`Read .dot-agent-deck/orchestrator-context`) delivers once (confirmed via the log), injecting a synthetic `Compacting` `AgentEvent` for the SAME start-role pane/agent identity — confirmed applied via the daemon's own `ListAgents` live-status join before proceeding — pushes the log one pointer line past the SETTLED count the spawn-time delivery left behind, within 30s. The count is relative rather than a literal `2` because an unconfirmed spawn-time delivery earns one automatic replacement payload write (`MAX_PAYLOAD_SUBMISSIONS`, `src/prompt_delivery.rs`), which the fixture logs as an extra pointer line with no re-assertion behind it (issues #818/#832).
-- **Does not assert:** that the trigger is scoped to compaction alone versus any other event type (that is the pure-data unit test `remit_reassert_fires_only_for_compacting_status`, `src/ui.rs`); the guard against firing on a non-start-role pane (`002`); the readiness-gating/delivery-confirmation discipline of the re-assertion itself (`003`).
+- **Does not assert:** that the trigger is scoped to compaction alone versus any other event type (that is the pure-data unit test `remit_reassert_fires_only_for_compacting_status`, `src/app/ui.rs`); the guard against firing on a non-start-role pane (`002`); the readiness-gating/delivery-confirmation discipline of the re-assertion itself (`003`).
 - **Platform coverage:** mac+linux (`#[cfg(unix)]` — the fixture script's `emit_target` helper is a POSIX shell function calling `python3`).
 
 ##### orchestration/remit/002 — A `Compacting` event on a non-start `worker` role's pane re-asserts nothing, while the same event on the orchestrator start role in the same orchestration still re-asserts.
@@ -9309,21 +9309,21 @@ without depending on the config struct API.
 - **Platform coverage:** linux (`target_os = "linux"`, as the other tests on `support/codex_installed.rs`).
 
 ##### orchestration/remit/016 — A compaction or `/clear` re-arm that could not write the role file retries after the retry floor and posts the role once (issue #797).
-- **Layer:** L1 (in-process `drive_orchestrator_remits`, the render loop's re-arm and post step, driven frame by frame; `src/ui_remit_rearm_tests.rs`, `remit_016_a_rearm_blocked_by_a_failed_write_retries_after_the_floor`).
+- **Layer:** L1 (in-process `drive_orchestrator_remits`, the render loop's re-arm and post step, driven frame by frame; `src/app/ui_remit_rearm_tests.rs`, `remit_016_a_rearm_blocked_by_a_failed_write_retries_after_the_floor`).
 - **Agent:** none (a stand-in pane controller that approves the orchestration and records each inbox post; a Claude Code start role by command).
 - **Asserts:** for each trigger (a `Compacting` status and event, then a `/clear`-originated `SessionStart`), while the project's `.dot-agent-deck` is a plain file nothing is posted, including after the pane has gone back to `Working` and the trigger's event has left its recent events; once it is a directory again, a frame inside `CLEAR_REASSERT_RETRY_FLOOR` still posts nothing, the next frame after it posts the role once, and later frames of the same trigger post nothing more. Until issue #797 the compaction re-arm marked its compaction answered whatever happened, so the role was not re-sent until the next compaction; reverting the settle-only-when-answered rule, the compaction retry floor, or either loop's pending record of an unanswered trigger turns this test red.
 - **Does not assert:** the daemon's own re-arm (`013`), which republishes on the daemon and logs a failure; a real filesystem fault such as a full disk.
 - **Platform coverage:** mac+linux+windows.
 
 ##### orchestration/remit/017 — A refused inbox post costs that delivery only: the next compaction and the next `/clear` re-assert the role (issue #797).
-- **Layer:** L1 (in-process `drive_orchestrator_remits`; `src/ui_remit_rearm_tests.rs`, `remit_017_a_refused_post_does_not_turn_reassertion_off`).
+- **Layer:** L1 (in-process `drive_orchestrator_remits`; `src/app/ui_remit_rearm_tests.rs`, `remit_017_a_refused_post_does_not_turn_reassertion_off`).
 - **Agent:** none (a stand-in pane controller that refuses the first two posts).
 - **Asserts:** the spawn-time post is refused once, the status line says `not delivered`, and later frames do not retry it; a compaction re-arms the role once and its refused post is not retried within that compaction; the next compaction and then a `/clear` each post the role once and are accepted, with four posts in all. Until issue #797 one refused post put the tab in a set that turned re-assertion off for the rest of its life, silently.
 - **Does not assert:** why a daemon refuses a post (the inbox's own tests); the daemon's re-arm (`013`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### orchestration/remit/018 — A closed orchestration tab leaves none of its per-tab state behind, whether the user or the daemon closed it (issue #797).
-- **Layer:** L1 (in-process `close_tab_by_index` and `apply_pane_closure`; `src/ui_remit_rearm_tests.rs`, `remit_018_closing_a_tab_forgets_its_per_tab_state`).
+- **Layer:** L1 (in-process `close_tab_by_index` and `apply_pane_closure`; `src/app/ui_remit_rearm_tests.rs`, `remit_018_closing_a_tab_forgets_its_per_tab_state`).
 - **Agent:** none (stand-in pane controller).
 - **Asserts:** a tab driven through its spawn post, a compaction re-arm and a `/clear` re-arm and marked as drifted from its config holds per-tab state; closing it with the tab close leaves none for its id. A second tab whose two panes the daemon reports gone, one closure at a time, is removed with its last pane and also leaves none. Reverting the sweep at either site turns this test red.
 - **Does not assert:** the restart-drop and unheld-slot paths that also remove a tab the daemon emptied, which call the same sweep; the size of what is kept.
@@ -9339,14 +9339,14 @@ without depending on the config struct API.
 - **Platform coverage:** mac+linux+windows.
 
 ##### orchestration/layout/002 — In a 7-role orchestration tab, the focused pane's rect covers the full pane-column height and no collapsed title-bar frames are drawn for the other 6 roles (PRD #311).
-- **Layer:** L1 (in-process `compute_frame_layout` + `render_frame` driven through a real `ratatui::Terminal<TestBackend>`, via `EmbeddedPaneController::for_render_only_tests()`; no PTY, no subprocess). Lives in `src/ui.rs`'s own `#[cfg(test)]` module (same pattern as `tabs/orchestration/003-005`) because the geometry helpers under test (`pane_stack_rects`, `stacked_expanded_index`, `render_terminal_panes`) are module-private and unreachable from `tests/*.rs`.
+- **Layer:** L1 (in-process `compute_frame_layout` + `render_frame` driven through a real `ratatui::Terminal<TestBackend>`, via `EmbeddedPaneController::for_render_only_tests()`; no PTY, no subprocess). Lives in `src/app/ui.rs`'s own `#[cfg(test)]` module (same pattern as `tabs/orchestration/003-005`) because the geometry helpers under test (`pane_stack_rects`, `stacked_expanded_index`, `render_terminal_panes`) are module-private and unreachable from `tests/*.rs`.
 - **Agent:** none (7 synthetic role pane ids, no backing PTYs).
 - **Asserts:** with no pane explicitly focused (so `stacked_expanded_index` falls back to the first role, `orchestrator`), the expanded role's OUTER rect height equals the full pane-column height with no rows ceded to collapsed frames; none of the other 6 roles' pane ids appear anywhere in the rendered grid (i.e. no `Borders::TOP` collapsed title block is drawn for a non-focused pane).
 - **Does not assert:** PTY resizing of the reclaimed area (`resize_panes_to_layout`); the sidebar deck-card capacity math (covered by `orchestration/layout/001`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### orchestration/layout/003 — `Ctrl+l` resolves to `Action::ToggleOrchestrationSplit`, and an orchestration tab's frame geometry is the default 34/66 split untoggled and the narrower-sidebar 25/75 split toggled (PRD #336).
-- **Layer:** L1 (pure-data `compute_frame_layout` geometry + `key_action_for_mode`, the public L1 seam over the same mode-aware resolver chain the event loop runs; no PTY, no TestBackend render). Lives in `src/ui.rs`'s own `#[cfg(test)]` module because `compute_frame_layout` and `ActiveTabView` are module-private. Note the seam applies each scoping pass's MODE term but is deliberately tab-agnostic — it answers for the most permissive tab, and the tab half is applied at the live call site. Both halves are covered by `orchestration/layout/005`, which also pins what this chord does in the OTHER mode.
+- **Layer:** L1 (pure-data `compute_frame_layout` geometry + `key_action_for_mode`, the public L1 seam over the same mode-aware resolver chain the event loop runs; no PTY, no TestBackend render). Lives in `src/app/ui.rs`'s own `#[cfg(test)]` module because `compute_frame_layout` and `ActiveTabView` are module-private. Note the seam applies each scoping pass's MODE term but is deliberately tab-agnostic — it answers for the most permissive tab, and the tab half is applied at the live call site. Both halves are covered by `orchestration/layout/005`, which also pins what this chord does in the OTHER mode.
 - **Agent:** none.
 - **Asserts:** resolving a simulated `Ctrl+l` `KeyEvent` through `key_action_for_mode` with the default keybinding config yields `Action::ToggleOrchestrationSplit` specifically (not merely "some action"); an untoggled orchestration tab's `dashboard_area`/`panes_area` widths are 34/66; a toggled one's are 25/75. The split travels on `ActiveTabView::Orchestration::split_narrow`, so the test sets it directly on the render snapshot with no shared state to seed or reset.
 - **Does not assert:** the visible rendered grid (covered by the PTY-attached `tabs/orchestration/007`); the real dispatch and its global scope across tabs (covered by `orchestration/layout/004`).
@@ -9360,7 +9360,7 @@ without depending on the config struct API.
 - **Platform coverage:** mac+linux+windows.
 
 ##### orchestration/layout/005 — `scope_orchestration_chord` claims the split toggle only on an orchestration tab in command mode, un-resolving it everywhere else so `Ctrl+l` reaches the pane's PTY as `0x0c`, and passes every other action through untouched (PRD #336, issue #439).
-- **Layer:** L1 (pure function plus `key_action_for_mode`, the public L1 seam over the same mode-aware resolver chain the event loop runs; no PTY, no render). Lives in `src/ui.rs`'s own `#[cfg(test)]` module because `scope_orchestration_chord` is module-private.
+- **Layer:** L1 (pure function plus `key_action_for_mode`, the public L1 seam over the same mode-aware resolver chain the event loop runs; no PTY, no render). Lives in `src/app/ui.rs`'s own `#[cfg(test)]` module because `scope_orchestration_chord` is module-private.
 - **Agent:** none.
 - **Asserts:** a simulated `Ctrl+l` `KeyEvent` resolves through `key_action_for_mode` to `Action::ToggleOrchestrationSplit` specifically in `UiMode::Normal`, not merely to "some action"; `Some(ToggleOrchestrationSplit)` survives `scope_orchestration_chord` only for (orchestration tab, `UiMode::Normal`) and becomes `None` off an orchestration tab in any mode, and on an orchestration tab in `PaneInput`/`Filter`/`Help`/`NewPaneForm` (so the key falls through to the `PaneInput` forwarding path). The mode half mirrors `close_pane` (PRD #241 M1), which is command-mode only so `Ctrl+w` still reaches the PTY as word-delete. Then the payoff end to end, and the half issue #439 added: the SAME chord through the SAME seam in `UiMode::PaneInput` must NOT come back as `ToggleOrchestrationSplit` and must instead forward `0x0c` to the pane's PTY as readline's clear-screen — the shape `orchestration/layout/007` asserts for `Ctrl+Z` and `0x1a`. Also that `NewPane`, `DetachToNormal` and `None` pass through unchanged for every tab/mode pair, proving the guard is surgical rather than a general-purpose filter. Verified with teeth: deleting the split-toggle `scope_orchestration_chord` pass from `key_action_for_mode` — the pre-#439 state, where the seam applied only two of the three scoping passes — fails this test with `got Some(ToggleOrchestrationSplit)`, while `orchestration/layout/003` and `/007` both stay green, so this is the only test that catches it.
 - **Does not assert:** that the event loop actually calls the scoping pass (covered end-to-end by `tabs/orchestration/008`); the TAB term through `key_action_for_mode`, which is not knowable at that seam — it answers for the most permissive tab and the live call site supplies the tab kind, so the tab half is only reachable here through the pure function directly.
@@ -9374,14 +9374,14 @@ without depending on the config struct API.
 - **Platform coverage:** mac+linux+windows.
 
 ##### orchestration/layout/007 — `scope_zoom` claims the plain `z` zoom toggle only on an orchestration tab in command mode, un-resolving it everywhere else so the letter reaches the agent, and `Ctrl+Z` never becomes a second zoom binding (PRD #313).
-- **Layer:** L1 (pure function plus `key_action_for_mode`, the public L1 seam over the same mode-aware resolver chain the event loop runs; no PTY, no render). Lives in `src/ui.rs`'s own `#[cfg(test)]` module because `scope_zoom` is module-private.
+- **Layer:** L1 (pure function plus `key_action_for_mode`, the public L1 seam over the same mode-aware resolver chain the event loop runs; no PTY, no render). Lives in `src/app/ui.rs`'s own `#[cfg(test)]` module because `scope_zoom` is module-private.
 - **Agent:** none.
 - **Asserts:** a simulated plain-`z` `KeyEvent` resolves through `key_action_for_mode` to `Action::ToggleZoom` specifically, not merely to "some action"; `Some(ToggleZoom)` survives `scope_zoom` only for (orchestration tab, `UiMode::Normal`) and becomes `None` off an orchestration tab in any mode and on an orchestration tab in `PaneInput`/`Filter`/`Rename`/`Help`/`NewPaneForm`, so the keystroke falls through to the PTY-forwarding path. The mode half matters more here than it does for `orchestration/layout/005`'s `Ctrl+l`: `z` is an ORDINARY CHARACTER, so without it nobody could type the letter z at an agent. Also pins PRD #313 Open Question 1's decision by the other side — `Ctrl+Z` must NOT resolve to `ToggleZoom` in any mode and must still forward `0x1a` to the pane's PTY as job control — and that `NewPane`, `ToggleOrchestrationSplit` and `None` pass through untouched for every tab/mode pair, so the guard is surgical rather than a general-purpose filter.
 - **Does not assert:** that the event loop actually calls it (covered end-to-end by `tabs/orchestration/011`, whose PaneInput arm is the live form of the same claim); the geometry the action produces (covered by `orchestration/layout/008`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### orchestration/layout/008 — A zoomed orchestration tab gives the sidebar zero width and the pane column the whole frame, zoom wins over the narrow split, and unzooming restores exactly the split that was in force (PRD #313 M1).
-- **Layer:** L1 (pure-data `compute_frame_layout` geometry; no PTY, no TestBackend render). Lives in `src/ui.rs`'s own `#[cfg(test)]` module because `compute_frame_layout` and `ActiveTabView` are module-private.
+- **Layer:** L1 (pure-data `compute_frame_layout` geometry; no PTY, no TestBackend render). Lives in `src/app/ui.rs`'s own `#[cfg(test)]` module because `compute_frame_layout` and `ActiveTabView` are module-private.
 - **Agent:** none.
 - **Asserts:** on a 100x40 frame an unzoomed orchestration tab resolves to the 34/66 default and a narrowed one to 25/75 (the PRD #336 states); zoomed, from BOTH of those states, it resolves to `(0, 100)` — a zero-width sidebar and a pane column spanning the whole frame. Asserting it from both split states is what makes this fail against a plausible-but-wrong implementation that merely widened the pane column another notch instead of reclaiming the frame. Clearing `zoomed` then returns the frame to exactly the split it came from, not to the 34/66 default — PRD #313's "the same key restores the previous view exactly".
 - **Does not assert:** what is DRAWN into those rects (covered by `render/layout/006`); the PTY dims the same layout drives (covered by `orchestration/layout/010`); which tab the state belongs to (covered by `orchestration/layout/009`).
@@ -9402,7 +9402,7 @@ without depending on the config struct API.
 - **Platform coverage:** mac+linux+windows.
 
 ##### orchestration/layout/012 — The Dashboard zooms on the same terms as an orchestration tab: `(0, 100)` geometry, only the focused pane drawn, and the 33/67 default restored exactly on unzoom (PRD #313).
-- **Layer:** L1 (three `compute_frame_layout` passes over an `ActiveTabView::Dashboard`; no PTY, no TestBackend render). Lives in `src/ui.rs`'s own `#[cfg(test)]` module for the same reason its siblings do — `compute_frame_layout`, `ActiveTabView` and `FrameContent` are module-private.
+- **Layer:** L1 (three `compute_frame_layout` passes over an `ActiveTabView::Dashboard`; no PTY, no TestBackend render). Lives in `src/app/ui.rs`'s own `#[cfg(test)]` module for the same reason its siblings do — `compute_frame_layout`, `ActiveTabView` and `FrameContent` are module-private.
 - **Agent:** none (two synthetic pane ids; the layout pass is a pure function of its inputs and spawns nothing).
 - **Asserts:** the Dashboard is the SAME SHAPE as an orchestration tab — a card sidebar beside a stack of agent panes, sharing `right_column_pane_dims` — so zoom is worth the same there and resolves the same way. Unzoomed the split is the Dashboard's own **33/67**, not orchestration's 34/66, which is what fails this test if zoom is wired to `orchestration_layout_percents` instead of `dashboard_layout_percents`. Zoomed it is `(0, 100)`: zero-width sidebar, pane column across the whole 100-column frame. Unzooming restores **33/67 exactly** rather than leaving the tab on some third geometry — PRD #313's "the same key restores the previous view exactly", asserted on the Dashboard half. Finally, a zoomed Dashboard hands the FOCUSED pane the entire pane column while the non-focused pane collapses to ZERO reserved height, so M1's "other panes are not drawn" half holds here too.
 - **Does not assert:** the key that produces the toggle or its scoping (`orchestration/layout/007`); that the Dashboard's zoom flag is independent of an orchestration tab's; the `[Z]` marker on a zoomed Dashboard pane (`render/layout/006` pins the marker on the orchestration path).
@@ -10218,7 +10218,7 @@ without depending on the config struct API.
 - **Layer:** in-process (real in-process attach daemon over a Unix socket, or on Windows a named pipe; `EmbeddedPaneController::hydrate_from_daemon`; no real binary, no PTY drive). Runs in the fast tier.
 - **Agent:** none (each role agent runs `sh -c 'sleep 30'`; no LLM).
 - **Asserts:** spawning three orchestration role agents (orchestrator + coder + reviewer), each tagged with its `TabMembership::Orchestration` `role_index` / `role_name` / `is_start_role` / `display_title`, then hydrating a fresh controller from the warm daemon reproduces every role as a pane; placing each hydrated pane at its `role_index` yields the panes in their saved display order; the start (orchestrator) role — the `start_role_index` cursor — is recoverable from `is_start_role`; and EVERY pane brings the tab's `display_title` (`TDD Cycle · run-42`, deliberately distinct from the orchestration name so a fallback cannot read as a pass) back with it. Regression guard that warm-daemon orchestration hydration (PRD #76 M2.12 + #111) survives detach/reattach so M2b.3's snapshot fallback is only needed when the daemon is empty. The title leg is issue #960's: this fixture used `display_title: None`, like every other orchestration fixture in the file, so the field was never observed surviving anything and a producer stamping `None` went unnoticed.
-- **Does not assert:** the daemon-empty snapshot-fallback rebuild (`session/restore/008`); the orchestrator-prompt replay (intentionally NOT replayed on warm reconnect — `src/tab.rs` design decision 3); the full `OrchestrationConfig` re-resolution (the partition + `resolve_orch_config_for_hydration` path, exercised elsewhere); which PRODUCER stamped the `display_title` it round-trips — the membership is hand-built here, and `orchestration/dispatch/005` owns the producer question.
+- **Does not assert:** the daemon-empty snapshot-fallback rebuild (`session/restore/008`); the orchestrator-prompt replay (intentionally NOT replayed on warm reconnect — `src/app/tab.rs` design decision 3); the full `OrchestrationConfig` re-resolution (the partition + `resolve_orch_config_for_hydration` path, exercised elsewhere); which PRODUCER stamped the `display_title` it round-trips — the membership is hand-built here, and `orchestration/dispatch/005` owns the producer question.
 - **Platform coverage:** mac+linux+windows.
 
 ##### session/restore/008 — A daemon-empty launch with an orchestration snapshot rebuilds the orchestration tab and replays the orchestrator prompt (PRD #89 Phase 2b M2b.3).
@@ -10274,7 +10274,7 @@ without depending on the config struct API.
 - **Layer:** L2 (real-binary PTY; `DOT_AGENT_DECK_SESSION` redirected to a test-owned path; daemon freshly spawned and empty).
 - **Agent:** none (the staged pane is skipped before anything spawns; no LLM).
 - **Asserts:** with a hand-staged `session.toml` whose single saved pane points at a directory that does not exist — the restore loop's "skipping pane … directory … not found" branch, which interpolates the saved pane NAME — and whose name carries an ANSI escape, a CR and an LF each bracketed by a unique sentinel, a clean detach-quit flushes that warning to the real terminal (post-`ratatui::restore()`, so no widget layer filters it) with the sentinels present but NO raw ESC/CR/LF following any of them, and with the whole warning on ONE line. Pins that the exit flush cannot be driven by an attacker-influenced pane name, orchestration `display_name` or `agent_id` to repaint the shell the user is dropped back into or forge an extra line of deck output — the property `ratatui-core`'s `!symbol.contains(char::is_control)` filter already gives the in-session sink.
-- **Does not assert:** the exact escape spelling (`\u{1b}` vs `\e` vs stripping — pinned by the `escape_control_chars` unit tests in `src/ui.rs`); that every one of the fifteen push sites is reachable (the fix is at the single flush loop, so one site proves the sanitisation point); non-control Unicode trickery (bidi overrides, homoglyphs), which the in-session sink does not filter either.
+- **Does not assert:** the exact escape spelling (`\u{1b}` vs `\e` vs stripping — pinned by the `escape_control_chars` unit tests in `src/app/ui.rs`); that every one of the fifteen push sites is reachable (the fix is at the single flush loop, so one site proves the sanitisation point); non-control Unicode trickery (bidi overrides, homoglyphs), which the in-session sink does not filter either.
 - **Platform coverage:** mac+linux.
 
 ##### session/restore/016 — A real detach/reattach puts the user back on the tab they left, with each tab's own focused pane, instead of on the deck's landing default with every tab reset to its start role (issue #949).
@@ -10285,17 +10285,17 @@ without depending on the config struct API.
 - **Platform coverage:** mac+linux.
 
 ##### session/restore/017 — The remembered position round-trips by PANE ID across a rebuild that puts the tabs at different indices, and every tab's focus is restored, not just the active one (issue #949).
-- **Layer:** L1 (in-process unit test; `src/tab.rs`, alongside `tabs/selection/*`, against the recording `MockPaneController`).
+- **Layer:** L1 (in-process unit test; `src/app/tab.rs`, alongside `tabs/selection/*`, against the recording `MockPaneController`).
 - **Agent:** none.
 - **Asserts:** a deck with two orchestration tabs, the second active with its non-start `coder` role focused on the controller while the first separately remembers its own `coder`, captures a `SavedFocus` whose `active_pane` is the live focused pane and whose `tab_panes` carries BOTH tabs' roles. Applying that capture to a FRESH `TabManager` that rebuilt the same two tabs in the OPPOSITE order — what a reattach does, since warm-daemon hydration rebuilds in the daemon's bucket order rather than the order the user opened them, asserted here by requiring the remembered tab to land at a different index — answers the tab that OWNS the remembered pane, `restore_focus_on_switch_in` there returns `second-coder` (not the start-role fallback) and calls `focus_pane` with it, and switching to the other rebuilt tab restores `first-coder` too. That last step is the half the active tab alone cannot cover: proven non-vacuous by disabling the `tab_panes` loop, which reddens it.
 - **Does not assert:** the user-visible detach/reattach cycle against the real binary (`session/restore/016`); the degradation cases (`session/restore/018`); the TOML schema (`config/saved-session/002`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### session/restore/018 — A remembered position that no longer resolves degrades to today's fallback, a dead-slot id is never remembered, and a remembered Dashboard is a real position (issue #949).
-- **Layer:** L1 (in-process unit test; `src/tab.rs`, alongside `session/restore/017`).
+- **Layer:** L1 (in-process unit test; `src/app/tab.rs`, alongside `session/restore/017`).
 - **Agent:** none.
 - **Asserts:** (d) a position put through `SavedFocus::retain_pane_ids` with an EMPTY daemon-supplied set writes NO pane id even when one would resolve, while its id-free half (a remembered Dashboard) still applies — the filter every startup runs, because only a daemon-owned pane's id is an identity across processes: every pane on the daemon-EMPTY rebuild path, and a `Tab::Mode`'s locally-spawned side panes on the warm one, carry freshly allocated `allocate_id` counters that can name a DIFFERENT pane. (e) the SAME position with that id present in the set restores normally, so (d) pins the filter rather than something about the id. (a) a `SavedFocus` whose ids no tab owns — a pane the user closed, or a role whose agent died and came back as a synthetic dead-slot — names NO landing tab and writes nothing, so the orchestration tab still falls back to its start role, i.e. exactly today's behaviour rather than an error; (b) a dead-slot id sitting in a tab's `focused_role_pane_id` (reachable, since hydration puts synthetic ids in `role_pane_ids` and `record_focus` accepts any member of that list) is filtered out at CAPTURE, so it can never be written to disk and then shadow a live role; (c) a `dashboard_active` capture resolves to the Dashboard tab, located by KIND rather than by assuming index 0, while a fully defaulted `SavedFocus` resolves to `None` and leaves the deck's own landing choice alone.
-- **Does not assert:** the successful round-trip (`session/restore/017`); the user-visible cycle (`session/restore/016`); that `src/ui.rs` builds the daemon-supplied set from `hydrate_from_daemon` and calls `retain_pane_ids` with it — out of L1 `TabManager` reach, and covered against the real binary by `session/restore/019` (empty set) and `session/restore/016` (populated set); that a `Tab::Mode` side pane is in fact absent from that set (structural — the hydration block spawns them AFTER the set is built from `hydrated`), nor the wrong-side-pane focus that filtering prevents; that a dead-slot id can never be written by an OLDER binary and read back by this one — the restore path drops it anyway, since `tab_index_owning_pane` rejects dead-slot ids, which is what (a) covers.
+- **Does not assert:** the successful round-trip (`session/restore/017`); the user-visible cycle (`session/restore/016`); that `src/app/ui.rs` builds the daemon-supplied set from `hydrate_from_daemon` and calls `retain_pane_ids` with it — out of L1 `TabManager` reach, and covered against the real binary by `session/restore/019` (empty set) and `session/restore/016` (populated set); that a `Tab::Mode` side pane is in fact absent from that set (structural — the hydration block spawns them AFTER the set is built from `hydrated`), nor the wrong-side-pane focus that filtering prevents; that a dead-slot id can never be written by an OLDER binary and read back by this one — the restore path drops it anyway, since `tab_index_owning_pane` rejects dead-slot ids, which is what (a) covers.
 - **Platform coverage:** mac+linux+windows.
 
 ##### session/restore/019 — A cold start against an EMPTY daemon honours the remembered tab kind, ignores the remembered pane id, and comes up in command mode (issue #949).
@@ -10521,7 +10521,7 @@ These entries cover PRD #89 Phase 1: the saved-session snapshot must be kept con
 - **Platform coverage:** mac+linux.
 
 ##### session/save/005 — Saving the workspace records which orchestration roles are running, by whether each role's slot holds a live pane (issue #929).
-- **Layer:** L1 (in-process unit test; `src/tab.rs`, `TabManager::record_started_roles` against a mock pane controller).
+- **Layer:** L1 (in-process unit test; `src/app/tab.rs`, `TabManager::record_started_roles` against a mock pane controller).
 - **Agent:** none.
 - **Asserts:** for a two-role tab whose saved block carries the old `version = 1` / `[0]`, recording stamps `ORCHESTRATION_SNAPSHOT_VERSION` and lists `[0, 1]` when both panes are live, `[0]` when the `coder` pane is missing from the daemon-managed set, `[0]` after the `coder` pane closed (its slot emptied), and `[0]` when the `coder` slot is a dead-slot placeholder even if that id were in the live set.
 - **Does not assert:** that both save paths call it (the detach save is driven by `session/restore/008` and `session/restore/025`); what restore does with the list (`config/saved-session/003`, `session/restore/025`).
@@ -10661,14 +10661,14 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Layer:** L1 `TestBackend` + `insta` (`tests/render_startup_notice.rs`), one notice holding every kind of text on a 90x34 screen.
 - **Agent:** none.
 - **Asserts:** the snapshot: the title `Notice from DOT Deck`, each part on rows of its own, `[Dismiss Esc]` and `[Don't show again d]`; no Markdown mark is left in the text; no scroll hint when it fits.
-- **Does not assert:** colours and modifiers, the keys and clicks (`src/ui_startup_notice_tests.rs`).
+- **Does not assert:** colours and modifiers, the keys and clicks (`src/app/ui_startup_notice_tests.rs`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### startup-notice/render/002 — A notice taller than the terminal scrolls above its buttons.
 - **Layer:** L1 `TestBackend` + `insta` (`tests/render_startup_notice.rs`), the same notice on a 60x16 screen, at the top and scrolled past the end.
 - **Agent:** none.
 - **Asserts:** both buttons and `j/k scroll` are on screen in both; the border counts the rows below at the top and none at the end, where the last line is shown.
-- **Does not assert:** the keys that scroll (`src/ui_startup_notice_tests.rs`), the mouse wheel.
+- **Does not assert:** the keys that scroll (`src/app/ui_startup_notice_tests.rs`), the mouse wheel.
 - **Platform coverage:** mac+linux+windows.
 
 #### startup-notice/tui
@@ -10684,14 +10684,14 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Layer:** L2 PTY (`tests/e2e_startup_notice.rs`).
 - **Agent:** none.
 - **Asserts:** `d` closes the notice; the next launch's dashboard has none; a launch with a different text shows it.
-- **Does not assert:** the desktop app reading the same record, a record that cannot be written (`src/ui_startup_notice_tests.rs`).
+- **Does not assert:** the desktop app reading the same record, a record that cannot be written (`src/app/ui_startup_notice_tests.rs`).
 - **Platform coverage:** mac+linux.
 
 ##### startup-notice/tui/003 — A notice for another system, or the off switch, shows nothing.
 - **Layer:** L2 PTY (`tests/e2e_startup_notice.rs`).
 - **Agent:** none.
 - **Asserts:** the dashboard shows no notice for `platforms: windows` on this system, nor with `DOT_AGENT_DECK_STARTUP_NOTICE=0`.
-- **Does not assert:** a notice shown on Windows (unit tests of `src/startup_notice.rs` cover each system's name).
+- **Does not assert:** a notice shown on Windows (unit tests of `src/app/startup_notice.rs` cover each system's name).
 - **Platform coverage:** mac+linux.
 
 ### What's new in the TUI (PRD #2905)
@@ -10716,14 +10716,14 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Layer:** L1 `TestBackend` + `insta` (`tests/render_whats_new.rs`), two releases of five items each too long for one row, the last in the file a removal, on a 90x24 screen; snapshots at the top and 12 rows down.
 - **Agent:** none.
 - **Asserts:** no ellipsis; the key line offers `j/k scroll`; the bottom border counts the rows below at the top, the rows above and below in the middle, and only the rows above when scrolled past the end, where the last item is on screen; the newest release's removal is on the first screen; across the scroll positions every item's last word is shown.
-- **Does not assert:** the keys (`whats-new/list/004`, and `whats_new_tui_004` in `src/ui_whats_new.rs`), the mouse wheel.
+- **Does not assert:** the keys (`whats-new/list/004`, and `whats_new_tui_004` in `src/app/ui_whats_new.rs`), the mouse wheel.
 - **Platform coverage:** mac+linux+windows.
 
 ##### whats-new/list/004 — In a list taller than the terminal, PageDown, `k` and PageUp scroll.
 - **Layer:** L2 PTY (`tests/e2e_whats_new.rs`), the fixture entries as 2.0.0 after 1.0.0 on a 120x20 terminal.
 - **Agent:** none.
 - **Asserts:** the list opens with its first item, `j/k scroll` and a count of the rows below, 1.5.0's item off the screen; PageDown shows that item and a count of the rows above only; `k` then leaves one row below; PageUp returns to the first item.
-- **Does not assert:** the mouse wheel, `j` and the arrows (`whats_new_tui_004` in `src/ui_whats_new.rs`).
+- **Does not assert:** the mouse wheel, `j` and the arrows (`whats_new_tui_004` in `src/app/ui_whats_new.rs`).
 - **Platform coverage:** mac+linux.
 
 #### whats-new/hint
@@ -10769,7 +10769,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Layer:** L2 PTY (`tests/e2e_whats_new.rs`), with a stand-in script as `default_command` that records its folder and runs `cat`; the inbox is read over the attach socket (`tests/support/inbox_view.rs`).
 - **Agent:** none (stand-in).
 - **Asserts:** `a` on the list closes it and opens a form titled `Ask your agent about what's new` with no `Dir:`, `Name:` or `Mode:` row and no `No mode` or `[dispatcher]` chip, Command holding the configured `default_command`; Enter starts a pane running that command in `whats-new-agent` beside the state file, created with mode 0700; the pane's first inbox message names every entry of 2.0.0 and 1.5.0 in the list's order, a `dot-agent-deck docs <page>` for each of their pages and the removal's replacement; the state records the list seen through 2.0.0, and a second launch on it brings the agent back and shows no hint.
-- **Does not assert:** a real agent answering, the desktop app's ask (the desktop tests), the seed's exact wording (the unit tests pin it), editing Command (`whats_new_tui_003` in `src/ui_whats_new.rs`).
+- **Does not assert:** a real agent answering, the desktop app's ask (the desktop tests), the seed's exact wording (the unit tests pin it), editing Command (`whats_new_tui_003` in `src/app/ui_whats_new.rs`).
 - **Platform coverage:** mac+linux.
 
 ##### whats-new/ask/002 — Asking your agent starts a live Claude Code that reads every item's page and answers (PRD #2905).
@@ -10783,21 +10783,21 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Layer:** L2 PTY (`tests/e2e_whats_new.rs`), with the stand-in `default_command` of `whats-new/ask/001`.
 - **Agent:** none (stand-in).
 - **Asserts:** after `W` from the hint, `a`, and Escape on the form, the form's title is gone and the dashboard shows no hint; the state records `seen_through` 2.0.0; the daemon has no agent and the stand-in never ran.
-- **Does not assert:** the form with no folder to start in (`whats-new/ask/005`, and `whats_new_tui_002` in `src/ui_whats_new.rs`), the desktop app's Cancel (the desktop tests).
+- **Does not assert:** the form with no folder to start in (`whats-new/ask/005`, and `whats_new_tui_002` in `src/app/ui_whats_new.rs`), the desktop app's Cancel (the desktop tests).
 - **Platform coverage:** mac+linux.
 
 ##### whats-new/ask/004 — The Ask your agent form is the New Agent form showing only Command.
 - **Layer:** L1 `TestBackend` + `insta` (`tests/render_whats_new.rs`), through the `render_whats_new_ask_form_to_buffer` seam.
 - **Agent:** none.
 - **Asserts:** the modal is titled `Ask your agent about what's new` and says it starts an agent to explain everything in the list, which may ask to trust its folder and to run `dot-agent-deck docs`; it has no `Dir:`, `Name:` or `Mode:` row, no `dispatcher`, `No mode`, `schedule` or `Tip:` text, and no folder path or `switch field` hint; the Command row carries `claude`; `[Submit]` and `[Cancel]`.
-- **Does not assert:** the keys (`whats_new_tui_003` in `src/ui_whats_new.rs`), a command wider than the terminal.
+- **Does not assert:** the keys (`whats_new_tui_003` in `src/app/ui_whats_new.rs`), a command wider than the terminal.
 - **Platform coverage:** mac+linux+windows.
 
 ##### whats-new/ask/005 — With no folder to start in the Ask your agent form says why and cannot be submitted.
 - **Layer:** L1 `TestBackend` + `insta` (`tests/render_whats_new.rs`), the same seam with no folder.
 - **Agent:** none.
 - **Asserts:** the form shows `ASK_NO_FOLDER` whole, with `[Cancel]` and neither `[Submit]` nor an `Enter:` hint.
-- **Does not assert:** Enter starting nothing (`whats_new_tui_002` in `src/ui_whats_new.rs`).
+- **Does not assert:** Enter starting nothing (`whats_new_tui_002` in `src/app/ui_whats_new.rs`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### whats-new/ask/006 — The Ask your agent form reads whole in an 80-column terminal.
@@ -11694,7 +11694,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_windows_host.rs`).
 - **Agent:** none; the `ssh-windows-host` stand-in with no deck installed, so `cmd.exe` cannot find the recorded path.
 - **Asserts:** `remote doctor` reads `HostReachable` PASS and `RemoteBinary` FAIL, says to install with Scoop and not to run `remote upgrade`, exits 1, and reaps the stand-in.
-- **Does not assert:** `cmd.exe`'s "is not recognized" answer or a deck that starts and fails (unit tests in `src/connect.rs` and `src/remote_doctor.rs`).
+- **Does not assert:** `cmd.exe`'s "is not recognized" answer or a deck that starts and fails (unit tests in `src/connect.rs` and `src/app/remote_doctor.rs`).
 - **Platform coverage:** mac+linux (needs Python 3).
 
 ### Fresh-start escape hatch (PRD #89 Phase 4)
@@ -13149,7 +13149,7 @@ These entries cover PRD #80 (mouse parity for keyboard actions): every keyboard-
 - **Platform coverage:** mac+linux+windows.
 
 ##### clipboard/native/004 — A contained panic leaves the terminal set up under the deck's whole panic-hook stack, and any other panic hands it back (PRD #385).
-- **Layer:** L1 (`ui::panic_teardown_tests`, `src/ui_panic_teardown_tests.rs`): the test binary re-executed on a fresh pseudo-terminal in a session of its own, setting the terminal up with `ui::enter_tui_terminal`, the function `run_tui` calls (its panic hook, the terminal modes, then `wide_glyph_backend::init`); a fake clipboard opener that panics.
+- **Layer:** L1 (`ui::panic_teardown_tests`, `src/app/ui_panic_teardown_tests.rs`): the test binary re-executed on a fresh pseudo-terminal in a session of its own, setting the terminal up with `ui::enter_tui_terminal`, the function `run_tui` calls (its panic hook, the terminal modes, then `wide_glyph_backend::init`); a fake clipboard opener that panics.
 - **Agent:** none.
 - **Asserts:** after a panic on the native clipboard's worker (opening the clipboard) and after a panic inside a guarded parser feed, the terminal is still in raw mode (no canonical input, no echo) and nothing written before the check left the alternate screen (`ESC [ ? 1049 l`); after a panic on an ordinary thread, the control, the alternate screen was left and raw mode is off.
 - **Does not assert:** the event loop or a real agent's output; the `panic = "abort"` build; a real clipboard (none is opened).
@@ -13281,17 +13281,17 @@ Under PRD #13's terminal-relative color model there is no baked light/dark palet
 - **Does not assert:** named-ANSI accents/status colors; the `render_frame` canvas/tab-bar fills (not cheaply reachable through a render seam — guarded by `theme/guard/002`); the per-mode emphasis of the selection (covered by `mode/deck/001`); the all-statuses sweep proving a selected border never inherits a low-contrast status colour (covered by `theme/palette/006`).
 - **Platform coverage:** mac+linux+windows.
 
-##### theme/guard/002 — `src/ui.rs` carries no forbidden absolute-background patterns (source lint).
-- **Layer:** L1 (source lint — reads `src/ui.rs` from disk; no rendering).
+##### theme/guard/002 — `src/app/ui.rs` carries no forbidden absolute-background patterns (source lint).
+- **Layer:** L1 (source lint — reads `src/app/ui.rs` from disk; no rendering).
 - **Agent:** none.
-- **Asserts:** `src/ui.rs` contains none of `bg(Color::Rgb`, `bg(palette.terminal_bg)`, `bg(palette.selected_bg)`, `bg(palette.tab_bar_bg)` — guarding the `render_frame` canvas/tab-bar fills that paint the whole window and aren't cheaply reachable through a render seam.
+- **Asserts:** `src/app/ui.rs` contains none of `bg(Color::Rgb`, `bg(palette.terminal_bg)`, `bg(palette.selected_bg)`, `bg(palette.tab_bar_bg)` — guarding the `render_frame` canvas/tab-bar fills that paint the whole window and aren't cheaply reachable through a render seam.
 - **Does not assert:** runtime rendering behavior (covered by `theme/guard/001` and `theme/contrast/001`); absolute colors in other source files.
 - **Platform coverage:** mac+linux+windows.
 
 ##### theme/guard/003 — The deck-card, embedded-pane and stats-bar render paths resolve colors through the centralized palette, not inline status literals (source lint).
-- **Layer:** L1 (source lint — reads `src/ui.rs` and `src/terminal_widget.rs` from disk; no rendering).
+- **Layer:** L1 (source lint — reads `src/app/ui.rs` and `src/app/terminal_widget.rs` from disk; no rendering).
 - **Agent:** none.
-- **Asserts:** both render paths reference the centralized `palette`; the deck-card status mapping (`status_style`) and border resolver (`render_session_card`) in `src/ui.rs` carry no inline status/accent `Color::Green/Blue/Yellow/Red/Cyan`/`Color::Magenta` literals; the embedded-pane path (`src/terminal_widget.rs`) carries no inline status `Color::Green/Blue/Yellow/Red` literal; and the stats bar (`render_stats_bar` in `src/ui.rs`) carries no inline status `Color::Green/Blue/Yellow/Red` literal — the palette is the single source of truth (PRD #155 M4 tightening).
+- **Asserts:** both render paths reference the centralized `palette`; the deck-card status mapping (`status_style`) and border resolver (`render_session_card`) in `src/app/ui.rs` carry no inline status/accent `Color::Green/Blue/Yellow/Red/Cyan`/`Color::Magenta` literals; the embedded-pane path (`src/app/terminal_widget.rs`) carries no inline status `Color::Green/Blue/Yellow/Red` literal; and the stats bar (`render_stats_bar` in `src/app/ui.rs`) carries no inline status `Color::Green/Blue/Yellow/Red` literal — the palette is the single source of truth (PRD #155 M4 tightening).
 - **Does not assert:** the palette module's exact API/shape (the rendered-color tests `theme/palette/001-004` cover behavior); absolute backgrounds (covered by `theme/guard/002`); the stats bar's legitimate non-status `Color::Cyan` (active-count) and `Color::LightMagenta` (mode-label) accents, which are not status roles; inline literals in render paths other than the deck-card/pane/stats-bar status colors.
 - **Platform coverage:** mac+linux+windows.
 
@@ -13361,7 +13361,7 @@ Under PRD #13's terminal-relative color model there is no baked light/dark palet
 - **Layer:** L1 (ratatui `TestBackend`, one whole frame through `draw_frame`; no PTY subprocess).
 - **Agent:** none (one in-memory focused pane that hides the cursor and paints one inverse cell, as Claude Code does in a Windows pane).
 - **Asserts:** in `UiMode::PaneInput` the terminal's cursor ends the frame on the painted cell, still hidden, so an input method composes at the agent's prompt (issue #3100).
-- **Does not assert:** a real input method or terminal emulator, which decide where composed text goes; finding the painted cursor in a real recording (`src/painted_cursor.rs`'s own tests); the desktop app, which is `desktop/e2e/terminal-composition.spec.ts`.
+- **Does not assert:** a real input method or terminal emulator, which decide where composed text goes; finding the painted cursor in a real recording (`src/app/painted_cursor.rs`'s own tests); the desktop app, which is `desktop/e2e/terminal-composition.spec.ts`.
 - **Platform coverage:** mac+linux+windows.
 
 #### mode/chip
@@ -13822,7 +13822,7 @@ Under PRD #13's terminal-relative color model there is no baked light/dark palet
 - **Platform coverage:** mac+linux.
 
 ##### scheduler/manager/019 — Run now keeps the manager usable while the daemon has not answered, and then shows the answer.
-- **Layer:** L2 (PTY + vt100 `TuiDeck`), lane 1. Fast (`src/ui.rs`): `run_now_waits_for_the_daemon_off_the_input_thread`.
+- **Layer:** L2 (PTY + vt100 `TuiDeck`), lane 1. Fast (`src/app/ui.rs`): `run_now_waits_for_the_daemon_off_the_input_thread`.
 - **Agent:** none (the schedule it runs is refused; the daemon the deck started is halted with SIGSTOP and let go with SIGCONT).
 - **Asserts:** with the daemon halted, `r` shows `Starting schedule 'alpha'…` and `j` still moves the selection; once the daemon goes on, the status line shows `Schedule 'alpha' not started: ` with the reason. Fails when the action waits for the daemon itself, and when the main loop does not read the answers. The fast test: two answers that arrive in one frame are both shown.
 - **Does not assert:** a run that starts (`scheduler/manager/004`), one that is skipped, or a daemon that never answers.
@@ -16461,7 +16461,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **An editor that ended unseen, judged by the release table (A-20d-15, d21):** the model releases a Claude `HumanG` whose `Unarmed` helper's clean report was in at its drained exit, as production does (`Model`'s release row; a report after the drain does not count). `probe_010_typing_behind_an_editor_that_ended_unseen_follows_the_release_table` (`src/agent_pty_release_oracle_tests.rs`, Linux) runs that shape on the production driver for Claude and Codex, judged step by step: Claude's held typing goes at the drain and later typing follows; Codex's stays held, since A-20d-15's release is Claude's alone (the revd21 review's U2-1). The generated runs seldom reach the row, so no floor requires it.
 - **A later Ctrl+G behind a segment that can never complete, judged by the release table (R-HOLD's bounded refusal, e21):** the model refuses the Ctrl+G first in what is held behind a released segment whose writer scope is open, with everything held after it, once the release has gone up to it (`Model::step`'s released arm), and opens the scope at a `Survivors` or `Done(Unknown)` report as `Records::report` does. The generated runs reach that row (43 times in the fast tier's 40 seeds and 185 in lane 1's 240 when added), and a floor requires it; production's bytes match the model's at every step. Its fixed script is `inbox/probe/087`'s.
 - **A key the line discipline acts on, behind a Claude release on an `Armed` decision (PRD #1666 part 3, Q147b, fence28):** `probe_010_a_line_discipline_key_waits_for_claudes_return` (`src/agent_pty_release_oracle_tests.rs`, Linux) types a letter and then a Ctrl+C, an Enter or a Backspace (or a second letter) at each point of a Claude check: before its helper is seen, after its `Armed` decision, after its exit and between Claude's `?2004l` and `?2004h`. The letter goes as the release table lets it; the Ctrl+C, Enter or Backspace is held, with everything after it, until Claude's `?2004h` is read (Q151b: not the helper's exit drain, which fence28 also waited for), then written once, in order, and the check completes and settles. On the activation's code (`0d03590b`) it failed at its first step: the PTY took `\x07x\x03` at the decision, where the table allows `\x07x`, which is the act28 lane-2 failure (a Ctrl+C released while Claude was out of raw mode for its editor became a SIGINT). The model carries the rule (its own `line_discipline_key`, from `termios(3)`'s defaults), the generator maps three of its letters to Ctrl+C, Enter and Backspace without changing any seed's draws, and a floor requires the row (158 holds over the fast tier's 40 seeds when it was added; 15, and 33 over lane 1's 240, once Q151b released at Claude's `?2004h` without the drain). **The settlement behind it:** a probe whose read is non-empty settles the schedule so that an op entering the input after the probe's byte (a key held behind the check, or typed after it, but not an editor pair the deck inferred, which can be the probe's own round trip read before its record) makes the next check due at once; before, the wait started from the epoch at settlement, which already counted such a key, so a Ctrl+C that emptied the box during a check left the task held with no further check until the person typed again or 30 minutes passed (fence28's first fixed lane-2 runs: 6 of 20 reviewer sequences, Claude alive each time). The model expects `due` at a non-empty settlement exactly when the person typed after the probe was written; without the change both tests fail at that settlement.
-- **Claude's return releases the waiting key, not the helper's drain, and the narrowings around it (PRD #1666 part 3, Q151b, fence29):** `probe_010_a_line_discipline_key_goes_at_claudes_return_before_the_exit` reads Claude's `?2004l` and `?2004h` before the `Armed` helper's exit, with a letter and a Ctrl+C, an Enter or a Backspace typed after the decision, the disable or the enable: the key is written at the enable, before the exit. Failed first on fence28's head (`77597d13`): the PTY took `\x07x` at the enable where the table allows `\x07x\x03`. `probe_010_a_signal_key_behind_a_checks_unarmed_editor_is_refused`: a probe whose helper decides `Unarmed` (it runs the person's editor, which they didn't ask for) releases the letter typed before a held Ctrl+C, Ctrl+\ or Ctrl+Z, and refuses the key with what was typed after it, its connection told `signal-key-refused`, nothing held; a key typed with a letter while the editor runs is refused the same way and ordinary typing goes on; once the helper reported the editor's end and exited, the key goes as typed, every ticket settled and nothing in flight. Failed first on `77597d13`: no notice, the key written. The release table's model refuses the same way, from the op holding the key, and a floor requires the row (1 in the fast tier's 40 seeds, 3 in lane 1's 240). `probe_010_a_refused_signal_key_keeps_the_pane_typing` (`src/ui.rs`): the TUI shows that refusal in the shared words (`inbox_display::INPUT_REJECTED_SIGNAL_KEY_REFUSED`, pinned with the desktop's by `tests/fixtures/inbox-display.json`) and stays in PaneInput. `probe_010_an_exempt_terminal_reply_during_a_non_empty_check_makes_no_check_due`: a whole reply to a query the agent asked, typed during a check that reads the box non-empty, is exempt and moves nothing, so the next check is not due until a person's key (it passed on `77597d13` too: such a reply never moved the epoch, the point of the pin). `probe_010_an_unreadable_export_with_typing_during_its_check_is_a_timed_recheck`: a check whose export the daemon couldn't read settles as a timed recheck though a key came in during it, and one that read the box non-empty makes the next check due at once; it is the fast cover for `probe_046_attached_dashboard_shows_clears_and_retires_held_typing`'s unsupported branch (an overlay filesystem), which fence28's settlement change had turned red (`schedule.due` true at `tests/e2e_live_segments.rs:531` on `77597d13`, green on `d82ce04f`).
+- **Claude's return releases the waiting key, not the helper's drain, and the narrowings around it (PRD #1666 part 3, Q151b, fence29):** `probe_010_a_line_discipline_key_goes_at_claudes_return_before_the_exit` reads Claude's `?2004l` and `?2004h` before the `Armed` helper's exit, with a letter and a Ctrl+C, an Enter or a Backspace typed after the decision, the disable or the enable: the key is written at the enable, before the exit. Failed first on fence28's head (`77597d13`): the PTY took `\x07x` at the enable where the table allows `\x07x\x03`. `probe_010_a_signal_key_behind_a_checks_unarmed_editor_is_refused`: a probe whose helper decides `Unarmed` (it runs the person's editor, which they didn't ask for) releases the letter typed before a held Ctrl+C, Ctrl+\ or Ctrl+Z, and refuses the key with what was typed after it, its connection told `signal-key-refused`, nothing held; a key typed with a letter while the editor runs is refused the same way and ordinary typing goes on; once the helper reported the editor's end and exited, the key goes as typed, every ticket settled and nothing in flight. Failed first on `77597d13`: no notice, the key written. The release table's model refuses the same way, from the op holding the key, and a floor requires the row (1 in the fast tier's 40 seeds, 3 in lane 1's 240). `probe_010_a_refused_signal_key_keeps_the_pane_typing` (`src/app/ui.rs`): the TUI shows that refusal in the shared words (`inbox_display::INPUT_REJECTED_SIGNAL_KEY_REFUSED`, pinned with the desktop's by `tests/fixtures/inbox-display.json`) and stays in PaneInput. `probe_010_an_exempt_terminal_reply_during_a_non_empty_check_makes_no_check_due`: a whole reply to a query the agent asked, typed during a check that reads the box non-empty, is exempt and moves nothing, so the next check is not due until a person's key (it passed on `77597d13` too: such a reply never moved the epoch, the point of the pin). `probe_010_an_unreadable_export_with_typing_during_its_check_is_a_timed_recheck`: a check whose export the daemon couldn't read settles as a timed recheck though a key came in during it, and one that read the box non-empty makes the next check due at once; it is the fast cover for `probe_046_attached_dashboard_shows_clears_and_retires_held_typing`'s unsupported branch (an overlay filesystem), which fence28's settlement change had turned red (`schedule.due` true at `tests/e2e_live_segments.rs:531` on `77597d13`, green on `d82ce04f`).
 - **A check nobody answered (PRD #2737):** `probe_010_a_check_nobody_answered_is_a_failed_check` (Fast, `src/agent_pty_release_oracle_tests.rs`): a helper that decides `Armed` and ends with the daemon having read nothing of the box settles as one failed check (driven through the observer's own `Seam`, a helper known from its marker only): the box stays touched and is never read empty, the schedule's first and second pauses follow one another, a person's key after the check or during it makes the next one due at once, and the check reads as failing. A check that read the box non-empty is the control. `probe_010_an_unreadable_export_with_typing_during_its_check_is_a_timed_recheck` holds the other half: an answered check whose export couldn't be read is still a timed recheck.
 - **A long line released into Claude's terminal out of raw mode (PRD #1666 part 3, Q152b, act29, revfence29 findings 2 and 3):** `probe_010_a_long_line_into_claudes_cooked_terminal_waits_for_its_return` (`src/agent_pty_release_oracle_tests.rs`, Linux) holds a 5000-byte paste with no line break behind a check whose helper decides `Armed`: the decision lets go only the first 4094 bytes (a Linux canonical-mode line keeps no more), the rest goes at Claude's `?2004h`; a line built from a paste before the decision and one after stops at the same length, a NUL doesn't end it, and a line feed does, so all of that paste goes at the decision. `probe_010_a_long_line_behind_a_checks_unarmed_editor_waits_for_its_exit` does the same behind a probe's `Unarmed` decision, the rest going once the helper has reported and exited, and an Enter in the paste ends the line there. Both are judged against the release-table model, which carries the same limit, after every step, and both fail on the driver before act29.
 - **A terminal editor the check opened, and characters at the line limit (PRD #1666 part 3, Q160b, act30, revact29 findings 1 and 4):** `probe_010_a_terminal_editor_the_check_opened_gets_every_key` (`src/agent_pty_release_oracle_tests.rs`, Linux) holds a 5000-byte paste behind a check whose helper decides `Unarmed` and runs the person's editor; once the editor takes the terminal raw (`Step::Raw`, read by the writer as production reads the PTY master's `ICANON`), the rest of the paste, about 4.5 KB of mouse reports and `:wq` with its Enter all go at once, and after the terminal is canonical again the line starts afresh, so 3000 more bytes go too. `probe_010_the_line_limit_never_splits_a_character` pastes a letter and two-, three- and four-byte characters past the limit behind `Armed` and `Unarmed`: the decision lets go 4093 bytes, ending at a character boundary. Both are judged against the release-table model after every step, and both fail on the driver before act30. `master_canonical_reads_the_slaves_termios` (`src/doorbell_generation.rs`, fast tier, Linux) pins on a real pty that the master's `tcgetattr` reads the slave's `ICANON`, raw and cooked.
@@ -16499,7 +16499,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 
 ##### inbox/probe/087 — A person's Ctrl+G behind a released segment that can never complete is refused at once, with what was held after it and a notice; what is typed afterwards goes on, and the doorbell's tick reads no check outstanding.
 
-- **Layer:** Fast. `src/agent_pty_release_oracle_tests.rs` (Linux): the release-authority oracle's rig, a real `PaneWriter`, gate, writer thread, input, output hook and release driver task. `tests/segments.rs`: the segment state machine alone. `src/ui.rs`: the TUI's handling of the daemon's stream rejection.
+- **Layer:** Fast. `src/agent_pty_release_oracle_tests.rs` (Linux): the release-authority oracle's rig, a real `PaneWriter`, gate, writer thread, input, output hook and release driver task. `tests/segments.rs`: the segment state machine alone. `src/app/ui.rs`: the TUI's handling of the daemon's stream rejection.
 - **Agent:** none.
 - **Asserts:** `probe_087_a_later_ctrl_g_behind_an_editor_segment_is_refused_and_typing_goes_on`: for Claude and Codex, with the person's editor still running or after its helper reported it ended clean and exited, a person's Ctrl+G held behind the probe is written as its own trigger and answered `Unarmed` by a helper running the editor, and typing after it goes to the pane; a second write of a Ctrl+G with more after it is then refused whole: nothing of it reaches the PTY, nothing stays held, its connection is told `ctrl-g-refused`, its ticket settles, nothing is left in flight, a later write without a Ctrl+G goes straight on, and `tick_probe` answers `NotDue`, not `Outstanding`. Failed first on the parent: the second write stayed held (`held_ops: 1`); a throwaway probe of the parent's state at the end showed the PTY never took the later typing and the tick reading `Outstanding` on both agents. `probe_087_a_released_segment_whose_scope_is_open_is_stranded`: a released `Unarmed` editor segment under `Hold` is stranded once the scope opens, and `Segments::refuse_behind` ends the two Ctrl+G presses waiting behind it `Refused`, unnumbered, leaving the front open and released; it stays stranded after its helper drains, and only retirement ends it. `probe_087_a_front_that_can_still_complete_or_holds_is_not_stranded`: a Claude probe released at its `Armed` decision with the scope closed, an editor segment under `Authority`, and a release cut off by an unknown wait are not stranded, and nothing behind them is refused. `probe_087_a_refused_ctrl_g_keeps_the_pane_typing`: the TUI shows the refusal in the shared words (`inbox_display::INPUT_REJECTED_CTRL_G_REFUSED`, pinned with the desktop's by `tests/fixtures/inbox-display.json`) and stays in PaneInput. `probe_087_a_ctrl_g_behind_a_key_waiting_for_claudes_return_is_refused_at_once` (Q151b): behind a Claude probe released on `Armed` whose scope another helper's tool decision opened, a held Ctrl+C waits for Claude's return while a later write of a Ctrl+G with more after it is refused at once (`ctrl-g-refused`), the Ctrl+C before it staying held and written at the `?2004h`. Failed first on fence28's head, which deferred the refusal until Claude's return (no notice within 3 s).
 - **Does not assert:** which keys typed after the refused Ctrl+G are refused with it: the refusal takes what is held at the driver's pass, so keys arriving after that pass go on, and the rig types the Ctrl+G and what follows it in one write; a real attach connection or client (the notice's route is the frame's own rejection sender); the ring that the doorbell's tick goes on to (the deck's line is refused at the writer behind the closed fence, CX-H, which `inbox/probe/011` covers); a front that holds rather than releases (a tool's editor, an unknown wait), which still holds everything until retirement; a real agent or editor.
@@ -17830,14 +17830,14 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Platform coverage:** all.
 
 ##### inbox/status/040 — The orchestrator seat's ORCHESTRATOR word and the inbox line each keep the row they had.
-- **Layer:** Fast (`src/ui.rs`), `render_session_card` into a TestBackend with the seat flag the L1 card seams do not expose.
+- **Layer:** Fast (`src/app/ui.rs`), `render_session_card` into a TestBackend with the seat flag the L1 card seams do not expose.
 - **Agent:** none.
 - **Asserts:** with room for the title, the word and the line, nothing moves; where the line would cut the title it moves to the Dir row, the title is whole and the word keeps its row of its own; where the word's row is a Minimal card's only row the line stays in the top border; and moving the line never changes which rows the card has, so the word keeps its row even where the title would then have room for it.
 - **Does not assert:** the orchestrator seat through the attached TUI (`orchestration/roles/002`).
 - **Platform coverage:** all.
 
 ##### inbox/status/041 — Placing the inbox line on the Dir row cannot panic or overrun, at any width.
-- **Layer:** Fast (`src/ui.rs`), the card renderer and the Dir row's two helpers.
+- **Layer:** Fast (`src/app/ui.rs`), the card renderer and the Dir row's two helpers.
 - **Agent:** none.
 - **Asserts:** cards with a queued, delivered or stalled line, with no directory, a wide-character one and a plain one, as the seat or not, at every density and every width from 0 to 90, draw without panicking and draw the line at most once; the Dir row offers the full words, then the count, then nothing, at exact column boundaries, counting a wide first character as two columns and the `…`; the row it draws is never wider than asked, in drawn columns.
 - **Does not assert:** which of those cards moved the line, which `inbox/status/037` to `040` pin.
@@ -17851,14 +17851,14 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Platform coverage:** all.
 
 ##### inbox/status/043 — A line the top border showed before it could move to the Dir row is still shown somewhere.
-- **Layer:** Fast (`src/ui.rs`), the card renderer against `card_inbox_badge`, every density, widths 5 to 90.
+- **Layer:** Fast (`src/app/ui.rs`), the card renderer against `card_inbox_badge`, every density, widths 5 to 90.
 - **Agent:** none.
 - **Asserts:** for queued, delivered, stalled and uncertain lines, in Idle and Blocked, for the seat or not, with a short and a long name, every card whose top border would have carried a line carries one in the top border or on the Dir row.
 - **Does not assert:** where the line is (`inbox/status/037` to `040`), or that a line hidden before now shows.
 - **Platform coverage:** all.
 
 ##### inbox/status/044 — A held agent is marked `held` on its own card, tile and row, and the header names exactly those agents (issue #2387).
-- **Layer:** L1 `TestBackend` + `insta` (`src/ui.rs`, `status_044_a_held_card_carries_the_marker_beside_its_status`); Fast (`src/ui.rs` `deck_attention_tests`, `src/inbox_display.rs`); desktop component (`desktop/src/components/InboxWakeAttention.test.tsx`) and unit (`desktop/src/lib/inboxWords.test.ts`).
+- **Layer:** L1 `TestBackend` + `insta` (`src/app/ui.rs`, `status_044_a_held_card_carries_the_marker_beside_its_status`); Fast (`src/app/ui.rs` `deck_attention_tests`, `src/inbox_display.rs`); desktop component (`desktop/src/components/InboxWakeAttention.test.tsx`) and unit (`desktop/src/lib/inboxWords.test.ts`).
 - **Agent:** none.
 - **Asserts:** a TUI card the deck holds a message for draws `held` beside its status, which stays Working, at 80 and 34 columns, and a card with mail and no hold draws none; the TUI header is built from the cards, so pane accounts with holds and no card are not named or counted (the reported `✉ 2 held` with no card saying held), and a card that arrives for one is; names go start role first, then by name, a run's agents after the run's name (`team / coder`), and past three become a count; a click on a held name selects that card on the next frame, after clearing a filter that hides it; a hold this build does not know still names its card; a predecessor's late update marks no successor. On the desktop, each held tile shows `held` beside its status with its hold's words on hover and a tile with mail and no hold has none; the header sits inside the top bar's actions, names exactly the marked agents, and clicking a name opens that agent's pane; a tile drawn from a daemon's last record (the daemon is not answering) keeps the marker, greyed with its `last seen` status, while the deck view's header names nobody for that daemon; on the agent dashboard over two connected daemons, each held row is marked and the header names the held agents of both.
 - **Also asserts:** the TUI records each drawn name as a click target for its card, cut where the row cuts it, with none for the gap or the count form.
@@ -17880,7 +17880,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Platform coverage:** all (fast).
 
 ##### inbox/status/047 — The reason the deck holds a message for an idle agent is named in the status, on the card and in the daemon's own log (issue #2468).
-- **Layer:** L2 lane 1 (`tests/e2e_inbox_status.rs`), the real daemon with an attached real TUI and the real `daemon status` CLI; L1 (`tests/render_dashboard.rs`), every cause on a card, a "No agent" card included; Fast (`src/doorbell.rs`, `src/daemon_status.rs`, `src/daemon_log.rs`) and desktop unit (`desktop/src/lib/inboxWords.test.ts`).
+- **Layer:** L2 lane 1 (`tests/e2e_inbox_status.rs`), the real daemon with an attached real TUI and the real `daemon status` CLI; L1 (`tests/render_dashboard.rs`), every cause on a card, a "No agent" card included; Fast (`src/doorbell.rs`, `src/app/daemon_status.rs`, `src/daemon_log.rs`) and desktop unit (`desktop/src/lib/inboxWords.test.ts`).
 - **Agent:** an unprofiled synthetic stand-in, which the doorbell refuses to type into, whose hook events the test sends; no real agent or credential.
 - **Asserts:** the message stays `queued` and nothing is typed; `daemon status --json` carries `wake_hold: "cannot_type"` with a `hold_detail.cause`, the human table is followed by a line with both codes and the shared words, and the TUI card opens with those words; with no `DOT_AGENT_DECK_LOG`, `<state dir>/daemon-events.log` exists, says the daemon started, holds one `doorbell hold` line for the hold across many ticks, and never the message's text; fetching the message clears the hold, its cause and the line. In the fast tier: the cause is set, changes and clears with the verdict; every clause the deck refuses to type for has a cause with words; the log keeps only a callsite of any other warning, and its two files stay within their bound.
 - **Does not assert:** each cause end to end; the default 120-second window; the log on Windows; the desktop tile over a live daemon (`inbox/probe/018` feeds it the wire).
@@ -18963,14 +18963,14 @@ The desktop's question age and its notification. These tests live in the webview
 #### question/escalate
 
 ##### question/escalate/001 — A waiting question shows its age on the TUI card (issue #2075).
-- **Layer:** L1/fast unit (`src/ui.rs`, `render_session_card` on a `TestBackend`).
+- **Layer:** L1/fast unit (`src/app/ui.rs`, `render_session_card` on a `TestBackend`).
 - **Agent:** none (a Needs Input session carrying a Claude Code Bash permission built by the real producer).
 - **Asserts:** a question raised 12 minutes before the card's clock reads `QUESTION 12m` at the end of the title beside the card's name and Needs Input; a card with no pending question shows no badge; a 40-column card with a long name shows the badge whole on a row of its own and not in the title.
 - **Does not assert:** the desktop tile's badge (the desktop's own tests), or the clock advancing in a live deck (`question/live/007`).
 - **Platform coverage:** mac+linux.
 
 ##### question/escalate/002 — A question notifies once after its wait (issue #2075).
-- **Layer:** L1/fast unit (`src/ui.rs`, `question_reminders` on a clock it is handed).
+- **Layer:** L1/fast unit (`src/app/ui.rs`, `question_reminders` on a clock it is handed).
 - **Agent:** none.
 - **Asserts:** nothing before the setting's minutes have passed; one notification at them, reading `Question waiting <age> — <card name>: <question>`; none again for the same question however long it waits; none for a question answered sooner; none with the setting at 0; none for a question whose answer is queued for delivery; past 1,000 records only the still-waiting questions' records are kept, so a waiting question does not notify again (PR #2208 review); the text carries no control character that could end its OSC 9 sequence, and a long question is cut with `…`; the OSC 9 framing.
 - **Does not assert:** a terminal showing the notification, or the TUI's main loop writing it (`question/live/007`).
@@ -19046,7 +19046,7 @@ Per Decision 27, documented user-facing behaviors that are deliberately not cata
 - **Layer:** L1 in-process action dispatch and rendered status row; L2 synthetic, lane 1 (real binary, isolated daemon, scripted agent; no credential).
 - **Agent:** none.
 - **Asserts:** confirming Yes in the real TUI opens a socket-started agent's previously unopened pane in typing mode, displays its output, and sends typed approval there; confirming Yes and calling the daemon's `generate-config` verb each queue one bound message with a complete body equal to `config_gen_prompt` for the daemon-reported target cwd; after Idle its pane fetches the instructions without typed prompt content. L1 covers mouse and keyboard confirmation with successful hydration, unavailable hydration and refused bound focus: typing starts after successful focus, and a failed focus keeps the card in command mode with the sent notice visible.
-- **Tests:** `route_007_tui_config_generation_posts_bound_message` in `tests/e2e_inbox_route.rs`; shared binary-only fixture `tests/support/inbox_route.rs` records PTY input and runs the real `inbox fetch` CLI in the recipient pane. `route_007_sent_config_opens_an_unwired_pane_or_keeps_the_card` in `src/ui.rs`.
+- **Tests:** `route_007_tui_config_generation_posts_bound_message` in `tests/e2e_inbox_route.rs`; shared binary-only fixture `tests/support/inbox_route.rs` records PTY input and runs the real `inbox fetch` CLI in the recipient pane. `route_007_sent_config_opens_an_unwired_pane_or_keeps_the_card` in `src/app/ui.rs`.
 - **Does not assert:** real-model compliance or native agent component integration (S6–S9); desktop client seeds.
 - **Platform coverage:** mac+linux.
 
@@ -20432,7 +20432,7 @@ These entries are Vitest + Testing Library tests in the webview (`cd desktop && 
 
 ##### desktop/add-deck/008 — An add-a-deck agent carries the same name from every door.
 - **Layer:** desktop jsdom Vitest (`desktop/src/components/AddDeck.test.tsx`, `desktop/src/components/NewAgentDialog.test.tsx`).
-- **Agent:** none; synthetic runtime, and a read of `src/remote_setup.rs`.
+- **Agent:** none; synthetic runtime, and a read of `src/app/remote_setup.rs`.
 - **Asserts:** `ADD_DECK_AGENT_NAME` equals `remote_setup::DISPLAY_NAME` (`add a deck`), the name `remote setup` gives its agent; the Add a deck button starts its agent with that display name; in New agent, choosing the `add a deck` chip with the Name untouched sets the Name to `add a deck`, No mode restores the folder's name, and the start sends `add a deck` with the directory chosen as its cwd.
 - **Does not assert:** `remote setup` itself (`remote/setup/001` covers it), or a native webview. The TUI offers no add a deck start.
 - **Platform coverage:** jsdom on Node.

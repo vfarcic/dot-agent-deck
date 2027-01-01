@@ -13,7 +13,7 @@
 //! **This module exists because those waits had to leave `spawn.rs` to be
 //! reused, and that is the whole decision issue #1132 was blocked on.** They
 //! were private to `spawn.rs`'s own `#[cfg(test)] mod tests`, so
-//! `prompt/pane-input/032` (`src/ui.rs`) and `scheduler/idle-worker/015`
+//! `prompt/pane-input/032` (`src/app/ui.rs`) and `scheduler/idle-worker/015`
 //! (`src/state.rs`) — the same shape, against the same `/bin/cat` target, with
 //! the same 75 ms sleeps — could not call them and were left carrying the bet.
 //! The two rejected alternatives were copying the helpers into each test module
@@ -43,6 +43,7 @@ use std::time::{Duration, Instant};
 
 /// [`line_ends`] with the platform choice made explicit, so the ConPTY branch is
 /// testable on every platform and the Unix one stays byte-for-byte what it was.
+#[cfg(test)]
 fn line_ends_reading_cursor_jumps(bytes: &[u8], cursor_jumps: bool) -> Vec<usize> {
     let mut ends = Vec::new();
     let mut row: usize = 1;
@@ -69,6 +70,7 @@ fn line_ends_reading_cursor_jumps(bytes: &[u8], cursor_jumps: bool) -> Vec<usize
 
 /// A CUP sequence at the start of `bytes` — `ESC[H`, `ESC[<row>H` or
 /// `ESC[<row>;<col>H` — as its 1-based target row and its length in bytes.
+#[cfg(test)]
 fn cursor_position(bytes: &[u8]) -> Option<(usize, usize)> {
     let params = bytes.strip_prefix(b"\x1b[")?;
     let end = params
@@ -96,11 +98,7 @@ fn cursor_position(bytes: &[u8]) -> Option<(usize, usize)> {
 /// `wait_for_detached_payload_echo` is:
 /// the caller needs an instant that is provably AFTER a specific write, and
 /// "the buffer grew" only proves that if nothing else can put a byte there.
-pub(crate) async fn wait_for_echo_bytes(
-    registry: &AgentPtyRegistry,
-    agent_id: &str,
-    needle: &[u8],
-) {
+pub async fn wait_for_echo_bytes(registry: &AgentPtyRegistry, agent_id: &str, needle: &[u8]) {
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         let snapshot = registry.snapshot(agent_id).expect("byte target snapshot");

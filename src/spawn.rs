@@ -2124,7 +2124,7 @@ fn surface_spawned_pane(
 /// published and any role registered, and before the start is answered, so a
 /// surface never names an agent the daemon does not yet hold. Best-effort, as
 /// every broadcast: with no subscriber the send errs and is ignored.
-pub(crate) fn surface_attach_started_agent(
+pub fn surface_attach_started_agent(
     event_tx: &broadcast::Sender<BroadcastMsg>,
     record: &crate::agent_pty::AgentRecord,
     command: Option<&str>,

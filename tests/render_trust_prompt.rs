@@ -102,7 +102,7 @@ fn role_block(screen: &str, name: &str) -> String {
 }
 
 /// The row the prompt shows for a flag: `<label>: <value>`, in the words both
-/// clients share (`src/trust_prompt.rs`).
+/// clients share (`src/app/trust_prompt.rs`).
 fn flag_row(label: &str, value: &str) -> String {
     format!("{label}: {value}")
 }

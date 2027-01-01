@@ -169,7 +169,7 @@ const AWAITED_SAMPLE_GRACE_MS: i64 = 2 * crate::daemon::POLL_INTERVAL.as_millis(
 /// verb's busy check) waits this long after a turn ends before it trusts an
 /// `Idle`, so a turn that ends as Waiting gives one such signal, at its later
 /// `Idle`, not one at each.
-pub(crate) const TURN_SETTLE_MS: i64 =
+pub const TURN_SETTLE_MS: i64 =
     AWAITED_SAMPLE_GRACE_MS + crate::daemon::POLL_INTERVAL.as_millis() as i64;
 
 /// Issue #1678: the daemon's private record of one card's background work —
@@ -2434,7 +2434,7 @@ pub struct AppState {
     /// Issue #1635: what the TUI's last release check found — the plans for
     /// this machine's copies — set by [`crate::upgrade_dialog::run_checker`]
     /// at start and every re-check interval. `None` until a check succeeds.
-    pub upgrade_check: Option<std::sync::Arc<crate::upgrade_dialog::UpgradeCheck>>,
+    pub upgrade_check: Option<std::sync::Arc<crate::self_upgrade::check::UpgradeCheck>>,
     /// Issue #1635: the id of the check `upgrade_check` holds, so a check that
     /// started earlier never replaces it ([`crate::upgrade_dialog::publish`]).
     pub upgrade_check_id: u64,
@@ -2598,7 +2598,7 @@ pub struct AppState {
     /// clients that predate the token until issue #463 retired it.
     ///
     /// Issue #462: daemon-only in practice. The five TUI-side sites in
-    /// `src/ui.rs` that register the other three maps deliberately leave this
+    /// `src/app/ui.rs` that register the other three maps deliberately leave this
     /// one empty, because the TUI process never routes; the note on the first
     /// of them spells out why, and what a TUI-side router would have to
     /// populate before `delegate_targets` could be trusted there.
@@ -3133,8 +3133,8 @@ fn role_path_slug(role: &str) -> String {
 /// real surface already writes. The prose scan was likewise widened from two
 /// hard-coded words to the `EXCLUSION_PHRASES` list below, so an exclusion added
 /// in a different voice ("do not use `;` …") is not silently skipped.
-#[cfg(test)]
-pub(crate) fn assert_inline_allowlist_agrees_with_explanation(text: &str, surface: &str) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn assert_inline_allowlist_agrees_with_explanation(text: &str, surface: &str) {
     /// `(glyph, label, accepted spellings in the condition)`.
     const CHARS: [(&str, &str, &[&str]); 5] = [
         ("`", "backticks", &["backticks", "backtick"]),
@@ -3488,7 +3488,7 @@ fn worker_response_timeout_in(
 /// prompt's "was delegated N ago" clause. Deliberately coarse — the point is
 /// "this has been a while", not stopwatch precision — and always ASCII so the
 /// wording never depends on terminal font coverage.
-pub(crate) fn format_idle_elapsed(elapsed: std::time::Duration) -> String {
+pub fn format_idle_elapsed(elapsed: std::time::Duration) -> String {
     fn plural(n: u64, unit: &str) -> String {
         format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
     }
@@ -3849,7 +3849,7 @@ pub(crate) struct QuotedReport {
     pub(crate) fenced: String,
     /// Whether [`MAX_INLINED_WORK_DONE_REPORT_CHARS`] cut the report short, so
     /// the surrounding prose can say so.
-    pub(crate) truncated: bool,
+    pub truncated: bool,
 }
 
 /// Issue #433: render a worker's report as an inert data block. `None` when the
@@ -6627,7 +6627,7 @@ impl ProjectConfigs {
     /// Read `dirs` on the blocking pool. This frees the runtime thread, not a
     /// state guard the caller holds — a request handler reads through
     /// [`read_guard_with_project_configs`], which holds none.
-    pub(crate) async fn load(dirs: Vec<String>) -> Self {
+    pub async fn load(dirs: Vec<String>) -> Self {
         let mut configs = Self::default();
         configs.read_more(dirs).await;
         configs
@@ -6666,7 +6666,7 @@ impl ProjectConfigs {
     /// The config `dir` holds, or `None` when it holds none. A directory this
     /// set never read answers `None` too, and says so in the log — see
     /// [`read_guard_with_project_configs`] for the one way that can happen.
-    pub(crate) fn get(&self, dir: &str) -> Option<&ProjectConfig> {
+    pub fn get(&self, dir: &str) -> Option<&ProjectConfig> {
         match self.by_dir.get(dir) {
             Some(config) => config.as_ref(),
             None => {
@@ -10572,7 +10572,7 @@ impl AppState {
     /// means that agent replaced `agent_id` there after the listing, so the
     /// listing's warning is stale and none is shown; one for an agent spawned
     /// before `agent_id` is the replaced agent's, and the listing's stands.
-    pub(crate) fn seed_hydrated_restore_warning(
+    pub fn seed_hydrated_restore_warning(
         &mut self,
         pane_id: &str,
         agent_id: &str,
@@ -10621,7 +10621,7 @@ impl AppState {
     /// and the stream are separate reads whose application this client does
     /// not order, so a streamed agent can be the pane's older one (167) as
     /// well as its newer one (159).
-    pub(crate) fn hydrated_agent_replaced(
+    pub fn hydrated_agent_replaced(
         &self,
         pane_id: &str,
         agent_id: &str,
@@ -10675,7 +10675,7 @@ impl AppState {
     /// daemon has issued the pane a hook token, and from then on it attests
     /// every report on the pane or refuses it. An unproven card there is
     /// therefore older than the listed agent, never the pane's current one.
-    pub(crate) fn retire_cards_replaced_by_listing(
+    pub fn retire_cards_replaced_by_listing(
         &mut self,
         pane_id: &str,
         agent_id: &str,
@@ -15282,7 +15282,7 @@ impl AppState {
     /// pane's remembered start, which production mints through `apply_event`
     /// and a successor's card inherits. Without it a close/reuse test passes on
     /// a technicality (see `a_successor_started_after_the_announcement_keeps_its_card`).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn remember_pane_start_for_test(&mut self, pane_id: &str, started_at: DateTime<Utc>) {
         self.remember_pane_start(pane_id, started_at);
     }
@@ -16202,7 +16202,7 @@ impl AppState {
                 // `DOT_AGENT_DECK_PANE_ID`, but `is_valid_pane_id_env`
                 // admits the format on its own (it only checks for
                 // `[A-Za-z0-9_-]`).
-                if crate::ui::is_dead_slot_pane_id(pane_id) {
+                if is_dead_slot_pane_id(pane_id) {
                     return AppliedEvent::Rejected;
                 }
                 // Round 2: a pane the registry ALREADY has a generation for is
@@ -18477,6 +18477,22 @@ fn question_call(
         }
     }
     found
+}
+
+/// Reserved prefix for synthetic dead-slot pane ids produced by
+/// [`dead_slot_pane_id`]. Anything starting with this prefix is a
+/// placeholder used only by the orchestration tab's card grid — it has
+/// no backing PTY, isn't tracked by `EmbeddedPaneController`, and must
+/// be skipped by close / managed-pane traversals.
+pub const DEAD_SLOT_PREFIX: &str = "__dead-slot__-";
+
+/// Returns true if `pane_id` is one of the synthetic dead-slot ids
+/// produced by [`dead_slot_pane_id`]. Used by `close_tab` and
+/// `all_managed_pane_ids` to skip synthesised slots — there is no
+/// daemon-side pane to close and no real terminal to render on the
+/// right-hand side of the orchestration tab.
+pub fn is_dead_slot_pane_id(pane_id: &str) -> bool {
+    pane_id.starts_with(DEAD_SLOT_PREFIX)
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@ How the TUI delivers text a user selects in a pane (PRD #385), and the developer
 
 ## Two routes, every copy
 
-`src/clipboard.rs` sends each copy two ways and records which went out:
+`src/app/clipboard.rs` sends each copy two ways and records which went out:
 
 - **Native**: the system clipboard through `arboard` (X11 through `x11rb`, Wayland through `wl-clipboard-rs` when `WAYLAND_DISPLAY` is set, falling back to X11; the pasteboard on macOS). It lands whatever the terminal is, but only on the machine the deck runs on, and only where that machine has a clipboard to open.
 - **OSC 52**: the escape sequence written to the controlling terminal (`/dev/tty`), which crosses ssh but lands only where the terminal honours it.
@@ -27,7 +27,7 @@ A failed open (no display, a headless session) is settled for the rest of the de
 
 ## Keyboard copy mode
 
-`v` in command mode (the `copy_mode` action in `src/keybindings.rs`, remappable) opens copy mode on the focused pane: `UiMode::CopyMode`, with its state in `UiState::copy_mode` (`src/copy_mode.rs`). Its own keys are fixed, like a dialog's, and limited to select-and-yank (PRD #385 decision 7): `h`/`j`/`k`/`l` or the arrows, `PageUp`/`PageDown`, `g`/`G`, `v` or `Space` to start or drop the selection, `y` or `Enter` to copy and leave, `Esc` or `q` to leave. Selection is a stream from the anchor to the cursor, like a drag. It is keyboard-only: the run loop ignores the mouse while it is open, and `overlay_blocks_mouse` lists the mode.
+`v` in command mode (the `copy_mode` action in `src/app/keybindings.rs`, remappable) opens copy mode on the focused pane: `UiMode::CopyMode`, with its state in `UiState::copy_mode` (`src/app/copy_mode.rs`). Its own keys are fixed, like a dialog's, and limited to select-and-yank (PRD #385 decision 7): `h`/`j`/`k`/`l` or the arrows, `PageUp`/`PageDown`, `g`/`G`, `v` or `Space` to start or drop the selection, `y` or `Enter` to copy and leave, `Esc` or `q` to leave. Selection is a stream from the anchor to the cursor, like a drag. It is keyboard-only: the run loop ignores the mouse while it is open, and `overlay_blocks_mouse` lists the mode.
 
 **The view is frozen by copying the screen.** Opening copy mode clones the pane's `vt100::Screen` (it is `Clone`) into a parser of its own, and the pane is drawn from that copy until copy mode closes, with the cursor and selection drawn over it (`render_copy_mode_marks`). Output that arrives meanwhile goes to the live screen only, so nothing moves under the cursor and the highlight is exactly what a yank copies (decision 6). Paging changes the copy's scrollback offset and never the live pane's, so closing copy mode leaves the pane where it was: at the live output, or, if it was scrolled back, still on the same text, because vt100 raises a non-zero offset as new lines push rows into history. vt100's own anchoring alone would not have been enough to freeze the view, since it does not apply at offset 0, where a pane usually is.
 

@@ -672,7 +672,7 @@ impl InboxHub {
 /// Test seams: code run inside the replacement's sections, process-wide (the
 /// respawn runs on a runtime worker, not the test's thread).
 #[cfg(test)]
-pub(crate) mod seams {
+pub mod seams {
     use std::sync::Mutex;
 
     type Hook = Box<dyn FnOnce() + Send>;

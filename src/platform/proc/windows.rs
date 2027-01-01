@@ -441,7 +441,7 @@ fn is_about_the_program(error: &anyhow::Error) -> bool {
 ///
 /// Best effort: [`AgentProcessGroup::adopt`] documents when there is no job and
 /// which descendants are never in it, and a termination that fails is logged.
-pub(crate) struct ProbeJob {
+pub struct ProbeJob {
     group: AgentProcessGroup,
     phase: &'static str,
     released: bool,
@@ -923,7 +923,7 @@ pub fn command_line_of(pid: u32) -> Option<Vec<String>> {
 /// memory: its `RTL_USER_PROCESS_PARAMETERS`, which Windows documents only in
 /// part. The offsets are those of a 64-bit process, the only kind the deck is
 /// built for.
-pub(crate) struct Parameters<'p> {
+pub struct Parameters<'p> {
     process: std::os::windows::io::BorrowedHandle<'p>,
     at: u64,
 }
@@ -931,7 +931,7 @@ pub(crate) struct Parameters<'p> {
 impl<'p> Parameters<'p> {
     /// Those of `process`, open with the rights to query it and to read its
     /// memory.
-    pub(crate) fn of(process: std::os::windows::io::BorrowedHandle<'p>) -> Option<Self> {
+    pub fn of(process: std::os::windows::io::BorrowedHandle<'p>) -> Option<Self> {
         use std::os::windows::io::AsRawHandle as _;
         use windows_sys::Wdk::System::Threading::{
             NtQueryInformationProcess, ProcessBasicInformation,
@@ -965,7 +965,7 @@ impl<'p> Parameters<'p> {
     }
 
     /// The 64-bit value `offset` bytes into them.
-    pub(crate) fn word(&self, offset: u64) -> Option<u64> {
+    pub fn word(&self, offset: u64) -> Option<u64> {
         let mut word = [0; 8];
         self.memory(self.at + offset, &mut word)
             .then(|| u64::from_ne_bytes(word))
@@ -1072,7 +1072,7 @@ fn variables_in(bytes: &[u8]) -> Option<Vec<(std::ffi::OsString, std::ffi::OsStr
 /// environment variables, as it has them now. `PermissionDenied` when this
 /// user may not look into it, `NotFound` when it is gone, and `Unsupported`
 /// for a 32-bit program, which keeps its own copy elsewhere.
-pub(crate) fn folder_and_variables_of(
+pub fn folder_and_variables_of(
     pid: u32,
     start: u64,
 ) -> std::io::Result<(
@@ -1150,7 +1150,7 @@ fn split_command_line(line: &[u16]) -> Option<Vec<String>> {
 
 /// PRD #2828: every process of one snapshot, as the snapshot names it, or
 /// `None` when none can be taken.
-pub(crate) fn listed_processes() -> Option<Vec<crate::composer_probe::ring_keys::Listed>> {
+pub fn listed_processes() -> Option<Vec<crate::composer_probe::ring_keys::Listed>> {
     let mut listed = Vec::new();
     each_process(|entry| {
         let name = &entry.szExeFile;
@@ -2164,7 +2164,7 @@ mod tests {
 /// A launcher for the probes' tests that leaves a child holding its output, as
 /// an npm `.cmd` whose Node outlives it does (PRD #164).
 #[cfg(test)]
-pub(crate) mod lingering_launcher {
+pub mod lingering_launcher {
     use std::os::windows::fs::OpenOptionsExt as _;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
@@ -2175,7 +2175,7 @@ pub(crate) mod lingering_launcher {
 
     pub(crate) struct LingeringLauncher {
         dir: tempfile::TempDir,
-        pub(crate) program: PathBuf,
+        pub program: PathBuf,
     }
 
     impl LingeringLauncher {
@@ -2186,7 +2186,7 @@ pub(crate) mod lingering_launcher {
         ///
         /// The child's stderr is a file, so whether the file can be opened
         /// with no sharing says whether the child is gone.
-        pub(crate) fn new(name: &str, stays: bool) -> Self {
+        pub fn new(name: &str, stays: bool) -> Self {
             let dir = crate::test_temp::tempdir().unwrap();
             let program = dir.path().join(format!("{name}.cmd"));
             let ping = r"%SystemRoot%\System32\PING.EXE";

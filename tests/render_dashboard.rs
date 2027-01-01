@@ -3004,18 +3004,18 @@ fn guard_001_no_absolute_backgrounds() {
     );
 }
 
-/// Scenario: Read `src/ui.rs` from disk and assert it contains none of the
+/// Scenario: Read `src/app/ui.rs` from disk and assert it contains none of the
 /// forbidden absolute-background patterns — `bg(Color::Rgb`,
 /// `bg(palette.terminal_bg)`, `bg(palette.selected_bg)`, `bg(palette.tab_bar_bg)`.
 /// This source lint guards the `render_frame` canvas/tab-bar fills, which paint
 /// the whole window and aren't cheaply reachable through a render seam. Under
 /// the PRD #13 terminal-relative model none of these absolute fills may remain.
-/// Reintroducing any of the four patterns in `src/ui.rs` would fail this lint.
+/// Reintroducing any of the four patterns in `src/app/ui.rs` would fail this lint.
 #[spec("theme/guard/002")]
 #[test]
 fn guard_002_no_absolute_bg_in_source() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/ui.rs");
-    let src = std::fs::read_to_string(path).expect("src/ui.rs should be readable");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/app/ui.rs");
+    let src = std::fs::read_to_string(path).expect("src/app/ui.rs should be readable");
     for forbidden in [
         "bg(Color::Rgb",
         "bg(palette.terminal_bg)",
@@ -3024,7 +3024,7 @@ fn guard_002_no_absolute_bg_in_source() {
     ] {
         assert!(
             !src.contains(forbidden),
-            "src/ui.rs still contains forbidden absolute-background pattern `{forbidden}` — \
+            "src/app/ui.rs still contains forbidden absolute-background pattern `{forbidden}` — \
              terminal-relative surfaces must use Color::Reset / Modifier::REVERSED"
         );
     }
@@ -3749,7 +3749,7 @@ fn card_border_at_mid(status: SessionStatus) -> (Color, Modifier) {
 /// centralized palette.
 ///
 /// PRD #155 Option A: when the pane is neither selected nor focused, its border
-/// encodes STATUS — the SAME role the deck card uses (`src/terminal_widget.rs`
+/// encodes STATUS — the SAME role the deck card uses (`src/app/terminal_widget.rs`
 /// resolves it from the centralized [`palette`]). With `status = None` the
 /// widget keeps the legacy focus-only border (focused → Cyan, else dimmed).
 ///
@@ -4262,8 +4262,8 @@ fn fn_region_handles_nested_and_restricted_visibility_boundaries() {
     );
 }
 
-/// Scenario: Source-lint the deck-card render path (`src/ui.rs`) and the
-/// embedded-pane render path (`src/terminal_widget.rs`): both must reference the
+/// Scenario: Source-lint the deck-card render path (`src/app/ui.rs`) and the
+/// embedded-pane render path (`src/app/terminal_widget.rs`): both must reference the
 /// centralized `palette`, the deck-card status mapping (`status_style`) and
 /// border resolver (`render_session_card`) must carry no inline status/accent
 /// `Color::Green/Blue/Yellow/Red/Cyan` literals, the pane path must carry no
@@ -4275,21 +4275,21 @@ fn fn_region_handles_nested_and_restricted_visibility_boundaries() {
 #[spec("theme/guard/003")]
 #[test]
 fn guard_003_render_paths_use_palette_roles() {
-    let ui_path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/ui.rs");
-    let pane_path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/terminal_widget.rs");
-    let ui = std::fs::read_to_string(ui_path).expect("src/ui.rs should be readable");
+    let ui_path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/app/ui.rs");
+    let pane_path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/app/terminal_widget.rs");
+    let ui = std::fs::read_to_string(ui_path).expect("src/app/ui.rs should be readable");
     let pane =
-        std::fs::read_to_string(pane_path).expect("src/terminal_widget.rs should be readable");
+        std::fs::read_to_string(pane_path).expect("src/app/terminal_widget.rs should be readable");
 
     // (1) Both render paths reference the centralized palette (single source of
     //     truth), rather than carrying their own inline literals.
     assert!(
         ui.contains("palette"),
-        "src/ui.rs must reference the centralized `palette` in its render paths"
+        "src/app/ui.rs must reference the centralized `palette` in its render paths"
     );
     assert!(
         pane.contains("palette"),
-        "src/terminal_widget.rs (pane render path) must reference the centralized `palette`"
+        "src/app/terminal_widget.rs (pane render path) must reference the centralized `palette`"
     );
 
     // (2) The deck-card status->color mapping carries no inline status/accent
@@ -4331,7 +4331,7 @@ fn guard_003_render_paths_use_palette_roles() {
     for lit in ["Color::Green", "Color::Blue", "Color::Yellow", "Color::Red"] {
         assert!(
             !pane.contains(lit),
-            "src/terminal_widget.rs still hardcodes inline `{lit}` — pane status colors must come from the palette"
+            "src/app/terminal_widget.rs still hardcodes inline `{lit}` — pane status colors must come from the palette"
         );
     }
 
@@ -4812,7 +4812,7 @@ fn density_005_spacious_idle_shows_flashing_dot_over_card_content() {
 /// Replicate the renderer's tier selection using the public
 /// `rendered_height` seam: pick the largest tier whose stacked card rows fit
 /// in `avail`, falling back to Compact. For a width that holds one card column this is what
-/// `src/ui.rs::choose_grid_layout` picks (issue #1568's Minimal tier included), so
+/// `src/app/ui.rs::choose_grid_layout` picks (issue #1568's Minimal tier included), so
 /// the orchestration capacity test tracks the same selection the renderer uses
 /// without depending on the private function.
 fn pick_density(n_decks: usize, cols: usize, avail: u16) -> CardDensityKind {
@@ -4845,7 +4845,7 @@ fn pick_density(n_decks: usize, cols: usize, avail: u16) -> CardDensityKind {
 fn layout_001_seven_decks_fit_single_column() {
     // PRD #147 M2: on the orchestration tab decks stack in one column and
     // density bottoms out at Compact. The renderer fits
-    // `visible_rows = available_for_density / card_height` rows (src/ui.rs
+    // `visible_rows = available_for_density / card_height` rows (src/app/ui.rs
     // ~7861); the rest scroll. We mirror that math through the public
     // `rendered_height` seam, then confirm it with a real card render.
 
@@ -4868,7 +4868,7 @@ fn layout_001_seven_decks_fit_single_column() {
     );
 
     // (2) Buffer proof: the orchestration renderer draws only the first
-    //     `visible_rows` of the deck rows (src/ui.rs ~7871); render that visible
+    //     `visible_rows` of the deck rows (src/app/ui.rs ~7871); render that visible
     //     slice as real cards and assert the 7th deck shows. If the cards were
     //     too tall to all fit, the 7th would be scrolled off and absent.
     let visible = visible_rows.min(DECKS);

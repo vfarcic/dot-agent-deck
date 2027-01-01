@@ -187,7 +187,7 @@ mod claims;
 pub(crate) use claims::claim_seams;
 pub(crate) use claims::{Admission, ClaimSpec, Claimed, CommitOutcome, FailOutcome};
 #[cfg(all(test, unix))]
-pub(crate) use reports::seams as report_seams;
+pub use reports::seams as report_seams;
 pub(crate) use reports::{AfterSection, RecordView, Registration, ReplacementOutcome};
 #[cfg(test)]
 #[path = "inbox_engine_tests.rs"]

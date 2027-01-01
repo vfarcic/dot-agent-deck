@@ -47,7 +47,7 @@ const PLAIN_PANE: &str = "plain-pane-1";
 /// because a miss here is a hard failure, and none of those hops is timed.
 const BADGE_BUDGET: Duration = Duration::from_secs(20);
 
-/// The title marker and the body row, as `src/ui.rs` renders them.
+/// The title marker and the body row, as `src/app/ui.rs` renders them.
 const TITLE_MARKER: &str = "orphaned";
 const BODY_ROW: &str = "Orphaned — delegation unavailable";
 

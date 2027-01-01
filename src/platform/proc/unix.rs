@@ -113,7 +113,7 @@ impl Drop for RequestReset {
 /// asked for while it reads a child's pid, when it is asking: `send` sends
 /// it and says whether it landed, as that function would. `false` when no
 /// signal is being asked for: the pid read is an ordinary one.
-pub(crate) fn answer_signal_request(send: impl FnOnce(libc::c_int) -> bool) -> bool {
+pub fn answer_signal_request(send: impl FnOnce(libc::c_int) -> bool) -> bool {
     let SignalRequest::Asked(signal) = SIGNAL_REQUEST.get() else {
         return false;
     };
@@ -128,7 +128,7 @@ pub(crate) fn answer_signal_request(send: impl FnOnce(libc::c_int) -> bool) -> b
 /// as [`signal_child_pgroup_or_fallback`] does once it has the pid; for a
 /// child that sends its own signals ([`answer_signal_request`]). A pid that
 /// cannot name a group is not signalled, and answers `false`.
-pub(crate) fn signal_group(pid: u32, signal: libc::c_int, phase: &'static str) -> bool {
+pub fn signal_group(pid: u32, signal: libc::c_int, phase: &'static str) -> bool {
     let Some(pgid) = pid_to_pgid(pid) else {
         tracing::warn!(
             pid,

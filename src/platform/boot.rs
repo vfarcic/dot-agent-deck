@@ -30,7 +30,7 @@ const TO_UNIX_EPOCH: i64 = 116_444_736_000_000_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Boot {
     /// The same for as long as this start lasts, and another one after it.
-    pub(crate) id: i64,
+    pub id: i64,
     /// When it was, in milliseconds since the Unix epoch, by the clock as it
     /// is now.
     pub(crate) at_ms: u64,
@@ -38,7 +38,7 @@ pub(crate) struct Boot {
 
 impl Boot {
     /// The start that is running, `None` when Windows does not say.
-    pub(crate) fn current() -> Option<Self> {
+    pub fn current() -> Option<Self> {
         let mut info = TimeOfDay::default();
         // SAFETY: `info` is as large as the size passed, and the call writes
         // only into it.

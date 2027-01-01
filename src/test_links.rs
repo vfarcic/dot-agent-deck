@@ -5,7 +5,7 @@ use std::path::Path;
 /// Make `link` a symbolic link to the file `target`, and answer whether it is
 /// there. On Windows only an administrator or a user in Developer Mode may make
 /// one: elsewhere than in CI, a refusal is said and answered with `false`.
-pub(crate) fn symlink_file(target: &Path, link: &Path) -> bool {
+pub fn symlink_file(target: &Path, link: &Path) -> bool {
     #[cfg(unix)]
     std::os::unix::fs::symlink(target, link).expect("make a symbolic link");
     #[cfg(windows)]

@@ -43,7 +43,7 @@ pub(crate) struct HeldDir {
 
 impl HeldDir {
     /// Hold the folder at `path`; refused when `path` itself is a link.
-    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+    pub fn open(path: &Path) -> io::Result<Self> {
         Self::open_with(path, FILE_FLAG_OPEN_REPARSE_POINT)
     }
 
@@ -83,7 +83,7 @@ impl HeldDir {
         &self.file
     }
 
-    pub(crate) fn path(&self) -> &Path {
+    pub fn path(&self) -> &Path {
         &self.path
     }
 }

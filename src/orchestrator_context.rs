@@ -1,6 +1,6 @@
 //! Orchestrator context composition, shared by BOTH spawn paths (PRD #220 / #222).
 //!
-//! These two functions used to live in `src/ui.rs`, where they had exactly one
+//! These two functions used to live in `src/app/ui.rs`, where they had exactly one
 //! caller: the interactive `Ctrl+n` new-pane path. The daemon spawn path
 //! (`src/spawn.rs`) never called them, so a daemon-started orchestration — a PRD
 //! #220 `dispatch`, or a scheduled fire — came up with its
@@ -940,7 +940,7 @@ fn read_context_file_and_mtime(
 /// `/clear`), preserving whatever task the existing context file already
 /// carries instead of silently discarding it.
 ///
-/// Before this, both re-arm sites in `src/ui.rs` called
+/// Before this, both re-arm sites in `src/app/ui.rs` called
 /// `prepare_orchestrator_prompt(config, cwd, None)` directly — correct for the
 /// interactive `Ctrl+n` orchestrator, which never has a task, but wrong for a
 /// `dispatch --task` or per-issue orchestration (`src/spawn.rs`): a
@@ -1764,18 +1764,18 @@ pub(crate) fn unsuitable_for_team(dir: &std::path::Path) -> Option<ContextPublis
     .then(|| ContextPublishError::FolderUnsuitable(no_team_without_permissions(&shown(&real))))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// Test seam: what [`team_folder_refusal`] answers on this thread, on any
     /// host, for a folder on a disk that suits no team.
-    pub(crate) static TEAM_FOLDER_REFUSAL: std::cell::RefCell<Option<String>> =
+    pub static TEAM_FOLDER_REFUSAL: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
 }
 
 /// Why no team can be started in the folder `dir`, as a client shows it
 /// before it asks for anything. Only Windows has such folders.
-pub(crate) fn team_folder_refusal(dir: &std::path::Path) -> Option<String> {
-    #[cfg(test)]
+pub fn team_folder_refusal(dir: &std::path::Path) -> Option<String> {
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(why) = TEAM_FOLDER_REFUSAL.with(|why| why.borrow().clone()) {
         return Some(why);
     }
@@ -4300,7 +4300,7 @@ impl HeldContextDir {
     }
 
     /// The directory's pathname (what a written file is announced under).
-    pub(crate) fn path(&self) -> &std::path::Path {
+    pub fn path(&self) -> &std::path::Path {
         self.dir.path()
     }
 
@@ -4332,12 +4332,12 @@ impl HeldContextDir {
 
     /// Create `name` in the held directory, owner-only, refusing an existing
     /// entry and never following a symlink.
-    pub(crate) fn create_new(&self, name: &str) -> std::io::Result<std::fs::File> {
+    pub fn create_new(&self, name: &str) -> std::io::Result<std::fs::File> {
         self.dir.create_new(name)
     }
 
     /// Remove the entry `name` of the held directory.
-    pub(crate) fn remove(&self, name: &str) -> std::io::Result<()> {
+    pub fn remove(&self, name: &str) -> std::io::Result<()> {
         self.dir.unlink(name)
     }
 
@@ -4369,7 +4369,7 @@ impl HeldContextDir {
 
     /// `fsync` the held directory, so the entries just created or renamed in
     /// it survive a crash (a no-op on Windows).
-    pub(crate) fn sync(&self) -> std::io::Result<()> {
+    pub fn sync(&self) -> std::io::Result<()> {
         self.dir.sync()
     }
 }
@@ -4821,7 +4821,7 @@ mod tests {
     }
 
     /// Regression for the maintainer review on the fork's upstream PR #789
-    /// "Required 1": both `src/ui.rs` re-arm sites used to call
+    /// "Required 1": both `src/app/ui.rs` re-arm sites used to call
     /// `prepare_orchestrator_prompt(config, cwd, None)` directly, which wiped
     /// a dispatched task's `## Your task` section on every compaction/`/clear`
     /// re-assertion and told the orchestrator to wait rather than continue.

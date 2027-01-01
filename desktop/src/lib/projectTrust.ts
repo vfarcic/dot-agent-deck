@@ -16,7 +16,7 @@ import { isWindowsPath, windowsCommandWord } from "./windowsCommand";
  * text shown (its digest goes back to the deck, which refuses if the config
  * changed meanwhile) and then starts it; **Cancel** starts and stores nothing.
  *
- * The words are the TUI's (`src/trust_prompt.rs`, CLAUDE.md rule 22), and a
+ * The words are the TUI's (`src/app/trust_prompt.rs`, CLAUDE.md rule 22), and a
  * Rust test in `desktop/src-tauri/src/trust_review.rs` reads this file to keep
  * them so. Every piece of config text arrives already escaped by the bridge
  * (control characters and bidi overrides shown as their escapes), and the
@@ -94,7 +94,7 @@ export function requestAnsweredElsewhereNotice(orchestration: string): string {
 /**
  * Issue #2511 — the marker saying requests are waiting while something the user
  * is in holds their review back, the TUI's words (`approvals_waiting_label` in
- * `src/trust_prompt.rs`).
+ * `src/app/trust_prompt.rs`).
  */
 export function approvalsWaitingLabel(count: number): string {
   return count === 1 ? "1 approval waiting" : `${count} approvals waiting`;
@@ -105,7 +105,7 @@ export const REVIEW_WAITING = "Review";
 
 /** The deck a review is for, as the dialog labels it. */
 export const DECK_LABEL = "Daemon";
-/** A role's `start` flag, in the TUI prompt's words (`src/trust_prompt.rs`). */
+/** A role's `start` flag, in the TUI prompt's words (`src/app/trust_prompt.rs`). */
 export const START_LABEL = "start";
 export const START_TRUE = "true — the orchestration starts with this role";
 export const START_FALSE = "false";
@@ -180,7 +180,7 @@ export interface TrustRoleDiff {
   same: string[];
 }
 
-/** Issue #2936 — what changed since the approval (`ReviewChange` in `src/trust_diff.rs`). Every string is already escaped. */
+/** Issue #2936 — what changed since the approval (`ReviewChange` in `src/app/trust_diff.rs`). Every string is already escaped. */
 export interface TrustChange {
   /** `2 prompts changed, no commands changed`. */
   summary: string;

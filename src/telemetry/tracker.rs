@@ -2878,11 +2878,11 @@ fn saturating_i64(value: u64) -> i64 {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub mod tests {
     use super::*;
     use crate::telemetry::span::AttrValue;
 
-    pub(crate) fn event(pane: &str, event_type: EventType) -> AgentEvent {
+    pub fn event(pane: &str, event_type: EventType) -> AgentEvent {
         serde_json::from_value(serde_json::json!({
             "session_id": format!("session-{pane}"),
             "agent_type": "claude_code",
@@ -2893,7 +2893,7 @@ pub(crate) mod tests {
         .expect("a minimal AgentEvent decodes")
     }
 
-    pub(crate) fn start(pane: &str) -> RunStart {
+    pub fn start(pane: &str) -> RunStart {
         RunStart {
             run_id: format!("run-{pane}"),
             pane_id: pane.to_string(),

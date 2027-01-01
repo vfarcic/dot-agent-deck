@@ -17,7 +17,7 @@
 //!
 //! **One page, two themes (PR #2491).** A cell drawn in the terminal's default
 //! colours or one of the sixteen ANSI colours — every colour the TUI itself
-//! chooses, since `src/palette.rs` allows named ANSI colours only — refers to a
+//! chooses, since `src/app/palette.rs` allows named ANSI colours only — refers to a
 //! CSS variable rather than a hex value, and the page defines those variables
 //! twice: the dark palette by default, the light one under
 //! `prefers-color-scheme: light` (unless `data-theme="dark"` is set on the root)
@@ -81,7 +81,7 @@ impl Palette {
     /// are mapped to greys darker than the background rather than kept light:
     /// the TUI draws text in both — the project-trust prompt's labels in white
     /// and the commands it asks the user to approve in bright white
-    /// (`src/trust_prompt.rs`) — so bright white is the darker of the two
+    /// (`src/app/trust_prompt.rs`) — so bright white is the darker of the two
     /// (14.5:1, against white's 5.7:1), as it is the brighter on the dark
     /// theme, and a light image shows what that screen asks.
     pub fn light() -> Self {
@@ -627,7 +627,7 @@ mod tests {
         // All sixteen ANSI colours read at 4.5:1 or more, white (7) and bright
         // white (15) included: the TUI draws text in both — the project-trust
         // prompt's labels in white and its command values in bright white
-        // (`src/trust_prompt.rs`) — and a light image that hides them hides
+        // (`src/app/trust_prompt.rs`) — and a light image that hides them hides
         // what the screen asks the user to approve (PR #2491 review).
         for idx in 0..16 {
             let ratio = contrast(light.ansi[idx], light.background);

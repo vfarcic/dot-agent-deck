@@ -1,7 +1,7 @@
 /**
  * PRD #1886 part B — the one-time "Let agents stop the deck?" question, as the
  * desktop asks it. The words are the deck's (`src/agent_permissions.rs`) and
- * the TUI's (`src/agent_permission_prompt.rs`), pinned to one fixture,
+ * the TUI's (`src/app/agent_permission_prompt.rs`), pinned to one fixture,
  * `tests/fixtures/agent-permission-labels.json`, so the two clients say the
  * same thing (CLAUDE.md rule 22).
  */

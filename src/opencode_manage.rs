@@ -5273,7 +5273,7 @@ pub fn uninstall_from(path: &Path) -> std::io::Result<()> {
 mod injected_turn_tests;
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub mod tests {
     use super::*;
 
     /// Scenario (PRD #2829): One OpenCode root's plugins run the copy of the
@@ -10133,7 +10133,7 @@ await turn("s2", "s2-a2", "AFTER_DISPOSE_UNKNOWN_REPLY");
         }
         let fixture = |name: &str| {
             std::fs::read_to_string(
-                Path::new(env!("CARGO_MANIFEST_DIR"))
+                Path::new(env!("DAD_REPO_ROOT"))
                     .join("tests/fixtures/agent-questions")
                     .join(name),
             )
@@ -10295,7 +10295,7 @@ writeFileSync("{posts}", JSON.stringify(posts));
         use crate::state::{AppState, SessionStatus};
         let mut asked: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(
-                Path::new(env!("CARGO_MANIFEST_DIR"))
+                Path::new(env!("DAD_REPO_ROOT"))
                     .join("tests/fixtures/agent-questions/opencode-question-asked.json"),
             )
             .unwrap(),
@@ -10416,7 +10416,7 @@ await send("question.rejected", {{ sessionID: "child", requestID: "que_dismissed
         }
         let permission: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(
-                Path::new(env!("CARGO_MANIFEST_DIR"))
+                Path::new(env!("DAD_REPO_ROOT"))
                     .join("tests/fixtures/agent-questions/opencode-permission-asked.json"),
             )
             .unwrap(),

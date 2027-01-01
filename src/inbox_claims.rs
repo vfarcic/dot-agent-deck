@@ -1293,7 +1293,7 @@ pub(crate) mod claim_seams {
             .insert((name, worker_pane.to_string()), Box::new(hook));
     }
 
-    pub(crate) fn take(name: &'static str, worker_pane: &str) -> Option<Hook> {
+    pub fn take(name: &'static str, worker_pane: &str) -> Option<Hook> {
         HOOKS
             .lock()
             .unwrap_or_else(|p| p.into_inner())

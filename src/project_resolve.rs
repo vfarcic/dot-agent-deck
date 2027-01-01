@@ -1839,7 +1839,7 @@ struct ApprovedRole {
 ///
 /// This is what [`verify_prepared_start_role`] hands back so a start that opts
 /// into `use_configured_command` can spawn the role the way the TUI's
-/// orchestration launch does (`src/tab.rs`): `command` is the role's configured
+/// orchestration launch does (`src/app/tab.rs`): `command` is the role's configured
 /// command, `agent_type` its [`crate::project_config::OrchestrationRoleConfig::resolved_agent_type`]
 /// (a declared `agent` wins, else the type the command infers), and `name` /
 /// `start` the identity the request was already matched against.
@@ -1941,13 +1941,13 @@ impl VerifiedProjectDir {
 
     /// Where the folder really is. The path names it for as long as this lives.
     #[cfg(windows)]
-    pub(crate) fn path(&self) -> &Path {
+    pub fn path(&self) -> &Path {
         self.held.path()
     }
 
     /// Whether the disk the folder is on keeps file permissions.
     #[cfg(windows)]
-    pub(crate) fn keeps_permissions(&self) -> std::io::Result<bool> {
+    pub fn keeps_permissions(&self) -> std::io::Result<bool> {
         crate::platform::fsperm::keeps_permissions(self.held.file())
     }
 

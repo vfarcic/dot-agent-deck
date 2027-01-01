@@ -123,9 +123,9 @@ impl RingReport {
 pub(crate) struct Typing {
     pub(crate) profile: &'static crate::doorbell_screen::ScreenProfile,
     pub(crate) caps: txn::Caps,
-    pub(crate) settle: Duration,
+    pub settle: Duration,
     /// How the verdict reads in the `doorbell attempt` line.
-    pub(crate) verdict: String,
+    pub verdict: String,
     /// The release the verdict was read for, latched from the generation's
     /// start-up header; none for the e2e build's stand-in.
     pub(crate) release: Option<String>,
@@ -137,7 +137,7 @@ pub(crate) struct Typing {
 /// a report is no person typing: it should neither end that wait nor wait it
 /// out, and a query's reply may be what the agent is waiting for.
 #[derive(Default)]
-pub(crate) struct ReportLane(Mutex<Lane>);
+pub struct ReportLane(Mutex<Lane>);
 
 #[derive(Default)]
 struct Lane {
@@ -266,11 +266,11 @@ struct ModeStep {
 
 /// A generation's handles, cloned out of the registry under its lock.
 pub(crate) struct Generation {
-    pub(crate) agent_id: String,
-    pub(crate) pane_id: String,
+    pub agent_id: String,
+    pub pane_id: String,
     pub(crate) bus: Arc<AgentBus>,
     pub(crate) ledger: Arc<crate::ingress_ledger::IngressLedger>,
-    pub(crate) mode: Arc<Mutex<crate::input_mode::InputModeStore>>,
+    pub mode: Arc<Mutex<crate::input_mode::InputModeStore>>,
     pub(crate) doorbell: Arc<crate::doorbell_generation::GenerationDoorbell>,
     pub(crate) retired: Arc<AtomicBool>,
     pub(crate) exited: Arc<AtomicBool>,
@@ -280,7 +280,7 @@ pub(crate) struct Generation {
     pub(crate) physical: Arc<crate::composer_probe::planner::Physical>,
     /// The effective agent type: the spawn type, else the type the
     /// generation's own hooks reported.
-    pub(crate) agent: Option<AgentType>,
+    pub agent: Option<AgentType>,
     #[cfg_attr(not(feature = "e2e"), allow(dead_code))]
     pub(crate) child_pid: Option<u32>,
 }

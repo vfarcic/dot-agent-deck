@@ -136,7 +136,7 @@ fn contention_factor(load_per_cpu: Option<f64>, stall_share: Option<f64>) -> f64
 /// #1631 measured what that misses: `first_write_within_bounds_only_the_time_not_spent_on_the_draft`
 /// failed at a load of ~33 on 16 CPUs (a factor of ~2) beside `io full` at
 /// 75% (a factor of 4).
-pub(crate) fn load_scaled(base: Duration) -> Duration {
+pub fn load_scaled(base: Duration) -> Duration {
     base.mul_f64(contention_factor(
         machine_load_per_cpu(),
         machine_stall_share(),

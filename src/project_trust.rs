@@ -1275,7 +1275,7 @@ pub fn verdict_phrase(verdict: &TrustVerdict) -> Option<String> {
 }
 
 /// `path` as a user knows it, without the prefix Windows' canonical paths carry.
-pub(crate) fn plain(path: &Path) -> String {
+pub fn plain(path: &Path) -> String {
     crate::platform::paths::without_verbatim_prefix(&path.to_string_lossy()).into_owned()
 }
 
@@ -1807,11 +1807,8 @@ pub(crate) fn approve_all_for_test(config_dir: &Path) {
 /// project of `config_dir` in the unit-test process's own store — for a UI
 /// fixture whose orchestration is never written to disk and whose subject is
 /// not the gate.
-#[cfg(test)]
-pub(crate) fn approve_orchestration_for_test(
-    config_dir: &Path,
-    orchestration: &OrchestrationConfig,
-) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn approve_orchestration_for_test(config_dir: &Path, orchestration: &OrchestrationConfig) {
     let project = project_identity(config_dir).unwrap_or_else(|_| config_dir.to_path_buf());
     TrustStore::default_location()
         .update(|approvals| {

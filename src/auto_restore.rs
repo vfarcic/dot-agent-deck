@@ -231,17 +231,17 @@ pub enum RestoringRoles {
 #[derive(Debug, Clone)]
 #[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) struct HeldTask {
-    pub(crate) work: WorkId,
+    pub work: WorkId,
     /// The unit's item, which sending the task closes.
-    pub(crate) item: WorkId,
-    pub(crate) cwd: String,
+    pub item: WorkId,
+    pub cwd: String,
     /// The identity `cwd` named when the unit's agent first started there
     /// (PR #2660 fix20), checked again before the task is read from it.
     pub(crate) cwd_identity: Option<crate::launch_records::FolderIdentity>,
-    pub(crate) pane_id: String,
+    pub pane_id: String,
     /// Issue #3025: the launch record of the lead of a dispatched team, which
     /// is sent its role and team with the task.
-    pub(crate) lead: Option<LaunchRecord>,
+    pub lead: Option<LaunchRecord>,
 }
 
 /// A planned agent a client's start must not duplicate, or such a start.
@@ -1245,7 +1245,7 @@ impl AutoRestore {
     /// `pane_id`, so the registry says so as it publishes it
     /// ([`Self::publishing`]).
     #[cfg_attr(not(unix), allow(dead_code))]
-    pub(crate) fn expect(&self, pane_id: &str) {
+    pub fn expect(&self, pane_id: &str) {
         self.lock().expected.insert(pane_id.to_string());
     }
 

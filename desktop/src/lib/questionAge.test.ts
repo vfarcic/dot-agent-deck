@@ -5,7 +5,7 @@ describe("a waiting question's age (issue #2075)", () => {
   /**
    * Scenario (question/desktop/035): the tile writes a question's age exactly
    * as the TUI card writes its elapsed times — the examples are
-   * `test_format_elapsed`'s in `src/ui.rs` — and the badge reads `QUESTION`
+   * `test_format_elapsed`'s in `src/app/ui.rs` — and the badge reads `QUESTION`
    * followed by that age, counted from when the agent raised the question.
    */
   it("question/desktop/035: the age reads as the TUI card writes it", () => {

@@ -6,7 +6,7 @@ import { statusFromDaemon } from "./bridge";
  * words into columns the deck reasons with (`running` for Thinking, Working and
  * Compacting, `failed` for Error); everything that SHOWS a status shows this
  * word instead — the daemon's own, which is also the TUI's (`status_style` in
- * `src/ui.rs`, CLAUDE.md rule 22). Merging states for display is the daemon's
+ * `src/app/ui.rs`, CLAUDE.md rule 22). Merging states for display is the daemon's
  * call, so a client never does it.
  *
  * `running` stays for an agent the daemon has no hook state for yet (the dto's

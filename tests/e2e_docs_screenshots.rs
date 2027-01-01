@@ -677,7 +677,7 @@ fn docs_screenshot_dashboard() {
             && FOCUSED_PANE_LINES.iter().all(|l| grid.contains(l))
             && !grid.contains("COMMAND MODE")
             // Idle and waiting cards blink their status dot by drawing a space
-            // in its place (`flash_dot` in `src/ui.rs`), and nothing else on
+            // in its place (`flash_dot` in `src/app/ui.rs`), and nothing else on
             // this screen draws a `●` (the transcripts are written without
             // one), so exactly one per card means every dot is lit and the
             // image never shows a half-blink. A future `●` elsewhere on the

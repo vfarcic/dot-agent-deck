@@ -10,7 +10,7 @@ The goal is **fewer code paths that decide pixel-level outcomes** — not a diff
 
 > **A note on line numbers**
 >
-> `src/ui.rs` is large and changes often, so the line numbers below are approximate and given only as a starting hint. The **function names** are the durable reference — find the function, not the line.
+> `src/app/ui.rs` is large and changes often, so the line numbers below are approximate and given only as a starting hint. The **function names** are the durable reference — find the function, not the line.
 
 ## The four invariants
 
@@ -26,8 +26,8 @@ compute_frame_layout(frame_area, &TabView, &TabBarInfo, pane_ids) -> FrameLayout
 
 **Enforced by:**
 
-- `compute_frame_layout(...)` (new; in `src/ui.rs` or a new `src/layout.rs`) — the sole producer of `FrameLayout`.
-- `render_frame` (`src/ui.rs`, ~`fn render_frame`) — consumes `FrameLayout` instead of splitting the frame into tab bar + main + hints and computing per-variant dashboard/pane sub-splits inline.
+- `compute_frame_layout(...)` (new; in `src/app/ui.rs` or a new `src/layout.rs`) — the sole producer of `FrameLayout`.
+- `render_frame` (`src/app/ui.rs`, ~`fn render_frame`) — consumes `FrameLayout` instead of splitting the frame into tab bar + main + hints and computing per-variant dashboard/pane sub-splits inline.
 - `ui.focused_pane_rect` (used for mouse hit-testing) is the rect `render_terminal_panes` drew the focused pane into this frame, so hit-testing reads the same rect the widget drew into.
 
 ### 2. PTY size is REQUESTED from the layout rect, not pushed by event handlers
@@ -54,7 +54,7 @@ Two consequences follow, and both are load-bearing:
 
 **Removed** — every ad hoc `embedded.resize_pane_pty(...)` call that computed its own dimensions from a local view of the layout:
 
-- Tab open / close paths (`src/ui.rs`, around the `resize_pane_pty` calls near ~1348, ~1354, ~1423, ~1510).
+- Tab open / close paths (`src/app/ui.rs`, around the `resize_pane_pty` calls near ~1348, ~1354, ~1423, ~1510).
 - Orchestration role transitions.
 
 The next frame's layout-driven resize handles all of these.
@@ -75,7 +75,7 @@ Nor could the assertion be kept for one direction only. Every request is a round
 
 **Enforced by:**
 
-- `TerminalWidget::render` (`src/terminal_widget.rs`, ~`fn render`) — the 1:1 draw from the top-left, with `min(area, screen)` bounding the loop.
+- `TerminalWidget::render` (`src/app/terminal_widget.rs`, ~`fn render`) — the 1:1 draw from the top-left, with `min(area, screen)` bounding the loop.
 - `AgentPtyRegistry::effective_dims` / `apply_dims_locked` (`src/agent_pty.rs`) — where the geometry is actually decided, and the place to test that it never exceeds a viewer's pane.
 
 ### 4. Fixed, explicit resize sequencing
@@ -90,8 +90,8 @@ There is no path that renders before resizing, or resizes after rendering.
 
 **Enforced by:**
 
-- The call structure of the main loop in `src/ui.rs` — the (compute → resize → draw) order is hard-wired into the loop, not left to individual event handlers.
-- `Event::Resize` (`src/ui.rs`, ~6503) is reduced to a **re-render trigger**: it breaks out to run another loop iteration, and the layout pass at the top of that iteration does the rest. It no longer pushes PTY dimensions itself.
+- The call structure of the main loop in `src/app/ui.rs` — the (compute → resize → draw) order is hard-wired into the loop, not left to individual event handlers.
+- `Event::Resize` (`src/app/ui.rs`, ~6503) is reduced to a **re-render trigger**: it breaks out to run another loop iteration, and the layout pass at the top of that iteration does the rest. It no longer pushes PTY dimensions itself.
 
 ## Convergence
 
@@ -116,6 +116,6 @@ The contract is measured against the M1 failure-mode catalog under `tests/` (one
 ## References
 
 - PRD #84 — [`prds/done/84-rendering-layer-rework.md`](https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/84-rendering-layer-rework.md) (Problem, Solution, Milestones).
-- `src/ui.rs` — `render_frame`, the resize helpers, and the `Event::Resize` handler.
-- `src/terminal_widget.rs` — `TerminalWidget::render` (the clamp + row window to be removed).
+- `src/app/ui.rs` — `render_frame`, the resize helpers, and the `Event::Resize` handler.
+- `src/app/terminal_widget.rs` — `TerminalWidget::render` (the clamp + row window to be removed).
 - `src/embedded_pane.rs` — `resize_pane_pty` (the one resize primitive).

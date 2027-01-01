@@ -2,7 +2,7 @@ import type { HostLevel, HostMetricsReport } from "../types";
 
 /**
  * PRD #1258 M4 — the words and number formats the deck card uses for a deck's
- * host. They match the TUI's host overlay (`src/ui.rs`, `host_metrics_lines`)
+ * host. They match the TUI's host overlay (`src/app/ui.rs`, `host_metrics_lines`)
  * word for word, because a user who reads one client carries the vocabulary to
  * the other (CLAUDE.md rule 22).
  */

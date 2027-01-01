@@ -2231,7 +2231,7 @@ impl Writer {
 /// TEST seam: holds the writer before each event until it is opened.
 #[cfg(test)]
 #[derive(Debug, Default)]
-pub(crate) struct WriterGate {
+pub struct WriterGate {
     open: Mutex<bool>,
     cv: Condvar,
     /// Events the writer has reached the gate with.
@@ -2244,7 +2244,7 @@ impl WriterGate {
         Arc::new(WriterGate::default())
     }
 
-    pub(crate) fn open(&self) {
+    pub fn open(&self) {
         *self.open.lock().unwrap_or_else(PoisonError::into_inner) = true;
         self.cv.notify_all();
     }
@@ -2262,7 +2262,7 @@ impl WriterGate {
 #[cfg(test)]
 #[derive(Clone, Default)]
 pub(crate) struct TestHooks {
-    pub(crate) gate: Option<Arc<WriterGate>>,
+    pub gate: Option<Arc<WriterGate>>,
     /// Called by compaction after its output is published and before the
     /// files it folded are removed.
     pub(crate) after_publish: Option<Arc<dyn Fn() + Send + Sync>>,

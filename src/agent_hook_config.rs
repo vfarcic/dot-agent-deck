@@ -343,7 +343,7 @@ pub(crate) fn refuse_symlinked_destination(path: &Path) -> io::Result<()> {
 /// below. That is only a tightening of the pre-content window — the mode the
 /// publish lands is still the destination's own, applied by `fchmod`, which no
 /// umask filters.
-pub(crate) fn write_atomic(dir: &Path, dest: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn write_atomic(dir: &Path, dest: &Path, bytes: &[u8]) -> io::Result<()> {
     stage_atomic(dir, dest, bytes)?.publish()
 }
 
@@ -351,7 +351,7 @@ pub(crate) fn write_atomic(dir: &Path, dest: &Path, bytes: &[u8]) -> io::Result<
 /// directory, published by [`Staged::publish`]. Dropped unpublished, it is
 /// removed, so a caller can stage several files and publish them only once
 /// every one of them is written.
-pub(crate) struct Staged {
+pub struct Staged {
     tmp: PathBuf,
     dest: PathBuf,
     cleanup: TempFileGuard,
@@ -748,12 +748,12 @@ pub(crate) enum Backup {
 /// its creation and the rename (PRD #1487), not only on the error arms someone
 /// remembered to clean up after. A process killed outright still runs no
 /// destructor; nothing here sweeps such leftovers.
-pub(crate) struct TempFileGuard {
+pub struct TempFileGuard {
     path: Option<PathBuf>,
 }
 
 impl TempFileGuard {
-    pub(crate) fn new(path: PathBuf) -> Self {
+    pub fn new(path: PathBuf) -> Self {
         Self { path: Some(path) }
     }
 
@@ -4345,7 +4345,7 @@ mod tests {
     /// in it that nothing ever writes.
     #[test]
     fn the_config_lock_creates_no_sidecar_where_containment_refuses_the_write() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dir = Path::new(env!("DAD_REPO_ROOT"));
         let name = format!("config-lock-containment-probe-{}.json", std::process::id());
         let dest = dir.join(&name);
         if crate::config_write_guard::config_write_allowed(&dest) {

@@ -129,9 +129,9 @@ classify() {
     src/dispatch.rs | src/worktree.rs | src/scheduler.rs) echo PROTOCOL ;;
     src/orchestrator_ext.rs | src/mode_manager.rs | src/spawn.rs) echo PROTOCOL ;;
     src/agent_pty.rs | src/agent_registry.rs | src/wrap.rs) echo PROTOCOL ;;
-    src/*hooks_manage.rs | src/schedule_cli.rs | src/event.rs) echo PROTOCOL ;;
-    src/ui.rs | src/pane*.rs | src/tab*.rs | src/terminal_widget.rs) echo UI ;;
-    src/embedded_pane.rs | src/keybindings.rs | src/palette.rs) echo UI ;;
+    src/*hooks_manage.rs | src/app/schedule_cli.rs | src/event.rs) echo PROTOCOL ;;
+    src/app/ui.rs | src/pane*.rs | src/tab*.rs | src/app/terminal_widget.rs) echo UI ;;
+    src/embedded_pane.rs | src/app/keybindings.rs | src/app/palette.rs) echo UI ;;
     src/features.rs | src/hyperlink.rs) echo UI ;;
     tests/snapshots/*) echo UI_SNAPSHOT ;;
     tests/CATALOG.md) echo CATALOG ;;

@@ -175,7 +175,7 @@ contains = "written in a voice"
 reason = "grammatical voice, about how a rule is phrased"
 
 [[allow]]
-path = "src/ui.rs"
+path = "src/app/ui.rs"
 contains = "in the deck's own voice"
 reason = "figurative: what the deck says as itself"
 

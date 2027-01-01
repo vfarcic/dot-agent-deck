@@ -1022,7 +1022,7 @@ fn inbox_refusal(error: &crate::inbox::PostError) -> String {
 
 /// The refusal for a caller that stopped holding its pane while its request
 /// was being resolved.
-pub(crate) fn superseded() -> AddressedMessageReport {
+pub fn superseded() -> AddressedMessageReport {
     Refusal::new(
         AddressRefusalReason::NotAttested,
         "refused: the agent this pane's capability token was issued to no longer holds the \

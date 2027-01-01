@@ -135,7 +135,7 @@ fn not_on_the_network() -> Result<(), String> {
 }
 
 /// Whether `program` is `cmd.exe`, by its file name.
-pub(crate) fn is_cmd_exe(program: &std::path::Path) -> bool {
+pub fn is_cmd_exe(program: &std::path::Path) -> bool {
     program
         .file_stem()
         .is_some_and(|stem| stem.eq_ignore_ascii_case("cmd"))

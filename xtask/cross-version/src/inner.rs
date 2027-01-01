@@ -2981,7 +2981,7 @@ pub(crate) fn main_ui_drawn(grid: &str) -> bool {
 /// for, never after a fixed pause that assumes the previous key has taken
 /// effect — on a loaded box no pause is long enough to be sure of that. Each
 /// marker below is text the state it confirms draws and the state before it
-/// does not, in `src/ui.rs` of v0.41.0 and of every branch this sweeps: the
+/// does not, in `src/app/ui.rs` of v0.41.0 and of every branch this sweeps: the
 /// setup TUI is the old build forward and the branch in reverse.
 ///
 /// Returns only once the deck has finished opening the orchestration — see
@@ -2993,7 +2993,7 @@ pub(crate) fn main_ui_drawn(grid: &str) -> bool {
 /// time it is the setup TUI (the reverse pairing). That prompt is answered with
 /// `a` once its approve label is on screen, as the person opening the
 /// orchestration would; the answer is `true` when it was.
-/// The form's title while its dispatcher chip is selected (`src/ui.rs`, issue
+/// The form's title while its dispatcher chip is selected (`src/app/ui.rs`, issue
 /// #2895), which a build that opens on dispatcher draws and no other state of
 /// the form does.
 const DISPATCHER_FORM_TITLE: &str = "dispatcher mode";
@@ -3061,7 +3061,7 @@ fn open_orchestration(deck: &pty::PtyDeck) -> Result<bool, String> {
 }
 
 /// PRD #1885's trust prompt: its title, and the approve key's label as the
-/// New Agent form's prompt draws it (`src/trust_prompt.rs`).
+/// New Agent form's prompt draws it (`src/app/trust_prompt.rs`).
 const TRUST_PROMPT_TITLE: &str = "Review project commands";
 const TRUST_PROMPT_APPROVE: &str = "a approve and start";
 
@@ -3090,7 +3090,7 @@ fn approve_trust_prompt_if_shown(deck: &pty::PtyDeck) -> bool {
 /// (issue #1579).** The deck handles the submit in one pass that redraws
 /// nothing until it ends: it spawns every role pane through the daemon, and
 /// only then focuses the start role and sets `PaneInput` (the orchestration arm
-/// of the new-pane form's submit in `src/ui.rs`). The daemon lists the roles as
+/// of the new-pane form's submit in `src/app/ui.rs`). The daemon lists the roles as
 /// they spawn, so `daemon status` can name all of them while the screen still
 /// shows the new-pane form's last frame — and that form draws a ` COMMAND `
 /// chip (`mode_chip_label` gives every mode but `PaneInput` and the two inline
@@ -3162,7 +3162,7 @@ pub(crate) enum FooterMode {
 /// Read the deck's current keyboard mode off the grid's bottom row.
 ///
 /// Since PRD #341 the footer opens with a mode chip, ` COMMAND ` or ` TYPING `
-/// (`CHIP_COMMAND` / `CHIP_TYPING` in `src/ui.rs`), and it states the mode the
+/// (`CHIP_COMMAND` / `CHIP_TYPING` in `src/app/ui.rs`), and it states the mode the
 /// last painted frame was drawn in — which is the whole point: `Ctrl+D` is a
 /// TOGGLE (issue #88 made it re-enter the pane from command mode), so what a
 /// keystroke will do depends on this and nothing else. The command-mode button
@@ -4066,7 +4066,7 @@ mod tests {
     /// The strings [`entry_lock`] and tell 4's refusal note read are the ones
     /// the lock-bearing releases (after v0.35.8, up to v0.51.6) paint. Those releases are fixed, and the branch
     /// TUI no longer has the lock (issue #445), so the strings are pinned to
-    /// their released values rather than to `src/ui.rs`: an edit here would
+    /// their released values rather than to `src/app/ui.rs`: an edit here would
     /// stop the harness recognising a previous release's lock (issue #1456).
     #[test]
     fn the_command_entry_lock_strings_are_the_released_ones() {

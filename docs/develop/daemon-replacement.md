@@ -7,7 +7,7 @@ A daemon can be replaced behind the same socket while the TUI or the desktop app
 1. **Is this daemon compatible?** The protocol gate answers it.
 2. **Is this the daemon the agent id came from?** The process binding answers it.
 
-The tests are `lifecycle/handshake/011` to `/014`, the gate and binding tests in `src/daemon_client.rs`, `src/ui_restart_surface_tests.rs`, and the `*Incarnation*` and `restartDrop` tests under `desktop/src/`.
+The tests are `lifecycle/handshake/011` to `/014`, the gate and binding tests in `src/daemon_client.rs`, `src/app/ui_restart_surface_tests.rs`, and the `*Incarnation*` and `restartDrop` tests under `desktop/src/`.
 
 ## The protocol gate
 

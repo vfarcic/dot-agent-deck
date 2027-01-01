@@ -19,7 +19,7 @@
 //!   reply.
 //! * **Hidden and symlinked entries are left out unless the caller opts in**,
 //!   which by default is what the TUI's directory picker (`DirPickerState` in
-//!   `src/ui.rs`) does: a name that starts with `.` is dropped, and an entry is
+//!   `src/app/ui.rs`) does: a name that starts with `.` is dropped, and an entry is
 //!   kept only when [`std::fs::DirEntry::file_type`] — which does not follow a
 //!   symlink — says it is a directory. Issue #1240 added
 //!   [`DirectoryListingOptions`], so a caller that asks

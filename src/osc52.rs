@@ -89,13 +89,38 @@ fn base64_decode(input: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Minimal base64 encoder (no external dependency needed).
+pub fn base64_encode(input: &[u8]) -> String {
+    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut result = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        result.push(CHARS[((triple >> 18) & 0x3F) as usize] as char);
+        result.push(CHARS[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            result.push(CHARS[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            result.push('=');
+        }
+        if chunk.len() > 2 {
+            result.push(CHARS[(triple & 0x3F) as usize] as char);
+        } else {
+            result.push('=');
+        }
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn request(targets: &str, text: &str) -> Vec<u8> {
         let mut out = format!("{targets};").into_bytes();
-        out.extend_from_slice(crate::ui::base64_encode(text.as_bytes()).as_bytes());
+        out.extend_from_slice(crate::osc52::base64_encode(text.as_bytes()).as_bytes());
         out
     }
 
@@ -132,7 +157,7 @@ mod tests {
     #[test]
     fn ignores_whitespace_inside_the_base64() {
         let text = "a line long enough that GNU base64 wraps its encoding onto a second line";
-        let encoded = crate::ui::base64_encode(text.as_bytes());
+        let encoded = crate::osc52::base64_encode(text.as_bytes());
         let mut wrapped = b"c;".to_vec();
         for (i, chunk) in encoded.as_bytes().chunks(76).enumerate() {
             if i > 0 {

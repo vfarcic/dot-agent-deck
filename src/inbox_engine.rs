@@ -234,7 +234,7 @@ impl Floor {
 
 /// What a receipt receiver's connection is for (part 2 §2.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum LinkKind {
+pub enum LinkKind {
     /// A receipt stream: pushed every hand-out its queue has room for.
     Stream,
     /// Claude's once-waiter: pushed exactly one batch, then spent.
@@ -244,7 +244,7 @@ pub(super) enum LinkKind {
 }
 
 /// One live receipt receiver's connection.
-pub(super) struct Link {
+pub struct Link {
     pub(super) conn_id: u64,
     pub(super) tx: mpsc::Sender<WaiterSignal>,
     pub(super) component: InboxComponent,
@@ -274,7 +274,7 @@ impl Link {
 /// Part 2 §2.4: a once-waiter's batch, issued under the lock and held there
 /// until its caps files are written off it. `permit` is the room on the
 /// waiter's queue reserved at issue.
-pub(super) struct Staged {
+pub struct Staged {
     pub(super) key: AgentKey,
     pub(super) rx: Rx,
     pub(super) conn_id: u64,
@@ -588,7 +588,7 @@ impl Receipts {
 /// room in that stream's queue it was given under the lock (auditor R9T-A02):
 /// a line holding its place cannot be crowded out by another pass's lines
 /// before it is written.
-pub(super) type Outbox = Vec<(mpsc::OwnedPermit<WaiterSignal>, InboxWaitReply)>;
+pub type Outbox = Vec<(mpsc::OwnedPermit<WaiterSignal>, InboxWaitReply)>;
 
 /// Room for one line on `tx`'s queue, held until the line is written or the
 /// room given back; `None` while the queue is full or gone.
@@ -1064,7 +1064,7 @@ fn issue_to(
 /// batch is not sent from here: it is staged ([`Staged`]) with the room
 /// reserved for it, so its caps files are written off the lock before it is
 /// released ([`release`]).
-pub(super) fn dispatch(st: &mut HubState, key: &AgentKey, now: Instant, out: &mut Outbox) {
+pub fn dispatch(st: &mut HubState, key: &AgentKey, now: Instant, out: &mut Outbox) {
     let Some(generation) = st.receipts.gens.get(key) else {
         return;
     };
@@ -1740,7 +1740,7 @@ pub(super) fn explicit_commit(
 /// and the stream stays open (a dropped revoke is sent again by the clock,
 /// [`AttemptModel::revokes_due`]). A line for a stream that has gone since is
 /// discarded, and that stream's connection task notices it is gone.
-pub(super) fn flush(out: Outbox) {
+pub fn flush(out: Outbox) {
     for (permit, reply) in out {
         permit.send(WaiterSignal::Line(Box::new(reply)));
     }
@@ -1749,7 +1749,7 @@ pub(super) fn flush(out: Outbox) {
 /// What one generation's spool IO found, for [`tick`] to apply under the
 /// lock.
 #[derive(Default)]
-pub(super) struct Checked {
+pub struct Checked {
     /// Commits the spool holds for issued attempts, whichever they are.
     pub(super) committed: Vec<(String, u32, u32)>,
     /// Lapse candidates a completed check found no receipt for.
@@ -1949,11 +1949,7 @@ pub(super) fn forget_turns(st: &mut HubState, key: &AgentKey) {
 
 /// T9 for `key`: its open attempts are fenced and its evidence goes. The
 /// inbox's own exit already retired its messages.
-pub(super) fn exit(
-    st: &mut HubState,
-    key: &AgentKey,
-    now: Instant,
-) -> Option<Arc<GenerationSpool>> {
+pub fn exit(st: &mut HubState, key: &AgentKey, now: Instant) -> Option<Arc<GenerationSpool>> {
     st.receipts.floors.remove(key);
     st.admission_refused.remove(key);
     forget_turns(st, key);
@@ -1970,7 +1966,7 @@ pub(super) fn exit(
 
 /// Apply the model's verdicts for `key` to the inbox, act on its effects, and
 /// tell clients when the card's notices changed.
-pub(super) fn apply(st: &mut HubState, key: &AgentKey, now: Instant, out: &mut Outbox) {
+pub fn apply(st: &mut HubState, key: &AgentKey, now: Instant, out: &mut Outbox) {
     let Some(generation) = st.receipts.gens.get_mut(key) else {
         return;
     };

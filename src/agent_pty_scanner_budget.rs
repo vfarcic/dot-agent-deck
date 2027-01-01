@@ -46,7 +46,7 @@ pub(super) struct Trace {
 /// Every recorded launch trace under `tests/fixtures/*/r5wake`, with its
 /// recorded `read` sizes.
 pub(super) fn traces() -> Vec<Trace> {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let root = std::path::Path::new(env!("DAD_REPO_ROOT")).join("tests/fixtures");
     let mut out = Vec::new();
     for (dir, profile) in [
         ("codex-inbox/r5wake", &crate::doorbell_screen::CODEX_PROFILE),

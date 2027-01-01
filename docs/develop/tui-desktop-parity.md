@@ -48,7 +48,7 @@ CLAUDE.md rule 22 asks that, where a client genuinely cannot match because no ch
 
 ## Worked example: one editing-shortcut table (PR #1429)
 
-PR #1429 (issue #1422) is the worked example of CLAUDE.md rule 22. It changed both clients to one editing-shortcut table on every platform, `tests/fixtures/editing-shortcuts.json`: the TUI's `editing_chord_bytes` (`src/ui.rs`) and the desktop's `editingSequence` (`desktop/src/lib/terminalKeys.ts`) both translate exactly the chords it lists, and tests on each side read the file, so a change to the table that only one client follows fails the other client's tests. Only the paste key still depends on the platform, and the one difference it could not close — the desktop app on Linux cannot see the Super key, because WebKitGTK does not report it — is named in the user docs.
+PR #1429 (issue #1422) is the worked example of CLAUDE.md rule 22. It changed both clients to one editing-shortcut table on every platform, `tests/fixtures/editing-shortcuts.json`: the TUI's `editing_chord_bytes` (`src/app/ui.rs`) and the desktop's `editingSequence` (`desktop/src/lib/terminalKeys.ts`) both translate exactly the chords it lists, and tests on each side read the file, so a change to the table that only one client follows fails the other client's tests. Only the paste key still depends on the platform, and the one difference it could not close — the desktop app on Linux cannot see the Super key, because WebKitGTK does not report it — is named in the user docs.
 
 ## When you are writing a PRD
 

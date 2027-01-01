@@ -6,7 +6,7 @@ import { writeClipboardText } from "../lib/clipboard";
 
 /**
  * Issue #1637 — the sentence for one notice. The same words the TUI's
- * dashboard footer row uses (`hook_notice_line` in `src/ui.rs`), so a user
+ * dashboard footer row uses (`hook_notice_line` in `src/app/ui.rs`), so a user
  * moving between the two reads the same thing (CLAUDE.md rule 22).
  */
 export function hookNoticeSentence(notice: HookBinaryNotice): string {

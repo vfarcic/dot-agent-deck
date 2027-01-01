@@ -367,7 +367,7 @@ async fn run_daemon_status_cli_bounded(
                 "`dot-agent-deck daemon status{}` did not return within {ceiling:?} against a \
                  peer that accepted the connection and never replied. The command bounds its \
                  whole connect+request round trip with STATUS_REQUEST_TIMEOUT ({}s, \
-                 `src/daemon_status.rs`); it is now either gone, raised past this test's own \
+                 `src/app/daemon_status.rs`); it is now either gone, raised past this test's own \
                  ceiling, or no longer wrapping this path, so `daemon status` hangs on a \
                  wedged daemon instead of reporting it",
                 if json { " --json" } else { "" },

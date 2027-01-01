@@ -2,8 +2,8 @@
 //!
 //! Before this module, everything the deck knew about a specific agent lived in
 //! scattered `match AgentType` arms: detection in [`crate::event::AgentType::from_command`],
-//! the human label in the `Display` impl (`src/ui.rs`), the default authoring
-//! command as a lone `const` (`src/ui.rs`), and the install/materialize dispatch
+//! the human label in the `Display` impl (`src/app/ui.rs`), the default authoring
+//! command as a lone `const` (`src/app/ui.rs`), and the install/materialize dispatch
 //! spread across `main.rs` and `agent_pty.rs`. Adding an agent meant touching
 //! every one of those sites.
 //!
@@ -192,7 +192,7 @@ pub struct AgentSpec {
     /// Per-agent badge colour. Populated now as the single source of truth even
     /// though rendering coloured badges on cards is a later PRD #20 milestone.
     /// A named ANSI colour only (no absolute `Color::Rgb`), matching the
-    /// palette policy (`src/palette.rs`) so terminal themes can remap it.
+    /// palette policy (`src/app/palette.rs`) so terminal themes can remap it.
     pub badge_color: Color,
     /// PRD #20 finding #15: this agent's OWN integration handlers, so strategy
     /// dispatch resolves from the SPEC rather than a hardcoded incumbent module
@@ -3446,7 +3446,7 @@ pub fn declarable_agent_names() -> Vec<&'static str> {
 /// type, matching case-insensitively against either the agent's human [`label`]
 /// (e.g. `type:codex`, `type:ClaudeCode`) or any of its detection basenames
 /// (e.g. `type:claude`). Returns `None` for an unrecognized or empty alias so
-/// the `/` filter (`src/ui.rs`) can treat `type:bogus` as "matches nothing".
+/// the `/` filter (`src/app/ui.rs`) can treat `type:bogus` as "matches nothing".
 ///
 /// Driven by [`ALL`] so every shipped agent is filterable and a future agent
 /// needs no new filter code — the neutral [`NONE`] placeholder is excluded (it
@@ -4502,7 +4502,7 @@ mod tests {
         assert_eq!(spec(&AgentType::Pi).label, "Pi");
         assert_eq!(spec(&AgentType::None).label, "No agent");
 
-        // And the `Display` impl (src/ui.rs) now reads through the registry, so
+        // And the `Display` impl (src/app/ui.rs) now reads through the registry, so
         // formatting an AgentType yields the same label.
         assert_eq!(format!("{}", AgentType::ClaudeCode), "ClaudeCode");
         assert_eq!(format!("{}", AgentType::OpenCode), "OpenCode");

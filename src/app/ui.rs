@@ -18,8 +18,14 @@ use crate::agent_pty::TabMembership;
 use crate::config;
 use crate::config::{BellConfig, DashboardConfig};
 use crate::embedded_pane::{EmbeddedPaneController, HydratedPane};
+pub use crate::embedded_pane::{SCROLL_NOTICE_MIN_SCREENFULS, synthetic_decstbm_repaint_stream};
 use crate::event::{AgentType, EventType, OrchestrationSurface};
 use crate::features::Features;
+use crate::key_bytes::keyevent_to_pane_bytes;
+#[cfg(test)]
+use crate::key_bytes::{ctrl_c0_byte, editing_chord_bytes, keyevent_to_bytes};
+use crate::osc52::base64_encode;
+pub use crate::state::{DEAD_SLOT_PREFIX, is_dead_slot_pane_id};
 use crate::worktree::KeptWorktree;
 // PRD #80 introduced a UI-dispatch `Action` enum in this module (the renamed
 // `KeyResult`), which collides with the keybinding-action enum. Import the
@@ -61,15 +67,6 @@ fn text_dim() -> Style {
     Style::default()
         .fg(Color::Reset)
         .add_modifier(Modifier::DIM)
-}
-
-impl fmt::Display for crate::event::AgentType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // PRD #20 M2: the human label is registry data now (single source of
-        // truth), not a per-variant `match` here. Labels are unchanged
-        // (ClaudeCode / OpenCode / Pi / "No agent").
-        write!(f, "{}", crate::agent_registry::spec(self).label)
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1124,7 +1121,7 @@ fn live_orchestration_in_same_cwd(form_cwd: &Path, live_orchestration_cwds: &[St
 /// Only `TabMembership::Orchestration` panes contribute. Cwds come from the
 /// tab-wide `orchestration_cwd` (never the per-pane cwd, which round-9 #2 let
 /// diverge into sub-directories); titles mirror the exact fallback
-/// `TabManager::open_orchestration_tab_with_existing_role_panes` (`src/tab.rs`)
+/// `TabManager::open_orchestration_tab_with_existing_role_panes` (`src/app/tab.rs`)
 /// uses to compute the tab TITLE — `display_title` when non-empty, else the
 /// canonical `name` — so a name is only ever suggested/refused against what a
 /// user would actually SEE as another orchestration's tab label. Duplicates are
@@ -1464,13 +1461,13 @@ impl NewPaneFormState {
     /// is non-empty, otherwise the canonical fallback
     /// `open_orchestration_tab` applies
     /// ([`crate::project_config::resolve_orchestration_name`],
-    /// `src/tab.rs:846-849`). `None` when no orchestration is selected — a
+    /// `src/app/tab.rs:846-849`). `None` when no orchestration is selected — a
     /// plain card/authoring option carries no identity uniqueness
     /// constraint. [`Self::name_collision`] must compare THIS and not the raw
     /// field — an empty field is not "no title", it is the canonical title,
     /// and comparing `""` against the live titles can never match because
     /// `live_orchestration_cwds_and_titles` filters empties out
-    /// (`src/ui.rs:944`). Uses `is_empty()`, mirroring `src/tab.rs:846`'s
+    /// (`src/app/ui.rs:944`). Uses `is_empty()`, mirroring `src/app/tab.rs:846`'s
     /// predicate byte for byte — trimming here would let a whitespace-only
     /// name resolve differently in the guard than in the tab.
     fn resolved_title(&self) -> Option<String> {
@@ -1764,12 +1761,6 @@ const STATUS_MESSAGE_TTL: std::time::Duration = std::time::Duration::from_secs(1
 /// anyway — see [`CommandBannerState`]. Lives next to [`STATUS_MESSAGE_TTL`]
 /// because it is the same kind of knob: one named place to tune a decay.
 pub const COMMAND_BANNER_TTL: std::time::Duration = std::time::Duration::from_millis(2500);
-
-/// How much output an empty pane must have consumed before a failed scroll can
-/// be treated as evidence that the agent keeps no terminal scrollback. Measured
-/// in live pane screenfuls (`rows * cols`), never against the parser's configured
-/// scrollback capacity.
-pub const SCROLL_NOTICE_MIN_SCREENFULS: u64 = 8;
 
 /// The single-line explanation rendered after a mature pane cannot scroll.
 /// Kept named so the L1 observation seam can identify the production message
@@ -4897,22 +4888,6 @@ pub fn dead_slot_pane_id(
     )
 }
 
-/// Reserved prefix for synthetic dead-slot pane ids produced by
-/// [`dead_slot_pane_id`]. Anything starting with this prefix is a
-/// placeholder used only by the orchestration tab's card grid — it has
-/// no backing PTY, isn't tracked by `EmbeddedPaneController`, and must
-/// be skipped by close / managed-pane traversals.
-pub const DEAD_SLOT_PREFIX: &str = "__dead-slot__-";
-
-/// Returns true if `pane_id` is one of the synthetic dead-slot ids
-/// produced by [`dead_slot_pane_id`]. Used by `close_tab` and
-/// `all_managed_pane_ids` to skip synthesised slots — there is no
-/// daemon-side pane to close and no real terminal to render on the
-/// right-hand side of the orchestration tab.
-pub fn is_dead_slot_pane_id(pane_id: &str) -> bool {
-    pane_id.starts_with(DEAD_SLOT_PREFIX)
-}
-
 /// Issue #1965: at most this many exited roles are remembered for cards. The
 /// map is pruned to the role panes of the open tabs every frame
 /// ([`prune_ended_roles`]), so it holds that many only with that many role
@@ -7423,357 +7398,6 @@ pub enum Action {
     ScheduleToggleEnabled(String),
 }
 
-/// Kitty/xterm modifier parameter for a CSI sequence: `1 + bitmask`, where
-/// shift=1, alt=2, ctrl=4. So Shift → 2, Alt → 3, Ctrl → 5, Ctrl+Shift → 6.
-fn csi_modifier_param(mods: KeyModifiers) -> u8 {
-    let mut bits = 0u8;
-    if mods.contains(KeyModifiers::SHIFT) {
-        bits |= 1;
-    }
-    if mods.contains(KeyModifiers::ALT) {
-        bits |= 2;
-    }
-    if mods.contains(KeyModifiers::CONTROL) {
-        bits |= 4;
-    }
-    1 + bits
-}
-
-/// PRD #227: the C0 control byte a `Ctrl+<char>` keypress must forward to an
-/// embedded pane, or `None` when the character has no control-byte meaning (the
-/// caller then forwards the literal character, which is right for `Ctrl+1`,
-/// `Ctrl+,`, …).
-///
-/// This table exists because M2 moves the Ctrl translation out of the *terminal*
-/// and into *us*. In legacy mode the terminal collapsed the chord to its control
-/// byte before crossterm ever saw it (`Ctrl+[` arrived as `KeyCode::Esc`,
-/// `Ctrl+4` as `Char('4') + CONTROL` because crossterm re-derives that from the
-/// `0x1c` byte). With `DISAMBIGUATE_ESCAPE_CODES` active the terminal instead
-/// reports the *key* plus the modifier (`CSI 91;5u` → `Char('[') + CONTROL`), so
-/// producing the byte is now our job. Anything missing here does not merely fail
-/// to improve — it REGRESSES from the legacy behavior to a literal character.
-/// That is how the `Ctrl+[` bug came back as `Ctrl+3`/`Ctrl+8`: the fix
-/// enumerated aliases one at a time.
-///
-/// So this is written as RULES, not as an alias list:
-///
-/// * `@ A–Z [ \ ] ^ _` and Space — the ASCII caret rule, `byte = ch & 0x1f`.
-///   Space (0x20) masks to 0x00 by the same arithmetic, which is exactly why
-///   `Ctrl+Space` and `Ctrl+@` agree on NUL.
-/// * `a–z` — the same rule after upcasing, giving 0x01..=0x1a.
-/// * `2`–`8` — xterm's digit aliases: NUL, ESC, FS, GS, RS, US, DEL. `4`–`7` are
-///   also the *only* form crossterm's legacy parser produces for `0x1c..=0x1f`
-///   (`crossterm-0.28.1/src/event/sys/unix/parse.rs:110-113`), so they matter in
-///   legacy mode too, not just under M2.
-/// * `?` → DEL and `/` → US — xterm's two punctuation aliases that the caret
-///   rule cannot produce (`?` masks to 0x1f, `/` to 0x0f).
-///
-/// Deliberately NOT mapped: `` Ctrl+` ``. Its ASCII value (0x60) is outside
-/// xterm's Ctrl-translation range and no supported terminal collapses it to NUL,
-/// so there is no legacy byte to preserve — mapping it would invent behavior
-/// rather than restore it.
-///
-/// # The decoder half — RE-VERIFY ON A CROSSTERM UPGRADE
-///
-/// This table is only correct if crossterm decodes the way it is described
-/// above. Two things hold that down:
-///
-/// 1. `keyevent_ctrl_c0_matches_crossterm_decoder` round-trips every byte below
-///    through the REAL decoder — it puts a PTY on fd 0 so crossterm's
-///    `pub(crate)` `parse_event` runs on genuine terminal input — and so fails
-///    the moment the encoder stops being the decoder's inverse. It needs the
-///    process to itself (crossterm 0.28's raw-mode flag and its lazily-built
-///    event reader are PROCESS-global), so it runs under `cargo test-fast` /
-///    `cargo nextest` and skips under a plain `cargo test`.
-/// 2. `Cargo.toml` pins the direct dependency to `=0.28.1`, so the decoder
-///    cannot change without a deliberate edit to that line.
-///
-/// The hand-read decoder tables stay recorded here because they are the *why*
-/// behind the rules above, and because (1) proves agreement without explaining
-/// it. Read out of `crossterm-0.28.1/src/event/sys/unix/parse.rs`; legacy single
-/// bytes, in `parse_event`'s match order (earlier arms shadow later ones):
-///
-/// * `:35-91` — `0x1b` opens an escape sequence; alone, with no further input
-///   pending, it is `KeyCode::Esc`.
-/// * `:92-94` — `0x0d` is `Enter`.
-/// * `:95-101` — `0x0a` is `Enter` ONLY when raw mode is OFF (upstream issue
-///   #371). In raw mode — which is the only mode the deck forwards keys in — it
-///   falls through to the arm below and arrives as `Char('j') + CONTROL`.
-/// * `:102` — `0x09` is `Tab`, with NO `CONTROL` modifier.
-/// * `:103-105` — `0x7f` is `Backspace`, with NO `CONTROL` modifier.
-/// * `:106-109` — `0x01..=0x1a` is `Char(b - 0x01 + b'a') + CONTROL`.
-/// * `:110-113` — `0x1c..=0x1f` is `Char(b - 0x1c + b'4') + CONTROL`. There is
-///   no other legacy form for these four, which is why `4`–`7` are aliases.
-/// * `:114-117` — `0x00` is `Char(' ') + CONTROL`.
-///
-/// CSI-u (`parse_csi_u_encoded_key_code`, `:497`): the codepoint becomes
-/// `KeyCode::Char` verbatim (`:540-566`, with the same `Esc` / `Enter` / `Tab` /
-/// `Backspace` special cases as the legacy path), and the `;<n>` parameter goes
-/// through `parse_modifiers` (`:303`), which is `n.saturating_sub(1)` read as a
-/// bitmask — 1 SHIFT, 2 ALT, 4 CONTROL. So `CSI 91;5u` is `Char('[') + CONTROL`:
-/// under M2 every alias above arrives as its literal character plus `CONTROL`,
-/// which is the whole reason this function has to exist.
-///
-/// `keyevent_ctrl_c0_controls` and
-/// `ctrl_c0_byte_maps_exactly_the_documented_alias_set` pin the ENCODER against
-/// that reading, exhaustively over all 128 ASCII characters, with no PTY needed;
-/// `keyevent_ctrl_c0_matches_crossterm_decoder` pins the reading itself against
-/// the shipped decoder. What none of them can do is keep the LINE REFERENCES
-/// above accurate: relaxing the `=0.28.1` pin in `Cargo.toml` means re-checking
-/// every one of them by hand, even when the round-trip test stays green.
-fn ctrl_c0_byte(c: char) -> Option<u8> {
-    match c {
-        // `a`–`z` / `A`–`Z` → 0x01..=0x1a via the caret rule on the upcased char.
-        'a'..='z' | 'A'..='Z' => Some(c.to_ascii_uppercase() as u8 & 0x1f),
-        // The caret rule proper: `@`→NUL, `[`→ESC, `\`→FS, `]`→GS, `^`→RS,
-        // `_`→US, and Space→NUL.
-        '@' | '[' | '\\' | ']' | '^' | '_' | ' ' => Some(c as u8 & 0x1f),
-        // xterm's digit aliases. `3`..`7` are contiguous with ESC..US.
-        '2' => Some(0x00),
-        '3'..='7' => Some(c as u8 - b'3' + 0x1b),
-        '8' | '?' => Some(0x7f),
-        '/' => Some(0x1f),
-        _ => None,
-    }
-}
-
-/// Issue #1422: the platform line-editing chords, as the bytes the desktop
-/// app's agent terminal sends for them (`desktop/src/lib/terminalKeys.ts`), so
-/// the same shortcut does the same thing in an agent whichever client it was
-/// typed into. Each is readline's binding for the edit, and every supported
-/// agent was measured to act on it (`docs/develop/desktop-gui-terminal-keys.md`, "Keys in an
-/// agent's terminal").
-///
-/// Without this the encoder below dropped the modifier on every one of them:
-/// Ctrl+Backspace and Cmd+Backspace went out as a one-character DEL, Ctrl+Delete
-/// as a one-character `ESC[3~`, Cmd+Left/Right as a one-character arrow, and
-/// Option+Delete as `ESC ESC[3~`, which Codex types as `[3~`.
-///
-/// Only the bare chord is translated (Ctrl+Shift+Backspace is not), as on the
-/// desktop. The table does not depend on the platform, in either client: the
-/// deck cannot tell which keyboard is in front of the user — over SSH the
-/// machine it runs on is not the one being typed on — and no chord here means
-/// something else on another platform. Both clients' tests read the table
-/// from `tests/fixtures/editing-shortcuts.json`, so a row changed here alone
-/// fails `keyevent_editing_chords_match_the_shared_table`. Cmd arrives as SUPER only from a
-/// terminal speaking the kitty keyboard protocol that does not keep Cmd chords
-/// for itself; Ctrl+Backspace arrives as `Backspace + CONTROL` only under that
-/// protocol too, since a legacy terminal sends it as BS, the same byte as
-/// Ctrl+H, which is forwarded unchanged.
-fn editing_chord_bytes(key: &KeyEvent) -> Option<&'static [u8]> {
-    let held = key.modifiers;
-    match key.code {
-        KeyCode::Left if held == KeyModifiers::SUPER => Some(b"\x01"), // start of line
-        KeyCode::Right if held == KeyModifiers::SUPER => Some(b"\x05"), // end of line
-        KeyCode::Backspace if held == KeyModifiers::SUPER => Some(b"\x15"), // delete to line start
-        KeyCode::Backspace if held == KeyModifiers::CONTROL => Some(b"\x17"), // delete previous word
-        KeyCode::Delete if held == KeyModifiers::CONTROL || held == KeyModifiers::ALT => {
-            Some(b"\x1bd") // delete next word
-        }
-        _ => None,
-    }
-}
-
-/// The bytes a pane in the ordinary cursor mode receives for `key`: what
-/// [`keyevent_to_pane_bytes`] sends before the pane's program has asked for
-/// application cursor mode, or after it has turned it off.
-#[cfg(test)]
-fn keyevent_to_bytes(key: &KeyEvent) -> Option<Vec<u8>> {
-    keyevent_to_pane_bytes(key, false)
-}
-
-/// Convert a crossterm `KeyEvent` into the bytes the focused pane's program
-/// receives for it. `application_cursor` is whether that program has turned on
-/// application cursor mode (DECCKM, `ESC[?1h`), read from the pane's own vt100
-/// parser by [`focused_pane_application_cursor`].
-fn keyevent_to_pane_bytes(key: &KeyEvent, application_cursor: bool) -> Option<Vec<u8>> {
-    if let Some(bytes) = editing_chord_bytes(key) {
-        return Some(bytes.to_vec());
-    }
-
-    // Alt modifier: wrap the base key bytes with an ESC prefix.
-    let has_alt = key.modifiers.contains(KeyModifiers::ALT);
-
-    // Ctrl+<key> → the C0 control byte (Alt adds ESC prefix). See
-    // [`ctrl_c0_byte`] for why the whole alias table lives behind one rule-based
-    // function instead of a list of match arms here.
-    if key.modifiers.contains(KeyModifiers::CONTROL)
-        && let KeyCode::Char(c) = key.code
-        && let Some(b) = ctrl_c0_byte(c)
-    {
-        return Some(if has_alt { vec![0x1b, b] } else { vec![b] });
-    }
-
-    // PRD #227: modifier-aware encoding for keys whose legacy byte form cannot
-    // carry a modifier at all — the deck used to forward Shift+Enter as a bare
-    // `\r`, i.e. literally the same bytes as a plain Enter, so the agent
-    // submitted instead of inserting a newline.
-    //
-    // Only SHIFT/CONTROL open this path, plus ALT on an arrow, Home, End or
-    // Delete (below). ALT on its own otherwise keeps its historical ESC-prefix
-    // form (Alt+Enter → `ESC\r`), because a genuine Alt+Enter is meaningful to
-    // some agents; when ALT accompanies SHIFT/CONTROL it is folded into the
-    // modifier bitmask rather than dropped.
-    //
-    // Issue #1422: Alt+arrow is `ESC[1;3<dir>`, what xterm, the desktop app
-    // and most terminals send, rather than `ESC` + the bare arrow. Claude Code
-    // and Pi read that ESC-prefixed form as a one-character move and Codex
-    // types its `[D` into the draft, so Option+Left (Alt+Left) did not
-    // move by a word.
-    //
-    // Issue #1477: Home, End and Delete carry their modifiers the same way —
-    // `ESC[1;<m>H`, `ESC[1;<m>F`, `ESC[3;<m>~`, Alt alone included — because
-    // that is what xterm.js sends for them on the desktop. The deck used to
-    // drop Shift and Ctrl on them and put Alt in front as an ESC.
-    let alt_modifier_form = key.modifiers.contains(KeyModifiers::ALT)
-        && matches!(
-            key.code,
-            KeyCode::Up
-                | KeyCode::Down
-                | KeyCode::Left
-                | KeyCode::Right
-                | KeyCode::Home
-                | KeyCode::End
-                | KeyCode::Delete
-        );
-    if key.modifiers.contains(KeyModifiers::SHIFT)
-        || key.modifiers.contains(KeyModifiers::CONTROL)
-        || alt_modifier_form
-    {
-        let m = csi_modifier_param(key.modifiers);
-        match key.code {
-            // CSI-u: `ESC[13;2u` is the only newline encoding verified to work
-            // across all supported agents (pi, claude, opencode, codex). It also
-            // carries no `\r`, so the submit-debounce correctly ignores it.
-            KeyCode::Enter => return Some(format!("\x1b[13;{m}u").into_bytes()),
-            // Legacy CSI-with-modifier form for arrows (Shift+Up → `ESC[1;2A`).
-            KeyCode::Up => return Some(format!("\x1b[1;{m}A").into_bytes()),
-            KeyCode::Down => return Some(format!("\x1b[1;{m}B").into_bytes()),
-            KeyCode::Right => return Some(format!("\x1b[1;{m}C").into_bytes()),
-            KeyCode::Left => return Some(format!("\x1b[1;{m}D").into_bytes()),
-            KeyCode::Home => return Some(format!("\x1b[1;{m}H").into_bytes()),
-            KeyCode::End => return Some(format!("\x1b[1;{m}F").into_bytes()),
-            KeyCode::Delete => return Some(format!("\x1b[3;{m}~").into_bytes()),
-            _ => {}
-        }
-    }
-
-    // Issue #1477: in application cursor mode (DECCKM) an unmodified arrow,
-    // Home or End is sent in its SS3 form, as xterm.js sends it; a modified
-    // one has already left above in its CSI form, as xterm does it too. Only
-    // these six keys change: xterm.js reads the mode for nothing else.
-    let cursor_key = |normal: &[u8], application: &[u8]| {
-        Some(
-            if application_cursor {
-                application
-            } else {
-                normal
-            }
-            .to_vec(),
-        )
-    };
-
-    // Base key bytes (without Alt). Alt prefix is added at the end.
-    let base: Option<Vec<u8>> = match key.code {
-        KeyCode::Char(c) => {
-            let mut buf = [0u8; 4];
-            Some(c.encode_utf8(&mut buf).as_bytes().to_vec())
-        }
-        KeyCode::Enter => Some(vec![b'\r']),
-        KeyCode::Tab => Some(vec![b'\t']),
-        // Issue #1477: BS whenever Ctrl is held, as xterm.js sends it
-        // (Ctrl+Shift+Backspace, and Ctrl+Alt+Backspace as `ESC BS`). The bare
-        // Ctrl+Backspace is a word delete, translated above.
-        KeyCode::Backspace if key.modifiers.contains(KeyModifiers::CONTROL) => Some(vec![0x08]),
-        KeyCode::Backspace => Some(vec![0x7f]),
-        KeyCode::Esc => Some(vec![0x1b]),
-        KeyCode::Up => cursor_key(b"\x1b[A", b"\x1bOA"),
-        KeyCode::Down => cursor_key(b"\x1b[B", b"\x1bOB"),
-        KeyCode::Right => cursor_key(b"\x1b[C", b"\x1bOC"),
-        KeyCode::Left => cursor_key(b"\x1b[D", b"\x1bOD"),
-        KeyCode::Home => cursor_key(b"\x1b[H", b"\x1bOH"),
-        KeyCode::End => cursor_key(b"\x1b[F", b"\x1bOF"),
-        KeyCode::PageUp => Some(b"\x1b[5~".to_vec()),
-        KeyCode::PageDown => Some(b"\x1b[6~".to_vec()),
-        KeyCode::Insert => Some(b"\x1b[2~".to_vec()),
-        KeyCode::Delete => Some(b"\x1b[3~".to_vec()),
-        KeyCode::F(n) => {
-            let seq = match n {
-                1 => "\x1bOP",
-                2 => "\x1bOQ",
-                3 => "\x1bOR",
-                4 => "\x1bOS",
-                5 => "\x1b[15~",
-                6 => "\x1b[17~",
-                7 => "\x1b[18~",
-                8 => "\x1b[19~",
-                9 => "\x1b[20~",
-                10 => "\x1b[21~",
-                11 => "\x1b[23~",
-                12 => "\x1b[24~",
-                _ => return None,
-            };
-            Some(seq.as_bytes().to_vec())
-        }
-        KeyCode::BackTab => Some(b"\x1b[Z".to_vec()),
-        _ => None,
-    };
-
-    // Prepend ESC for Alt-modified keys (e.g., Alt+Backspace → \x1b\x7f).
-    match (has_alt, base) {
-        (true, Some(b)) => Some([vec![0x1b], b].concat()),
-        (false, b) => b,
-        (true, None) => None,
-    }
-}
-
-/// Issue #424 S1: does this user-input byte SUBMIT the agent's input box, given
-/// the byte that immediately preceded it in the same stream?
-///
-/// **Test builds only** since PRD #1666 part 3 (Q35-21): no daemon code
-/// reads the answer any more (it fed the draft tracker the switch deleted),
-/// and the issue #544 tests keep it pinned against the encoder so the
-/// contract below stays written down. The doorbell's suspension recovery
-/// counts the user's submits over Q35-01's tokenizer instead
-/// (`composer_probe::recovery`). That tokenizer reads `ESC` `CR` as no submit
-/// too, as this does; the two differ on a `CR` inside an escape sequence,
-/// which this counts (`ESC [ CR`) and the tokenizer reads as inside the
-/// sequence. Pi submits on `ESC` `CR` (the table below), which recovery does
-/// not count, so a Pi user's `Alt+Enter` does not lift a suspension.
-///
-/// This lives beside [`keyevent_to_bytes`] because it is that function read
-/// backwards. The daemon's input stream
-/// (`PaneInputState::note_user_bytes`) never sees a `KeyEvent` — it sees only
-/// the bytes this encoder produced — so it has to recover which keypress made
-/// them. It used to answer "any CR or LF", which contradicts the encoder
-/// directly above it and the acceptance matrix that shaped it
-/// (`https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/227-modifier-aware-pane-key-forwarding.md#L36-L43`: real agents,
-/// tmux-rendered screens, submit vs. newline distinguished by whether the draft
-/// stayed in one input box):
-///
-/// | frame | what produces it, above | pi | claude |
-/// |---|---|---|---|
-/// | `ESC[13;{m}u` | `Enter` + SHIFT/CONTROL (`:5153`) | newline | newline |
-/// | `LF` | `Ctrl+J`, via [`ctrl_c0_byte`] (`:5109`) | newline | newline |
-/// | `ESC` `CR` | `Enter` + ALT, kept in its historical form on purpose (`:5143`, `:5206`) | submit | **newline** |
-/// | `CR` | plain `Enter` (`:5169`) — and `Ctrl+M`, the same byte by the caret rule | submit | submit |
-///
-/// Exactly one row submits on every supported agent, and it is the only one
-/// this returns `true` for. `ESC` `CR` is a genuine AMBIGUITY rather than an
-/// oversight, and it resolves toward reading no submit, the direction that
-/// never takes a box holding a draft for an empty one. `ESC[13;{m}u` needs
-/// no arm at all: it carries neither byte.
-///
-/// `keyevent_submit_classification_matches_prd_227_matrix` (in `agent_pty`)
-/// pins every row against the real encoder and the test-only stream scanner.
-#[cfg(test)]
-pub(crate) fn user_byte_submits_input_box(preceding: Option<u8>, byte: u8) -> bool {
-    /// The ESC the ALT prefix adds at `:5207`.
-    const ESC: u8 = 0x1b;
-
-    byte == b'\r' && preceding != Some(ESC)
-}
-
 /// Issue #1477: whether the program in the focused pane has turned on
 /// application cursor mode (DECCKM), read from the vt100 parser that already
 /// renders that pane, so the mode is tracked per pane and by the one parser
@@ -7790,11 +7414,6 @@ fn focused_pane_application_cursor(pane: &dyn PaneController) -> bool {
             Some(parser.screen().application_cursor())
         })
         .unwrap_or(false)
-}
-
-#[cfg(test)]
-pub(crate) fn keyevent_to_bytes_for_test(key: &KeyEvent) -> Option<Vec<u8>> {
-    keyevent_to_bytes(key)
 }
 
 /// PRD #385 decision 6: the rows and columns of `screen` that a pane drawn at
@@ -8538,31 +8157,6 @@ fn open_console_output() -> std::io::Result<std::fs::File> {
     // successful `CreateFileW` above and is not used again after this point.
     let owned = unsafe { OwnedHandle::from_raw_handle(raw as RawHandle) };
     Ok(std::fs::File::from(owned))
-}
-
-/// Minimal base64 encoder (no external dependency needed).
-pub(crate) fn base64_encode(input: &[u8]) -> String {
-    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut result = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        result.push(CHARS[((triple >> 18) & 0x3F) as usize] as char);
-        result.push(CHARS[((triple >> 12) & 0x3F) as usize] as char);
-        if chunk.len() > 1 {
-            result.push(CHARS[((triple >> 6) & 0x3F) as usize] as char);
-        } else {
-            result.push('=');
-        }
-        if chunk.len() > 2 {
-            result.push(CHARS[(triple & 0x3F) as usize] as char);
-        } else {
-            result.push('=');
-        }
-    }
-    result
 }
 
 /// Find the word boundaries around (row, col) in a vt100 screen.
@@ -15303,7 +14897,7 @@ fn dispatch_action(
                             //
                             // Capture the leaving tab's live focus before the switch, mirroring
                             // the established switch-out invariant (every other production
-                            // `switch_to` — src/ui.rs:3059, 4074, 4625, and the
+                            // `switch_to` — src/app/ui.rs:3059, 4074, 4625, and the
                             // `switch_tab_with_focus` helper — is preceded by
                             // `capture_focus_on_switch_out`). Without it, a card created from a
                             // non-Dashboard tab never snapshots that tab's `focused_pane_id`, so
@@ -35864,36 +35458,6 @@ fn scroll_seam_scrollback_depth(ctrl: &EmbeddedPaneController, pane_id: &str) ->
         .expect("the seam's panes always have a screen")
 }
 
-/// Build the terminal-managed rendering shape measured in the issue diagnosis:
-/// exact-height DECSTBM regions followed by whole-region cursor-positioned
-/// repaints, with no newline-driven output. Repositioning overwrites live cells
-/// instead of scrolling a line off the top, so a correctly-sized vt100 parser
-/// retains zero scrollback even after many screenfuls of bytes.
-#[doc(hidden)]
-pub fn synthetic_decstbm_repaint_stream(rows: u16, cols: u16) -> Vec<u8> {
-    assert!(
-        rows >= 2 && cols >= 2,
-        "the repaint fixture needs a real region"
-    );
-    let target_bytes = SCROLL_NOTICE_MIN_SCREENFULS * u64::from(rows) * u64::from(cols);
-    let mut bytes = Vec::with_capacity(target_bytes as usize + usize::from(rows * cols));
-    let mut frame = 0_u16;
-    while (bytes.len() as u64) < target_bytes {
-        bytes.extend_from_slice(format!("\x1b[1;{rows}r").as_bytes());
-        let alternating_top = 2 + frame % rows.saturating_sub(1);
-        bytes.extend_from_slice(format!("\x1b[{alternating_top};{rows}r").as_bytes());
-        for row in 1..=rows {
-            bytes.extend_from_slice(format!("\x1b[{row};1H").as_bytes());
-            bytes.extend(std::iter::repeat_n(
-                b'a' + (frame % 26) as u8,
-                usize::from(cols - 1),
-            ));
-        }
-        frame = frame.wrapping_add(1);
-    }
-    bytes
-}
-
 /// Issue #891 — the opposite fixture to [`synthetic_decstbm_repaint_stream`]:
 /// ordinary newline-terminated output, enough of it to clear
 /// [`SCROLL_NOTICE_MIN_SCREENFULS`], so the parser retains a real nonzero
@@ -42823,7 +42387,7 @@ mod tests {
     // Err arm doesn't orphan placeholder sessions in `AppState`. Pin
     // the contract that `assign_synthetic_dead_slot_ids` is pure (no
     // state mutation) — that's the prerequisite for the deferred-seed
-    // pattern at `src/ui.rs::hydrate_from_daemon`.
+    // pattern at `src/app/ui.rs::hydrate_from_daemon`.
     #[test]
     fn assign_synthetic_dead_slot_ids_does_not_mutate_state() {
         use crate::state::AppState;
@@ -60430,7 +59994,7 @@ mod tests {
     fn status_message_009_a_refused_input_says_why_in_the_desktops_words() {
         use tokio::sync::RwLock;
         let words: serde_json::Value =
-            serde_json::from_str(include_str!("../tests/fixtures/inbox-display.json")).unwrap();
+            serde_json::from_str(include_str!("../../tests/fixtures/inbox-display.json")).unwrap();
         let state: SharedState = Arc::new(RwLock::new(AppState::default()));
         let now = std::time::Instant::now();
         let mut rows = Vec::new();
@@ -60467,7 +60031,7 @@ mod tests {
     fn status_message_009_every_refusal_reason_says_why_in_the_desktops_words() {
         use tokio::sync::RwLock;
         let words: serde_json::Value =
-            serde_json::from_str(include_str!("../tests/fixtures/inbox-display.json")).unwrap();
+            serde_json::from_str(include_str!("../../tests/fixtures/inbox-display.json")).unwrap();
         let state: SharedState = Arc::new(RwLock::new(AppState::default()));
         let now = std::time::Instant::now();
         let mut rows = Vec::new();

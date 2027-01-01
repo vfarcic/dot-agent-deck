@@ -579,7 +579,7 @@ pub(crate) struct OrchestrationRoleNames {
 }
 
 impl OrchestrationRoleNames {
-    pub(crate) fn of(orchestration: &crate::project_config::OrchestrationConfig) -> Self {
+    pub fn of(orchestration: &crate::project_config::OrchestrationConfig) -> Self {
         let orchestrator = orchestration.orchestrator_role_index();
         Self {
             declared: orchestration.roles.iter().map(|r| r.name.clone()).collect(),
@@ -637,7 +637,7 @@ pub(crate) enum Restoring {
 impl Restoring {
     /// `identity`'s standing: the names the restore brings back that are not
     /// yet registered in `state`.
-    pub(crate) fn of(
+    pub fn of(
         state: &AppState,
         restoring: crate::auto_restore::RestoringRoles,
         identity: &OrchestrationIdentity,

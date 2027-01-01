@@ -684,7 +684,7 @@ mod tests {
     #[spec("inbox/probe/078")]
     #[test]
     fn probe_078_the_arm_increment_has_one_call_site() {
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let src = std::path::Path::new(env!("DAD_REPO_ROOT")).join("src");
         let mut files = Vec::new();
         let mut dirs = vec![src];
         while let Some(dir) = dirs.pop() {
@@ -756,7 +756,7 @@ mod tests {
 
         let read = |file: &str| {
             std::fs::read_to_string(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                std::path::Path::new(env!("DAD_REPO_ROOT"))
                     .join("src/composer_probe")
                     .join(file),
             )

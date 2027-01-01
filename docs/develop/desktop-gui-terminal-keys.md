@@ -4,7 +4,7 @@ Read this before you change what a key sends to an agent, in the desktop app or 
 
 ## Keys in an agent's terminal
 
-xterm.js encodes keys itself, and for almost every key its bytes are the TUI's (`keyevent_to_bytes` in `src/ui.rs`). `desktop/src/lib/terminalKeys.ts` holds the exceptions. A key it does not name is left to xterm.js.
+xterm.js encodes keys itself, and for almost every key its bytes are the TUI's (`keyevent_to_bytes` in `src/app/ui.rs`). `desktop/src/lib/terminalKeys.ts` holds the exceptions. A key it does not name is left to xterm.js.
 
 **Rules:**
 
@@ -52,7 +52,7 @@ xterm.js encodes keys itself, and for almost every key its bytes are the TUI's (
 
 **Paste keys** (`leavesPasteToWebview`): Cmd+V on macOS, Ctrl+V or Ctrl+Shift+V on Windows, and Ctrl+Shift+V on Linux. The handler returns `false` and does not cancel the event, so the webview pastes into xterm.js. Ctrl+V on macOS and Linux goes to the agent, where Claude Code reads it as "paste an image".
 
-**Tests:** `terminalKeys.test.ts`, `TerminalViewport.keys.test.tsx` (the real xterm.js in jsdom), `desktop/e2e/agent-terminal-input.spec.ts` (both browser engines), the `keyevent_*` tests in `src/ui.rs`, and `embed/key-forwarding/003`. None of them runs a real agent.
+**Tests:** `terminalKeys.test.ts`, `TerminalViewport.keys.test.tsx` (the real xterm.js in jsdom), `desktop/e2e/agent-terminal-input.spec.ts` (both browser engines), the `keyevent_*` tests in `src/app/ui.rs`, and `embed/key-forwarding/003`. None of them runs a real agent.
 
 ## Copying out of an agent's terminal
 
@@ -83,6 +83,6 @@ This read is the reason the app's capability grants `read_text`. A request from 
 
 xterm.js draws composed text at the terminal's own cursor. Claude Code in a Windows pane hides that cursor, leaves it where its last draw ended, and paints its own as one inverse cell ([Claude Code's cursor](agent-messaging.md#native-windows-prd-2828)). So while the cursor is hidden, `desktop/src/lib/terminalComposition.ts` puts the text at the painted one, and it keeps the text inside the pane at the end of a line, where the browser would otherwise scroll the pane sideways. It wraps xterm's `updateCompositionElements`, an internal checked against 6.0.0; without it composition is xterm's own again, which `desktop/e2e/terminal-composition.spec.ts` catches.
 
-In the TUI the user's terminal draws the composed text at its cursor, so `draw_frame` leaves the hidden cursor on the painted one (`src/painted_cursor.rs`, `mode/cursor/003`).
+In the TUI the user's terminal draws the composed text at its cursor, so `draw_frame` leaves the hidden cursor on the painted one (`src/app/painted_cursor.rs`, `mode/cursor/003`).
 
 On Linux, Claude Code 2.1.358, Codex 0.180.0 and OpenCode showed the terminal's cursor at their prompt, and Pi painted its own over the hidden one (captured 2026-12-30). Antigravity's recorded composer shows the terminal's cursor too. No test here drives a real input method on Windows.

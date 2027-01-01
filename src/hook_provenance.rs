@@ -327,7 +327,7 @@ impl RetiredHookTokens {
     /// paneless generation) and, when `claimed_agent` is given, the same
     /// agent. A paneless claim has nothing but its agent to match, so it must
     /// name one.
-    pub(crate) fn contains(
+    pub fn contains(
         &self,
         token: &str,
         claimed_pane: Option<&str>,

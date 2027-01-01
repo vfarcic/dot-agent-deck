@@ -2679,14 +2679,14 @@ pub(crate) static STARTUP_TRUST: StartupTrust = StartupTrust::new();
 pub const STARTUP_TRUST_WAIT: Duration = Duration::from_secs(6);
 
 /// A count of trust writes in flight, and a condition to wait on for none.
-pub(crate) struct StartupTrust {
+pub struct StartupTrust {
     running: std::sync::Mutex<u32>,
     done: std::sync::Condvar,
 }
 
 /// One trust write in flight: the count goes down when it is dropped, a
 /// panic included.
-pub(crate) struct Running(&'static StartupTrust);
+pub struct Running(&'static StartupTrust);
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -2714,7 +2714,7 @@ impl StartupTrust {
 
     /// Wait until no trust write is in flight, at most `bound`: whether
     /// none is.
-    pub(crate) fn wait(&self, bound: Duration) -> bool {
+    pub fn wait(&self, bound: Duration) -> bool {
         let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
         let (running, _) = self
             .done

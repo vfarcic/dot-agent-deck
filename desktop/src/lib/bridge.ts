@@ -120,7 +120,7 @@ const FIXTURE_STARTUP_NOTICE: NoticeBlock[] = (() => {
 })();
 
 /**
- * The preview's `ask_command` (`src/whats_new/ask.rs`), which the packaged app
+ * The preview's `ask_command` (`src/app/whats_new/ask.rs`), which the packaged app
  * gets from the crate: the deck's default command, else its last command when
  * that starts an agent, else Claude Code. The preview knows an agent by the
  * command's first word; the crate also looks through launchers such as `env`.
