@@ -34,7 +34,19 @@ DOT_AGENT_DECK_LOG=1 dot-agent-deck
 
 **Check it worked:** `grep 'login-shell PATH' /tmp/dot-agent-deck.log` finds the line the daemon writes at startup.
 
-**`daemon.log` is a second file**, in the state directory (`~/.local/state/dot-agent-deck/` or `$XDG_STATE_HOME/dot-agent-deck/`; `%LOCALAPPDATA%\dot-agent-deck\` on Windows; `DOT_AGENT_DECK_STATE_DIR` replaces it). It holds what a background daemon prints, such as a crash or [schedules](scheduled-tasks.md)' `[scheduler]` lines. Attach excerpts of both when you file an issue.
+#### The daemon's own log
+
+Without `DOT_AGENT_DECK_LOG`, a daemon writes `daemon-events.log` in its state directory (`~/.local/state/dot-agent-deck/` by default, `%LOCALAPPDATA%\dot-agent-deck\` on Windows), however it was started. There is nothing to turn on. To see why messages waited for an agent:
+
+```bash
+grep 'doorbell hold' ~/.local/state/dot-agent-deck/daemon-events.log | tail -20
+```
+
+`cause=` names the reason ([what each one means](troubleshooting-messages.md#a-card-says-waiting-for-the-agent-to-fetch-it-send-it-a-prompt)). Other warnings and errors appear with only the place in the code they came from; for their full text, turn on the debug log above. The file holds no message text, prompts or screen contents. At 5 MB it becomes `daemon-events.log.1`, replacing the previous one, so the two together stay under about 10 MB.
+
+#### What the daemon prints
+
+**`daemon.log` is another file**, in the state directory (`~/.local/state/dot-agent-deck/` or `$XDG_STATE_HOME/dot-agent-deck/`; `%LOCALAPPDATA%\dot-agent-deck\` on Windows; `DOT_AGENT_DECK_STATE_DIR` replaces it). It holds what a background daemon prints, such as a crash or [schedules](scheduled-tasks.md)' `[scheduler]` lines. Attach excerpts of these files when you file an issue.
 
 #### With the desktop app
 
@@ -60,7 +72,7 @@ RUST_LOG=dot_agent_deck::daemon=debug DOT_AGENT_DECK_LOG=1 dot-agent-deck  # one
 ### "daemon failed to start within …ms"
 
 ```text
-daemon failed to start within 15000ms: endpoint <path> never became available. For daemon stderr see <state dir>/daemon.log — but note it stays empty unless the daemon was started with DOT_AGENT_DECK_LOG set, so an empty log is not evidence the daemon never ran.
+daemon failed to start within 15000ms: endpoint <path> never became available. <state dir>/daemon.log holds what the daemon printed, and is empty when it printed nothing. <state dir>/daemon-events.log says when it started, unless DOT_AGENT_DECK_LOG sends its log elsewhere.
 ```
 
 Usually slow shell startup files: before opening its socket, the daemon runs your login shell (`$SHELL -ilc`) to learn your `PATH`, waiting up to 10 seconds. Run `dot-agent-deck` again (it attaches to a daemon that came up late), time your shell with `time $SHELL -ilc true` and trim what it runs, or run `DOT_AGENT_DECK_LOG=1 dot-agent-deck daemon serve` in the foreground to see its errors.

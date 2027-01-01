@@ -18,7 +18,7 @@ Before it, the shape was derivable only from `working_dir`'s config, so a schedu
 
 ## Local time, missed runs, catch-up
 
-Cron is evaluated in `chrono::Local`; a per-schedule time zone was deferred until demand appears (PRD #127 Open Q2), and the DST skip/double-run is the accepted trade-off. The firing loop evaluates every whole second since its last wake-up, capped at 60 seconds (`MAX_CATCHUP_SECONDS`), so a brief stall does not drop a run but resuming from a long suspend does not replay hours of runs. Runs that fell due while the daemon was down are deliberately not made up.
+Cron is evaluated in `chrono::Local`; a per-schedule time zone was deferred until demand appears (PRD #127 Open Q2), and the DST skip/double-run is the accepted trade-off. A run in an hour that repeats fires in both passes, and `next_fire` reports the earliest instant at which the firing loop will run the schedule (issue #3129). The firing loop evaluates every whole second since its last wake-up, capped at 60 seconds (`MAX_CATCHUP_SECONDS`), so a brief stall does not drop a run but resuming from a long suspend does not replay hours of runs. Runs that fell due while the daemon was down are deliberately not made up.
 
 ## Where failures are reported
 

@@ -28,6 +28,14 @@
 # shows every entry.
 
 [[release]]
+version = "unreleased"
+
+[[release.entry]]
+kind = "changed"
+text = "New orchestrations from init and Generate config set on_demand = true: a worker starts when it gets a task. Existing files do not change."
+page = "orchestration-on-demand"
+
+[[release]]
 version = "0.52.6"
 
 [[release.entry]]

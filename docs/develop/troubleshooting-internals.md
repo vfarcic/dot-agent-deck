@@ -26,6 +26,8 @@ PRD #170. The daemon spawns pane commands by resolving a bare command against it
 
 `DOT_AGENT_DECK_LOG`'s default is resolved per platform (issue #1135): on Windows the Unix literal `/tmp/dot-agent-deck.log` is rooted but driveless and resolved to `\tmp\…` on the current drive, which usually does not exist, and because the opener creates the file but not its parent, nothing was logged. The writer must stay a synchronous `std::fs::File` (never a non-blocking appender thread), because on `daemon serve` logging is initialised immediately before the login-shell `set_var`.
 
+A `daemon serve` without `DOT_AGENT_DECK_LOG` writes the bounded `<state_dir>/daemon-events.log` instead (issue #2468, `src/daemon_log.rs`; what may go in it is in [agent-messaging.md](agent-messaging.md)). `RUST_LOG` does not apply to it, and the same synchronous-writer rule does.
+
 `RUST_LOG` precedence (issue #605): `logging::env_filter` builds `error,dot_agent_deck=info,<RUST_LOG>`. The obvious spelling, `from_default_env().add_directive("dot_agent_deck=info")`, had it backwards: `add_directive` replaces an equally specific directive, so a user's `dot_agent_deck=debug` was discarded.
 
 ## Version handshake

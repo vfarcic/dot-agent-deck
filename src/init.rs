@@ -13,6 +13,7 @@ const TEMPLATE: &str = r#"# dot-agent-deck project configuration
 
 [[orchestrations]]
 name = "team"
+on_demand = true    # recommended: start each worker when it gets a task, not at open
 # default = true    # the orchestration a bare `dispatch` / scheduled run opens
 
 [[orchestrations.roles]]
@@ -29,7 +30,7 @@ one to the worker with `dot-agent-deck delegate`; do not implement it yourself.
 name = "worker"
 command = "claude"
 description = "Implements the task it is given and reports back when done"
-# clear = true      # start each delegated task from a fresh session (default)
+# clear = true      # only without on_demand: a fresh session for each task (default)
 "#;
 
 pub fn run_init(path: &Path) -> ExitCode {
@@ -88,5 +89,12 @@ mod tests {
             issues.is_empty(),
             "the init template must validate with no issues; got {issues:?}"
         );
+    }
+
+    /// Issue #2774: the starter states the recommended `on_demand = true`.
+    #[test]
+    fn template_sets_on_demand() {
+        let config: ProjectConfig = toml::from_str(TEMPLATE).expect("the init template parses");
+        assert!(config.orchestrations.iter().all(|o| o.on_demand));
     }
 }
