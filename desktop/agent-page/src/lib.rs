@@ -724,13 +724,34 @@ fn watch(page: &Live) {
         let (mut since_beat, mut unseen) = (watchdog::BEAT, 0);
         // TEMPORARY, issue #3131: how far apart the measurements are on macOS.
         let (began, mut known) = (std::time::Instant::now(), false);
+        let prompt = std::process::id() % 2 == 1;
+        #[cfg(target_os = "macos")]
+        if prompt {
+            // SAFETY: a plain call, for this thread.
+            let set = unsafe {
+                libc::pthread_set_qos_class_self_np(
+                    libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE,
+                    0,
+                )
+            };
+            println!("quality of service set: {set}");
+        }
+        let mut waited = (std::time::Duration::ZERO, std::time::Duration::ZERO);
         while !shared.over.load(Relaxed) {
+            let read = std::time::Instant::now();
             let bytes = meter.bytes();
+            let read = read.elapsed();
             if let Some(bytes) = bytes
                 && (!known || bytes > 64 << 20)
             {
                 known = true;
-                println!("sample at {:?}: {} MiB", began.elapsed(), bytes >> 20);
+                println!(
+                    "sample at {:?}: {} MiB prompt={prompt} read={read:?} asked={:?} slept={:?}",
+                    began.elapsed(),
+                    bytes >> 20,
+                    waited.0,
+                    waited.1
+                );
             }
             unseen = if bytes.is_none() { unseen + 1 } else { 0 };
             if limited && bytes.is_some_and(|bytes| bytes > MAX_PAGE_MEMORY) {
@@ -756,7 +777,9 @@ fn watch(page: &Live) {
                 }
             }
             let pause = watchdog::next_sample(bytes);
+            let sleeps = std::time::Instant::now();
             std::thread::sleep(pause);
+            waited = (pause, sleeps.elapsed());
             since_beat += pause;
         }
     });
