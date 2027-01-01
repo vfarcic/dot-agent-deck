@@ -276,8 +276,8 @@ mod linux {
         let unit = unit_cgroup(path).ok_or_else(|| {
             format!("the daemon's cgroup {path} is not a systemd service or scope")
         })?;
-        let show =
-            systemctl_show(unit.manager, &unit.unit, &["Delegate"]).map_err(|e| e.to_string())?;
+        let show = systemctl_show(unit.manager, &unit.unit, &["Delegate"], SHOW_TIMEOUT)
+            .map_err(|e| e.to_string())?;
         if !delegated(&show) {
             return Err(format!(
                 "systemd has not delegated {} (Delegate=no)",
@@ -370,11 +370,12 @@ mod linux {
     }
 
     /// `systemctl [--user] show -p <property>… <unit>`, one `name=value` line
-    /// per property, bounded by [`SHOW_TIMEOUT`].
+    /// per property, if it answers within `timeout`.
     pub(crate) fn systemctl_show(
         manager: Manager,
         unit: &str,
         properties: &[&str],
+        timeout: Duration,
     ) -> Result<String, ShowError> {
         let mut cmd = Command::new("systemctl");
         if manager == Manager::User {
@@ -385,7 +386,7 @@ mod linux {
             cmd.args(["-p", property]);
         }
         cmd.args(["--", unit]);
-        output_within(cmd, SHOW_TIMEOUT)
+        output_within(cmd, timeout)
     }
 
     /// What `cmd`, a `systemctl show`, prints, if it succeeds within `timeout`.

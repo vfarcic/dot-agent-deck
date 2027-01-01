@@ -45,4 +45,20 @@ fn only_a_late_withdrawals_own_deletes_are_left_out() {
             "{unexpected:?}"
         );
     }
+    // Led by a token like a doorbell line, and not one.
+    for malformed in [
+        "(fzggfm) dot-agent-deck: message m-1 waiting",
+        "(fzggfm) dot-agent-deck: message m-1 waiting, run: deck inbox",
+        "(fzggfm) dot-agent-deck: message m-1 waiting, run: deck inbox fetch and more",
+        "(fzggfm) dot-agent-deck: message m-1 waiting, run: deck and more inbox fetch",
+        "(fzggfm) dot-agent-deck: message  waiting, run: deck inbox fetch",
+        "(fzggfm) dot-agent-deck: message typed by nobody waiting, run: deck inbox fetch",
+    ] {
+        let input = format!("{malformed}\r{}", deletes(malformed.chars().count()));
+        assert_eq!(
+            inbox::without_late_withdrawals(&input),
+            input,
+            "{malformed:?}"
+        );
+    }
 }

@@ -952,6 +952,17 @@ pub fn is_ring_line(line: &str, id: &str) -> bool {
     })
 }
 
+/// Whether `line` is a whole doorbell line for some message: [`is_ring_line`]
+/// with an id and a command word of one word each.
+fn is_whole_ring_line(line: &str) -> bool {
+    let one_word = |s: &str| !s.is_empty() && !s.contains(char::is_whitespace);
+    token_led(line)
+        .and_then(|rest| rest.strip_prefix(PREFIX)?.split_once(WAITING))
+        .is_some_and(|(id, _)| {
+            one_word(id) && is_ring_line(line, id) && command_word(line).is_some_and(one_word)
+        })
+}
+
 /// The doorbell line `line` carries after its ring token, if it has one.
 pub fn token_led(line: &str) -> Option<&str> {
     let rest = line.strip_prefix('(')?;
@@ -964,7 +975,7 @@ pub fn token_led(line: &str) -> Option<&str> {
 /// to take. The deck then takes its line back with one delete per character,
 /// which wait behind the Enter and find an empty box
 /// (`docs/develop/doorbell-admission.md`, "The Enter of a late agent"). Only
-/// exactly that many, right after a doorbell line, are left out: any other
+/// exactly that many, right after a whole doorbell line, are left out: any other
 /// delete stays in the text for the caller to refuse.
 pub fn without_late_withdrawals(input: &str) -> String {
     let mut previous = "";
@@ -973,7 +984,7 @@ pub fn without_late_withdrawals(input: &str) -> String {
         let typed = line.trim_start_matches('\u{7f}');
         let deletes = line.len() - typed.len();
         let withdrawn =
-            deletes > 0 && token_led(previous).is_some() && deletes == previous.chars().count();
+            deletes > 0 && is_whole_ring_line(previous) && deletes == previous.chars().count();
         let line = if withdrawn { typed } else { line };
         kept.push(line);
         previous = line;
