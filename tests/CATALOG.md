@@ -8318,6 +8318,15 @@ without depending on the config struct API.
 - **Test:** `on_demand_024_a_restart_leaves_idle_instances_and_brings_back_the_rest`.
 - **Does not assert:** the spawns (orchestration/on-demand/011).
 
+##### orchestration/on-demand/025 — A new instance leaves the keyboard where you are typing.
+
+- **Layer:** fast in-process (`src/ui.rs`), the real tab manager and pane controller with inert panes, no daemon.
+- **Agent:** none.
+- **Asserts:** while the person types in the orchestrator, a new instance joins the tab and neither the focused pane nor the pane the tab shows changes, also under a notice that returns to typing and just after the typed-in pane has gone; in command mode the next instance gets both.
+- **Test:** `on_demand_025_a_new_instance_leaves_the_keyboard_where_you_are_typing`.
+- **Does not assert:** the keystrokes reaching an agent, an instance joining a background tab, or the rendered screen.
+- **Platform coverage:** mac+linux.
+
 ### Orchestration delegation
 
 #### orchestration/start
