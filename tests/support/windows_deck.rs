@@ -6,6 +6,8 @@
 
 #![allow(dead_code)] // Each test file uses a different subset.
 
+#[path = "pane_output.rs"]
+pub mod pane_output;
 #[path = "process_identity.rs"]
 pub mod process_identity;
 #[path = "../../src/test_temp.rs"]
@@ -17,10 +19,11 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use dot_agent_deck::agent_pty::TabMembership;
-use dot_agent_deck::daemon_client::{
-    AttachConnection, DaemonClient, GatedQuery, StartAgentOptions,
-};
+use dot_agent_deck::daemon_client::{DaemonClient, GatedQuery, StartAgentOptions};
+use dot_agent_deck::daemon_protocol::{KIND_STREAM_IN, write_frame};
 use dot_agent_deck::event::PreparedOrchestration;
+use dot_agent_deck::platform::transport::TransportWriteHalf;
+use pane_output::{Next, PaneOutput};
 pub use process_identity::Process;
 use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
 
@@ -403,13 +406,15 @@ impl Daemon {
     }
 
     pub fn pane(&self, agent: &str) -> Pane<'_> {
-        let connection = self
-            .runtime
-            .block_on(self.client().attach(agent))
-            .expect("attach to the agent");
+        let (output, input) = self.runtime.block_on(async {
+            let connection = self.client().attach(agent).await;
+            let (rd, wr) = connection.expect("attach to the agent").into_split();
+            (PaneOutput::read(rd), wr)
+        });
         Pane {
             runtime: &self.runtime,
-            connection,
+            output,
+            input,
             shown: String::new(),
         }
     }
@@ -519,7 +524,8 @@ impl Drop for Daemon {
 /// An attached client: what the pane showed since the last [`Self::wait_for`].
 pub struct Pane<'a> {
     runtime: &'a tokio::runtime::Runtime,
-    connection: AttachConnection,
+    output: PaneOutput,
+    input: TransportWriteHalf,
     pub shown: String,
 }
 
@@ -533,11 +539,8 @@ impl Pane<'_> {
                 return Ok(());
             }
             let left = deadline.saturating_duration_since(Instant::now());
-            let output = self.runtime.block_on(async {
-                tokio::time::timeout(left, self.connection.next_output()).await
-            });
-            match output {
-                Ok(Ok(Some(bytes))) => self.shown.push_str(&String::from_utf8_lossy(&bytes)),
+            match self.runtime.block_on(self.output.next(left)) {
+                Next::Output(bytes) => self.shown.push_str(&String::from_utf8_lossy(&bytes)),
                 other => {
                     return Err(format!(
                         "the pane never showed {text:?} ({other:?}); it shows {:?}",
@@ -548,17 +551,19 @@ impl Pane<'_> {
         }
     }
 
-    /// The next output of the pane, or `None` when none comes in time.
+    /// The next output of the pane, or `None` when none comes in time. A
+    /// stream that is over fails the test: nothing more would come.
     pub fn next(&mut self, limit: Duration) -> Option<Vec<u8>> {
-        let output = self
-            .runtime
-            .block_on(async { tokio::time::timeout(limit, self.connection.next_output()).await });
-        output.ok()?.ok()?.map(|bytes| bytes.to_vec())
+        match self.runtime.block_on(self.output.next(limit)) {
+            Next::Output(bytes) => Some(bytes),
+            Next::Quiet => None,
+            Next::Ended(why) => panic!("the pane's output is over: {why}"),
+        }
     }
 
     pub fn type_bytes(&mut self, bytes: &[u8]) {
         self.runtime
-            .block_on(self.connection.write_input(bytes))
+            .block_on(write_frame(&mut self.input, KIND_STREAM_IN, bytes))
             .expect("type into the pane");
     }
 }

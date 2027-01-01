@@ -28,6 +28,9 @@ struct Terminal<'a> {
     pane: Pane<'a>,
     parser: vt100::Parser,
     raw: Vec<u8>,
+    attached: Instant,
+    /// When output last came.
+    last: Option<Instant>,
 }
 
 impl<'a> Terminal<'a> {
@@ -36,6 +39,8 @@ impl<'a> Terminal<'a> {
             pane: daemon.pane(agent),
             parser: vt100::Parser::new(size(rows), size(cols), 0),
             raw: Vec::new(),
+            attached: Instant::now(),
+            last: None,
         }
     }
 
@@ -51,6 +56,7 @@ impl<'a> Terminal<'a> {
             let Some(bytes) = self.pane.next(left.min(Duration::from_millis(200))) else {
                 continue;
             };
+            self.last = Some(Instant::now());
             for byte in bytes {
                 self.raw.push(byte);
                 self.parser.process(&[byte]);
@@ -66,6 +72,18 @@ impl<'a> Terminal<'a> {
 
     fn text(&self) -> String {
         self.parser.screen().contents()
+    }
+
+    /// What came and when, for a failed test's output. What the deck recorded
+    /// of the pane is printed below it.
+    fn came(&self) -> String {
+        format!(
+            "the viewer shows {:?}, from {:?}; attached {:?} ago, last output {:?} after that",
+            self.text(),
+            String::from_utf8_lossy(&self.raw),
+            self.attached.elapsed(),
+            self.last.map(|last| last - self.attached),
+        )
     }
 }
 
@@ -89,7 +107,7 @@ fn a_shell_keeps_its_screen(shipped: bool, shell: &str, banner: &str, prompt: &s
     });
     let at_prompt = |text: &str| text.contains(banner) && text.trim_end().ends_with(prompt);
     let mut first = Terminal::attach(&daemon, &agent, SPAWNED);
-    assert!(first.watch(WAIT, at_prompt), "{shell}: {}", first.text());
+    assert!(first.watch(WAIT, at_prompt), "{shell}: {}", first.came());
 
     let before = first.raw.len();
     daemon
@@ -111,9 +129,8 @@ fn a_shell_keeps_its_screen(shipped: bool, shell: &str, banner: &str, prompt: &s
     let mut second = Terminal::attach(&daemon, &agent, RESIZED);
     assert!(
         second.watch(Duration::from_secs(5), at_prompt),
-        "{shell}: a viewer attached after the resize shows {:?}, from {:?}",
-        second.text(),
-        String::from_utf8_lossy(&second.raw)
+        "{shell}: attached after the resize: {}",
+        second.came()
     );
     second.pane.type_bytes(b"echo typed-after-the-resize\r");
     let answered = |text: &str| {
@@ -121,7 +138,7 @@ fn a_shell_keeps_its_screen(shipped: bool, shell: &str, banner: &str, prompt: &s
             .any(|line| line.trim() == "typed-after-the-resize")
             && text.trim_end().ends_with(prompt)
     };
-    assert!(second.watch(WAIT, answered), "{shell}: {}", second.text());
+    assert!(second.watch(WAIT, answered), "{shell}: {}", second.came());
     let text = second.text();
     assert_eq!(text.matches(banner).count(), 1, "{shell}: {text}");
     let line = |needle: &str| text.lines().position(|line| line.contains(needle));
