@@ -644,8 +644,8 @@ fn fleet_view_cli_003_script_catalog_says_once_how_to_open_something() {
         }
         for outside in [before, after] {
             assert!(
-                !outside.contains("`pr:<number>`") && !outside.contains("`agent:<agent id>`"),
-                "{format} lists the targets a second time: {outside}"
+                !outside.contains("user's browser") && !outside.contains("`agent:<agent id>`"),
+                "{format} explains a second time how to open something: {outside}"
             );
         }
     }

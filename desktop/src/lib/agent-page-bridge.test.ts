@@ -145,6 +145,33 @@ describe("desktop/agent-page — the deck's side of a page with scripts", () => 
     expect(page.asks()).toEqual([{ kind: "open", address: "pr:12" }, { kind: "open", address: "pr:12" }]);
   });
 
+  /// Scenario: a page's script draws a card that opens a pull request, long after the deck's last word to the page. The card is at once a stop for the keyboard, and when the script takes its target off again it is not.
+  it("desktop/agent-page/018: what a script draws to open something is reached with the keyboard", async () => {
+    const page = open("<main></main><script></script>");
+    page.tell({ type: "marks", stages: [], holds: [], refs: {} });
+    const card = page.document.createElement("div");
+    card.setAttribute("data-fleet-open", "pr:12");
+    page.document.querySelector("main")!.append(card);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect([card.tabIndex, card.getAttribute("role")]).toEqual([0, "link"]);
+    card.removeAttribute("data-fleet-open");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect([card.hasAttribute("tabindex"), card.hasAttribute("role")]).toEqual([false, false]);
+  });
+
+  /// Scenario: a page whose whole body opens a pull request is followed by a new version that still does. The body is still a stop for the keyboard. A third version gives the body a tabindex of its own and opens nothing, and keeps that tabindex.
+  it("desktop/agent-page/018: a body that opens something stays reachable in the next version", () => {
+    const page = open('<body data-fleet-open="pr:12"><p id="a">One</p></body>');
+    page.tell({ type: "marks", stages: [], holds: [], refs: {} });
+    const body = page.document.body;
+    expect([body.tabIndex, body.getAttribute("role")]).toEqual([0, "link"]);
+    page.merge('<body data-fleet-open="pr:12"><p id="a">Two</p></body>');
+    expect(body).toHaveTextContent("Two");
+    expect([body.getAttribute("tabindex"), body.getAttribute("role")]).toEqual(["0", "link"]);
+    page.merge('<body tabindex="-1"><p id="a">Three</p></body>');
+    expect([body.getAttribute("tabindex"), body.getAttribute("role")]).toEqual(["-1", null]);
+  });
+
   /// Scenario: press the second of two buttons that send the same text, once with ids and once without. The deck hears which of them was pressed, as it does from a page without scripts.
   it("desktop/agent-page/018: a press says which of two like buttons it was", async () => {
     const page = open(`<button id="one" data-fleet-prompt="Retry">1</button><button id="two" data-fleet-prompt="Retry">2</button>

@@ -85,22 +85,22 @@ describe("desktop/fleet-view — the page frame's document (PRD #2737)", () => {
     } finally { page.remove(); }
   });
 
-  /// Scenario: a page puts a badge in a button that sends a prompt, in a deck link, in a web link, in an ordinary button, and in the summary of a section. Pressing a badge inside something that is pressed itself does what that does, and the badge is no stop of its own for the keyboard. The one in the summary opens its target and leaves the section closed.
+  /// Scenario: a page puts a badge in a button that sends a prompt, in a deck link, in a web link, in an ordinary button, in the summary of a section, in the label of a checkbox, and in an element the page says is a button. Pressing a badge there does what the element around it does: the section opens and the box is ticked. The badge opens nothing and is no stop of its own for the keyboard.
   it("desktop/fleet-view/066: a badge inside something pressed leaves the press to it", () => {
     const badge = (id: string) => `<span id="${id}" data-fleet-ref="pr:41"></span>`;
-    const page = bridgePage(`<button data-fleet-prompt="Merge #41">${badge("sends")}</button><div data-fleet-open="issue:7">${badge("opens")}</div><a href="https://example.com/">${badge("links")}</a><button>${badge("plain")}</button><details><summary>${badge("summary")}</summary>More</details>`);
+    const page = bridgePage(`<button data-fleet-prompt="Merge #41">${badge("sends")}</button><div data-fleet-open="issue:7">${badge("opens")}</div><a href="https://example.com/">${badge("links")}</a><button>${badge("plain")}</button><details><summary>${badge("summary")}</summary>More</details><label><input type="checkbox">${badge("label")}</label><div role="button" tabindex="0">${badge("role")}</div>`);
     try {
       fill(page, { "pr:41": BADGE });
-      for (const id of ["sends", "opens", "links", "plain"]) {
+      for (const id of ["sends", "opens", "links", "plain", "summary", "label", "role"]) {
         const el = page.doc.getElementById(id)!;
         expect(el, id).toHaveTextContent("#41");
         expect(el.hasAttribute("tabindex"), id).toBe(false);
         expect(el.hasAttribute("data-deck-opens"), id).toBe(false);
         el.click();
       }
-      page.doc.getElementById("summary")!.click();
-      expect(presses(page).map(({ kind, text, url }) => [kind, text ?? url])).toEqual([["prompt", "Merge #41"], ["open", "issue:7"], ["open", "https://example.com/"], ["open", "pr:41"]]);
-      expect(page.doc.querySelector("details")!.open).toBe(false);
+      expect(presses(page).map(({ kind, text, url }) => [kind, text ?? url])).toEqual([["prompt", "Merge #41"], ["open", "issue:7"], ["open", "https://example.com/"]]);
+      expect(page.doc.querySelector("details")!.open).toBe(true);
+      expect(page.doc.querySelector("input")!.checked).toBe(true);
     } finally { page.remove(); }
   });
 

@@ -21630,7 +21630,7 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 
 - **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, `desktop/src/lib/fleetPage.test.ts`) and Playwright (`desktop/e2e/brief-badge.spec.ts`). A page with scripts is `desktop/agent-page/018`.
 - **Agent:** none; facts for a pull request, an issue and an agent in `checkedRefs`.
-- **Asserts:** a pressed pull request or issue badge opens the page the deck checked in the browser, and an agent's badge its pane, which its preview says; Enter does what a click does, once, and not with Ctrl; a badge the deck has not filled in, or can no longer check, opens nothing and is as the page wrote it; a badge that changes keeps the focus; a badge inside a button, a deck link or a web link leaves the press to it and is no stop for Tab, and one in a `<summary>` opens without toggling it; `data-fleet-open` on a card or a table row is reached and pressed with the keyboard. In both engines and both themes the badge is underlined, shows the hand, lights up under the pointer and draws a ring when Tab reaches it.
+- **Asserts:** a pressed pull request or issue badge opens the page the deck checked in the browser, and an agent's badge its pane, which its preview says; Enter does what a click does, once, and not with Ctrl; a badge the deck has not filled in, or can no longer check, opens nothing and is as the page wrote it; a badge that changes keeps the focus; a badge inside a button, a deck link, a web link, a `<summary>`, a `<label>` or an element with `role="button"` leaves the press to it and is no stop for Tab; `data-fleet-open` on a card or a table row is reached and pressed with the keyboard. In both engines and both themes the badge is underlined, shows the hand, lights up under the pointer and draws a ring when Tab reaches it.
 - **Does not assert:** a real GitHub page, or what a screen reader says.
 - **Platform coverage:** Chromium and WebKit; browser-independent bridge behavior.
 
@@ -21781,7 +21781,7 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 
 - **Layer:** desktop jsdom (`desktop/src/lib/agent-page-bridge.test.ts`).
 - **Agent:** none.
-- **Asserts:** a declared prompt with its decision and its button's key, a deck link and a web link become requests, and so does a badge once the deck filled it in, pressed or with Enter; of two buttons that send the same text, the key is the pressed one's; a link the page's script handles, a link within the page and a `javascript:` link do not.
+- **Asserts:** a declared prompt with its decision and its button's key, a deck link and a web link become requests, and so does a badge once the deck filled it in, pressed or with Enter; what a script draws to open something is a stop for Tab at once, and a body that opens something stays one in the next version; of two buttons that send the same text, the key is the pressed one's; a link the page's script handles, a link within the page and a `javascript:` link do not.
 - **Does not assert:** a real press (`desktop/driver/agent-page.test.ts` makes one), or what the deck does with a request (024, 026).
 - **Platform coverage:** browser-independent script behavior.
 

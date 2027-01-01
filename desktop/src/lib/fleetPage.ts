@@ -149,9 +149,11 @@ export function fleetPageBridge(parts: FleetPageBridgeParts): string {
   function web(href) { return href !== null && /^https?:\\/\\//i.test(href) ? href : null; }
   /* Whether an element does something of its own when pressed: a declared button or a hyperlink. */
   function acts(el) { return declared(el) || hrefOf(el) !== null; }
-  /* Whether a badge is part of something else the user presses, whose press it is then. */
+  /* Whether a badge is part of something else the user presses, whose press it is then: a declared button or a link, a control or a label of the browser's, or what the page says is one. */
   function within(el) {
-    for (var up = el.parentElement; up; up = up.parentElement) if (acts(up) || up.localName === "button") return true;
+    for (var up = el.parentElement; up; up = up.parentElement) {
+      if (acts(up) || native(up) || up.localName === "label" || /^(button|checkbox|link|menuitem|option|radio|switch|tab)$/.test(up.getAttribute("role") || "")) return true;
+    }
     return false;
   }
   /* The target a press of an element opens: the one it declares, or the one its badge names once the deck filled that in, which it does only for a target it can open. */
@@ -444,26 +446,28 @@ ${parts.link}    event.preventDefault();
   var badges = new Map();
   /* Whether the browser itself gives an element the keyboard, and a click for Enter. */
   function native(el) { return /^(a|area|button|input|select|summary|textarea)$/.test(el.localName) && !(/^(a|area)$/.test(el.localName) && hrefOf(el) === null); }
-  /* Each element the bridge made reachable with the keyboard, with its own tabindex and role, given back when it opens nothing any more. */
+  /* Each element the bridge made reachable with the keyboard, with its own tabindex and role, given back when it opens nothing any more, unless the page has set another since. */
   var reached = new Map();
   function give(el, name, value) { if (value === null) el.removeAttribute(name); else if (el.getAttribute(name) !== value) el.setAttribute(name, value); }
-  /* Whatever opens something takes the keyboard's focus, and says to a screen reader that it is a link; a part of a table or a list stays one. An element that keeps opening is left as it is, so it keeps the focus. */
+  /* Whatever opens something takes the keyboard's focus, and says to a screen reader that it is a link; a part of a table or a list stays one. An element that keeps opening keeps what it was given, so it keeps the focus, and gets it again when a new page took it off. */
   function reach() {
     reached.forEach(function (was, el) {
       if (el.isConnected && opening(el) !== null) return;
-      give(el, "tabindex", was.tabindex);
-      give(el, "role", was.role);
+      if (el.getAttribute("tabindex") === "0") give(el, "tabindex", was.tabindex);
+      if (el.getAttribute("role") === "link") give(el, "role", was.role);
       reached.delete(el);
     });
     each("[data-fleet-open], [data-fleet-ref]", function (el) {
       var opens = opening(el) !== null;
       if (el.hasAttribute("data-fleet-ref")) give(el, "data-deck-opens", opens && badges.has(el) ? "" : null);
-      if (!opens || native(el) || reached.has(el)) return;
-      reached.set(el, { tabindex: el.getAttribute("tabindex"), role: el.getAttribute("role") });
+      if (!opens || native(el)) return;
+      if (!reached.has(el)) reached.set(el, { tabindex: el.getAttribute("tabindex"), role: el.getAttribute("role") });
       if (el.tabIndex < 0) give(el, "tabindex", "0");
       if (!el.hasAttribute("role") && !/^(td|th|tr|li|dt|dd)$/.test(el.localName)) give(el, "role", "link");
     });
   }
+  /* A page's own script may draw what opens something, or change what does, between two words from the deck. What reach() sets is not among what is watched. */
+  new MutationObserver(reach).observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-fleet-open", "data-fleet-prompt", "data-fleet-ref", "href"] });
   /*
    * What keeps a stage label or icon shown and readable under the page's own rules, set on the element itself and
    * important: an inline important declaration wins over any rule of the page's, important or not, for the properties
@@ -859,7 +863,7 @@ ${parts.done}  }
  * policy and the app's (`desktop/src-tauri/tauri.conf.json`) both name it;
  * `fleetPage.test.ts` fails, naming the right value, when either is stale.
  */
-export const FLEET_PAGE_BRIDGE_HASH = "'sha256-sj5xs4trqUnT22yaFWlPtbr/Mu0n/50VgKuU+3SJdM0='";
+export const FLEET_PAGE_BRIDGE_HASH = "'sha256-o5FMFv1DwZfA7r7oYnaJvWCyvdNKeraxYF5e4kmAKvQ='";
 
 /**
  * The page's own content security policy, the first element of its head:

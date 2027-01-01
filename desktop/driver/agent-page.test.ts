@@ -229,8 +229,16 @@ test("agent_page_006 the first turn of the wheel scrolls a Brief of either kind 
     const frame = `${PANE} iframe.fleet-page-frame`;
     await deck.element(frame);
     await waitFor("the frame to be as tall as its page", () => deck.session.execute<boolean>("return document.querySelector(arguments[0]).clientHeight > 3000", [frame]));
-    await deck.onScreen({ wheel: await middle(frame) });
-    await waitFor("the first turn of the wheel to scroll the Brief", () => deck.session.execute<boolean>("return document.querySelector('.agent-brief').scrollTop > 20"));
+    /* The height is there before it is drawn, and WebKit scrolls by what it drew last. */
+    await pause(1_500);
+    const scrolled = () => deck.session.execute<number>("return document.querySelector('.agent-brief').scrollTop");
+    const turn = async () => {
+      await deck.onScreen({ wheel: await middle(frame) });
+      await pause(1_500);
+      return scrolled();
+    };
+    const first = await turn();
+    assert.ok(first > 20, `the first turn of the wheel scrolls the Brief: it moved ${first}px, and ${await turn()}px after a second turn`);
 
     await send("script");
     await deck.element(`${PANE} .agent-page-enter`);
