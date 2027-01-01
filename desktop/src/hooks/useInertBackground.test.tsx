@@ -3,7 +3,7 @@ import { useState } from "react";
 import { flushSync } from "react-dom";
 import { afterEach, describe, expect, test } from "vitest";
 
-import { OVERLAY_LAYER, useInertBackground } from "./useInertBackground";
+import { OVERLAY_LAYER, useInertBackground, useOverlaySheet } from "./useInertBackground";
 
 let commit: () => void;
 
@@ -16,6 +16,20 @@ function Pane() {
       <button type="button">First</button>
       <button type="button">Second</button>
     </div>
+  );
+}
+
+/** A sheet under the pane, as Settings is, which `closeSheet` closes while the pane stays open. */
+let closeSheet: () => void;
+function PaneOverSheet() {
+  const [open, setOpen] = useState(true);
+  const sheet = useOverlaySheet<HTMLDivElement>(open);
+  closeSheet = () => flushSync(() => setOpen(false));
+  return (
+    <>
+      {open && <div ref={sheet} data-testid="sheet" />}
+      <Pane />
+    </>
   );
 }
 
@@ -39,6 +53,16 @@ describe("an overlay keeps the keyboard focus inside it (issue #3136)", () => {
     named("First").focus();
     onTheWay(type, () => commit());
     named("Second").focus();
+    expect(document.activeElement).toBe(named("Second"));
+  });
+
+  /// Scenario: a sheet is open under the pane, and it closes while the keyboard focus moves from the pane's first button to its second. The second button has the focus: the sheet's closing does not make the pane forget the move.
+  test.each(["blur", "focusout"] as const)("another overlay closing during the move (%s) does not take the focus", (type) => {
+    render(<PaneOverSheet />);
+    named("First").focus();
+    onTheWay(type, () => closeSheet());
+    named("Second").focus();
+    expect(screen.queryByTestId("sheet")).toBeNull();
     expect(document.activeElement).toBe(named("Second"));
   });
 
