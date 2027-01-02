@@ -18,13 +18,13 @@ for arg in "$@"; do
       edges=normal,build,dev
       ;;
     # `cargo tree` has no profile. Features do not depend on it.
-    --release | --locked) ;;
+    --release) ;;
     *) args+=("$arg") ;;
   esac
 done
 
 # `${args[@]+…}`: the bash of macOS takes an empty list for an unset one.
-tree=$(cargo tree --locked --edges "$edges" --prefix none --format '{p} [{f}]' ${args[@]+"${args[@]}"})
+tree=$(cargo tree --edges "$edges" --prefix none --format '{p} [{f}]' ${args[@]+"${args[@]}"})
 if [ -z "$tree" ]; then
   echo "::error::cargo named no package for: $*"
   exit 1
