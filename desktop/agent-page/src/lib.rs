@@ -261,6 +261,13 @@ pub mod probe {
         page.view.meter().bytes()
     }
 
+    /// Whether the crate knows which process to measure, which may be over. Unlike [`process_id`] and
+    /// [`memory`] this does not ask WebKit, so it changes nothing.
+    #[cfg(target_os = "macos")]
+    pub fn knows_process(id: PageId) -> bool {
+        live(id).is_some_and(|page| page.view.meter().knows())
+    }
+
     /// The memory of the process that draws for every view, where there is one.
     #[cfg(target_os = "macos")]
     pub fn shared_drawing(id: PageId) -> Option<u64> {
@@ -492,13 +499,19 @@ fn shape<'a>(builder: WebViewBuilder<'a>, core: &Rc<Core>, page: &Page) -> WebVi
         html
     };
     let loaded = core.clone();
-    let loads = load_counter(core);
+    let (id, loads) = (core.id, load_counter(core));
     let mut builder = builder
         .with_incognito(true)
         .with_focused(false)
         .with_devtools(false)
         .with_clipboard(false)
         .with_custom_protocol(policy::SCHEME.into(), move |_, request| {
+            // The page's process asks, so it is there, and the first time it asks for
+            // the page itself, whose scripts have not run yet. By the next beat they
+            // could be past the memory limit.
+            if let Some(page) = live(id) {
+                page.view.refresh();
+            }
             if loads() {
                 policy::serve(&request, &html, &libraries, &protections)
             } else {
@@ -715,8 +728,8 @@ fn watch(page: &Live) {
     let (shared, meter) = (page.core.shared.clone(), page.view.meter());
     let limited = page.core.protections.hold(Boundary::Memory);
     std::thread::spawn(move || {
-        let (mut samples, mut unseen) = (0u32, 0);
-        let beat_every = (watchdog::BEAT.as_millis() / watchdog::SAMPLE.as_millis()) as u32;
+        let (mut last_beat, mut unseen) = (None::<Instant>, 0);
+        let mut before = 0;
         while !shared.over.load(Relaxed) {
             let bytes = meter.bytes();
             unseen = if bytes.is_none() { unseen + 1 } else { 0 };
@@ -732,15 +745,21 @@ fn watch(page: &Live) {
                 main(Box::new(move || end(id, End::Unprotected(why))));
                 return;
             }
-            if samples % beat_every == 0 && !shared.asked.swap(true, Relaxed) {
-                let shared = shared.clone();
-                main(Box::new(move || {
-                    shared.asked.store(false, Relaxed);
-                    beat(id);
-                }));
+            // By the clock, as many short sleeps that end late add up. However long one
+            // took, one beat follows.
+            if last_beat.is_none_or(|beat| beat.elapsed() >= watchdog::BEAT) {
+                last_beat = Some(Instant::now());
+                if !shared.asked.swap(true, Relaxed) {
+                    let shared = shared.clone();
+                    main(Box::new(move || {
+                        shared.asked.store(false, Relaxed);
+                        beat(id);
+                    }));
+                }
             }
-            samples = samples.wrapping_add(1);
-            std::thread::sleep(watchdog::SAMPLE);
+            let pause = watchdog::next_sample(before, bytes);
+            before = bytes.unwrap_or(before);
+            std::thread::sleep(pause);
         }
     });
 }

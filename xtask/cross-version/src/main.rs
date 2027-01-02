@@ -50,6 +50,9 @@ mod report;
 mod sandbox;
 #[cfg(target_os = "linux")]
 mod stub;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../../../src/test_git.rs"]
+mod test_git;
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {

@@ -317,7 +317,7 @@ fn read_line(reader: &mut impl BufRead) -> Option<String> {
     }
 }
 
-/// Scenario: Run the real `work-done --task-id` binary against a stub hook socket. A stub that reads the capability question and never answers gets no report, and the CLI exits 1 saying the daemon did not confirm it supports task reports; a stub that confirms version 1 receives the report on that same connection, opens no second one, and its accepted answer makes the CLI print `Reported task …` and exit 0.
+/// Scenario: Run the real `work-done --task-id` binary against a stub hook socket. A stub that reads the capability question and never answers gets no report, and the CLI exits 1 saying the daemon did not confirm in time, that it may be busy and that the same command can be run again; a stub that confirms version 1 receives the report on that same connection, opens no second one, and its accepted answer makes the CLI print `Reported task …` and exit 0.
 #[spec("inbox/protocol/029")]
 #[test]
 fn protocol_029_the_real_cli_asks_first_and_reports_on_the_confirming_connection() {
@@ -335,11 +335,15 @@ fn protocol_029_the_real_cli_asks_first_and_reports_on_the_confirming_connection
     let out = cli_against(&socket, dir.path(), &args);
     let lines = stub.join().unwrap();
     assert_eq!(out.status.code(), Some(1), "stdout: {}", text(&out.stdout));
-    assert!(
-        text(&out.stderr).contains("did not confirm"),
-        "{}",
-        text(&out.stderr)
-    );
+    // The timeout's own words: a daemon that is too old "did not confirm" either.
+    let stderr = text(&out.stderr);
+    for says in [
+        "did not confirm in time that it takes task work-done reports",
+        "nothing was reported",
+        "It may be busy: run the same command again",
+    ] {
+        assert!(stderr.contains(says), "no {says:?} in: {stderr}");
+    }
     assert_eq!(lines.len(), 1, "only the question: {lines:?}");
     assert!(lines[0].contains("\"hook_capabilities\""), "{lines:?}");
 

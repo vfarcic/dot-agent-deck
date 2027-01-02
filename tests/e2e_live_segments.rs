@@ -443,6 +443,27 @@ fn probe_046_attached_dashboard_shows_clears_and_retires_held_typing() {
             f.daemon.hook_socket.to_string_lossy(),
         )
         .launch_with_fixture("minimal");
+    // The dashboard installs hooks and reads the agents before it draws a
+    // card, and the product sets no bound on that. What follows is about how
+    // the card shows a hold, so let the card be there first.
+    assert!(
+        common::wait_until(common::load_scaled(Duration::from_secs(30)), || {
+            let grid = tui.snapshot_grid();
+            grid.contains("[Quit Ctrl+C]") && !grid.contains("No active agents")
+        }),
+        "the attached dashboard never showed the agent's card:\n{}",
+        tui.snapshot_grid()
+    );
+    // Attaching also gives the agent's pane the dashboard's width, and until
+    // the composer is drawn at it the deck refuses to check the input box.
+    assert!(
+        common::wait_until(common::load_scaled(Duration::from_secs(30)), || {
+            f.composer_width()
+                .is_some_and(|cols| cols != live::FIXTURE_COLS)
+        }),
+        "the composer was never drawn at the dashboard's width, but at {:?}",
+        f.composer_width()
+    );
     let pause = f.pause_helper();
     f.flag("hold-return");
     let before = f.epoch();

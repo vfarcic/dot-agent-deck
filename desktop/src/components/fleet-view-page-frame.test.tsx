@@ -2256,6 +2256,40 @@ describe("desktop/fleet-view — a page's embedded badges are the deck's (PRD #2
   });
 });
 
+describe("desktop/fleet-view — a page's badge opens what it names (issue #3152)", () => {
+  /// Scenario: a page shows the deck's badge for a pull request and for an issue, with no button beside it. Pressing the badge opens the page the deck checked in the user's browser, as a DeckRef and a `data-fleet-open` button do.
+  it.each([["pr", "pull_request"], ["issue", "issue"]] as const)("desktop/fleet-view/066: a pressed %s badge opens in the user's browser", async (prefix, kind) => {
+    const target = `${prefix}:41`;
+    const views = pageViews(`<p>Next: <span id="badge" data-fleet-ref="${target}"></span></p>`);
+    const fact = checkedReference(kind, 41);
+    views.dispatchers[0].checkedRefs = { [target]: fact };
+    const { runtime, openGithubPage } = drawShell(views);
+    const page = livePage(frame());
+    await waitFor(() => expect(page.element("#badge")).toHaveTextContent("#41"));
+    await act(async () => { page.click("#badge"); });
+    await waitFor(() => expect(openGithubPage).toHaveBeenCalledWith(fact.url));
+    expect(runtime.openWebPage).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("fleet-view-page-open-page")).toBeNull();
+  });
+
+  /// Scenario: a page shows the deck's badge for an agent. Pointing at the badge says it opens that agent's pane, not the browser, and pressing it opens the pane.
+  it("desktop/fleet-view/066: a pressed agent badge opens that agent's pane", async () => {
+    const views = pageViews('<p><span id="badge" data-fleet-ref="agent:fleet-child"></span></p>');
+    views.dispatchers[0].checkedRefs = { "agent:fleet-child": CHECKED_AGENT };
+    const { runtime } = drawShell(views);
+    const page = livePage(frame());
+    await waitFor(() => expect(page.element("#badge")).toHaveTextContent(/working/i));
+    await act(async () => { page.element("#badge").dispatchEvent(new page.win.MouseEvent("mouseover", { bubbles: true })); });
+    const preview = await screen.findByTestId("fleet-view-page-hover-page");
+    expect(preview).toHaveTextContent("Opens the pane of agent fleet-child");
+    expect(preview).not.toHaveTextContent("browser");
+    await act(async () => { page.click("#badge"); });
+    expect(screen.getByTestId("agent-pane-overlay")).toHaveTextContent("Owned unit must not be listed");
+    expect(screen.getByTestId("terminal-fleet-child")).toBeVisible();
+    expect(runtime.openWebPage).not.toHaveBeenCalled();
+  });
+});
+
 describe("desktop/fleet-view — the header's age and the dispatcher's replies (PRD #2737)", () => {
 
   /// Scenario: open Brief in the agent pane two minutes after the dispatcher's view was composed. The header says how old the view is in the overview's own words, "2m ago".

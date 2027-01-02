@@ -46,6 +46,8 @@ The comments beside each scenario record what it was measured against.
 | `agent_page_003` | A shell agent's Brief with a form and a Mermaid diagram: what the user types survives a new version and a look at **Terminal**, and one press on Send delivers it once. |
 | `agent_page_004` | The page in a Brief gives up the place that the app's own notice needs. |
 | `agent_page_005` | In the smallest window, zoomed up to 300%, the page stays inside its Brief, or is hidden with the reason in its place. |
+| `agent_page_006` | The first turn of the wheel scrolls a Brief whose page has no scripts, and a page with scripts in its own view. |
+| `agent_page_007` | The rule by which `agent_page_005` tells a press beside the page from one on it. It opens no window. |
 | `notification_001` | A click on a question's system notification gives the window the focus and opens the agent that asked. The notification server is a stand-in on a private session bus (`notification-server.ts`), which needs `dbus-daemon`. |
 | `icons_001` | Zooming to 250% with the zoom keys enlarges the line icons without thickening their strokes. |
 | `single_instance_001` | Starting the app a second time opens no window, exits, and gives the running app's window the focus. |
