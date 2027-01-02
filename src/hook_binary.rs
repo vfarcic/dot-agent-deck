@@ -911,31 +911,23 @@ impl Takeover {
         if let Some(pinned) = TAKEOVER_OVERRIDE.with(|o| o.borrow().clone()) {
             return pinned;
         }
-        #[cfg(test)]
-        {
-            Self::ineligible()
+        if crate::unit_test_process::is_unit_test() {
+            return Self::ineligible();
         }
-        #[cfg(not(test))]
-        {
-            static PROCESS: OnceLock<Takeover> = OnceLock::new();
-            PROCESS
-                .get_or_init(|| {
-                    let running = crate::platform::paths::running_binary_target();
-                    match (process_resolution(), running) {
-                        (Ok(resolved), Some(running))
-                            if takeover_eligible(
-                                resolved.arm,
-                                Path::new(&resolved.path),
-                                &running,
-                            ) =>
-                        {
-                            Self::eligible(env!("DAD_VERSION"))
-                        }
-                        _ => Self::ineligible(),
+        static PROCESS: OnceLock<Takeover> = OnceLock::new();
+        PROCESS
+            .get_or_init(|| {
+                let running = crate::platform::paths::running_binary_target();
+                match (process_resolution(), running) {
+                    (Ok(resolved), Some(running))
+                        if takeover_eligible(resolved.arm, Path::new(&resolved.path), &running) =>
+                    {
+                        Self::eligible(env!("DAD_VERSION"))
                     }
-                })
-                .clone()
-        }
+                    _ => Self::ineligible(),
+                }
+            })
+            .clone()
     }
 
     /// Whether an automatic install by this copy replaces a deck entry pinned

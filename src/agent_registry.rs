@@ -3311,7 +3311,7 @@ pub fn installed_here(agent_type: &AgentType) -> bool {
 /// variant — including the neutral [`AgentType::None`] — maps to an entry, so
 /// callers never have to special-case the placeholder.
 pub fn spec(agent_type: &AgentType) -> &'static AgentSpec {
-    #[cfg(any(test, debug_assertions))]
+    #[cfg(any(test, debug_assertions, feature = "test-support"))]
     if let Some(spec) = without_resume_for_test::spec(agent_type) {
         return spec;
     }
@@ -3336,7 +3336,9 @@ fn shipped_spec(agent_type: &AgentType) -> &'static AgentSpec {
 /// over, holds a task it was sent, and says why. Tests of that name an agent
 /// here, for the calling thread with [`stand_in`](without_resume_for_test::stand_in)
 /// or for a process they start with [`ENV`](without_resume_for_test::ENV).
-#[cfg(any(test, debug_assertions))]
+/// `test-support` is for the upper crate's unit tests in a release build, where
+/// this crate has neither of the other two.
+#[cfg(any(test, debug_assertions, feature = "test-support"))]
 #[doc(hidden)]
 pub mod without_resume_for_test {
     use super::{ALL, AgentSpec, AgentType};

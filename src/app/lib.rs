@@ -85,7 +85,9 @@ pub mod whats_new_cli;
 pub mod wide_glyph_backend;
 
 // Compiled into both crates: its constructor detaches this test process.
+// Its `write_script` has callers here on Unix alone.
 #[cfg(test)]
+#[cfg_attr(not(unix), allow(dead_code))]
 #[path = "../test_isolation.rs"]
 mod test_isolation;
 
@@ -95,5 +97,19 @@ ctor::declarative::ctor! {
     #[ctor(unsafe)]
     fn mark_unit_test_process() {
         dot_agent_deck_core::unit_test_process::mark();
+    }
+}
+
+#[cfg(test)]
+mod core_in_unit_tests {
+    /// Core's guards that keep a unit test away from the machine's own files ask
+    /// this. Without the constructor above they would all be off, silently.
+    #[test]
+    fn core_answers_as_in_a_unit_test() {
+        assert!(dot_agent_deck_core::unit_test_process::is_unit_test());
+        assert_eq!(
+            dot_agent_deck_core::composer_probe::ring_keys::system_dir(|_| None),
+            std::path::Path::new("/nonexistent/dot-agent-deck/etc-codex"),
+        );
     }
 }

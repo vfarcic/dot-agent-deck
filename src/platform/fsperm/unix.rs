@@ -425,8 +425,10 @@ pub(crate) fn with_socket_umask<T>(f: impl FnOnce() -> T) -> T {
     }
 
     let _guard = UMASK_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    #[cfg(all(test, target_os = "linux"))]
-    confine_umask_to_this_thread();
+    #[cfg(all(any(test, feature = "test-support"), target_os = "linux"))]
+    if crate::unit_test_process::is_unit_test() {
+        confine_umask_to_this_thread();
+    }
     // SAFETY: `umask(2)` is a thread-safe libc call that simply swaps a
     // per-process value. `Restore` puts the previous mask back as soon as `f`
     // is done, so other code (file creation elsewhere) is unaffected.
@@ -434,8 +436,8 @@ pub(crate) fn with_socket_umask<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// Test builds only: give the calling thread a umask of its own, so a
-/// [`with_socket_umask`] flip on it is invisible to every other thread.
+/// Unit tests of either crate only: give the calling thread a umask of its own,
+/// so a [`with_socket_umask`] flip on it is invisible to every other thread.
 ///
 /// Plain `cargo test` runs a crate's tests as threads of ONE process, and the
 /// `0o177` the flip sets is process-wide: any sibling test that created a
@@ -460,7 +462,7 @@ pub(crate) fn with_socket_umask<T>(f: impl FnOnce() -> T) -> T {
 /// is one process per daemon and has no sibling test to protect; other Unix
 /// targets have no per-thread umask, so a plain `cargo test` there keeps the
 /// window this closes on Linux.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(any(test, feature = "test-support"), target_os = "linux"))]
 pub(crate) fn confine_umask_to_this_thread() {
     // SAFETY: `unshare(2)` with `CLONE_FS` only detaches this thread's
     // filesystem attributes into a private copy; it takes no pointer and is
