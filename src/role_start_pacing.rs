@@ -236,10 +236,12 @@ mod tests {
             delayed.load(std::sync::atomic::Ordering::SeqCst),
             "a restart queued behind another is told it is delayed before it waits"
         );
+        let before_start = Instant::now();
         first.started();
         let second = second.await;
+        // Less only the time that really passed since, however busy the machine is.
         assert!(
-            second.wait() + Duration::from_millis(50) >= role_start_spacing(),
+            second.wait() + before_start.elapsed() >= role_start_spacing(),
             "the second restart waits a spacing from the first's start, not {:?}",
             second.wait()
         );

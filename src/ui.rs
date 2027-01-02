@@ -476,6 +476,16 @@ struct DirPickerState {
     drawn_rows: Option<(PathBuf, String, std::ops::Range<usize>)>,
 }
 
+/// What the folder picker calls `entry`, a folder or another drive. A drive's
+/// root has no file name, so it goes by its path (PRD #2829).
+fn dir_entry_name(entry: &Path) -> String {
+    entry
+        .file_name()
+        .unwrap_or(entry.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
 impl DirPickerState {
     fn new(start: PathBuf) -> Self {
         let mut state = Self {
@@ -498,6 +508,13 @@ impl DirPickerState {
         if self.current_dir.parent().is_some() {
             self.entries.push(PathBuf::from(".."));
         }
+        // PRD #2829: the root of a Windows drive has no parent, so its other
+        // drives stand there, as in the desktop app's New agent dialog.
+        self.entries.extend(
+            crate::platform::paths::other_drives(&self.current_dir)
+                .into_iter()
+                .map(PathBuf::from),
+        );
         if let Ok(read_dir) = std::fs::read_dir(&self.current_dir) {
             let mut dirs: Vec<PathBuf> = read_dir
                 .filter_map(|e| e.ok())
@@ -507,6 +524,7 @@ impl DirPickerState {
                         .to_str()
                         .map(|n| n.starts_with('.'))
                         .unwrap_or(false)
+                        && !crate::platform::paths::is_marked_hidden(e)
                 })
                 .map(|e| e.path())
                 .collect();
@@ -545,11 +563,7 @@ impl DirPickerState {
                 self.filtered_indices.push(idx);
                 continue;
             }
-            let name = entry
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let name_lower = name.to_lowercase();
+            let name_lower = dir_entry_name(entry).to_lowercase();
             if query.is_empty() || name_lower.contains(&query) {
                 self.filtered_indices.push(idx);
             }
@@ -31103,10 +31117,7 @@ fn render_dir_picker(
             let name = if is_parent {
                 "..".to_string()
             } else {
-                entry
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default()
+                dir_entry_name(entry)
             };
             let prefix = if i == picker.selected { "> " } else { "  " };
             let style = if i == picker.selected {
@@ -31116,7 +31127,8 @@ fn render_dir_picker(
             } else {
                 text_primary()
             };
-            let suffix = if is_parent { "" } else { "/" };
+            // `..` takes no slash, and a drive's root ends in its own.
+            let suffix = if entry.file_name().is_none() { "" } else { "/" };
             let line_idx = lines.len();
             let text = format!("{prefix}{name}{suffix}");
             if i == picker.selected {
@@ -31314,7 +31326,7 @@ fn render_scheduled_tasks(
                     "  Last fire refused at {}:",
                     crate::untrusted_text::strip_control_and_bidi(&refusal.at, false)
                 )];
-                let text = crate::untrusted_text::strip_control_and_bidi(&refusal.message, false);
+                let text = crate::untrusted_text::one_safe_line(&refusal.message);
                 let mut line = String::from("   ");
                 for word in text.split_whitespace() {
                     if line.chars().count() + 1 + word.chars().count() > width && line.len() > 3 {
@@ -33500,7 +33512,7 @@ fn collect_recent_prompts(session: &SessionState, max: usize) -> Vec<String> {
         .filter_map(|e| e.user_prompt.as_ref())
         .filter(|p| !crate::injected_prompt::is_harness_turn(p))
         .take(max)
-        .cloned()
+        .map(|p| crate::untrusted_text::on_one_line(p))
         .collect();
     prompts.reverse();
 
@@ -33508,7 +33520,7 @@ fn collect_recent_prompts(session: &SessionState, max: usize) -> Vec<String> {
         && let Some(ref p) = session.last_user_prompt
         && !crate::injected_prompt::is_harness_turn(p)
     {
-        prompts.push(p.clone());
+        prompts.push(crate::untrusted_text::on_one_line(p));
     }
     prompts
 }
@@ -43851,6 +43863,23 @@ mod tests {
         assert_eq!(lines_compact[0].to_string(), "  Grep — pattern");
     }
 
+    /// Scenario (PRD #2829): an agent starts a tool whose detail is two lines.
+    /// Its card shows them on one line with a space between them.
+    #[test]
+    fn a_tool_detail_of_several_lines_keeps_its_words_apart() {
+        let mut state = AppState::default();
+        state.register_pane("pane".to_string());
+        let event: AgentEvent = serde_json::from_value(serde_json::json!({
+            "session_id": "s1", "agent_type": "claude_code", "event_type": "tool_start",
+            "tool_name": "Task", "tool_detail": "first line\nsecond line",
+            "timestamp": Utc::now(), "pane_id": "pane",
+        }))
+        .expect("an event");
+        state.apply_event(event);
+        let lines = recent_tool_lines(&state.sessions["s1"], 1);
+        assert_eq!(lines[0].to_string(), "  Task — first line second line");
+    }
+
     #[test]
     fn test_prompt_display_in_card() {
         let backend = TestBackend::new(80, 20);
@@ -44058,8 +44087,12 @@ mod tests {
             "delegation protocol must require a slug from a strict ASCII allowlist"
         );
         assert!(
-            content.contains("--task-file '.dot-agent-deck/"),
-            "every executable --task-file example must single-quote the path"
+            content.contains(if cfg!(windows) {
+                "--task-file \".dot-agent-deck/"
+            } else {
+                "--task-file '.dot-agent-deck/"
+            }),
+            "every executable --task-file example must quote the path"
         );
         // Auditor findings 4/5 (#329's advice half): the file outlives the handoff.
         assert!(
@@ -44708,6 +44741,28 @@ mod tests {
         assert_eq!(picker.filtered_indices.len(), 2);
         assert_eq!(picker.filtered_indices[0], 0); // parent entry
         assert_eq!(picker.filtered_indices[1], 1); // Alpha matches regardless of case
+    }
+
+    /// PRD #2829: another drive stands in the list under its path, since a root
+    /// has no file name, and the filter finds it by that. `/` is the root this
+    /// test can name on every platform.
+    #[test]
+    fn dir_picker_names_a_root_by_its_path() {
+        assert_eq!(dir_entry_name(Path::new("/")), "/");
+        #[cfg(windows)]
+        assert_eq!(dir_entry_name(Path::new(r"D:\")), r"D:\");
+        assert_eq!(dir_entry_name(Path::new("/srv/api")), "api");
+
+        let mut picker = make_dir_picker(&["/", "/srv/api"]);
+        picker.filter_text = "/".into();
+        picker.refilter();
+        let found: Vec<_> = picker
+            .filtered_indices
+            .iter()
+            .map(|index| picker.entries[*index].as_path())
+            .collect();
+        assert!(found.contains(&Path::new("/")), "{found:?}");
+        assert!(!found.contains(&Path::new("/srv/api")), "{found:?}");
     }
 
     #[test]
@@ -66071,7 +66126,7 @@ mod hook_notice_tests {
             assert!(!rendered.chars().any(is_unsafe), "{width}: {rendered:?}");
         }
         let text = line_text(&hook_notice_line(std::slice::from_ref(&notice), 400).unwrap());
-        assert!(text.contains("/opt/old[2J/dot-agent-deck"), "{text}");
+        assert!(text.contains("/opt/old[2J /dot-agent-deck"), "{text}");
         // The altered command is dropped, not shown, and the remedy no longer
         // leads in to it.
         assert!(!text.contains("brew upgrade"), "{text}");

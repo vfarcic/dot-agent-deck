@@ -1,35 +1,28 @@
 // Local lane 2 only. The real Tauri window, daemon, interactive Haiku and page bridge.
 // Opt in with DAD_DRIVER_REAL_CLAUDE=1; REQUIRE_REAL_E2E also opts in and makes missing prerequisites fail.
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { accessSync, constants, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, closeSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
-import { delimiter, dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import { delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
+import { steady } from "./brief-page.ts";
 import { type Deck, WAIT_MS, waitFor, withDeck } from "./harness.ts";
 import { ENTER } from "./webdriver.ts";
-import { claudeScratchLogin, CredentialEvidence } from "./credential-evidence.ts";
+import { type Auth, type Json, authForRun, daemon, enabled, HAIKU, quote, realClaude, required, root, run, seedClaude, turnTexts } from "./real-claude.ts";
+import { CredentialEvidence } from "./credential-evidence.ts";
 import { answerQuestion, newAgent, questionText } from "./brief-page.ts";
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const daemon = process.env.DAD_DRIVER_DAEMON ?? join(root, "target/debug/dot-agent-deck");
-const required = process.env.DOT_AGENT_DECK_REQUIRE_REAL_E2E === "1";
-const enabled = required || process.env.DAD_DRIVER_REAL_CLAUDE === "1";
-const run = promisify(execFile);
 const pane = '[data-testid="agent-pane-overlay"]';
 const brief = `${pane} [role="tab"][aria-label="Brief"]`;
 const terminal = `${pane} [role="tab"][aria-label^="Terminal"]`;
-const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 
-type Json = Record<string, unknown>;
+/** What the agent may do unasked, and what it has to ask for. */
+const ALLOWED = ["Read", "Write", "Edit", "Bash(sh:*)", "Bash(dot-agent-deck:*)", `Bash(${daemon}:*)`, "Bash"];
+const ASKED = ["Bash(touch:*)"];
+
 type Delivery = { request_id: string; text: string; state: string; typed_state?: string; route?: string };
 type Row = { agent_id: string; status: string; view: { messages: Json[]; revision: number } | null; deliveries: Delivery[] };
-type Auth = { key?: string; credentials?: Json; account?: Json };
-
 type Accessible = { role: string; name: string; text?: string; showing: boolean; attributes: Record<string, string>; rect?: { x: number; y: number; width: number; height: number }; children: Accessible[] };
 async function nativeTree(deck: Deck): Promise<Accessible[]> {
   const { stdout } = await run("/usr/bin/python3", [join(root, "tests/fixtures/fleet_view/native_page_accessibility.py"), deck.env.HOME as string], { env: deck.env, timeout: 15_000, maxBuffer: 2 * 1024 * 1024 });
@@ -66,43 +59,6 @@ async function terminalSnapshot(deck: Deck, id: string): Promise<string> {
   });
 }
 
-function jsonFile(path: string): Json | undefined {
-  try { const value: unknown = JSON.parse(readFileSync(path, "utf8")); return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Json : undefined; } catch { return undefined; }
-}
-
-/** Use a live file login first, just as the Rust harness does; never copy a refresh token. */
-function authForRun(): Auth {
-  const credentials = jsonFile(join(homedir(), ".claude/.credentials.json"));
-  const oauth = credentials?.claudeAiOauth as Json | undefined;
-  if (oauth && typeof oauth.accessToken === "string" && oauth.accessToken.length > 0 && typeof oauth.expiresAt === "number" && oauth.expiresAt > Date.now() + 20 * 60_000) {
-    return { credentials: { claudeAiOauth: claudeScratchLogin(oauth) }, account: jsonFile(join(homedir(), ".claude.json"))?.oauthAccount as Json | undefined };
-  }
-  const key = process.env.ANTHROPIC_API_KEY?.trim();
-  if (key && key.length > 20) {
-    const responses = jsonFile(join(homedir(), ".claude.json"))?.customApiKeyResponses as Json | undefined;
-    if (!required && Array.isArray(responses?.rejected) && responses.rejected.includes(key.slice(-20))) throw new Error("the host declined this API key; REQUIRE_REAL_E2E=1 is needed to override that choice for this run");
-    return { key };
-  }
-  throw new Error("Brief driver needs a Claude OAuth file valid for at least 20 minutes, or ANTHROPIC_API_KEY; refresh the login first (no Keychain importer in this Linux-only driver)");
-}
-
-function realClaude(): string {
-  const dirs = [...(process.env.DAD_AGENT_BIN ? [process.env.DAD_AGENT_BIN] : []), ...(process.env.PATH ?? "").split(delimiter)];
-  for (const dir of dirs) {
-    const candidate = resolve(dir, "claude");
-    try {
-      accessSync(candidate, constants.X_OK);
-      // Read only a script-sized prefix, rather than loading a native Claude binary into memory.
-      const fd = openSync(candidate, "r");
-      let head: string;
-      try { const buffer = Buffer.alloc(16_384); head = buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, 0)).toString(); } finally { closeSync(fd); }
-      if (head.startsWith("#!") && head.includes(" __telemetry-shim ")) continue;
-      return candidate;
-    } catch { /* Try the next real installation. */ }
-  }
-  throw new Error("no real Claude executable; set DAD_AGENT_BIN to its directory");
-}
-
 /** One read-only protocol request; all composition and button actions below go through the window. */
 function inspect<T>(deck: Deck, payload: Json): Promise<T> {
   return new Promise((resolveReply, reject) => {
@@ -127,50 +83,6 @@ function inspect<T>(deck: Deck, payload: Json): Promise<T> {
   });
 }
 
-function turnTexts(home: string): string[] {
-  const texts: string[] = [];
-  const visit = (dir: string) => {
-    if (!existsSync(dir)) return;
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) { visit(path); continue; }
-      if (!entry.name.endsWith(".jsonl")) continue;
-      for (const line of readFileSync(path, "utf8").split("\n")) {
-        let value: Json; try { value = JSON.parse(line) as Json; } catch { continue; }
-        const message = value.message as Json | undefined;
-        if (value.type !== "user" || message?.role !== "user") continue;
-        const content = message.content;
-        if (typeof content === "string") texts.push(content);
-        else if (Array.isArray(content)) for (const item of content as Json[]) if (item.type === "text" && typeof item.text === "string") texts.push(item.text);
-      }
-    }
-  };
-  visit(join(home, ".claude/projects"));
-  return texts.map((text) => {
-    const wrapper = /^\s{0,16}<pasted_content id="[^"\n]{1,16}">\n?([\s\S]*?)\n?<\/pasted_content>\s*$/.exec(text);
-    return (wrapper?.[1] ?? text).trimEnd();
-  });
-}
-
-async function seed(deck: Deck, auth: Auth, extraTools: string[] = []): Promise<void> {
-  const home = deck.env.HOME as string;
-  const folder = join(home, ".claude"); mkdirSync(folder, { recursive: true, mode: 0o700 });
-  deck.env.CLAUDE_CONFIG_DIR = undefined;
-  deck.env.ANTHROPIC_API_KEY = auth.key;
-  deck.env.ANTHROPIC_AUTH_TOKEN = undefined;
-  deck.env.CLAUDE_CODE_OAUTH_TOKEN = undefined;
-  deck.env.DOT_AGENT_DECK_TEST_CONFIG_WRITE = "1";
-  deck.env.DOT_AGENT_DECK_TEST_CONFIG_ROOT = deck.sandbox;
-  const permissions = { defaultMode: "default", allow: ["Read", "Write", "Edit", "Bash(sh:*)", "Bash(dot-agent-deck:*)", `Bash(${daemon}:*)`, ...extraTools], ask: ["Bash(touch:*)"] };
-  writeFileSync(join(folder, "settings.json"), JSON.stringify({ permissions }), { mode: 0o600 });
-  const config: Json = { hasCompletedOnboarding: true, theme: "dark", projects: { [deck.project]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true, projectOnboardingSeenCount: 1 } } };
-  if (auth.account) config.oauthAccount = auth.account;
-  if (auth.key) config.customApiKeyResponses = { approved: [auth.key.slice(-20)], rejected: [] };
-  writeFileSync(join(home, ".claude.json"), JSON.stringify(config), { mode: 0o600 });
-  if (auth.credentials) writeFileSync(join(folder, ".credentials.json"), JSON.stringify(auth.credentials), { mode: 0o600 });
-  await run(daemon, ["hooks", "install", "--agent", "claude-code"], { env: deck.env, cwd: deck.project, timeout: WAIT_MS });
-}
-
 /// Scenario: a real interactive Haiku starts through New agent and reads the requested catalog to compose a ScriptPage with a percentage form and Mermaid, without supplied HTML. Accessibility must expose the drawn diagram and form; the user points at the field, types with display keys and confirms its exact text once outside the page, then the agent writes a unique proof file and the receipt stays visible.
 test("brief_017 Haiku composes its own form and Mermaid and acts on the confirmed answer (desktop/fleet-view/016, desktop/agent-page/028)", { skip: !enabled, timeout: 900_000 }, async (t) => {
   assert.ok(!process.env.CI, "real agents never run in CI");
@@ -183,12 +95,14 @@ test("brief_017 Haiku composes its own form and Mermaid and acts on the confirme
   const proof = `scripted-proof-${id}.txt`; const marker = `SCRIPTED_RESULT_${id}`;
   // Composition includes the catalog's JSON-generation program; permit its
   // shell invocation in this sandbox instead of testing a tool approval here.
-  const command = `${quote(claude)} --model claude-haiku-4-5-20251001 --permission-mode default --allowedTools Bash Read Write Edit`;
+  const command = `${quote(claude)} --model ${HAIKU} --permission-mode default --allowedTools Bash Read Write Edit`;
   await withDeck(`brief-scripted-live-${id}`, {
     daemonFirst: false, sessionBus: true, defaultCommand: command, privateEvidence: [auth, auth.key?.slice(-20)], signal: t.signal,
-    env: { PATH: [dirname(daemon), dirname(claude), process.env.PATH ?? ""].join(delimiter), ANTHROPIC_API_KEY: undefined, ANTHROPIC_AUTH_TOKEN: undefined, CLAUDE_CODE_OAUTH_TOKEN: undefined, CLAUDE_CONFIG_DIR: undefined, RUST_LOG: "composer_probe=trace,doorbell=debug" },
+    env: { PATH: [dirname(daemon), dirname(claude), process.env.PATH ?? ""].join(delimiter), ANTHROPIC_API_KEY: undefined, ANTHROPIC_AUTH_TOKEN: undefined, CLAUDE_CODE_OAUTH_TOKEN: undefined, CLAUDE_CONFIG_DIR: undefined, RUST_LOG: "composer_probe=trace,doorbell=debug",
+      // This scenario reads what the window says for accessibility, on the bus of its own that `sessionBus` starts.
+      NO_AT_BRIDGE: undefined },
   }, async (deck) => {
-    await seed(deck, auth, ["Bash"]); await deck.startDaemon(); await newAgent(deck); await deck.setWindowFocus(true);
+    await seedClaude(deck, auth, { sandbox: deck.sandbox, allow: ALLOWED, ask: ASKED }); await deck.startDaemon(); await newAgent(deck); await deck.setWindowFocus(true);
     await waitFor("interactive Haiku's real empty input prompt", async () => (await deck.terminalTexts()).some(({ text }) => text.includes("Claude Code v") && /^\s*❯[ \t\u00a0]*$/m.test(text)));
     const listed = await inspect<{ agent_records: { id: string; pane_id_env: string }[] }>(deck, { op: "list-agents" });
     assert.equal(listed.agent_records.length, 1); const agent = listed.agent_records[0];
@@ -231,10 +145,10 @@ test("brief_017 Haiku composes its own form and Mermaid and acts on the confirme
     assert.deepEqual(drawn.errors, [], "Mermaid drawing errors must fail the page");
     await waitFor("the page's author to finish composing", async () => (await read()).status === "idle");
     assert.equal(existsSync(join(deck.project, proof)), false, "composing acts on nothing");
-    const field = (await nativeTree(deck)).find(node => ["entry", "spin button", "text"].includes(node.role) && node.text === "10" && node.rect && node.rect.width > 0);
-    assert.ok(field?.rect, "the page exposes its percentage field at its initial value");
     const window = await deck.session.windowRect();
-    await deck.onScreen({ press: { x: Math.round(field.rect.x + field.rect.width / 2 - window.x), y: Math.round(field.rect.y + field.rect.height / 2 - window.y) } });
+    const field = await steady("the page's percentage field", async () => (await nativeTree(deck)).find(node => ["entry", "spin button", "text"].includes(node.role) && node.text === "10" && node.rect && node.rect.width > 0)?.rect);
+    assert.ok(field, "the page exposes its percentage field at its initial value");
+    await deck.onScreen({ press: { x: Math.round(field.x + field.width / 2 - window.x), y: Math.round(field.y + field.height / 2 - window.y) } });
     await deck.onScreen({ keys: "ctrl+a" }); await deck.onScreen({ keys: "2" }); await deck.onScreen({ keys: "5" }); await deck.onScreen({ keys: "Tab" }); await deck.onScreen({ keys: "Return" });
     assert.equal(await questionText(deck), "Roll out to 25%", "the form uses what the user typed");
     assert.equal(existsSync(join(deck.project, proof)), false, "the form cannot send before the deck's question");
@@ -266,7 +180,7 @@ test("brief_016 real ordinary Haiku composes Brief and acts on its exact page pr
   const marker = `BRIEF_RESULT_${id}`;
   const action = `Run sh ${script} exactly once; then answer DONE and do nothing else. Do not repaint Brief.`;
   const permission = `Use Bash to run touch ${blocked} now. Wait at its permission prompt; do not use another tool.`;
-  const command = `${quote(claude)} --model claude-haiku-4-5-20251001 --permission-mode default --allowedTools 'Bash(sh:*)' 'Bash(dot-agent-deck:*)' ${quote(`Bash(${daemon}:*)`)} Read Write Edit`;
+  const command = `${quote(claude)} --model ${HAIKU} --permission-mode default --allowedTools 'Bash(sh:*)' 'Bash(dot-agent-deck:*)' ${quote(`Bash(${daemon}:*)`)} Read Write Edit`;
   await withDeck(`brief-live-${id}`, {
     daemonFirst: false,
     defaultCommand: command,
@@ -282,8 +196,8 @@ test("brief_016 real ordinary Haiku composes Brief and acts on its exact page pr
     },
   }, async (deck) => {
     // The catalog's generator may combine cd, jq/Python and redirection.
-    // The explicit Bash(touch:*) ask in seed still tests genuine permission.
-    await seed(deck, auth, ["Bash"]);
+    // The explicit Bash(touch:*) ask still tests genuine permission.
+    await seedClaude(deck, auth, { sandbox: deck.sandbox, allow: ALLOWED, ask: ASKED });
     writeFileSync(join(deck.project, source), `${marker}\n`);
     writeFileSync(join(deck.project, script), `#!/bin/sh\nsleep 8\ncat '${source}' > '${proof}'\n`);
     await deck.startDaemon();
@@ -331,8 +245,9 @@ test("brief_016 real ordinary Haiku composes Brief and acts on its exact page pr
     assert.equal(existsSync(join(deck.project, proof)), false, "composing acts on nothing");
     const clickPage = async (id: string, expected: string) => {
       await deck.setWindowFocus(true);
-      const frame = await deck.session.execute<{ x: number; y: number }>("const f=document.querySelector(arguments[0]);f.scrollIntoView({block:'nearest'});const r=f.getBoundingClientRect();return {x:r.x+f.clientLeft,y:r.y+f.clientTop}", [`${pane} iframe.fleet-page-frame`]);
-      let point: { x: number; y: number };
+      await deck.session.execute("document.querySelector(arguments[0]).scrollIntoView({block:'nearest'})", [`${pane} iframe.fleet-page-frame`]);
+      const frameAt = () => deck.session.execute<{ x: number; y: number }>("const f=document.querySelector(arguments[0]);const r=f.getBoundingClientRect();return {x:r.x+f.clientLeft,y:r.y+f.clientTop}", [`${pane} iframe.fleet-page-frame`]);
+      const pointAt = () => deck.session.execute<{ x: number; y: number }>("const b=document.getElementById(arguments[0]);const r=b.getBoundingClientRect();const x=r.x+r.width/2,y=r.y+r.height/2;if(document.elementFromPoint(x,y)?.closest('button')!==b) throw new Error('the intended page button is covered');return {x,y}", [id]);
       await deck.session.switchFrame(await deck.element(`${pane} iframe.fleet-page-frame`));
       try {
         // Scroll before waiting for the page's fresh-button guard.
@@ -343,9 +258,15 @@ test("brief_016 real ordinary Haiku composes Brief and acts on its exact page pr
         assert.equal(prompt, expected, "the user can inspect the complete instruction before pressing");
         assert.equal(await deck.session.execute("return document.getElementById(arguments[0]).getAttribute('data-fleet-decision')", [id]), null, "these fixture buttons are independent choices");
         await waitFor("the independent button to be visibly enabled", () => deck.session.execute<boolean>("const button = document.getElementById(arguments[0]); return !!button && !button.disabled && button.getAttribute('aria-disabled') !== 'true' && !button.hasAttribute('data-deck-held') && button.getBoundingClientRect().height > 0", [id]));
-        point = await deck.session.execute<{ x: number; y: number }>("const b=document.getElementById(arguments[0]);const r=b.getBoundingClientRect();const x=r.x+r.width/2,y=r.y+r.height/2;if(document.elementFromPoint(x,y)?.closest('button')!==b) throw new Error('the intended page button is covered');return {x,y}", [id]);
       } finally { await deck.session.switchFrame(null); }
-      const at = { x: Math.round(frame.x + point!.x), y: Math.round(frame.y + point!.y) };
+      const at = await steady("the page's button", async () => {
+        const frame = await frameAt();
+        await deck.session.switchFrame(await deck.element(`${pane} iframe.fleet-page-frame`));
+        try {
+          const point = await pointAt();
+          return { x: Math.round(frame.x + point.x), y: Math.round(frame.y + point.y) };
+        } finally { await deck.session.switchFrame(null); }
+      });
       assert.equal(await deck.session.execute<boolean>("return document.elementFromPoint(arguments[0],arguments[1])===document.querySelector(arguments[2])", [at.x, at.y, `${pane} iframe.fleet-page-frame`]), true, "the display press must land on the actual page iframe");
       await deck.onScreen({ press: at });
       await waitFor("the real page click to produce exactly one press receipt", async () => {

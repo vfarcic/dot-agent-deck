@@ -44,6 +44,8 @@ pub mod plan;
 pub mod replace_running;
 pub mod scoop;
 pub mod verify;
+#[cfg(test)]
+mod windows_app_tests;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -111,6 +113,18 @@ pub const DESKTOP_DEB_PACKAGE: &str = "agent-deck";
 /// package and is not a separate copy.
 pub const DEB_BUNDLED_CLI: &str = "/usr/bin/dot-agent-deck";
 
+/// The desktop app's program on Windows, and the CLI its installer puts beside it
+/// (`desktop/src-tauri/tauri.windows.conf.json`). The CLI upgrades with the app and
+/// is not a separate copy.
+pub const WINDOWS_APP_EXE: &str = "dot-agent-deck-desktop.exe";
+pub const WINDOWS_CLI_EXE: &str = "dot-agent-deck.exe";
+
+/// The key under `HKEY_CURRENT_USER` where the Windows installer records the
+/// folder and the version it installed (`productName` in
+/// `desktop/src-tauri/tauri.windows.conf.json`).
+pub const WINDOWS_UNINSTALL_KEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DOT Deck";
+
 /// The macOS app bundle's directory name (`productName` plus `.app`).
 pub const DESKTOP_APP_BUNDLE: &str = "Agent Deck.app";
 
@@ -177,6 +191,18 @@ pub trait Host: Send + Sync {
     fn run_cleanup(&self, program: &Path, args: &[&OsStr]) -> std::io::Result<CommandOutput> {
         self.run(program, args)
     }
+    /// Run `program` as [`Self::run_within`] does, for a command that must not
+    /// be ended half way: the Windows installer. A client that stops commands
+    /// once the user cancelled still does not start this one then, and lets one
+    /// that started finish.
+    fn run_to_the_end(
+        &self,
+        program: &Path,
+        args: &[&OsStr],
+        timeout: std::time::Duration,
+    ) -> std::io::Result<CommandOutput> {
+        self.run_within(program, args, timeout)
+    }
     /// The first executable called `name` on `PATH`.
     fn find_program(&self, name: &str) -> Option<PathBuf>;
     /// Whether `path` is an executable regular file.
@@ -199,6 +225,23 @@ pub trait Host: Send + Sync {
     /// and for a host that reads no files.
     fn read_text(&self, _path: &Path) -> Option<String> {
         None
+    }
+    /// The text of the registry value `name` in the key `key` under
+    /// `HKEY_CURRENT_USER`, read to find what the Windows installer installed.
+    /// `None` when there is none, and off Windows.
+    fn registry_string(&self, _key: &str, _name: &str) -> Option<String> {
+        None
+    }
+    /// Make `text` the registry value `name` in the key `key` under
+    /// `HKEY_CURRENT_USER`, or delete that value when `text` is `None`, to undo
+    /// what an installer that was stopped wrote there. An error off Windows.
+    fn set_registry_string(
+        &self,
+        _key: &str,
+        _name: &str,
+        _text: Option<&str>,
+    ) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
     }
     /// Whether this is Linux running under WSL.
     fn is_wsl(&self) -> bool;
@@ -345,6 +388,24 @@ impl Host for SystemHost {
 
     fn env(&self, name: &str) -> Option<std::ffi::OsString> {
         std::env::var_os(name)
+    }
+
+    #[cfg(windows)]
+    fn registry_string(&self, key: &str, name: &str) -> Option<String> {
+        crate::platform::registry::current_user_string(key, name)
+    }
+
+    #[cfg(windows)]
+    fn set_registry_string(
+        &self,
+        key: &str,
+        name: &str,
+        text: Option<&str>,
+    ) -> std::io::Result<()> {
+        match text {
+            Some(text) => crate::platform::registry::set_current_user_string(key, name, text),
+            None => crate::platform::registry::delete_current_user_value(key, name),
+        }
     }
 
     fn is_wsl(&self) -> bool {
@@ -873,6 +934,22 @@ pub enum UpgradeError {
     VersionMismatch { expected: String, actual: String },
     #[error("The new DOT Deck app failed a check, so nothing was changed: {0}")]
     AppCheckFailed(String),
+    /// The Windows installer did not install the release
+    /// ([`execute::run_installer`]). `left` is what it left behind.
+    #[error("DOT Deck's installer did not install v{version}: {detail}. {left}")]
+    InstallerFailed {
+        version: String,
+        detail: String,
+        left: InstallerLeft,
+    },
+    /// The Windows installer said it finished, but what is installed is not
+    /// the release it was for.
+    #[error("DOT Deck's installer finished, but {dir} holds {actual} instead of v{version}.")]
+    InstallerMismatch {
+        dir: String,
+        actual: String,
+        version: String,
+    },
     #[error("`{command}` failed: {detail}")]
     CommandFailed { command: String, detail: String },
     #[error("{0}")]
@@ -910,7 +987,43 @@ pub struct UnfinishedInstall {
     pub version: String,
 }
 
+/// What a Windows installer that did not install the release left behind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallerLeft {
+    /// The previous version, whole.
+    Previous,
+    /// It could not be stopped, so it may still be replacing files.
+    MayStillBeRunning,
+    /// Files of the previous version that could not be put back, and why.
+    Damaged(String),
+}
+
+impl std::fmt::Display for InstallerLeft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Previous => f.write_str("Nothing was changed."),
+            Self::MayStillBeRunning => f.write_str(
+                "It may still be running. Wait a few minutes, then restart DOT Deck and look at its version.",
+            ),
+            Self::Damaged(why) => write!(
+                f,
+                "The previous version could not be put back ({why}). Install DOT Deck again."
+            ),
+        }
+    }
+}
+
 impl UpgradeError {
+    /// Whether what this error stopped may still be changing the copy, so
+    /// that starting it again would race it.
+    pub fn may_still_be_running(&self) -> bool {
+        match self {
+            Self::InstallUnfinished(unfinished) => unfinished.may_still_be_running.is_some(),
+            Self::InstallerFailed { left, .. } => *left == InstallerLeft::MayStillBeRunning,
+            _ => false,
+        }
+    }
+
     /// What the user can do instead, shown after the error itself: for a
     /// failed privilege prompt, the command that installs the file that was
     /// already downloaded and checked, or how to upgrade manually when that
@@ -942,6 +1055,17 @@ impl UpgradeError {
                 unfinished.install.as_deref(),
                 &unfinished.version,
             ),
+            Self::InstallerFailed {
+                left: InstallerLeft::Previous | InstallerLeft::Damaged(_),
+                version,
+                ..
+            }
+            | Self::InstallerMismatch { version, .. } => Platform::WindowsAmd64
+                .desktop_asset()
+                .map(|asset| plan::release_asset_url(version, asset))
+                .map(|url| PlanLine::Text(plan::installer_line(&url)))
+                .into_iter()
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -1625,6 +1749,9 @@ pub(crate) mod test_host {
         pub env: HashMap<String, std::ffi::OsString>,
         /// What [`Host::read_text`] answers, by path.
         pub texts: HashMap<PathBuf, String>,
+        /// What [`Host::registry_string`] answers, by key and value name. Shared,
+        /// so a handler can change it as an installer does.
+        pub registry: std::sync::Arc<Mutex<HashMap<(String, String), String>>>,
         pub wsl: bool,
         pub answers: HashMap<String, CommandOutput>,
         pub handlers: HashMap<String, Handler>,
@@ -1706,6 +1833,15 @@ pub(crate) mod test_host {
             self
         }
 
+        /// The registry value `name` in `key`, holding `text`.
+        pub fn registry(self, key: &str, name: &str, text: &str) -> Self {
+            self.registry
+                .lock()
+                .unwrap()
+                .insert((key.to_string(), name.to_string()), text.to_string());
+            self
+        }
+
         pub fn home(mut self, dir: &str) -> Self {
             self.home = Some(PathBuf::from(dir));
             self
@@ -1761,6 +1897,29 @@ pub(crate) mod test_host {
     }
 
     impl Host for FakeHost {
+        fn registry_string(&self, key: &str, name: &str) -> Option<String> {
+            self.registry
+                .lock()
+                .unwrap()
+                .get(&(key.to_string(), name.to_string()))
+                .cloned()
+        }
+
+        fn set_registry_string(
+            &self,
+            key: &str,
+            name: &str,
+            text: Option<&str>,
+        ) -> std::io::Result<()> {
+            let mut registry = self.registry.lock().unwrap();
+            let value = (key.to_string(), name.to_string());
+            match text {
+                Some(text) => registry.insert(value, text.to_string()),
+                None => registry.remove(&value),
+            };
+            Ok(())
+        }
+
         fn read_text(&self, path: &Path) -> Option<String> {
             self.texts.get(path).cloned()
         }

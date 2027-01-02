@@ -176,8 +176,23 @@ A press goes in once the agent is idle, one per turn, in order. Until then it re
 | An agent the deck can't identify, such as one behind a launcher script | Sent to its inbox. Declare `agent = "claude"` (or another) in the role ([Declaring the agent behind a launcher command](orchestration-config.md#declaring-the-agent-behind-a-launcher-command)). |
 | Claude Code started with `--ax-screen-reader` | Sent to its inbox. Start it without that option to have presses typed. |
 
-- If the deck cannot tell for two minutes whether the input box is empty, it sends the press to the agent's inbox instead.
+- If the deck cannot tell for two minutes whether the input box is empty, it sends the press to the agent's inbox instead ([A press waits two minutes or longer](#a-press-waits-two-minutes-or-longer)).
 - If an OpenCode or Pi press goes to the inbox, its integration is from an earlier release or not connected: restart the agent from the deck. For OpenCode, run `dot-agent-deck hooks install --agent opencode` first.
+
+### A press waits two minutes or longer
+
+The line under the page reads **Waiting: the deck can't check yet that its input box is empty, and keeps trying**, although the box is empty and the agent is idle. This happens after something was typed into the agent's terminal:
+
+| Agent | Where it runs | How long presses to it wait like this |
+| --- | --- | --- |
+| Claude Code, Codex | macOS | From the first key typed into its terminal until you restart the agent |
+| Claude Code, Codex | Linux | Only when the deck can't check its box ([Claude Code](orchestration-delivery.md#how-the-deck-checks-claude-codes-input-box), [Codex](orchestration-delivery.md#how-the-deck-checks-codexs-input-box)) |
+| Antigravity | macOS and Linux | From when you type into its input box, which a choice in one of its dialogs usually is not, until you send it a prompt there |
+
+**Nothing is lost.** After two minutes the deck sends the press to the agent's inbox. If the agent starts working meanwhile, for example on a page you asked for, the two minutes start again once it is idle.
+
+- **Claude Code** usually takes the press from its inbox by itself. If an agent does not, send it any prompt in its terminal, and it takes the press with it.
+- **To answer at once**, press **Cancel** under the page and type your answer in the agent's terminal.
 
 ## What it costs
 

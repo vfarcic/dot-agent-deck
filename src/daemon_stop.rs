@@ -1595,9 +1595,7 @@ pub async fn stop_daemon_checked_with(
         // pid can say (audit N4).
         drop((rd, wr));
         if presence == crate::platform::ipc::EndpointPresence::Elsewhere {
-            return Err(unchecked(
-                "the remote daemon serves one request per connection, so the one that answered could not be told from one that replaced it".into(),
-            ));
+            return Err(unchecked(ONE_REQUEST_REMOTE.into()));
         }
         let Some(probed) = probed else {
             return Err(unchecked(TOOK_OVER.into()));
@@ -1637,6 +1635,96 @@ pub async fn stop_daemon_checked_with(
         },
     ))
 }
+
+/// How long each question of [`stop_daemon_through`] may take. Every one of
+/// them starts its own ssh, so a login is part of it.
+const PROXY_STOP_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long [`stop_daemon_through`] waits to see the daemon gone. Longer than
+/// [`WIRE_STOP_CONFIRM_TIMEOUT`] by the logins its checks make.
+const PROXY_STOP_CONFIRM_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// [`stop_daemon_checked`] for a daemon reached through `daemon proxy-stdio`
+/// (PRD #2829), with the same rules: the question and the stop go to one
+/// daemon on one connection, one that serves no follow-on is sent nothing, and
+/// so is one that is not the process `expected` names.
+///
+/// Each connection starts its own relay on the host, which says whether
+/// anything listens there. So "gone" needs no guess from a dropped
+/// connection: a lost network is an ssh failure and never reads as a stop.
+pub async fn stop_daemon_through(
+    proxy: &crate::proxy_transport::ProxyConnector,
+    force: bool,
+    legacy: bool,
+    expected: Option<&crate::daemon_client::Incarnation>,
+) -> Result<CheckedStop, StopError> {
+    let (mut rd, mut wr) = proxy
+        .connect()
+        .await
+        .map_err(|e| unchecked(e.to_string()))?;
+    let resp = ask_hello(&mut rd, &mut wr, PROXY_STOP_REQUEST_TIMEOUT).await?;
+    let named = crate::daemon_client::Incarnation::of_hello(&resp);
+    if expected.is_some_and(|expected| !expected.same_process(&named)) {
+        return Err(unchecked(TOOK_OVER.into()));
+    }
+    let capabilities = resp.capabilities.as_deref();
+    let guarded = supports_wire_stop(capabilities);
+    if !guarded && !legacy {
+        return Ok(CheckedStop::Unguarded);
+    }
+    let follow_on = capabilities.is_some_and(|caps| {
+        caps.iter()
+            .any(|c| c == crate::daemon_protocol::CAP_HELLO_FOLLOW_ON)
+    });
+    if !follow_on {
+        return Err(unchecked(ONE_REQUEST_REMOTE.into()));
+    }
+    if !guarded {
+        return crate::daemon_client::shutdown_over(&mut rd, &mut wr)
+            .await
+            .map(|()| CheckedStop::Shutdown)
+            .map_err(|e| StopError::WireRejected(e.to_string()));
+    }
+    request_wire_stop_on(&mut rd, &mut wr, force, PROXY_STOP_REQUEST_TIMEOUT).await?;
+    drop((rd, wr));
+    let gone = tokio::time::timeout(PROXY_STOP_CONFIRM_TIMEOUT, async {
+        let mut nothing_there = 0u32;
+        while nothing_there < WIRE_STOP_GONE_CONFIRMATIONS {
+            tokio::time::sleep(WIRE_STOP_POLL_INTERVAL).await;
+            nothing_there = match nothing_listens(proxy).await {
+                true => nothing_there + 1,
+                false => 0,
+            };
+        }
+    })
+    .await
+    .is_ok();
+    Ok(CheckedStop::Wire(if gone {
+        WireStopOutcome::Stopped
+    } else {
+        WireStopOutcome::AcceptedNotConfirmed
+    }))
+}
+
+/// Whether the host itself said that no daemon answers at its endpoint.
+async fn nothing_listens(proxy: &crate::proxy_transport::ProxyConnector) -> bool {
+    let Ok((mut rd, mut wr)) = proxy.connect().await else {
+        return false;
+    };
+    let hello = AttachRequest::Hello {
+        client_version: crate::daemon_protocol::PROTOCOL_VERSION,
+        client_build_version: None,
+        follow_on: false,
+    };
+    matches!(
+        issue_command(&mut rd, &mut wr, &hello).await,
+        Err(crate::daemon_client::ClientError::Io(error))
+            if error.kind() == io::ErrorKind::ConnectionRefused
+    )
+}
+
+/// Why a remote daemon that serves one request per connection is not stopped.
+const ONE_REQUEST_REMOTE: &str = "the remote daemon serves one request per connection, so the one that answered could not be told from one that replaced it";
 
 /// Why a stop was not sent to a daemon that may not be the one asked.
 const TOOK_OVER: &str = "another daemon took over while the stop was being decided";

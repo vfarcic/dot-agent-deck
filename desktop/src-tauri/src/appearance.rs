@@ -38,8 +38,10 @@
 //! `desktop/src/lib/appearance.ts`; `grep -rn data-theme desktop/` finds all of
 //! them.
 
-use tauri::Runtime;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use tauri::plugin::{Builder, TauriPlugin};
+use tauri::{Runtime, Theme, Window};
 
 use crate::settings::{self, AppearanceMode};
 
@@ -89,6 +91,39 @@ pub fn pre_paint_script(mode: AppearanceMode) -> Option<String> {
     }
 }
 
+/// Whether the title bar was ever drawn against the system's own choice.
+static TITLE_BAR_CHOSEN: AtomicBool = AtomicBool::new(false);
+
+/// The theme the window's title bar is told, or `None` to leave it alone.
+///
+/// The title bar is the system's and follows the system until it is told
+/// otherwise. So [`AppearanceMode::System`] has something to say only after a
+/// Light or a Dark (`chosen`): GTK would read an unasked-for "follow the
+/// system" as light.
+fn title_bar_theme(mode: AppearanceMode, chosen: bool) -> Option<Option<Theme>> {
+    match mode {
+        AppearanceMode::System => chosen.then_some(None),
+        AppearanceMode::Light => Some(Some(Theme::Light)),
+        AppearanceMode::Dark => Some(Some(Theme::Dark)),
+    }
+}
+
+/// Draw `window`'s title bar in the appearance `mode` (PRD #2829), at launch
+/// and on each choice. Logged rather than reported when it fails: a title bar
+/// in the wrong colour is no reason to refuse either.
+pub(crate) fn apply_window_theme<R: Runtime>(window: &Window<R>, mode: AppearanceMode) {
+    let chosen = if mode == AppearanceMode::System {
+        TITLE_BAR_CHOSEN.load(Ordering::Relaxed)
+    } else {
+        TITLE_BAR_CHOSEN.swap(true, Ordering::Relaxed)
+    };
+    if let Some(theme) = title_bar_theme(mode, chosen)
+        && let Err(error) = window.set_theme(theme)
+    {
+        eprintln!("dot-agent-deck-desktop: could not set the title bar's theme: {error}");
+    }
+}
+
 /// Register the pre-paint channel, reading the stored choice as it goes.
 ///
 /// Called from `run()` before `build()`, which is what puts the script in the
@@ -122,6 +157,24 @@ mod tests {
         AppearanceMode::Light,
         AppearanceMode::Dark,
     ];
+
+    /// Scenario: the title bar takes each choice, and the system's own is
+    /// restored after one of them but never asked for before.
+    #[test]
+    fn the_title_bar_takes_the_choice_and_leaves_the_system_alone() {
+        assert_eq!(title_bar_theme(AppearanceMode::System, false), None);
+        assert_eq!(title_bar_theme(AppearanceMode::System, true), Some(None));
+        for chosen in [false, true] {
+            assert_eq!(
+                title_bar_theme(AppearanceMode::Dark, chosen),
+                Some(Some(Theme::Dark))
+            );
+            assert_eq!(
+                title_bar_theme(AppearanceMode::Light, chosen),
+                Some(Some(Theme::Light))
+            );
+        }
+    }
 
     #[test]
     fn system_emits_no_script_because_an_absent_attribute_is_the_answer() {
@@ -164,9 +217,9 @@ mod tests {
     ///
     /// What that costs is small and worth naming: these two run on Linux and
     /// macOS — both required checks — and what they assert is which string the
-    /// plugin holds, which no platform can answer differently. The desktop app
-    /// does not ship on Windows either
-    /// (`docs/develop/desktop-gui-packaging.md`, "What is not built"). The alternative was losing the
+    /// plugin holds, which no platform can answer differently. The installed
+    /// app itself does start on Windows, where `ci.yml`'s
+    /// `build-windows-desktop` drives it. The alternative was losing the
     /// seam assertion on every platform, or leaving the entire workspace's
     /// Windows test run unable to start.
     #[cfg(not(windows))]

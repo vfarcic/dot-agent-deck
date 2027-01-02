@@ -610,9 +610,10 @@ pub(crate) fn idle_left_sentence(left: usize) -> String {
         1 => "1 worker that was".to_string(),
         n => format!("{n} workers that were"),
     };
+    let bin = crate::platform::paths::binary_name();
     format!(
         " The restart did not bring back {workers} idle, so a follow-up to one by name reaches \
-         nobody. `dot-agent-deck instance list` shows the ones that are open; delegate to a \
+         nobody. `{bin} instance list` shows the ones that are open; delegate to a \
          role's name to start a new one."
     )
 }

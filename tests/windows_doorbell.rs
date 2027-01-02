@@ -73,6 +73,17 @@ fn a_console_record_is_read_as_the_key_it_stands_for() {
     let (first, rest) = "\x1b[0;0;98;1;0;1_".split_at(5);
     assert_eq!(read.plain(first), "");
     assert_eq!(read.plain(rest), "b");
+    // A read of the console takes 512 characters at most, so a long paste is cut
+    // anywhere, also right after a record's Escape.
+    let sent = "\x1b[67;46;99;1;0;1_\x1b[67;46;99;0;0;1_x\x1b[200~";
+    for cut in 0..=sent.len() {
+        let typed: String = [&sent[..cut], &sent[cut..]]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .map(|part| read.plain(part))
+            .collect();
+        assert_eq!(typed, "cx\x1b[200~", "cut after {cut}");
+    }
     // A read can end anywhere in a record, right after its ESC too.
     let sent = "(b)\x1b[200~é\x1b[201~\r";
     let records = records_of(sent);
@@ -858,6 +869,28 @@ fn windows_doorbell_017_the_deck_goes_by_what_this_windows_says_of_pastes() {
         assert!(answer.starts_with("false"), "{}", agent.state());
         assert_held_for(&agent, &id, HoldCause::PasteAsKeys);
     }
+}
+
+/// Scenario: The same Codex stand-in in a pane of the console the desktop app ships, which leaves the questions to its terminal, and with no window attached. It is answered in time, and a message's notice arrives as a paste.
+#[spec("inbox/windows-doorbell/019")]
+#[test]
+fn windows_doorbell_019_codex_gets_the_notice_on_the_shipped_console() {
+    let Some(daemon) = Daemon::start_with_shipped_console(Start::Detached, DOORBELL) else {
+        return;
+    };
+    let agent = Agent::start(
+        &daemon,
+        "codex-asks-shipped",
+        Plays::Codex,
+        Input::AsksAboutPastes,
+    );
+    let answer = agent.file("pastes-answer");
+    println!("the shipped console: {answer}");
+    assert!(answer.starts_with("true"), "{}", agent.state());
+    let body = "WINDOWS-CODEX-SHIPPED-TASK-91c4";
+    let id = agent.post(body);
+    agent.assert_delivered(&id, body);
+    assert_pasted(&agent, &id);
 }
 
 /// The processes `parent` started that run the deck's program.

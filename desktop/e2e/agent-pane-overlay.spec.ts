@@ -199,6 +199,39 @@ test.describe("agent pane overlay", () => {
   });
 });
 
+test.describe("a terminal taller than its box (issue #3136)", () => {
+  test.use({ viewport: { width: 1024, height: 680 } });
+
+  /**
+   * Scenario: open Planner from the overview in the app's smallest window, and
+   * let its terminal have more rows than fit, as it has after the window was
+   * made smaller until the daemon applies the new size, or while a larger
+   * client has the focus. The rows above and below the terminal keep their
+   * heights and places: the terminal is cut, and nothing else moves.
+   */
+  test("leaves the pane's other rows as they are", async ({ page }) => {
+    await openOverview(page, "connected");
+    await page.getByRole("row", { name: "Open Plan / architecture agent" }).click({ position: ROW_EDGE });
+    const overlay = page.getByTestId("agent-pane-overlay");
+    const screen = overlay.locator(".xterm-screen");
+    await expect(screen).toBeVisible();
+    // The terminal's height is read with the rows, so that it is known to be in force where they are measured.
+    const measured = () => overlay.evaluate((pane) => ({
+      terminal: pane.querySelector(".xterm-screen")!.getBoundingClientRect().height,
+      rows: [".agent-header", ".agent-assignment", ".agent-instruments", ".agent-tabs", ".agent-panels", ".agent-footer"].map((name) => {
+        const { top, height } = pane.querySelector(name)!.getBoundingClientRect();
+        return { name, top: Math.round(top), height: Math.round(height) };
+      }),
+    }));
+    // The grid fits the box first, and the rows hold still.
+    await expect.poll(async () => (await screen.boundingBox())!.height < (await overlay.locator(".agent-panels").boundingBox())!.height).toBe(true);
+    const { rows } = await measured();
+    // A rule and not the element's own style, which xterm writes at each fit.
+    await page.addStyleTag({ content: ".agent-pane-overlay .xterm-screen { height: 900px !important; }" });
+    expect(await measured()).toEqual({ terminal: 900, rows });
+  });
+});
+
 test.describe("opening an agent puts the keyboard in its terminal (issue #2685)", () => {
   /**
    * Scenario: on the Dashboard, click the running Changelog sweep agent's row

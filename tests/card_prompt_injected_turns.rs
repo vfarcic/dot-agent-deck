@@ -150,3 +150,19 @@ fn prompt_003_a_restored_injected_prompt_is_not_shown() {
         "a restored injected turn must not reach the card:\n{card}"
     );
 }
+
+/// Scenario: A prompt of three lines, a blank one among them, is pasted into
+/// an agent and sent. The card's prompt line shows the lines after each other
+/// with one space between them, not run together.
+#[spec("dashboard/prompt/004")]
+#[test]
+fn prompt_004_a_prompt_of_several_lines_keeps_its_words_apart() {
+    let state = state_after(&["first pasted line\nsecond pasted line\r\n\r\n\tthird pasted line"]);
+    for density in [CardDensityKind::Normal, CardDensityKind::Spacious] {
+        let card = card_text(&state, density);
+        assert!(
+            card.contains("Prmt: first pasted line second pasted line third pasted line"),
+            "{density:?} card must keep the pasted lines apart:\n{card}"
+        );
+    }
+}

@@ -79,6 +79,9 @@ import {
   deckChoices,
   endpointAddress,
   rowProblems,
+  rowWithEdit,
+  rowWithLearned,
+  sameConnection,
 } from "../lib/endpoints";
 import { useSettingsBridge } from "../lib/settingsBridge";
 import type { SettingsPanelProps } from "../lib/settingsContract";
@@ -102,8 +105,16 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
   const renameDeck = bridge?.renameDeck;
   const section = sectionOf(settings);
   const selection = section.selection;
-  const [reports, setReports] = useState<Record<string, EndpointTestReportDto>>({});
+  /**
+   * What each row's last test said, and the rows it holds for: the one that was
+   * tested, and that row with what the test learned written in. It is shown only
+   * while the row on screen is one of them ({@link sameConnection}). The local
+   * daemon has no row.
+   */
+  const [reports, setReports] = useState<Record<string, { report: EndpointTestReportDto; holdsFor: RemoteEndpointDto[] }>>({});
   const [testing, setTesting] = useState<string>();
+  /** A daemon just added, until it is in the document and was tested. */
+  const [added, setAdded] = useState<string>();
   /**
    * A daemon being added, held until it is storable (PRD #741, Greptile P2 on
    * #1035) — by {@link useNewDaemon}, the same state and confirmation the
@@ -115,6 +126,9 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
    */
   const adding = useNewDaemon(settings, onSave);
   const draft = adding.draft;
+  /** The draft as of the latest render, for a test that ends after more was typed. */
+  const latestDraft = useRef(draft);
+  latestDraft.current = draft;
   /**
    * What the library said about the last name checked for a STORED daemon's
    * rename, keyed by the row it was checked for and the exact text. A verdict
@@ -149,6 +163,8 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
   // otherwise the deck the document selects.
   const shown = draft ? draft.id : selection;
   const selected = draft ?? section.remote.find((row) => row.id === shown);
+  const lastTest = reports[shown];
+  const shownReport = lastTest && (!selected || lastTest.holdsFor.some((row) => sameConnection(row, selected))) ? lastTest.report : undefined;
   // What the chooser offers: every stored deck, plus an unsaved draft at the
   // end so a user filling one in can see the row they are typing into.
   const rows = draft ? [...section.remote, draft] : section.remote;
@@ -253,7 +269,10 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
    * {@link useNewDaemon}'s confirmation, which carries the name check and the
    * name-taken-meanwhile recovery for every surface that adds a daemon.
    */
-  const confirmDraft = () => adding.confirm();
+  const confirmDraft = async () => {
+    const id = draft?.id;
+    if ((await adding.confirm()) === "added") setAdded(id);
+  };
 
   /** Rename the stored deck on screen (issue #1426); never through `onSave`. */
   const rename = async (id: string, name: string) => {
@@ -319,22 +338,30 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
       // Held until the user confirms it (`confirmDraft`), which is when it goes
       // into the document and becomes the selection. Until then nothing is
       // written, so no save fails.
-      adding.edit(change);
+      adding.edit(rowWithEdit(draft, change, reports[id]));
       return;
     }
     saveSection({
       ...section,
-      remote: section.remote.map((row) => (row.id === id ? { ...row, ...change } : row)),
+      remote: section.remote.map((row) => (row.id === id ? rowWithEdit(row, change, reports[id]) : row)),
     });
   };
 
   const runTest = async (id: string) => {
     if (!onTest) return;
     setTesting(id);
+    // A daemon still being added is in no document yet (PRD #2829): it is
+    // tested as typed, and the test is handed a document that holds it.
+    const adds = draft?.id === id ? draft : undefined;
+    const tested = adds ?? section.remote.find((candidate) => candidate.id === id);
+    const tried = adds ? { ...settings, endpoints: { ...section, remote: [...section.remote, adds] } } : settings;
+    const keep = (report: EndpointTestReportDto, ...learned: RemoteEndpointDto[]) =>
+      setReports((current) => ({ ...current, [id]: { report, holdsFor: tested ? [tested, ...learned] : [] } }));
     try {
-      const report = await onTest(settings, id);
-      setReports((current) => ({ ...current, [id]: report }));
-      // The discovered socket path is written back HERE rather than in Rust,
+      const report = await onTest(tried, id);
+      keep(report, ...(tested ? [rowWithLearned(tested, report)] : []));
+      // What the probe learned about the host (its socket path, its platform,
+      // the deck installed there) is written back HERE rather than in Rust,
       // so the document has one writer: `useDesktopSettings` already serialises
       // this side's read-modify-write. Only when the row still lacks one — a
       // probe never overwrites a path the user typed. The report carries a
@@ -349,14 +376,23 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
       // mid-probe would come back — the `find` below is what refuses that,
       // because a deck that is no longer in the document has no socket to
       // learn.
-      if (report.discoveredSocket && id !== LOCAL_ENDPOINT_SELECTION) {
+      const beingAdded = latestDraft.current;
+      if (beingAdded?.id === id) {
+        if (tested && sameConnection(beingAdded, tested)) {
+          const learned = rowWithLearned(beingAdded, report);
+          if (learned !== beingAdded) adding.edit(learned);
+        }
+      } else if (id !== LOCAL_ENDPOINT_SELECTION) {
         const current = sectionOf(latest.current);
         const row = current.remote.find((candidate) => candidate.id === id);
-        if (row && !row.socket) {
+        // Another machine, route or socket than the one that was tested: what
+        // the test learned says nothing about it. A rename changes neither.
+        const learned = row && tested && sameConnection(row, tested) ? rowWithLearned(row, report) : undefined;
+        if (learned && learned !== row) {
           // Through the shared gate (PRD #742 M8), against `latest.current`.
           //
           // It returns this section unchanged in every case that reaches it
-          // today — the `!row.socket` find-guard above only fires on a genuine
+          // today — the `learned !== row` guard above only fires on a genuine
           // change — so routing it here is behaviour-preserving. What it buys
           // is that the unreadable-document protection becomes STRUCTURAL: on a
           // document that failed to parse, `sectionOf` fabricates
@@ -368,31 +404,42 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
           saveSectionOf(latest.current, {
             ...current,
             remote: current.remote.map((candidate) =>
-              candidate.id === id ? { ...candidate, socket: report.discoveredSocket } : candidate,
+              candidate.id === id ? learned : candidate,
             ),
           });
         }
       }
     } catch (cause) {
-      setReports((current) => ({
-        ...current,
-        [id]: {
-          endpointId: id,
-          deck: "",
-          state: "transport_failed",
-          ok: false,
-          message: cause instanceof Error ? cause.message : String(cause),
-          disclosureKnown: false,
-          forwards: [],
-          knownHosts: [],
-          clientProtocolVersion: 0,
-          clientBuildVersion: "",
-        },
-      }));
+      keep({
+        endpointId: id,
+        deck: "",
+        state: "transport_failed",
+        ok: false,
+        message: cause instanceof Error ? cause.message : String(cause),
+        disclosureKnown: false,
+        forwards: [],
+        knownHosts: [],
+        clientProtocolVersion: 0,
+        clientBuildVersion: "",
+      });
     } finally {
       setTesting(undefined);
     }
   };
+  const runTestNow = useRef(runTest);
+  runTestNow.current = runTest;
+
+  /*
+    PRD #2829 — a daemon added without its socket has nothing to connect to
+    until a test has found it. So it is tested once it is in the document,
+    which writes the socket in, and says why where that fails.
+  */
+  const untested = added !== undefined && testing === undefined ? section.remote.find((row) => row.id === added) : undefined;
+  useEffect(() => {
+    if (!untested) return;
+    setAdded(undefined);
+    if (!untested.socket) void runTestNow.current(untested.id);
+  }, [untested]);
 
   return (
     <div className="settings-body" data-testid="endpoints-body">
@@ -509,7 +556,7 @@ export function EndpointsPanel({ settings, onSave, saveError, mode }: SettingsPa
           >
             <Plug size={13} /> {testing === shown ? "Testing…" : "Test connection"}
           </button>
-          <TestResult report={reports[shown]} mode={mode} />
+          <TestResult report={shownReport} mode={mode} />
         </div>
       )}
 
@@ -566,7 +613,7 @@ function TestResult({ report, mode }: { report: EndpointTestReportDto | undefine
     >
       <p className="deck-result-line">
         {report.ok ? <Check size={13} /> : <AlertTriangle size={13} />}
-        <span data-testid="deck-result-message">{displayText(report.message, DISPLAY_LIMITS.message)}</span>
+        <span data-testid="deck-result-message">{displayText(report.message, DISPLAY_LIMITS.detail)}</span>
       </p>
       {report.remedy && (
         <p className="deck-result-remedy">
@@ -575,7 +622,7 @@ function TestResult({ report, mode }: { report: EndpointTestReportDto | undefine
       )}
       {report.detail && (
         <p className="deck-result-detail" data-testid="deck-result-detail">
-          {displayText(report.detail, DISPLAY_LIMITS.message)}
+          {displayText(report.detail, DISPLAY_LIMITS.detail)}
         </p>
       )}
       {/* The `ssh -G` disclosure. `disclosureKnown` is the difference between an
@@ -605,7 +652,7 @@ function TestResult({ report, mode }: { report: EndpointTestReportDto | undefine
                 </ul>
               </>
             ) : (
-              <p data-testid="deck-result-no-forwards">Your ssh config adds no forwards to this daemon's tunnel.</p>
+              <p data-testid="deck-result-no-forwards">Your ssh config adds no forwards to this daemon's connection.</p>
             )}
             {/* Additive, so absence asserts nothing: ssh naming no host-key
                 source at all is what a local deck looks like, and claiming
@@ -625,7 +672,7 @@ function TestResult({ report, mode }: { report: EndpointTestReportDto | undefine
         ) : (
           <p data-testid="deck-result-forwards-unknown">
             This test could not read your resolved ssh config, so it cannot say what forwards this daemon's
-            tunnel will inherit or where its host keys are checked.
+            connection will inherit or where its host keys are checked.
           </p>
         )}
       </div>

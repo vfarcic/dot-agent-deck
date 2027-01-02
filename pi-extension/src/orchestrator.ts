@@ -738,7 +738,7 @@ export const DOORBELL_WAITING = " waiting, run: ";
  * one shell word, since issue #1730 the absolute path of the deck the daemon
  * runs from, before it a bare `dot-agent-deck`.
  */
-export const DOORBELL_COMMAND_WORD = String.raw`(?:'[^'\r\n]*'|\\.|[^\s'\\])+`;
+export const DOORBELL_COMMAND_WORD = String.raw`(?:'[^'\r\n]*'|"[^"\r\n]*"|\\.|[^\s'"\\])+`;
 /** The doorbell line's text after the command word (the deck's `doorbell::LINE_FETCH`). */
 export const DOORBELL_FETCH = " inbox fetch";
 

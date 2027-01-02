@@ -250,7 +250,8 @@ fn an_orchestrator_is_told_how_many_idle_workers_stayed_stopped() {
     assert!(idle_left_sentence(1).contains("1 worker that was idle"));
     let two = idle_left_sentence(2);
     assert!(two.contains("2 workers that were idle"), "{two}");
-    assert!(two.contains("`dot-agent-deck instance list`"), "{two}");
+    let bin = crate::platform::paths::binary_name();
+    assert!(two.contains(&format!("`{bin} instance list`")), "{two}");
 }
 
 #[test]

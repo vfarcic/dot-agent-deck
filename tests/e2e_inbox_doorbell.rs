@@ -381,7 +381,11 @@ fn doorbell_071_the_persons_own_prompt_ends_an_interrupts_hold() {
 
 /// A program that shows whatever frame the test writes beside it
 /// (`<pane>.frame`), whole, and records what is typed into it.
-const FRAMES: &str = r#"import os, sys, tty, termios, json, select
+/// Draws the pane's `.frame` file each time it changes. A frame that holds
+/// [`GROWING`] is a reply being written: the stand-in puts a number there that
+/// goes up every 200 ms, by itself, so that a stalled disk or a slow test
+/// process cannot leave the reply standing still.
+const FRAMES: &str = r#"import os, sys, tty, termios, json, select, time
 tty.setraw(0, termios.TCSANOW)
 base = sys.argv[1]
 with open(base + '.env', 'w') as f: json.dump({}, f)
@@ -391,6 +395,7 @@ shown = None
 while True:
     try: frame = open(base + '.frame', 'rb').read()
     except FileNotFoundError: frame = b'DOORBELL-STANDIN-READY'
+    frame = frame.replace(b'@GROWING@', b'%d' % (time.monotonic() * 5))
     if frame != shown:
         shown = frame
         os.write(1, b'\x1b[2J\x1b[H' + frame)
@@ -399,6 +404,7 @@ while True:
         if not chunk: break
         capture.write(chunk)
 "#;
+const GROWING: &str = "@GROWING@";
 
 /// Claude Code 2.1.358's screen as recorded on 2026-12-25: the transcript's
 /// `above`, then the input box holding `typed`. The footer names Esc only
@@ -418,7 +424,8 @@ fn claude_screen(daemon: &impl Endpoint, pane: &inbox::Pane, above: &str, typed:
     let staged = pane.capture.with_extension("frame.new");
     std::fs::write(&staged, frame).unwrap();
     std::fs::rename(&staged, &path).unwrap();
-    let last = above.lines().last().unwrap_or_default().trim_end();
+    let last = above.lines().last().unwrap_or_default();
+    let last = last.trim_end_matches(GROWING).trim_end();
     assert!(
         common::wait_until(WAIT, || {
             let shown = screen(daemon, pane);
@@ -486,20 +493,17 @@ fn doorbell_072_an_esc_before_any_output_reads_idle() {
     stays_busy(&untouched, "nobody pressed a key");
     // While Claude Code writes its reply it draws no running-turn line at all,
     // and the log has no answer until the reply's first block is complete.
-    let writing = std::time::Instant::now();
-    let mut line = 0;
-    while writing.elapsed() < Duration::from_secs(4) {
-        line += 1;
-        let reply = format!("● Once upon a time, line {line}");
-        claude_screen(&daemon, &typing, &reply, PROMPT);
-        assert!(
-            !common::wait_until(Duration::from_millis(200), || {
-                card_status(&daemon, &typing) != "thinking"
-            }),
-            "a draft like the prompt while the reply is written, but the card reads {}",
-            card_status(&daemon, &typing)
-        );
-    }
+    let reply = format!("● Once upon a time, line {GROWING}");
+    claude_screen(&daemon, &typing, &reply, PROMPT);
+    let first = screen(&daemon, &typing);
+    assert!(
+        !common::wait_until(Duration::from_secs(4), || {
+            card_status(&daemon, &typing) != "thinking"
+        }),
+        "a draft like the prompt while the reply is written, but the card reads {}",
+        card_status(&daemon, &typing)
+    );
+    assert_ne!(screen(&daemon, &typing), first, "the reply grew meanwhile");
     claude_screen(&daemon, &typing, "● Once upon a time", "and then a sequel");
     stays_busy(&typing, "a draft while the reply is written");
 }

@@ -58,8 +58,14 @@ function leaseState(agent: AgentSession): SendResult | undefined {
   return undefined;
 }
 
+/**
+ * PRD #2829 — what became of a shown terminal whose own connection ended:
+ * being opened again, with what is typed held for it, or not, with nothing held.
+ */
+export type TerminalCut = "reopening" | "lost";
+
 /** Resolve one agent's terminal-input state. */
-export function terminalInputState(agent: AgentSession): TerminalInputState {
+export function terminalInputState(agent: AgentSession, cut?: TerminalCut): TerminalInputState {
   const lease = leaseState(agent);
   if (lease) {
     return {
@@ -78,6 +84,10 @@ export function terminalInputState(agent: AgentSession): TerminalInputState {
   // to say.
   const statusReason = agentStatusInputReason(agent);
   if (statusReason) return { state: undefined, readOnly: true, tone: "blocked", notice: statusReason };
+
+  // Nothing is claimed about the pane: its connection ended, not the pane.
+  if (cut === "reopening") return { state: undefined, readOnly: false, tone: "open", notice: "The connection to this terminal ended. It is being opened again, and what you type is sent once it is back." };
+  if (cut === "lost") return { state: undefined, readOnly: true, tone: "blocked", notice: "The connection to this terminal ended. You can type again once it is back." };
 
   return { state: "applied", readOnly: false, tone: "open" };
 }

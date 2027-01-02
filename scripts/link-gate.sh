@@ -45,7 +45,8 @@
 #                     Also suppresses the mold injection below.
 #   DAD_NO_MOLD=1     keep the default linker even where mold is installed,
 #                     for bisecting a suspected linker difference. Only the
-#                     exact value `1` opts out.
+#                     exact value `1` opts out. To link with rustc's bundled
+#                     rust-lld in a devbox shell, set DAD_LINKER=cc instead.
 #
 # The canonical table is docs/develop/build-gate.md's "Escape hatches"; keep
 # the two in step.
@@ -59,10 +60,19 @@ linker="${DAD_LINKER:-cc}"
 # far less I/O and time, though each link holds more memory than GNU ld, not
 # less (docs/develop/build-gate.md has the numbers).
 #
-# PREPENDED, so a `-fuse-ld` rustc passes itself wins: an official toolchain
-# (1.90 or later) passes `-fuse-ld=lld` for its bundled rust-lld, which is what
-# CI links with. mold therefore applies where rustc passes no `-fuse-ld` of its
-# own, as the nixpkgs rustc in a devbox shell (which ships no rust-lld) does.
+# PREPENDED, so a `-fuse-ld` passed through `-C link-arg` wins.
+#
+# rustc's OWN request for its bundled rust-lld is the exception, and is removed
+# (issue #3123). An official toolchain (1.90 or later) passes
+# `-B<sysroot>/…/gcc-ld -fuse-ld=lld`, which would win over the prepended flag.
+# In a devbox shell, which has that toolchain, this is not about speed: the
+# bundled lld bypasses Nix's `ld` wrapper, the thing that gives a binary its run
+# path into /nix/store, so the desktop binaries link and then cannot start
+# ("cannot open shared object file"). mold in that shell is wrapped, and so is
+# the GNU ld that DAD_NO_MOLD=1 falls back to there. Nothing is removed when the
+# argv holds a second `-fuse-ld`, which is somebody's own `-C link-arg`.
+# Where there is neither mold nor a Nix `cc`, as in CI, nothing is removed and
+# rust-lld links.
 #
 # DETECTED HERE RATHER THAN SET IN RUSTFLAGS, and the difference is a failure
 # mode, not a preference. `-C link-arg=-fuse-ld=mold` in `.cargo/config.toml`
@@ -73,9 +83,34 @@ linker="${DAD_LINKER:-cc}"
 # degrade to working, never fail for a reason the gate invented.
 #
 # DAD_NO_MOLD=1 opts out, for bisecting a suspected linker difference.
-if [ "${DAD_NO_MOLD:-}" != "1" ] && [ -z "${DAD_LINKER:-}" ] \
-   && command -v mold >/dev/null 2>&1; then
-    set -- -fuse-ld=mold "$@"
+use_mold=0
+if [ "${DAD_NO_MOLD:-}" != "1" ] && command -v mold >/dev/null 2>&1; then
+    use_mold=1
+fi
+
+if [ -z "${DAD_LINKER:-}" ]; then
+    if [ "$use_mold" = 1 ] || [ -n "${NIX_CC:-}" ]; then
+        bundled_lld=0
+        fuse_flags=0
+        for arg in "$@"; do
+            case "$arg" in
+                -B*/gcc-ld) bundled_lld=1 ;;
+                -fuse-ld=*) fuse_flags=$((fuse_flags + 1)) ;;
+            esac
+        done
+        # A second -fuse-ld is somebody's own choice and may need that -B.
+        if [ "$bundled_lld" = 1 ] && [ "$fuse_flags" = 1 ]; then
+            args=()
+            for arg in "$@"; do
+                case "$arg" in
+                    -B*/gcc-ld | -fuse-ld=lld) ;;
+                    *) args+=("$arg") ;;
+                esac
+            done
+            set -- ${args[@]+"${args[@]}"}
+        fi
+    fi
+    [ "$use_mold" = 1 ] && set -- -fuse-ld=mold "$@"
 fi
 
 here="$(dirname -- "$0")"

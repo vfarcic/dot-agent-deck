@@ -51,7 +51,7 @@ The app reaches a remote daemon through an ssh tunnel, using the `ssh` program o
 1. **Make ssh to the host work without a prompt, with its host key already trusted.** The app cannot answer ssh's questions, and it has no first-use acceptance: it connects only to a host whose key verifies against your ssh config's trust sources (known-hosts files, a host certificate authority listed there included, or a `KnownHostsCommand`), even when your ssh config would accept a new key. Connect once with `ssh <user>@<host>` and accept the key, then check that `ssh -o BatchMode=yes -o StrictHostKeyChecking=yes <user>@<host> true` exits 0 without asking anything.
 2. **Install the deck on the host.** See [What a remote daemon must already have](#what-a-remote-daemon-must-already-have).
 3. **Add the daemon in the app.** Open **Settings** in the rail, choose **Daemons** and press **Add a daemon**. Fill in [the fields](#the-fields-of-a-remote-daemon), check the suggested **Daemon name**, and press **Add this daemon**. The daemon is added and chosen; later changes to its fields are saved as you make them.
-4. **Press Test connection** in **Settings → Daemons**, with the daemon chosen. When **Daemon socket** is empty, it finds the socket path and saves it once a daemon answers there; if none answers, start the daemon on the host and test again. From a terminal, `dot-agent-deck remote test <name>` runs the same checks ([Remote Environments → Test a remote](../remote-environments.md#test-a-remote)).
+4. **Read what the test says.** With **Daemon socket** empty, the app tests the new daemon at once, finds the socket path and saves it. If no daemon answers, start it on the host and press **Test connection** in **Settings → Daemons**, with the daemon chosen. From a terminal, `dot-agent-deck remote test <name>` runs the same checks ([Remote Environments → Test a remote](../remote-environments.md#test-a-remote)).
 5. **Choose the daemon** in the Dashboard's **Daemon** selector, or choose **All daemons**.
 
 **Check it worked:** **Test connection** reports `<daemon> answered and is compatible with this app.`, and the daemon's Dashboard section lists its agents (or **No agents are running yet**) instead of **Daemon disconnected**.
@@ -66,13 +66,13 @@ The app reaches a remote daemon through an ssh tunnel, using the `ssh` program o
 | **Port** | The ssh port, 1 to 65535. | No, `22` by default |
 | **Key file** | The identity file to offer (`ssh -i`), a path starting with `/` or `~/`, such as `~/.ssh/id_ed25519`. Empty uses ssh's defaults. | No |
 | **Jump host** | A `Host` block in your `~/.ssh/config` to connect through (`ssh -J`). | No |
-| **Daemon socket** | The daemon's attach socket on the host. Leave it empty: **Test connection** fills it in once the daemon answers there. | No |
+| **Daemon socket** | The daemon's attach socket on the host. Leave it empty: the test after **Add this daemon**, or **Test connection**, fills it in once the daemon answers there. | No |
 
 A value the app refuses (a character ssh would misread, a key path that is not absolute, a name another daemon has) shows the reason under the field, and **Test connection** stays disabled until it is fixed.
 
 ## Test connection
 
-**Test connection** checks the chosen daemon (**This machine** or a remote one; **All daemons** has nothing to test) and says what it found in one sentence. The line under it carries the exact versions or error, which is what to include in a bug report. It also lists what your ssh config adds to the tunnel, such as port forwards, and where host keys are checked.
+**Test connection** checks the chosen daemon (**This machine** or a remote one; **All daemons** has nothing to test), or the one you are typing in before you press **Add this daemon**, and says what it found in one sentence. The line under it carries the exact versions or error, which is what to include in a bug report. It also lists what your ssh config adds to the tunnel, such as port forwards, and where host keys are checked.
 
 | Result | What to do |
 | --- | --- |
@@ -139,7 +139,7 @@ Each daemon's Dashboard section has **Stop daemon** while that daemon answers. I
 1. Press **Stop daemon** on the daemon's section header.
 2. The app names where the daemon runs and how many agents it reports. Press **Stop daemon** in the dialog, or **Cancel**.
 
-Agents that come back with their conversation do not hold the stop up ([Interrupted Work → What comes back on its own](../interrupted-work.md#what-comes-back-on-its-own)). While agents that would start over or not come back, or an orchestration, run on the daemon, the stop is refused and the dialog turns into `Stop refused`, as the TUI's **Stop** does: the daemon's reason, one line per agent with what would become of it (such as `reviewer — will not come back`), and `To stop anyway, run: dot-agent-deck daemon stop --force`. Close those agents ([Dashboard → Closing agents and orchestrations](dashboard.md#closing-agents-and-orchestrations)) and press **Stop daemon** again, or run that command on the daemon's computer. The app has no button that stops anyway.
+Agents that come back with their conversation do not hold the stop up ([Interrupted Work → What comes back on its own](../interrupted-work.md#what-comes-back-on-its-own)). While agents that would start over or not come back, or an orchestration, run on the daemon, the stop is refused and the dialog turns into `Stop refused`, as the TUI's **Stop** does: the daemon's reason, one line per agent with what would become of it (such as `reviewer — will not come back`), and the command that stops anyway, `dot-agent-deck daemon stop --force`, which for a remote daemon has to run on its host. Close those agents ([Dashboard → Closing agents and orchestrations](dashboard.md#closing-agents-and-orchestrations)) and press **Stop daemon** again, or run that command on the daemon's computer: here it would act on this machine's daemon. The app has no button that stops anyway.
 
 When the daemon cannot answer whether a stop is safe, the app stops nothing and the dialog says `The deck could not check whether a stop is safe, so it stopped nothing.` Try again; if the daemon still does not answer, `dot-agent-deck daemon stop --force` on its machine prints the command that ends it. A remote daemon too old to be stopped from the app shows **Stop daemon** greyed out or gets that answer: stop it with `dot-agent-deck daemon stop` on its machine, or [upgrade it](#upgrade-a-remote-daemon).
 

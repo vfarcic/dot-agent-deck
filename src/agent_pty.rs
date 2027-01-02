@@ -601,7 +601,22 @@ pub const ORCHESTRATION_ROLE_INDEX_MAX: usize = 256;
 /// `synthesize_from_bucket_metadata` allocates a placeholder vec of
 /// `max_index + 1` length). Both are wire-boundary checks so every
 /// downstream consumer is protected without per-call-site validation.
-pub fn validate_tab_membership(mut tm: TabMembership) -> Option<TabMembership> {
+pub fn validate_tab_membership(tm: TabMembership) -> Option<TabMembership> {
+    validate_tab_membership_as(tm, is_valid_orchestration_cwd)
+}
+
+/// [`validate_tab_membership`] for a membership a daemon reported. That daemon
+/// checked the folder by its own system's rule, and it may run on another one,
+/// so a whole path of either kind is taken ([`is_valid_reported_cwd`],
+/// PRD #2829).
+pub fn validate_reported_tab_membership(tm: TabMembership) -> Option<TabMembership> {
+    validate_tab_membership_as(tm, is_valid_reported_cwd)
+}
+
+fn validate_tab_membership_as(
+    mut tm: TabMembership,
+    valid_cwd: fn(&str) -> bool,
+) -> Option<TabMembership> {
     if !is_valid_display_name(tm.name()) {
         return None;
     }
@@ -625,7 +640,7 @@ pub fn validate_tab_membership(mut tm: TabMembership) -> Option<TabMembership> {
             return None;
         }
         if let Some(c) = orchestration_cwd.as_deref()
-            && !is_valid_orchestration_cwd(c)
+            && !valid_cwd(c)
         {
             return None;
         }
@@ -675,6 +690,14 @@ pub fn validate_tab_membership(mut tm: TabMembership) -> Option<TabMembership> {
 /// front instead.
 pub fn is_valid_orchestration_cwd(value: &str) -> bool {
     is_valid_cwd(value) && is_absolute_project_path(value)
+}
+
+/// [`is_valid_orchestration_cwd`] for a folder on a daemon's machine, as that
+/// daemon reported it: absolute on Unix or on Windows, whichever this is
+/// (PRD #2829). By this machine's rule, a Linux client took a Windows daemon's
+/// teams for agents of no team.
+pub fn is_valid_reported_cwd(value: &str) -> bool {
+    is_valid_cwd(value) && (is_posix_absolute_path(value) || is_windows_absolute_path(value))
 }
 
 /// Whether `value` is an absolute project-root path **on this platform** — the
@@ -822,8 +845,8 @@ pub fn validate_orchestration_surface(
         return None;
     }
     // `cwd` drives `load_project_config` and keys the bucket; require a valid
-    // absolute path free of control bytes.
-    if !is_valid_orchestration_cwd(&surface.cwd) {
+    // absolute path free of control bytes, on the daemon's machine.
+    if !is_valid_reported_cwd(&surface.cwd) {
         return None;
     }
     // Issue #868: `orchestration_id` has the identical
@@ -3084,6 +3107,13 @@ struct AgentBusState {
     /// repaints the alternate one in place, and the TUI's cannot-scroll notice
     /// then calls the pane one with nothing to scroll.
     ring_start_modes: ReplayModes,
+    /// PRD #2829: whether a resize keeps the screen it empties the ring of
+    /// ([`crate::replay_screen`]). On Windows, where the console may not draw
+    /// it again.
+    keeps_screen: bool,
+    /// The bytes that draw the screen as it stood where the ring starts. Empty
+    /// where nothing was kept, and once the ring has dropped its oldest bytes.
+    ring_start_screen: Vec<u8>,
     /// PRD #1666 part 3, round 5-wake (plan §2.2): whether the frame parsed
     /// from this stream was drawn for the PTY's current geometry. Kept under
     /// the same lock as the ring so a layout edge's ioctl and the bytes around
@@ -3161,19 +3191,46 @@ pub enum ShellReaderChange {
 
 impl AgentBusState {
     /// The replay a fresh reader parses: the modes in force at the ring's first
-    /// byte (issue #1537), then the ring. The preamble is empty for a stream
-    /// whose tracked modes are all at their defaults.
+    /// byte (issue #1537) and the screen kept there, then the ring. Nothing
+    /// precedes the ring for a stream whose tracked modes are all at their
+    /// defaults and whose screen was not kept.
     fn snapshot(&self) -> Vec<u8> {
-        let mut snapshot = self.ring_start_modes.preamble();
+        let mut snapshot = self
+            .ring_start_modes
+            .preamble_with_screen(&self.ring_start_screen);
         snapshot.extend(self.scrollback.iter().copied());
         snapshot
     }
 
     fn clear_ring(&mut self) {
         self.scrollback.clear();
+        self.ring_start_screen.clear();
         // Issue #1537: the ring now starts where the stream is, so it starts in
         // whatever modes the stream is in.
         self.ring_start_modes = self.live_modes.clone();
+    }
+
+    /// PRD #2829: [`Self::clear_ring`] for a resize to `rows` × `cols`, which
+    /// keeps the screen where [`Self::keeps_screen`] says so.
+    fn clear_ring_for_resize(&mut self, rows: u16, cols: u16) {
+        let screen = if self.keeps_screen {
+            let ring = self.scrollback.make_contiguous();
+            let (skipped, tail) = ring.split_at(crate::replay_screen::tail_start(ring.len()));
+            let start = if skipped.is_empty() {
+                self.ring_start_modes
+                    .preamble_with_screen(&self.ring_start_screen)
+            } else {
+                let mut modes = self.ring_start_modes.clone();
+                modes.feed(skipped);
+                modes.preamble()
+            };
+            let output = start.iter().chain(tail.iter()).copied();
+            crate::replay_screen::after_resize(output, self.size, (rows, cols))
+        } else {
+            Vec::new()
+        };
+        self.clear_ring();
+        self.ring_start_screen = screen;
     }
 }
 
@@ -3225,6 +3282,8 @@ impl AgentBus {
                 scrollback: VecDeque::new(),
                 live_modes: ReplayModes::default(),
                 ring_start_modes: ReplayModes::default(),
+                keeps_screen: cfg!(windows),
+                ring_start_screen: Vec::new(),
                 evidence: crate::evidence_state::EvidenceState::new(profile, rows, cols),
                 release: crate::release_scanner::ReleaseCapture::start(rows, cols),
                 output_hook,
@@ -3515,7 +3574,7 @@ impl AgentBus {
         let transition = state.evidence.push(&arc, |at| {
             let mut modes = modes_before;
             modes.feed(&arc[..at]);
-            modes.screen_preamble()
+            modes.preamble()
         });
         let evidence_ns = u64::try_from(held.elapsed().as_nanos()).unwrap_or(u64::MAX);
         let release = state.release.push(&arc);
@@ -3559,6 +3618,7 @@ impl AgentBus {
             // be carried by the ring's start state instead.
             let evicted: Vec<u8> = state.scrollback.drain(..excess).collect();
             state.ring_start_modes.feed(&evicted);
+            state.ring_start_screen.clear();
         }
         #[cfg(test)]
         let pushed = Arc::clone(&arc);
@@ -3732,7 +3792,9 @@ impl AgentBus {
     /// [`AgentPtyRegistry::resize`] so the next attach-replay snapshot only
     /// covers bytes written at the new (rows, cols) — without this, a single
     /// snapshot could span multiple dimension epochs and the early bytes
-    /// would be parsed at the wrong width.
+    /// would be parsed at the wrong width. On Windows the screen as it stood
+    /// is kept, laid out for the new size, because nothing may draw it again
+    /// (PRD #2829, [`crate::replay_screen`]).
     ///
     /// Both run under the `state` mutex `push` takes, so no byte the child
     /// writes in answer to the SIGWINCH can be pushed before the clear: the
@@ -3758,7 +3820,7 @@ impl AgentBus {
         resize()?;
         #[cfg(test)]
         self.run_between_resize_and_clear();
-        state.clear_ring();
+        state.clear_ring_for_resize(rows, cols);
         // PRD #1666 part 3 (Q35-18a): under the output lock, so the size
         // change sits at its place among the queries the hook notes.
         self.input.size_change(Instant::now());
@@ -4899,6 +4961,14 @@ pub const PTY_WRITE_STALL_BOUND: Duration = Duration::from_secs(10);
 /// with no gap failed 1 of 3, a 50 ms gap passed 2 of 2 and 300 ms passed 3 of
 /// 3 (design §7.7).
 pub const REPAINT_NUDGE_GAP: Duration = Duration::from_millis(300);
+
+/// PRD #2829: how long after its start an agent may still miss a new size, and
+/// so what [`AgentPtyRegistry::repeat_early_resize`] covers.
+const EARLY_RESIZE_WINDOW: Duration = Duration::from_secs(10);
+
+/// PRD #2829: when an early size is told again, after it was applied. Twice,
+/// because how long an agent takes to listen depends on the machine.
+const EARLY_RESIZE_REPEATS: [Duration; 2] = [Duration::from_secs(3), Duration::from_secs(8)];
 
 /// Overrides [`REPAINT_NUDGE_GAP`], in milliseconds.
 pub const ENV_REPAINT_NUDGE_GAP_MS: &str = "DOT_AGENT_DECK_REPAINT_NUDGE_GAP_MS";
@@ -9368,6 +9438,13 @@ pub struct AgentPtyRegistry {
     /// narrower, in milliseconds ([`REPAINT_NUDGE_GAP`], or
     /// [`ENV_REPAINT_NUDGE_GAP_MS`]).
     repaint_nudge_gap_ms: AtomicU64,
+    /// PRD #2829: when [`Self::repeat_early_resize`] tells an agent its size
+    /// again. Empty where a program hears of a size it was given before it
+    /// listened: on Unix the size is the terminal's, and a program reads it
+    /// when it starts to draw.
+    early_resize_repeats: Mutex<Vec<Duration>>,
+    /// The agents whose early size is still to be told again.
+    early_resizes: Mutex<std::collections::HashSet<String>>,
     /// The hook-ingestion socket this registry's daemon is bound to, injected
     /// into spawned children as [`DOT_AGENT_DECK_SOCKET`]. `None` for a
     /// registry with no owning daemon (in-process unit tests), in which case
@@ -9594,6 +9671,11 @@ mod replacement_tests;
 #[cfg(all(test, unix))]
 #[path = "agent_pty_report_tests.rs"]
 mod report_tests;
+
+/// PRD #2829: what a viewer that attaches after a resize is shown.
+#[cfg(test)]
+#[path = "agent_pty_kept_screen_tests.rs"]
+mod kept_screen_tests;
 
 /// PRD #1666 part 3 (Q35-06): the input epoch on the real writer, output hook
 /// and retirement paths.
@@ -12137,6 +12219,12 @@ impl AgentPtyRegistry {
                     .and_then(|v| v.trim().parse().ok())
                     .unwrap_or(REPAINT_NUDGE_GAP.as_millis() as u64),
             ),
+            early_resize_repeats: Mutex::new(if cfg!(windows) {
+                EARLY_RESIZE_REPEATS.to_vec()
+            } else {
+                Vec::new()
+            }),
+            early_resizes: Mutex::new(std::collections::HashSet::new()),
             hook_socket: Mutex::new(None),
             ended_role_broadcast: Mutex::new(None),
             attach_endpoint: Mutex::new(AttachEndpoint::NotConfigured),
@@ -19927,6 +20015,61 @@ impl AgentPtyRegistry {
         });
     }
 
+    /// PRD #2829: tell an agent its size again when it got a new one while it
+    /// was starting.
+    ///
+    /// The desktop app starts every agent at 80 columns and gives it the size
+    /// of its pane when that pane attaches, moments later. On Windows a console
+    /// program hears of a new size through an event, which one that is not
+    /// reading its console yet never sees: Claude Code then drew 80 columns in
+    /// a pane of 220 until the window was resized (1 start in 7 on a real
+    /// machine). So a size applied in an agent's first
+    /// [`EARLY_RESIZE_WINDOW`] is repeated by a [`Self::nudge_repaint`] after
+    /// each of [`EARLY_RESIZE_REPEATS`]; an agent that heard it the first time
+    /// draws the same thing again. Once per agent, however many sizes its pane
+    /// went through, since a repeat tells the size of that moment.
+    pub fn repeat_early_resize(self: &Arc<Self>, agent_id: &str) {
+        let repeats = self.early_resize_repeats.lock().unwrap().clone();
+        if repeats.is_empty() || tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let early = {
+            let inner = self.inner.lock();
+            inner.agents.get(agent_id).is_some_and(|agent| {
+                agent.geometry_changes > 0
+                    && agent.spawned_at.is_some_and(|at| {
+                        (chrono::Utc::now() - at)
+                            .to_std()
+                            .is_ok_and(|age| age < EARLY_RESIZE_WINDOW)
+                    })
+            })
+        };
+        if !early
+            || !self
+                .early_resizes
+                .lock()
+                .unwrap()
+                .insert(agent_id.to_string())
+        {
+            return;
+        }
+        let registry = Arc::downgrade(self);
+        let agent_id = agent_id.to_string();
+        tokio::spawn(async move {
+            let applied = tokio::time::Instant::now();
+            for after in repeats {
+                tokio::time::sleep_until(applied + after).await;
+                let Some(registry) = registry.upgrade() else {
+                    return;
+                };
+                registry.nudge_repaint(&agent_id);
+            }
+            if let Some(registry) = registry.upgrade() {
+                registry.early_resizes.lock().unwrap().remove(&agent_id);
+            }
+        });
+    }
+
     /// Whether a repaint nudge for `agent_id` is in flight: its pane may be
     /// one column narrower, or about to be.
     pub fn repaint_nudge_in_flight(&self, agent_id: &str) -> bool {
@@ -24889,6 +25032,34 @@ mod tests {
         assert!(!is_windows_absolute_path(r"\proj"));
         // Not a drive letter.
         assert!(!is_windows_absolute_path("1:/proj"));
+    }
+
+    /// PRD #2829: what a daemon reports is a path on its machine. A client on
+    /// Linux or macOS keeps a Windows daemon's team, and a relative folder or
+    /// one with control bytes is refused as before.
+    #[test]
+    fn a_reported_team_keeps_the_folder_of_the_daemons_machine() {
+        let team = |cwd: &str| TabMembership::Orchestration {
+            name: "team".into(),
+            role_index: 0,
+            role_name: "lead".into(),
+            is_start_role: true,
+            orchestration_cwd: Some(cwd.into()),
+            display_title: None,
+            orchestration_id: None,
+        };
+        for cwd in [r"C:\Users\dev\app", r"\\server\share\app", "/home/dev/app"] {
+            assert!(
+                validate_reported_tab_membership(team(cwd)).is_some(),
+                "{cwd}"
+            );
+        }
+        for cwd in ["app", "C:app", "C:\\app\x1b[31m", ""] {
+            assert!(
+                validate_reported_tab_membership(team(cwd)).is_none(),
+                "{cwd:?}"
+            );
+        }
     }
 
     /// The platform composition: Unix stays byte-for-byte on the historical
@@ -36963,6 +37134,62 @@ mod spawn_tests {
         registry.shutdown_all();
     }
 
+    /// PRD #2829: an agent whose pane gave it its size while it was starting
+    /// is told that size again, twice, and keeps it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_size_given_while_an_agent_starts_is_told_again() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        registry.repaint_nudge_gap_ms.store(60, Ordering::Relaxed);
+        *registry.early_resize_repeats.lock().unwrap() =
+            vec![Duration::from_millis(100), Duration::from_millis(500)];
+        let id = spawn_focus_agent(&registry);
+        registry.repeat_early_resize(&id);
+        assert!(
+            registry.early_resizes.lock().unwrap().is_empty(),
+            "the size it started with needs no repeating"
+        );
+        let _viewer = attach_for(&registry, &id, Some((40, 200)), None);
+        registry.repeat_early_resize(&id);
+        registry.repeat_early_resize(&id);
+
+        // Each repeat is one narrowing by a column, which the program hears of,
+        // and the way back.
+        let (mut narrowed, mut was) = (0, (40, 200));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !registry.early_resizes.lock().unwrap().is_empty()
+            || registry.repaint_nudge_in_flight(&id)
+        {
+            assert!(Instant::now() < deadline, "the repeats must end");
+            let now = kernel_size(&registry, &id);
+            narrowed += usize::from(now == (40, 199) && was != now);
+            was = now;
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert_eq!(narrowed, 2);
+        assert_eq!(kernel_size(&registry, &id), (40, 200));
+        registry.shutdown_all();
+    }
+
+    /// PRD #2829: an agent that has been up for a while hears of a new size
+    /// itself, so nothing is repeated for it.
+    #[tokio::test]
+    async fn a_size_given_to_a_running_agent_is_not_told_again() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        *registry.early_resize_repeats.lock().unwrap() = vec![Duration::from_millis(1)];
+        let id = spawn_focus_agent(&registry);
+        registry
+            .inner
+            .lock()
+            .agents
+            .get_mut(&id)
+            .unwrap()
+            .spawned_at = Some(chrono::Utc::now() - chrono::Duration::minutes(1));
+        let _viewer = attach_for(&registry, &id, Some((40, 200)), None);
+        registry.repeat_early_resize(&id);
+        assert!(registry.early_resizes.lock().unwrap().is_empty());
+        registry.shutdown_all();
+    }
+
     /// PRD #1105 — the last-focused client's viewer decides both axes, a later
     /// claim switches it, and an unfocused client's resize changes nothing.
     #[test]
@@ -37522,10 +37749,10 @@ mod spawn_tests {
     /// The replay [`probe_004_the_output_hook_changes_no_published_or_replayed_byte`]
     /// gets, recorded with the hook's one call in `push_timed` removed (the push
     /// path as it was at `78a4652c`): the preamble for the modes in force at the
-    /// clear, which carries no mode 2004, then the ring.
-    const PROBE_004_GOLDEN_REPLAY: &[u8] = b"\x1b[?1049h\x1b[?1006h\x1b[2J\x1b[Hredrawn\x1b[?2004l\x1b[?2004h more\x1bcreset\r\n\x1b[?2004hlast";
+    /// clear, which carries mode 2004 since PRD #2829, then the ring.
+    const PROBE_004_GOLDEN_REPLAY: &[u8] = b"\x1b[?1049h\x1b[?1006h\x1b[?2004h\x1b[2J\x1b[Hredrawn\x1b[?2004l\x1b[?2004h more\x1bcreset\r\n\x1b[?2004hlast";
 
-    /// Scenario: Push an agent's output that turns the alternate screen and bracketed paste on with the sequence split across two pushes, puts `?2004l` as text in an OSC title, and then, across a ring clear, a resize edge and a nudge edge, turns bracketed paste off and on and resets the terminal. Every push reaches a subscriber byte for byte, the replay snapshot is the one recorded before the output hook existed, and the hook's tracker follows mode 2004 as `vt100` does over the whole stream, across the edges.
+    /// Scenario: Push an agent's output that turns the alternate screen and bracketed paste on with the sequence split across two pushes, puts `?2004l` as text in an OSC title, and then, across a ring clear, a resize edge and a nudge edge, turns bracketed paste off and on and resets the terminal. Every push reaches a subscriber byte for byte, the replay snapshot is the one recorded without the output hook, and the hook's tracker follows mode 2004 as `vt100` does over the whole stream, across the edges.
     #[spec("inbox/probe/004")]
     #[test]
     fn probe_004_the_output_hook_changes_no_published_or_replayed_byte() {

@@ -983,6 +983,50 @@ fn foreign_task(name: &str) -> Result<Option<String>, String> {
     }
 }
 
+/// The program the registered task `name` starts, or `None` when there is no
+/// such task.
+fn registered_task_program(name: &str) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        crate::platform::task_scheduler::definition(name)
+            .map_err(|e| format!("could not read task {name}: {e}"))?
+            .map(|xml| {
+                task_xml_program(&xml).ok_or_else(|| format!("task {name} names no program"))
+            })
+            .transpose()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = name;
+        Ok(None)
+    }
+}
+
+/// The `<Command>` of a task definition [`render_task_xml`] rendered, as the text
+/// it was rendered from, without the quotes a path with spaces gets.
+#[cfg(any(windows, test))]
+fn task_xml_program(xml: &str) -> Option<String> {
+    let (_, rest) = xml.split_once("<Command>")?;
+    let (command, _) = rest.split_once("</Command>")?;
+    let command = command
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&");
+    Some(command.trim().trim_matches('"').to_string())
+}
+
+/// Whether the task's `program` is the file `this`. Windows ignores case, and one
+/// that is gone is compared by its name.
+fn is_same_program(program: &str, this: &Path) -> bool {
+    let spelled = |path: &Path| {
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        crate::platform::paths::without_verbatim_prefix(&path.to_string_lossy()).to_lowercase()
+    };
+    spelled(Path::new(program)) == spelled(this)
+}
+
 /// What to do about a task this command will not touch.
 fn task_removal_advice(name: &str) -> String {
     format!(
@@ -1108,7 +1152,10 @@ async fn install_task_scheduler(
             }
             if !wait_for_daemon().await {
                 return Err(format!(
-                    "task {name} was started, but no daemon answered at {} in time. Check \
+                    "task {name} was started, but no daemon answered at {} in time. The task \
+                     runs only while this user is signed in to Windows on its desktop, and an \
+                     ssh session does not count: if the user is not, sign in there once and the \
+                     daemon starts by itself. Otherwise check \
                      `schtasks /Query /TN {name} /V /FO LIST` and daemon.log in the state \
                      directory (%LOCALAPPDATA%\\dot-agent-deck unless \
                      DOT_AGENT_DECK_STATE_DIR is set)",
@@ -1280,8 +1327,32 @@ async fn install_launchd(file: &Path, changed: bool) -> Result<(), String> {
 
 /// `dot-agent-deck daemon uninstall`. Removes the service so it no longer
 /// starts, and leaves a running daemon running.
-pub async fn run_uninstall() -> Result<(), String> {
+///
+/// With `only_this_program`, which the Windows app's uninstaller asks for
+/// (`desktop/src-tauri/windows/installer-hooks.nsh`), a logon task that runs
+/// another copy than the one answering this is left alone. Only Windows can
+/// say so yet, and elsewhere it is refused.
+pub async fn run_uninstall(only_this_program: bool) -> Result<(), String> {
     let manager = ServiceManager::for_this_platform().ok_or_else(unsupported)?;
+    if only_this_program {
+        if manager != ServiceManager::TaskScheduler {
+            return Err("--only-this-program is for the Windows logon task".into());
+        }
+        let name = task_name(&windows_user()?);
+        let program = registered_task_program(&name)?;
+        let this = std::env::current_exe().map_err(|e| format!("could not find myself: {e}"))?;
+        match program {
+            Some(program) if is_same_program(&program, &this) => {}
+            Some(program) => {
+                println!("left alone: task {name} runs {program}");
+                return Ok(());
+            }
+            None => {
+                println!("not installed: no task {name}");
+                return Ok(());
+            }
+        }
+    }
     let home = crate::platform::paths::home_dir();
     let file = manager.service_file(&home, crate::platform::paths::xdg_config_home().as_deref());
     let still_running = match manager {
@@ -1832,6 +1903,31 @@ mod tests {
         }
     }
 
+    /// Scenario: the program of a rendered logon task is read back for a path with
+    /// spaces and an ampersand, and compared with this copy's: the same file in
+    /// another case is this copy, and one in another folder is not.
+    #[test]
+    fn a_logon_task_is_this_copys_only_when_it_runs_this_file() {
+        for binary in [
+            r"C:\Users\R&D me\AppData\Local\DOT Deck\dot-agent-deck.exe",
+            r"C:\tools\dot-agent-deck.exe",
+        ] {
+            let spec = ServiceSpec {
+                binary: binary.into(),
+                env: Vec::new(),
+            };
+            let xml = render_task_xml(&spec, "S-1-5-21-1", Path::new(r"C:\Users\me")).unwrap();
+            let program = task_xml_program(&xml).unwrap();
+            assert_eq!(program, binary);
+            assert!(is_same_program(&program, Path::new(&binary.to_uppercase())));
+            assert!(!is_same_program(
+                &program,
+                Path::new(r"C:\other\dot-agent-deck.exe")
+            ));
+        }
+        assert_eq!(task_xml_program("<Task></Task>"), None);
+    }
+
     /// Uninstall deletes the task and never `/End`s it: ending it would stop
     /// the running supervisor, which the Unix paths never do to a running
     /// service.
@@ -1912,6 +2008,11 @@ mod tests {
             "the user's own task must stay theirs to update: {:?}",
             crate::platform::task_scheduler::security_descriptor(&name)
         );
+        assert_eq!(
+            registered_task_program(&name),
+            Ok(Some(spec.binary.clone()))
+        );
+        assert_eq!(registered_task_program(&format!("{name}-none")), Ok(None));
 
         let mut query = schtasks_query(&name);
         query.push("/XML".into());

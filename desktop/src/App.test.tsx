@@ -473,7 +473,8 @@ describe("DeckShell", () => {
 
   it("applies each appearance choice to the document root, and System CLEARS the attribute", async () => {
     const store = settingsStore();
-    render(<DeckShell runtime={runtime({ getSettings: store.getSettings, saveSettings: store.saveSettings })} />);
+    const setWindowTheme = vi.fn(async () => undefined);
+    render(<DeckShell runtime={runtime({ getSettings: store.getSettings, saveSettings: store.saveSettings, setWindowTheme })} />);
     fireEvent.click(screen.getByTestId("open-settings"));
 
     // System is the default, and it must leave no attribute at all — there is
@@ -492,6 +493,8 @@ describe("DeckShell", () => {
     fireEvent.click(screen.getByRole("radio", { name: /System/ }));
     await waitFor(() => expect(document.documentElement.hasAttribute("data-theme")).toBe(false));
     expect(store.current.appearance.mode).toBe("system");
+    // PRD #2829: the title bar, which the system draws, is told each choice too.
+    expect(setWindowTheme.mock.calls.map(([mode]: unknown[]) => mode)).toEqual(["system", "dark", "light", "system"]);
   });
 
   it("round-trips the appearance choice through the bridge and restores it on a remount", async () => {

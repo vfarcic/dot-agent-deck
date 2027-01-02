@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use std::io::Error as IoError;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::{mem, ptr};
 use winapi::shared::minwindef::DWORD;
@@ -51,11 +51,23 @@ fn load_conpty() -> ConPtyFuncs {
     // We prefer to use a sideloaded conpty.dll and openconsole.exe host deployed
     // alongside the application.  We check for this after checking for kernel
     // support so that we don't try to proceed and do something crazy.
-    if let Ok(sideloaded) = ConPtyFuncs::open(Path::new("conpty.dll")) {
-        sideloaded
-    } else {
-        kernel
+    //
+    // Patched (VENDORED.md): by its full path, and only with both files there.
+    // By its bare name Windows also takes one from the working directory and
+    // from PATH.
+    match sideloaded_conpty().map(|dll| ConPtyFuncs::open(&dll)) {
+        Some(Ok(sideloaded)) => sideloaded,
+        _ => kernel,
     }
+}
+
+/// Patched (VENDORED.md): the `conpty.dll` in the running program's own folder,
+/// when the `OpenConsole.exe` it starts is there too.
+fn sideloaded_conpty() -> Option<PathBuf> {
+    let program = std::env::current_exe().ok()?;
+    let folder = program.parent().filter(|folder| folder.is_absolute())?;
+    let dll = folder.join("conpty.dll");
+    (dll.is_file() && folder.join("OpenConsole.exe").is_file()).then_some(dll)
 }
 
 lazy_static! {

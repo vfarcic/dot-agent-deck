@@ -49,6 +49,9 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 
+/// PRD #2829: what the wrapper answers a program that asks about pastes.
+#[cfg(any(windows, test))]
+mod paste_questions;
 /// PRD #164 item 6: the wrapper's runtime on Windows.
 #[cfg(windows)]
 mod windows;

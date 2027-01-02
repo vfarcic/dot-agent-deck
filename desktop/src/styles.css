@@ -742,7 +742,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 /* Issue #1042 — the terminal's own delivery state, pinned under the pane it
    describes. A blocked pane dims its terminal so the disabled input reads as
    disabled rather than as an agent that has gone quiet. */
-.terminal-input-status { flex: 0 0 auto; margin: 0; padding: 5px 9px 6px; display: flex; align-items: flex-start; gap: 5px; border-top: 1px solid var(--shell-line); background: var(--shell); font-size: var(--text-base); line-height: 1.35; }
+.terminal-input-status { flex: 0 0 auto; margin: 0; padding: 5px 9px 6px; display: flex; align-items: flex-start; gap: 5px; border-top: 1px solid var(--shell-line); background: var(--shell); color: var(--shell-ink); font-size: var(--text-base); line-height: 1.35; }
 .terminal-input-status svg { flex: 0 0 auto; margin-top: 1px; }
 .terminal-input-status.is-blocked { color: var(--status-error); }
 .terminal-viewport[aria-disabled="true"] { opacity: .62; }
@@ -753,10 +753,14 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
    measure than the other empty panels because it carries a sentence rather than
    a label. */
 .terminal-absent { padding: 12px 18px; }
+/* PRD #2829 — it can hold the keyboard for the terminal it replaced, and has nothing to press. */
+.terminal-absent:focus { outline: none; }
 .terminal-absent span { max-width: 52ch; font-size: var(--text-base); line-height: 1.5; }
 .button.compact { padding: 3px 9px; font-size: var(--text-base); gap: 4px; }
 
 .terminal-host .xterm { height: 100%; }
+/* PRD #2829 — xterm's text field under a right click; `!important` because xterm sets its place inline. */
+.terminal-host.holds-menu-field .xterm-helper-textarea { left: var(--menu-x) !important; top: var(--menu-y) !important; width: 20px !important; height: 20px !important; }
 /* xterm's stylesheet paints this layer #000, which shows as a strip below the last full row; the theme's background covers only the rows. */
 .terminal-host .xterm .xterm-viewport { background-color: var(--terminal); }
 .terminal-host .xterm-viewport { scrollbar-color: var(--shell-thumb) var(--terminal); scrollbar-width: thin; }
@@ -1639,8 +1643,9 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
    leave, which is a pane with no terminal in it at all. */
 [data-presentation="overlay"] .agent-panel { min-height: 0; height: auto; max-height: none; flex: 1 1 auto; display: flex; }
 [data-presentation="overlay"] .agent-tabs { display: flex; }
-/* PRD #3014 — the pane's two panels in one box. The terminal gives the box its size whichever tab is selected, so switching never resizes it; Brief is laid over it and scrolls on its own. */
-.agent-panels { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+/* PRD #3014 — the pane's two panels in one box, whose size is the same whichever tab is selected, so switching never resizes the terminal; Brief is laid over it and scrolls on its own.
+   The box takes what the window leaves and not the terminal's own height: a grid taller than the box (the window was just made smaller, or a larger client has the focus) otherwise squeezes the rows around it, and the Brief jumps when the new grid comes (#3136). The 100px are its share where the window is too small for all the rows: in the smallest window at 200% they leave the terminal and the Brief some 60px, and a basis of 0 leaves 27px. */
+.agent-panels { position: relative; flex: 1 1 100px; min-height: 0; display: flex; flex-direction: column; }
 .agent-panel.is-behind, .agent-brief.is-behind { visibility: hidden; }
 .agent-brief { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; padding: 10px 12px 0; background: var(--canvas); color: var(--ink); }
 .agent-brief .fleet-view { min-height: 100%; box-sizing: border-box; padding: 0; }

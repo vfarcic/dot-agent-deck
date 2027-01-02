@@ -863,7 +863,7 @@ fn push_line(out: &mut Vec<Line<'static>>, line: &PlanLine, width: usize, style:
         PlanLine::Text(text) => ("", text.as_str(), style),
         PlanLine::Command(command) => ("  ", command.as_str(), Style::default().fg(Color::Cyan)),
     };
-    let clean = crate::untrusted_text::strip_control_and_bidi(text, false);
+    let clean = crate::untrusted_text::one_safe_line(text);
     for row in wrap(&clean, width.saturating_sub(indent.len())) {
         out.push(Line::styled(format!("{indent}{row}"), style));
     }

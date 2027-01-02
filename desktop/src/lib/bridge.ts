@@ -1,3 +1,5 @@
+import type { TerminalCut } from "./terminalInput";
+import { commandsHere } from "./cliProgram";
 import { createFixtureFleet, briefScene, fixtureBrief, FIXTURE_BRIEF_AGENT, DOCS_TRUST_CHANGE, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_CANNOT_RESUME, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureInstalledAgents, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, fixtureStopQuestionAsked, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, nextFixtureAgentId, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
 import { crowdedNewAgentDirectory, crowdedNewAgentOrchestrations } from "../data/fixtureCrowded";
 import { actionErrorFrom, LaunchCleanupError, startDaemonErrorFrom } from "./actionError";
@@ -13,6 +15,7 @@ import { ambiguousOrchestrationReason } from "./newAgent";
 import { clampZoom, DEFAULT_ZOOM } from "./zoom";
 import type { DeckReport, DeckStatus, PlannedDeck, UpgradeAllEvent, UpgradeAllPlan, UpgradeAllReport } from "./upgradeAll";
 import { UPGRADE_ALREADY_RUNNING, upgradeEndedDeckSessions, type UpgradeChoice, type UpgradeEvent, type UpgradeOffer, type UpgradeOutcome, type UpgradeProgressEvent, type UpgradeDecisionEvent, type UpgradeStopSet } from "./upgrade";
+import { isAbsolutePath, pathName } from "./windowsCommand";
 import type { PendingQuestionDto } from "./pendingQuestion";
 import { pullRequestFromDto } from "./pullRequest";
 import type { ProjectTrust, ProjectTrustTarget } from "./projectTrust";
@@ -563,6 +566,8 @@ export interface TerminalAttachResult {
    */
   appliedRows?: number;
   appliedCols?: number;
+  /** PRD #2829 — how many bytes of output the daemon replays first. Absent against a daemon that does not say, and on a reused session. */
+  replayBytes?: number;
 }
 
 /**
@@ -735,8 +740,17 @@ export interface RemoteEndpointDto {
    * cannot be derived — OpenSSH expands neither `~` nor an environment variable
    * on the remote side of `-L` — so a row without one is storable and not
    * connectable, and Test connection is what discovers it.
+   *
+   * On a Windows host it is a named pipe, and there it is not needed to
+   * connect: the host's own deck knows its default (PRD #2829).
    */
   socket?: string;
+  /** The host's platform as the deck list records it, e.g. `windows-amd64`. */
+  platform?: string;
+  /** The deck to run on a Windows host, when one is recorded. */
+  windows_binary?: string;
+  /** The deck to run on a Unix host, when one is recorded (a Homebrew install). */
+  binary?: string;
   user?: string;
 }
 
@@ -745,12 +759,13 @@ export interface RemoteEndpointDto {
  * but its `id` and its `name` — in the order {@link endpointsFingerprint} reads them. A change
  * to any of them names a different deck or a different route to it: `host`,
  * `user` and `port` pick the machine, `socket` the deck on it, and `identity`
- * and `jump` how SSH gets there.
+ * and `jump` how SSH gets there. `platform`, `windows_binary` and `binary`
+ * decide how the deck is reached and what is run there (PRD #2829).
  *
  * `name` is deliberately not here (issue #1426): renaming a deck keeps it the
  * same deck, so a rename must not re-establish the fleet.
  */
-export const REMOTE_ADDRESS_FIELDS = ["host", "user", "port", "socket", "identity", "jump"] as const satisfies readonly (keyof RemoteEndpointDto)[];
+export const REMOTE_ADDRESS_FIELDS = ["host", "user", "port", "socket", "identity", "jump", "platform", "windows_binary", "binary"] as const satisfies readonly (keyof RemoteEndpointDto)[];
 
 /** How the app picks its light/dark palette. What it does is PRD #743's. */
 export type AppearanceMode = "system" | "light" | "dark";
@@ -948,6 +963,9 @@ function normalizeRemoteEndpoint(value: unknown): RemoteEndpointDto | undefined 
     name_digest: optional("name_digest"),
     port: typeof record.port === "number" && Number.isInteger(record.port) && record.port > 0 && record.port <= 65535 ? record.port : DEFAULT_SSH_PORT,
     socket: optional("socket"),
+    platform: optional("platform"),
+    windows_binary: optional("windows_binary"),
+    binary: optional("binary"),
     user: optional("user"),
   };
 }
@@ -1028,6 +1046,13 @@ export interface EndpointTestReportDto {
    * it into a row that has none.
    */
   discoveredSocket?: string;
+  /**
+   * The host's platform, when the row's was missing or wrong (PRD #2829). The
+   * panel writes it into the row, with {@link windowsBinary} beside it.
+   */
+  platform?: string;
+  /** The deck the probe found on a Windows host whose row names none. */
+  windowsBinary?: string;
   /**
    * Whether `forwards` and `knownHosts` are answers or absences. `false` means
    * the one `ssh -G` resolution behind both did not run or could not be read,
@@ -1119,6 +1144,13 @@ type TerminalListener = (event: TerminalChunk) => void;
  * previous process's grid.
  */
 export type TerminalGeometryListener = (agentId: string, rows: number, cols: number, deckId?: string, incarnation?: string) => void;
+/**
+ * PRD #2829 — a shown terminal whose own connection ended: `"reopening"` while
+ * it is being opened again and what is typed waits for it, `"lost"` once that
+ * failed and nothing typed is kept, `undefined` when it is attached again or no
+ * longer shown.
+ */
+export type TerminalConnectionListener = (target: AgentTarget, state: TerminalCut | undefined) => void;
 type Unsubscribe = () => void;
 
 interface PendingTerminalAttachment {
@@ -1132,6 +1164,37 @@ interface PendingTerminalAttachment {
   stateEvents: DesktopTerminalStateDto[];
   session?: TerminalAttachResult;
   activated: boolean;
+  /**
+   * Settles once the attach has: after its session is installed, or when it
+   * failed or was cancelled. Input typed meanwhile waits for it
+   * (`sendTerminalInput`).
+   */
+  settled: Promise<void>;
+  settle: () => void;
+  /** How much input is waiting, in UTF-16 units. */
+  waiting: number;
+}
+
+/**
+ * The most input that may wait for one attach, in UTF-16 units: far more than
+ * anyone types meanwhile, and a bound on what is pasted into a terminal whose
+ * deck never answers.
+ */
+export const MAX_WAITING_INPUT = 64 * 1024;
+
+/**
+ * How long a terminal must have been attached for its end to be answered with
+ * an immediate attach (PRD #2829). A deck that accepts an attach and ends it at
+ * once would otherwise be asked in a tight loop; the next snapshot asks it.
+ */
+const REOPEN_AFTER_MS = 2_000;
+
+/** The part of a {@link PendingTerminalAttachment} that typed input waits on. */
+type InputWait = Pick<PendingTerminalAttachment, "settled" | "settle" | "waiting" | "session">;
+function inputWait(): InputWait {
+  let settle = () => {};
+  const settled = new Promise<void>((resolve) => { settle = resolve; });
+  return { settled, settle, waiting: 0 };
 }
 
 
@@ -1201,6 +1264,8 @@ export interface DeckBridge {
    * defeats a composite cache with a confidently wrong producer.
    */
   onTerminalGeometry(listener: TerminalGeometryListener): () => void;
+  /** PRD #2829 — see {@link TerminalConnectionListener}. */
+  onTerminalConnection?(listener: TerminalConnectionListener): () => void;
   /**
    * Scale the whole window, terminals included (PRD #744).
    *
@@ -1215,6 +1280,8 @@ export interface DeckBridge {
    * mistake.
    */
   setZoom(level: number): Promise<number>;
+  /** PRD #2829 — draw the window's title bar light, dark or as the system is. It stores nothing. */
+  setWindowTheme(mode: AppearanceMode): Promise<void>;
   /** The desktop app's own settings document, and where it lives (PRD #803). Never rejects. */
   getSettings(): Promise<DesktopSettingsSnapshotDto>;
   /**
@@ -2372,9 +2439,9 @@ export function mapDesktopSnapshot(dto: DesktopSnapshotDto, previous?: DeckSnaps
   // leads, as it always did; the removed tier was the desktop's own guess at a
   // project directory, which is the read this PRD moved daemon-side.
   const cwd = agents.find((agent) => agent.cwd)?.cwd
-    ?? (previous?.worktree?.startsWith("/") ? previous.worktree : undefined)
+    ?? (previous?.worktree && isAbsolutePath(previous.worktree) ? previous.worktree : undefined)
     ?? "No active project";
-  const repo = cwd.split("/").filter(Boolean).at(-1) ?? cwd;
+  const repo = pathName(cwd) || cwd;
   const stages: WorkflowStage[] = agents.map((agent, index) => ({
     id: `agent-${agent.id}`,
     label: agent.role,
@@ -2926,6 +2993,9 @@ class FixtureDeckBridge implements DeckBridge {
     return clampZoom(level);
   }
 
+  /** Fixture mode owns no window. */
+  async setWindowTheme(): Promise<void> {}
+
   /**
    * Settings for the browser preview. This class never imports
    * `@tauri-apps/api/core`, so it structurally cannot reach `desktop.toml` — a
@@ -3471,6 +3541,8 @@ function newUpgradeAttemptId(): string {
 interface InstalledTerminalSession {
   target: AgentTarget;
   result: TerminalAttachResult;
+  /** When it was installed, by this clock. */
+  since: number;
 }
 
 export { AGENT_GONE_AFTER_RESTART, AGENT_IDENTITY_UNKNOWN };
@@ -3538,6 +3610,14 @@ export class TauriDeckBridge implements DeckBridge {
   private sessionKeys = new Map<string, string>();
   private terminalChannels = new Map<string, import("@tauri-apps/api/core").Channel<ArrayBuffer>>();
   private pendingAttachments = new Map<string, PendingTerminalAttachment>();
+  /**
+   * PRD #2829 — input typed between the end of a shown terminal's connection
+   * and the start of the attach that replaces it, which takes this wait over.
+   */
+  private reopenWaits = new Map<string, InputWait>();
+  /** The shown terminals whose connection ended and is not back. */
+  private cutTerminals = new Map<string, { target: AgentTarget; state: TerminalCut }>();
+  private connectionListeners = new Set<TerminalConnectionListener>();
   private pendingTerminal = new Map<string, TerminalChunk[]>();
   private pendingResizes = new Map<string, { cols: number; rows: number }>();
   private resizeFrames = new Map<string, number>();
@@ -3948,7 +4028,10 @@ export class TauriDeckBridge implements DeckBridge {
       under `(A, planner)` can only ever be read back for `(A, planner)`.
     */
     this.terminalChannels.delete(key);
-    this.pendingAttachments.delete(key);
+    this.cancelPendingAttachment(key);
+    this.cancelReopenWait(key);
+    const cut = this.cutTerminals.get(key);
+    if (cut) this.setTerminalCut(key, cut.target, undefined);
     // Chunks buffered while no listener was installed belong to the session
     // being torn down here. Keeping them would replay a dead pane's scrollback
     // ahead of the live one at the next `subscribe` drain.
@@ -3966,6 +4049,61 @@ export class TauriDeckBridge implements DeckBridge {
     if (!session) return;
     const invoke = await this.getInvoke();
     await invoke("desktop_terminal_detach", { sessionId: session.result.sessionId }).catch(() => undefined);
+  }
+
+  /**
+   * Drops the attach that is still in flight for `key`, and refuses the input
+   * that waits for it: its command may never answer, and then nothing else would
+   * settle it.
+   */
+  private cancelPendingAttachment(key: string): void {
+    const pending = this.pendingAttachments.get(key);
+    this.pendingAttachments.delete(key);
+    pending?.settle();
+  }
+
+  /** Refuses the input that waits for a reopening no attach has taken over. */
+  private cancelReopenWait(key: string): void {
+    const wait = this.reopenWaits.get(key);
+    this.reopenWaits.delete(key);
+    wait?.settle();
+  }
+
+  /** Records and announces whether a shown terminal's connection is gone. */
+  private setTerminalCut(key: string, target: AgentTarget, state: TerminalCut | undefined): void {
+    if (this.cutTerminals.get(key)?.state === state) return;
+    if (state) this.cutTerminals.set(key, { target, state });
+    else this.cutTerminals.delete(key);
+    this.connectionListeners.forEach((listener) => listener(target, state));
+  }
+
+  /**
+   * PRD #2829 — a shown terminal's own connection ended. The deck's watcher
+   * notices on a connection of its own and re-attaches with its next snapshot,
+   * which over ssh is several logins later, so the attach is asked for here at
+   * once and what is typed waits for it.
+   */
+  private terminalCut(key: string, session: InstalledTerminalSession): void {
+    const target = this.shown.get(key);
+    if (!target) return;
+    if (Date.now() - session.since < REOPEN_AFTER_MS) {
+      this.setTerminalCut(key, target, "lost");
+      return;
+    }
+    const wait = inputWait();
+    this.reopenWaits.set(key, wait);
+    this.setTerminalCut(key, target, "reopening");
+    void this.attachAgents([target]).finally(() => {
+      // No attach took the wait over: one for this terminal is still running.
+      if (this.reopenWaits.get(key) === wait) this.cancelReopenWait(key);
+      if (!this.sessions.has(key) && !this.pendingAttachments.has(key) && this.cutTerminals.has(key)) this.setTerminalCut(key, target, "lost");
+    });
+  }
+
+  onTerminalConnection(listener: TerminalConnectionListener): () => void {
+    this.connectionListeners.add(listener);
+    this.cutTerminals.forEach(({ target, state }) => listener(target, state));
+    return () => { this.connectionListeners.delete(listener); };
   }
 
   /**
@@ -3990,6 +4128,14 @@ export class TauriDeckBridge implements DeckBridge {
    * until the app restarts.
    */
   private clearAttachSuppression(deckId?: string): void {
+    // Input that waits for an attach from before is refused with it. The attach
+    // itself may still answer and install, so it stays pending, and what is
+    // typed from here on waits for it afresh.
+    for (const pending of this.pendingAttachments.values()) {
+      if (deckId !== undefined && pending.deckId !== deckId) continue;
+      pending.settle();
+      Object.assign(pending, inputWait());
+    }
     if (deckId === undefined) {
       this.attachInvocations.clear();
       this.attachRequested.clear();
@@ -4037,14 +4183,17 @@ export class TauriDeckBridge implements DeckBridge {
       const key = boundAgentKey(target);
       this.attached.add(key);
       const onOutput = new Channel<ArrayBuffer>();
-      const attempt: PendingTerminalAttachment = {
+      const taken = this.reopenWaits.get(key);
+      this.reopenWaits.delete(key);
+      // The same object, so that input already waiting on it sees its session.
+      const attempt: PendingTerminalAttachment = Object.assign(taken ?? inputWait(), {
         lifecycle,
         deckId: target.deckId,
         channel: onOutput,
         output: [],
         stateEvents: [],
         activated: false,
-      };
+      });
       onOutput.onmessage = (chunk) => {
         if (
           lifecycle !== this.lifecycle
@@ -4058,6 +4207,7 @@ export class TauriDeckBridge implements DeckBridge {
         if (attempt.session) this.deliverOutput(target, data, attempt.session.generation);
       };
       this.terminalChannels.set(key, onOutput);
+      this.cancelPendingAttachment(key);
       this.pendingAttachments.set(key, attempt);
       this.attachInvocations.add(key);
       try {
@@ -4133,9 +4283,11 @@ export class TauriDeckBridge implements DeckBridge {
           discard here and nothing to reattribute: the pane that asked for this
           stream is still showing it.
         */
-        this.sessions.set(key, { target, result: session });
+        this.sessions.set(key, { target, result: session, since: Date.now() });
+        this.setTerminalCut(key, target, undefined);
         this.sessionKeys.set(session.sessionId, key);
         this.pendingAttachments.delete(key);
+        attempt.settle();
 
         const replayLength = attempt.output.reduce((total, chunk) => total + chunk.byteLength, 0);
         const replay = new Uint8Array(replayLength);
@@ -4151,6 +4303,8 @@ export class TauriDeckBridge implements DeckBridge {
           stream: "output",
           operation: "replace",
           generation: session.generation,
+          // PRD #2829: the replay is still on its way as often as not.
+          ...(session.replayBytes === undefined ? {} : { replayBytes: session.replayBytes }),
         });
         attempt.activated = true;
         attempt.stateEvents.forEach((event) => this.handleTerminalState(event));
@@ -4175,6 +4329,7 @@ export class TauriDeckBridge implements DeckBridge {
         }
         throw cause;
       } finally {
+        attempt.settle();
         this.attachInvocations.delete(key);
         // A declaration suppressed while this invocation was outstanding is
         // coalesced rather than dropped: replay exactly one, and only while the
@@ -4265,6 +4420,7 @@ export class TauriDeckBridge implements DeckBridge {
       generation: event.generation,
       message: event.message,
     });
+    this.terminalCut(key, session);
   }
 
   /**
@@ -5053,12 +5209,33 @@ export class TauriDeckBridge implements DeckBridge {
    * into it — which reject as not attached once their turn comes — and never
    * the session that replaced it. A re-attach that is handed the same
    * `sessionId` back shares that session's queue, so its order is kept.
+   *
+   * PRD #2829 — a chunk typed while its terminal is still attaching waits for
+   * that attach. The pane takes the keyboard as soon as it is drawn, and on a
+   * deck reached through an ssh child of its own the attach takes a login, so
+   * the first keys of a line would otherwise be refused. Every waiting chunk
+   * resumes in the order typed, in the same turn the session is installed. An
+   * attach that fails or is cancelled refuses them as not attached, and so does
+   * closing the pane, reconnecting or disposing while the attach never answers.
+   * At most `MAX_WAITING_INPUT` waits; a chunk beyond it is refused at once.
    */
   async sendTerminalInput(target: AgentTarget, data: string): Promise<void> {
     /* PRD #1666 part 2 (G-fix6): the session installed for THIS target's
        incarnation, or none — a session attached for a restarted deck's
        successor under the same id is not this agent's terminal. */
     const key = boundAgentKey(target);
+    const attaching = this.sessions.has(key) ? undefined : this.pendingAttachments.get(key) ?? this.reopenWaits.get(key);
+    if (attaching) {
+      if (attaching.waiting + data.length > MAX_WAITING_INPUT) {
+        throw new Error(`Terminal for ${target.agentId} is still attaching and cannot hold more input. Try again once it shows the agent.`);
+      }
+      attaching.waiting += data.length;
+      await attaching.settled;
+      // Evicted, or replaced by an attempt these keys were not typed into.
+      if (attaching.session === undefined || this.sessions.get(key)?.result !== attaching.session) {
+        throw new Error(`Terminal for ${target.agentId} is not attached.`);
+      }
+    }
     const accepted = this.sessions.get(key);
     const notAttached = () => new Error(`Terminal for ${target.agentId} is not attached.`);
     if (!accepted) throw notAttached();
@@ -5100,6 +5277,11 @@ export class TauriDeckBridge implements DeckBridge {
     // caller does not have to re-derive it from a reply it would otherwise
     // have to trust.
     return clampZoom(await invoke<number>("desktop_set_zoom", { level: clampZoom(level) }));
+  }
+
+  async setWindowTheme(mode: AppearanceMode): Promise<void> {
+    const invoke = await this.getInvoke();
+    await invoke("desktop_set_window_theme", { mode });
   }
 
   async resizeTerminal(target: AgentTarget, cols: number, rows: number): Promise<void> {
@@ -5293,7 +5475,9 @@ export class TauriDeckBridge implements DeckBridge {
         throw refused.reason;
       }
       try {
-        const outcome = await invoke<UpgradeOutcome>("desktop_upgrade_daemon", { deckId, attemptId });
+        const outcome = await invoke<UpgradeOutcome>("desktop_upgrade_daemon", { deckId, attemptId })
+          // A deck that is not in the deck list names two commands of this machine's.
+          .catch((cause: unknown) => { throw typeof cause === "string" ? commandsHere(cause) : cause; });
         // When the old daemon may be gone the crate ended this deck's terminal
         // sessions with it; the bridge forgets them too, so the next declaration
         // re-attaches against whatever answers now.
@@ -5377,7 +5561,7 @@ export class TauriDeckBridge implements DeckBridge {
     for (const [key, pending] of Array.from(this.pendingAttachments.entries())) {
       if (pending.deckId !== deckId) continue;
       pending.cancelled = true;
-      this.pendingAttachments.delete(key);
+      this.cancelPendingAttachment(key);
       this.attached.delete(key);
       if (this.terminalChannels.get(key) === pending.channel) this.terminalChannels.delete(key);
     }
@@ -5515,7 +5699,10 @@ export class TauriDeckBridge implements DeckBridge {
     this.sessions.clear();
     this.sessionKeys.clear();
     this.terminalChannels.clear();
-    this.pendingAttachments.clear();
+    for (const key of Array.from(this.pendingAttachments.keys())) this.cancelPendingAttachment(key);
+    for (const key of Array.from(this.reopenWaits.keys())) this.cancelReopenWait(key);
+    this.cutTerminals.clear();
+    this.connectionListeners.clear();
     this.pendingTerminal.clear();
     this.pendingResizes.clear();
     this.resizeFrames.clear();

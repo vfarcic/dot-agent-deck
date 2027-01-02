@@ -575,7 +575,7 @@ pub fn render(frame: &mut Frame, area: Rect, dialog: &mut UpgradeAllDialog) -> V
 
     let push = |body: &mut Vec<Line<'static>>, lines: Vec<(String, Style)>| {
         for (text, style) in lines {
-            let clean = crate::untrusted_text::strip_control_and_bidi(&text, false);
+            let clean = crate::untrusted_text::one_safe_line(&text);
             for row in crate::upgrade_dialog::wrap(&clean, text_width) {
                 body.push(Line::styled(row, style));
             }
@@ -723,7 +723,11 @@ impl Job {
             reply: None,
             worker: None,
         };
-        match RemoteBatchDeck::from_deck_list(&path, no_report) {
+        match RemoteBatchDeck::from_deck_list(
+            &path,
+            crate::daemon_upgrade::upgrade_ssh_executor,
+            no_report,
+        ) {
             Ok(decks) => {
                 let decks = Arc::new(decks);
                 job.decks = Arc::clone(&decks);

@@ -134,6 +134,14 @@ pub struct EndpointTestReport {
     /// not made here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub discovered_socket: Option<String>,
+    /// The host's platform, when the row's was missing or wrong (PRD #2829).
+    /// The panel writes it into the row, as `remote test` records it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub platform: Option<&'static str>,
+    /// The deck this probe found on a Windows host whose row names none, for
+    /// the panel to write back too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub windows_binary: Option<String>,
     /// Whether [`Self::forwards`] and [`Self::known_hosts`] are answers or
     /// absences. `false` means the `ssh -G` resolution did not run or could not
     /// be read — which is not the same claim as "there are none", and the panel
@@ -192,6 +200,8 @@ impl EndpointTestReport {
             remedy: None,
             detail: None,
             discovered_socket: None,
+            platform: None,
+            windows_binary: None,
             disclosure_known: false,
             forwards: Vec::new(),
             known_hosts: Vec::new(),
@@ -368,6 +378,25 @@ async fn unsealed(
 const FLEET_IS_NOT_A_DECK: &str =
     "All daemons is every daemon at once, not a daemon to test. Choose one daemon, then test it.";
 
+/// One handshake over a lease.
+async fn lease_hello(
+    lease: &crate::endpoint_tunnels::TunnelLease,
+) -> Result<
+    (
+        HandshakeInfo,
+        dot_agent_deck::daemon_protocol::AttachResponse,
+    ),
+    crate::daemon_bridge::HelloFailure,
+> {
+    match lease.client() {
+        Ok(client) => hello_or_failure(&client).await,
+        Err(text) => Err(crate::daemon_bridge::HelloFailure {
+            timed_out: false,
+            text,
+        }),
+    }
+}
+
 /// The local deck: no ssh, no tunnel, no forwards — just the handshake.
 ///
 /// It is here rather than left out because "test this deck" should mean the
@@ -387,7 +416,7 @@ async fn test_local(tunnels: &EndpointTunnels) -> EndpointTestReport {
     // `disclosure_known` with empty lists is what the panel renders as "none".
     report.disclosure_known = true;
     match tunnels.acquire(&endpoint).await {
-        Ok(lease) => match hello_or_failure(lease.address()).await {
+        Ok(lease) => match lease_hello(&lease).await {
             Ok((info, _)) => apply_handshake(&mut report, &info),
             Err(failure) => {
                 report.state = EndpointTestState::DeckNotAnswering;
@@ -416,12 +445,17 @@ async fn test_local(tunnels: &EndpointTunnels) -> EndpointTestReport {
     report
 }
 
-#[cfg(unix)]
+/// Test a remote deck by the route its row takes (PRD #2829): the app's own
+/// tunnel between two Unix machines, `remote test`'s run through `daemon
+/// proxy-stdio` when either side is Windows. A tunnel that failed in a way
+/// another platform would explain asks the host what it is, as `remote test`
+/// does, and a Windows host is then tested as one.
 async fn test_remote(
     id: &EndpointId,
     row: &RemoteEndpointSettings,
     tunnels: &EndpointTunnels,
 ) -> EndpointTestReport {
+    use dot_agent_deck::remote_test::{self, Transport, transport_for};
     use dot_agent_deck::remote_tunnel::SshProgram;
 
     let destination = row.destination();
@@ -465,13 +499,85 @@ async fn test_remote(
     report.forwards = disclosure.forwards;
     report.known_hosts = disclosure.known_hosts;
 
+    let proxied = transport_for(cfg!(windows), row.host_platform()) == Transport::ProxyStdio;
+    #[cfg(unix)]
+    if !proxied {
+        test_tunnelled(&mut report, row, &ssh, tunnels).await;
+        let recorded = row.socket.is_some();
+        if !remote_test::platform_may_be_wrong(report.state, recorded) {
+            return report;
+        }
+    }
+    let _ = tunnels;
+    let entry = crate::decks::entry_for_row(row);
+    let tested = tokio::task::spawn_blocking(move || {
+        if proxied {
+            Some(remote_test::test_proxied(&entry, &destination, ssh))
+        } else {
+            remote_test::test_relearned(&entry, &destination, ssh)
+        }
+    })
+    .await;
+    match tested {
+        Ok(Some(test)) => apply_shared_test(&mut report, test),
+        // The host is what the row says: the tunnel's own failure stands.
+        Ok(None) => {}
+        Err(error) => {
+            report.detail = Some(safe_display_text(format!("the test task failed: {error}")));
+            report.message = message_for(report.state, &deck, None);
+        }
+    }
+    report
+}
+
+/// Fill `report` from `remote test`'s own run.
+fn apply_shared_test(
+    report: &mut EndpointTestReport,
+    test: dot_agent_deck::remote_test::SharedTest,
+) {
+    use dot_agent_deck::remote_test::{Speaker, proxied_message, unanswered_message};
+    if test.proxied {
+        // These connections clear every forward the user's config adds.
+        report.forwards = Vec::new();
+    }
+    report.remedy = test.remedy;
+    report.discovered_socket = test.discovered_socket;
+    report.platform = test.learned_platform;
+    report.windows_binary = test
+        .learned_binary
+        .map(|binary| binary.as_str().to_string());
+    if let Some(reply) = &test.reply {
+        report.detail = None;
+        apply_handshake(report, &crate::daemon_bridge::classify_reply(reply));
+        return;
+    }
+    report.state = test.state;
+    report.detail = test.detail.map(safe_display_text);
+    report.message = match test.unanswered {
+        Some(waited) => unanswered_message(&report.deck, waited),
+        None if test.proxied => proxied_message(test.state, &report.deck, None, Speaker::App),
+        None => message_for(test.state, &report.deck, None),
+    };
+}
+
+/// The tunnelled half of [`test_remote`].
+#[cfg(unix)]
+async fn test_tunnelled(
+    report: &mut EndpointTestReport,
+    row: &RemoteEndpointSettings,
+    ssh: &dot_agent_deck::remote_tunnel::SshProgram,
+    tunnels: &EndpointTunnels,
+) {
+    let destination = row.destination();
+    let deck = report.deck.clone();
     // Issue #2663: what discovery learned is held here and reported for the
     // panel to write back only once a daemon has answered at it (see the end
     // of this function); the early returns below report none.
     let mut discovered = None;
-    let socket = match row.socket.clone() {
+    let stored = row.socket.as_ref().and_then(|socket| socket.socket_path());
+    let socket = match stored {
         Some(socket) => socket,
-        None => match discover_socket(&ssh, &destination).await {
+        None => match discover_socket(ssh, &destination).await {
             Ok(socket) => {
                 discovered = Some(socket.as_str().to_string());
                 socket
@@ -481,7 +587,7 @@ async fn test_remote(
                 report.remedy = failure.remedy;
                 report.detail = failure.detail;
                 report.message = message_for(report.state, &deck, None);
-                return report;
+                return;
             }
         },
     };
@@ -512,12 +618,12 @@ async fn test_remote(
             report.remedy = remedy;
             report.detail = Some(safe_display_text(error.to_string()));
             report.message = message_for(state, &deck, None);
-            return report;
+            return;
         }
     };
 
-    match hello_or_failure(lease.address()).await {
-        Ok((info, _)) => apply_handshake(&mut report, &info),
+    match lease_hello(&lease).await {
+        Ok((info, _)) => apply_handshake(report, &info),
         Err(failure) => {
             report.state = EndpointTestState::DeckNotAnswering;
             report.detail = Some(safe_display_text(failure.text));
@@ -531,7 +637,6 @@ async fn test_remote(
     report.discovered_socket = socket_to_report(discovered, report.state);
 
     release_if_not_observed(tunnels, &endpoint).await;
-    report
 }
 
 /// Issue #2663: the discovered socket the report hands the panel to write
@@ -643,7 +748,6 @@ async fn discover_socket(
 /// quietly says "no forwards" when it could not look is worse than one that
 /// says it does not know. Both lists are gated by it because both come from the
 /// one run.
-#[cfg(unix)]
 #[derive(Default)]
 struct ConfigDisclosure {
     known: bool,
@@ -660,30 +764,19 @@ struct ConfigDisclosure {
 /// whose path contains a space — a macOS home directory is enough, no adversary
 /// needed — reaches this list instead of vanishing into a `(true, [])` that the
 /// panel would have rendered as silence.
-#[cfg(unix)]
 async fn resolve_disclosure(
     ssh: &dot_agent_deck::remote_tunnel::SshProgram,
     destination: &dot_agent_deck::remote_tunnel::SshDestination,
 ) -> ConfigDisclosure {
     use dot_agent_deck::remote_doctor::parse_ssh_g;
-    use dot_agent_deck::remote_tunnel::{ProbeConfig, resolved_config_args, run_probe};
 
     let probe_ssh = ssh.clone();
     let probe_destination = destination.clone();
-    let probe = tokio::task::spawn_blocking(move || {
-        let config = ProbeConfig::create()?;
-        let args = resolved_config_args(&probe_destination, config.path());
-        run_probe(&probe_ssh, &args)
-    })
-    .await;
-
-    let Ok(Ok(output)) = probe else {
+    let probe = tokio::task::spawn_blocking(move || ssh_g(&probe_ssh, &probe_destination)).await;
+    let Ok(Some(dump)) = probe else {
         return ConfigDisclosure::default();
     };
-    if output.status != Some(0) || output.truncated {
-        return ConfigDisclosure::default();
-    }
-    let resolved = parse_ssh_g(&output.stdout);
+    let resolved = parse_ssh_g(&dump);
     ConfigDisclosure {
         known: true,
         forwards: resolved
@@ -699,24 +792,27 @@ async fn resolve_disclosure(
     }
 }
 
-// The tunnel is Unix-only (`remote_tunnel`'s `mod tunnel` is `#[cfg(unix)]`),
-// so on Windows a remote deck is reported as exactly that rather than as a
-// transport failure. Windows desktop needs #754 and is out of PRD #741's scope.
+/// What `ssh -G` resolves for `destination`, or `None` when it could not be
+/// read. Blocking.
+#[cfg(unix)]
+fn ssh_g(
+    ssh: &dot_agent_deck::remote_tunnel::SshProgram,
+    destination: &dot_agent_deck::remote_tunnel::SshDestination,
+) -> Option<String> {
+    use dot_agent_deck::remote_tunnel::{ProbeConfig, resolved_config_args, run_probe};
+    let config = ProbeConfig::create().ok()?;
+    let output = run_probe(ssh, &resolved_config_args(destination, config.path())).ok()?;
+    (output.status == Some(0) && !output.truncated).then_some(output.stdout)
+}
+
+/// [`ssh_g`] where no ssh config is generated: the resolution the jump-host
+/// check reads.
 #[cfg(not(unix))]
-async fn test_remote(
-    id: &EndpointId,
-    row: &RemoteEndpointSettings,
-    _tunnels: &EndpointTunnels,
-) -> EndpointTestReport {
-    let deck = safe_display_text(row.destination().describe());
-    let mut report = EndpointTestReport::new(
-        id.as_str(),
-        deck,
-        EndpointTestState::SshUnavailable,
-        "Remote daemons are not supported on this platform yet.".to_string(),
-    );
-    report.disclosure_known = false;
-    report
+fn ssh_g(
+    ssh: &dot_agent_deck::remote_tunnel::SshProgram,
+    destination: &dot_agent_deck::remote_tunnel::SshDestination,
+) -> Option<String> {
+    dot_agent_deck::remote_test::proxy_jump_dump(ssh.path(), destination, "exit").ok()
 }
 
 #[cfg(test)]
@@ -728,6 +824,68 @@ mod tests {
     /// this cannot disagree with the connection banner about the same daemon.
     fn info(response: &AttachResponse, client_build: &str) -> HandshakeInfo {
         crate::daemon_bridge::classify_handshake_for_test(response, client_build)
+    }
+
+    /// PRD #2829: `remote test`'s own run fills the app's report in the app's
+    /// words. A Windows deck too old for the app names the upgrade command, and
+    /// what the run learned about the host is handed to the panel.
+    #[test]
+    fn a_shared_test_fills_the_report_in_the_apps_words() {
+        use dot_agent_deck::remote_test::SharedTest;
+        let test = SharedTest {
+            state: EndpointTestState::TransportFailed,
+            proxied: true,
+            discovered_socket: None,
+            remedy: Some("dot-agent-deck remote upgrade win".to_string()),
+            detail: Some("the deck there is too old".to_string()),
+            unanswered: None,
+            reply: None,
+            learned_platform: Some("windows-amd64"),
+            learned_binary: None,
+        };
+        let blank = || {
+            let mut report = EndpointTestReport::new(
+                "deck1",
+                "dev@win".to_string(),
+                EndpointTestState::TransportFailed,
+                String::new(),
+            );
+            report.forwards = vec!["LocalForward 1 2".to_string()];
+            report
+        };
+        let mut report = blank();
+        apply_shared_test(&mut report, test.clone());
+        assert_eq!(report.state, EndpointTestState::TransportFailed);
+        assert!(report.message.contains("dev@win"), "{}", report.message);
+        assert_eq!(
+            report.remedy.as_deref(),
+            Some("dot-agent-deck remote upgrade win")
+        );
+        assert_eq!(report.platform, Some("windows-amd64"));
+        assert!(
+            report.forwards.is_empty(),
+            "this connection carries no forwards"
+        );
+
+        let mut reply = AttachResponse::hello(PROTOCOL_VERSION);
+        reply.build_version = Some(dot_agent_deck::build_id::local_build_id());
+        let mut report = blank();
+        apply_shared_test(
+            &mut report,
+            SharedTest {
+                state: EndpointTestState::Reachable,
+                remedy: None,
+                reply: Some(reply),
+                ..test
+            },
+        );
+        assert_eq!(
+            report.state,
+            EndpointTestState::Reachable,
+            "{}",
+            report.message
+        );
+        assert_eq!(report.server_protocol_version, Some(PROTOCOL_VERSION));
     }
 
     /// A deck that agrees with this build about the contract, stamped however
@@ -1316,7 +1474,7 @@ mod tests {
     #[cfg(unix)]
     fn document_selecting_a_remote_deck() -> DesktopSettings {
         use crate::settings::{EndpointSettings, Selection};
-        use dot_agent_deck::remote_tunnel::{Hostname, RemoteSocketPath};
+        use dot_agent_deck::remote_tunnel::{Hostname, RemoteAttachAddress};
 
         let id = EndpointId::parse("deck0000000000aa").expect("a valid id");
         let mut row = RemoteEndpointSettings::new(
@@ -1324,7 +1482,7 @@ mod tests {
             Hostname::parse("build-box").expect("a valid host"),
         );
         row.socket = Some(
-            RemoteSocketPath::parse("/run/user/1000/dot-agent-deck-attach.sock").expect("path"),
+            RemoteAttachAddress::parse("/run/user/1000/dot-agent-deck-attach.sock").expect("path"),
         );
         DesktopSettings {
             endpoints: Some(EndpointSettings {
@@ -1358,13 +1516,13 @@ mod tests {
     #[cfg(unix)]
     fn fleet_with(host: &str) -> (DesktopSettings, Endpoint) {
         use crate::settings::{EndpointSettings, Selection};
-        use dot_agent_deck::remote_tunnel::{Hostname, RemoteSocketPath};
+        use dot_agent_deck::remote_tunnel::{Hostname, RemoteAttachAddress};
 
         let mut row = RemoteEndpointSettings::new(
             EndpointId::parse("deck000000000042").expect("a valid id"),
             Hostname::parse(host).expect("a valid host"),
         );
-        row.socket = Some(RemoteSocketPath::parse("/run/deck.sock").expect("a path"));
+        row.socket = Some(RemoteAttachAddress::parse("/run/deck.sock").expect("a path"));
         let settings = DesktopSettings {
             endpoints: Some(EndpointSettings {
                 remote: vec![row],

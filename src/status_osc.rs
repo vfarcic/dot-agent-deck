@@ -99,7 +99,7 @@ impl QueryReply {
 /// bytes long, so a reader that takes its input 256 or 4096 bytes at a time cuts
 /// none of a reply it reads from the start: conhost can take an ESC at the end
 /// of what it read for the key.
-fn as_key_events(text: &[u8], releases: bool) -> Vec<u8> {
+pub(crate) fn as_key_events(text: &[u8], releases: bool) -> Vec<u8> {
     text.iter()
         .flat_map(|c| {
             let mut event = format!("\x1b[0;0;{c:03};1;0;1_");

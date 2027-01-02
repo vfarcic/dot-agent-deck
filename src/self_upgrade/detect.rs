@@ -9,7 +9,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use super::scoop::{self, ScoopManifest, ScoopRoot};
-use super::{DESKTOP_DEB_PACKAGE, Host};
+use super::{DESKTOP_DEB_PACKAGE, Host, WINDOWS_APP_EXE, WINDOWS_UNINSTALL_KEY};
 
 /// Whether releases carry the Windows builds [`Platform::cli_asset`] names and
 /// the Scoop manifest that installs them (PRD #164). While this is off, a copy
@@ -21,6 +21,22 @@ use super::{DESKTOP_DEB_PACKAGE, Host};
 /// `xtask/linkage-check/src/release_workflow_wiring.rs` fails while the release
 /// workflow says otherwise.
 pub const WINDOWS_BUILDS_PUBLISHED: bool = false;
+
+/// [`WINDOWS_BUILDS_PUBLISHED`], or on when `DOT_AGENT_DECK_TEST_WINDOWS_BUILDS_PUBLISHED`
+/// is set in a build with the `e2e` feature: the installer's CI job updates the
+/// real app from a server of its own before any release has a Windows build
+/// (PRD #2829). A shipped build has no such switch.
+/// `xtask/linkage-check/src/release_workflow_wiring.rs` checks that, and the
+/// action that builds the installer looks for the name in what it built.
+fn windows_builds_published() -> bool {
+    #[cfg(feature = "e2e")]
+    if std::env::var_os("DOT_AGENT_DECK_TEST_WINDOWS_BUILDS_PUBLISHED")
+        .is_some_and(|value| !value.is_empty())
+    {
+        return true;
+    }
+    WINDOWS_BUILDS_PUBLISHED
+}
 
 /// A platform the deck has release asset names for. A release carries the
 /// Windows ones only once [`WINDOWS_BUILDS_PUBLISHED`] is on.
@@ -82,12 +98,17 @@ impl Platform {
     }
 
     /// The release asset holding the desktop app, on the platforms that have
-    /// one (`release.yml`'s desktop `asset_suffix` matrix).
+    /// one (`release.yml`'s desktop `asset_suffix` matrix). There is one Windows
+    /// installer, for x86-64, which Windows on Arm runs too; a release carries it
+    /// only once [`WINDOWS_BUILDS_PUBLISHED`] is on.
     pub fn desktop_asset(self) -> Option<&'static str> {
         match self {
             Self::MacosArm64 => Some("dot-agent-deck-desktop-macos-arm64.dmg"),
             Self::LinuxAmd64 => Some("dot-agent-deck-desktop-linux-amd64.deb"),
-            Self::LinuxArm64 | Self::MacosAmd64 | Self::WindowsAmd64 | Self::WindowsArm64 => None,
+            Self::WindowsAmd64 | Self::WindowsArm64 => {
+                Some("dot-agent-deck-desktop-windows-amd64.exe")
+            }
+            Self::LinuxArm64 | Self::MacosAmd64 => None,
         }
     }
 
@@ -180,13 +201,24 @@ pub enum InstallMethod {
     },
     /// The desktop app from the `.deb`, owned by [`DESKTOP_DEB_PACKAGE`].
     DesktopDeb,
+    /// The desktop app on Windows, in the folder `dir` with its CLI.
+    DesktopWindows {
+        dir: PathBuf,
+        /// Whether `dir` is where DOT Deck's installer put it. A copy anywhere
+        /// else is not what running the installer would replace.
+        registered: bool,
+    },
 }
 
 impl InstallMethod {
     /// The copy this install is of, when the install itself says so: the
     /// desktop packages hold a bundled CLI that upgrades with the app.
     fn implied_copy(&self) -> Option<CopyKind> {
-        matches!(self, Self::DesktopDmg { .. } | Self::DesktopDeb).then_some(CopyKind::Desktop)
+        matches!(
+            self,
+            Self::DesktopDmg { .. } | Self::DesktopDeb | Self::DesktopWindows { .. }
+        )
+        .then_some(CopyKind::Desktop)
     }
 }
 
@@ -216,6 +248,11 @@ pub struct DetectInputs {
     pub dpkg_owner: Option<String>,
     /// The enclosing app bundle's Team ID (`codesign -dv`), when signed.
     pub app_team_id: Option<String>,
+    /// On Windows, the desktop app's folder when the executable is the app or
+    /// the CLI beside it ([`windows_app_dir`]).
+    pub windows_app_dir: Option<PathBuf>,
+    /// Whether that folder is the one the installer registered.
+    pub windows_app_registered: bool,
 }
 
 /// Classify an install. Pure.
@@ -259,6 +296,14 @@ pub fn detect(inputs: &DetectInputs) -> InstallMethod {
             app,
             parent_writable: inputs.target_dir_writable,
             team_id: inputs.app_team_id.clone(),
+        };
+    }
+    // Before the downloaded-binary rows: neither the app nor the CLI beside it is
+    // a downloaded CLI, wherever the folder is.
+    if let Some(dir) = &inputs.windows_app_dir {
+        return InstallMethod::DesktopWindows {
+            dir: dir.clone(),
+            registered: inputs.windows_app_registered,
         };
     }
     if inputs.target_dir_writable {
@@ -327,6 +372,46 @@ pub fn app_bundle_of(exe: &Path) -> Option<PathBuf> {
     is_bundle.then(|| app.to_path_buf())
 }
 
+/// The folder of the desktop app on Windows that `exe` is part of: the app
+/// itself, or a file beside it. Not a cargo build folder, where the app and the
+/// CLI sit side by side without either belonging to the other.
+pub(crate) fn windows_app_dir(
+    host: &dyn Host,
+    exe: &Path,
+    platform: Option<Platform>,
+) -> Option<PathBuf> {
+    if !platform.is_some_and(Platform::is_windows)
+        || crate::platform::paths::is_build_artifact_path(exe)
+    {
+        return None;
+    }
+    let dir = exe.parent()?;
+    host.exists(&dir.join(WINDOWS_APP_EXE))
+        .then(|| dir.to_path_buf())
+}
+
+/// The folder DOT Deck's Windows installer says it installed into, from the
+/// entry it adds to Windows' list of installed apps.
+pub(crate) fn registered_windows_app_dir(host: &dyn Host) -> Option<PathBuf> {
+    let location = host.registry_string(WINDOWS_UNINSTALL_KEY, "InstallLocation")?;
+    // The installer writes it in quotes.
+    let location = location.trim().trim_matches('"');
+    (!location.is_empty()).then(|| PathBuf::from(location))
+}
+
+/// Whether two paths name one folder on Windows, which ignores case.
+fn same_windows_folder(host: &dyn Host, a: &Path, b: &Path) -> bool {
+    let spelled = |path: &Path| {
+        host.canonicalize(path)
+            .unwrap_or_else(|| path.to_path_buf())
+            .to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase()
+    };
+    spelled(a) == spelled(b)
+}
+
 /// The tools an upgrade may use, where they are.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tools {
@@ -387,13 +472,13 @@ pub fn inspect(
         version,
         build_id,
         platform,
-        WINDOWS_BUILDS_PUBLISHED,
+        windows_builds_published(),
     )
 }
 
 /// [`inspect`], with [`WINDOWS_BUILDS_PUBLISHED`] as an argument so the tests
 /// cover both of its values.
-fn inspect_with(
+pub(super) fn inspect_with(
     host: &dyn Host,
     copy: CopyKind,
     executable: &Path,
@@ -406,13 +491,19 @@ fn inspect_with(
     let method = if platform.is_some_and(Platform::is_windows) && !windows_builds_published {
         InstallMethod::NoWindowsBuilds
     } else {
-        detect(&gather_inputs(host, &tools, executable, build_id, platform))
+        detect(&gather_inputs(
+            host, &tools, copy, executable, build_id, platform,
+        ))
     };
     if let InstallMethod::Homebrew { prefix, .. } = &method {
         tools.brew = formula_brew(host, tools.brew.take(), prefix);
     }
     Installation {
-        copy: method.implied_copy().unwrap_or(copy),
+        copy: method
+            .implied_copy()
+            // Said whether or not there is a build to upgrade it to.
+            .or_else(|| windows_app_dir(host, executable, platform).map(|_| CopyKind::Desktop))
+            .unwrap_or(copy),
         executable: executable.to_path_buf(),
         version: version.strip_prefix('v').unwrap_or(version).to_string(),
         platform,
@@ -441,6 +532,7 @@ fn formula_brew(host: &dyn Host, found: Option<PathBuf>, prefix: &Path) -> Optio
 fn gather_inputs(
     host: &dyn Host,
     tools: &Tools,
+    copy: CopyKind,
     executable: &Path,
     build_id: Option<&str>,
     platform: Option<Platform>,
@@ -466,6 +558,16 @@ fn gather_inputs(
     };
     let windows = platform.is_some_and(Platform::is_windows);
     let app_team_id = app.as_deref().and_then(|app| team_id(host, app));
+    // The running app is the app under whatever name it was given.
+    let windows_app_dir = windows_app_dir(host, executable, platform).or_else(|| {
+        (windows && copy == CopyKind::Desktop)
+            .then(|| executable.parent().map(Path::to_path_buf))
+            .flatten()
+    });
+    let windows_app_registered = windows_app_dir.as_deref().is_some_and(|dir| {
+        registered_windows_app_dir(host)
+            .is_some_and(|registered| same_windows_folder(host, dir, &registered))
+    });
     DetectInputs {
         executable: executable.to_path_buf(),
         build_id: build_id.map(str::to_string),
@@ -481,6 +583,8 @@ fn gather_inputs(
         scoop_receipt: windows && scoop::has_receipt(host, executable),
         dpkg_owner,
         app_team_id,
+        windows_app_dir,
+        windows_app_registered,
     }
 }
 
@@ -630,6 +734,8 @@ mod tests {
             scoop_receipt: false,
             dpkg_owner: None,
             app_team_id: None,
+            windows_app_dir: None,
+            windows_app_registered: false,
         }
     }
 
@@ -1029,7 +1135,10 @@ mod tests {
             assert_eq!(platform.cli_asset(), asset);
             assert!(platform.is_windows());
             assert!(!platform.is_linux() && !platform.is_macos());
-            assert_eq!(platform.desktop_asset(), None);
+            assert_eq!(
+                platform.desktop_asset(),
+                Some("dot-agent-deck-desktop-windows-amd64.exe")
+            );
             assert_eq!(platform.collector_asset(), None);
         }
         for platform in [Platform::LinuxAmd64, Platform::LinuxArm64] {

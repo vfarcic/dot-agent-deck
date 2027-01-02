@@ -2,13 +2,14 @@ import { AGENT_IDENTITY_UNKNOWN } from "../lib/agentIdentity";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createFixtureSnapshot } from "../data/fixture";
 import { createDeckBridge, selectRuntimeMode } from "../lib/bridge";
-import type { DesktopSettingsDto, RemoteEndpointDto } from "../lib/bridge";
+import type { AppearanceMode, DesktopSettingsDto, RemoteEndpointDto } from "../lib/bridge";
 import { agentKey, boundAgentKey, sameIncarnation } from "../lib/agentKey";
 import { LaunchCleanupError, StopRefusedError } from "../lib/actionError";
 import type { ProjectTrustTarget } from "../lib/projectTrust";
 import type { StarChoice } from "../lib/starPrompt";
 import type { NoticeChoice } from "../lib/antigravityNotice";
 import { applyTerminalChunk } from "../lib/terminalBuffer";
+import type { TerminalCut } from "../lib/terminalInput";
 import { createFleetPressStore } from "../lib/fleetPresses";
 import { deckName } from "../lib/displayText";
 import type { WorktreeKeptEntry } from "../lib/worktreeClose";
@@ -386,6 +387,7 @@ export function useDeckRuntime(): DeckRuntimeState {
   // capture-phase listener whose effect must not be torn down and re-registered
   // on every render.
   const setZoom = useCallback((level: number) => bridge.setZoom(level), [bridge]);
+  const setWindowTheme = useCallback((mode: AppearanceMode) => bridge.setWindowTheme(mode), [bridge]);
   const saveSettings = useCallback(
     (settings: DesktopSettingsDto, base?: DesktopSettingsDto) => bridge.saveSettings(settings, base),
     [bridge],
@@ -504,6 +506,17 @@ export function useDeckRuntime(): DeckRuntimeState {
       });
     });
   }, [bridge]);
+
+  // PRD #2829: the shown terminals whose own connection ended.
+  const [terminalCuts, setTerminalCuts] = useState<Record<string, TerminalCut>>({});
+  useEffect(() => bridge.onTerminalConnection?.((target, state) => {
+    const key = boundAgentKey(target);
+    setTerminalCuts((current) => {
+      if (current[key] === state) return current;
+      const { [key]: _gone, ...rest } = current;
+      return state ? { ...rest, [key]: state } : rest;
+    });
+  }), [bridge]);
 
   // Issue #1845: the buffers and grids above are kept per agent and per daemon
   // process, and nothing else removes one — so every agent a deck closed, and
@@ -657,6 +670,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     : undefined), [bridge, interruptedWork]);
   return {
     appliedGeometry,
+    terminalCuts,
     mode,
     snapshot,
     fleet,
@@ -715,5 +729,6 @@ export function useDeckRuntime(): DeckRuntimeState {
     defaultDeckName,
     checkDeckName,
     setZoom,
+    setWindowTheme,
   };
 }

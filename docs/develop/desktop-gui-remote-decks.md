@@ -6,7 +6,7 @@ Read this before you change how the app stores, reaches, trusts or tests a daemo
 
 `Endpoint` in [`src/daemon_client.rs`](../../src/daemon_client.rs) is `Local(LocalEndpoint)` or `Remote(RemoteEndpoint)`. Stopping by peer pid, removing a stale socket and starting a daemon act on a local process or inode, and against a remote deck they would act on the wrong thing and report success: over a tunnel, the peer pid is the local `ssh` client. They therefore take a `LocalEndpoint`, and `Endpoint::as_local()` gives none for a remote deck. Keep a new local-only operation behind that type instead of an `if`.
 
-`Endpoint::connect_address()` errors for a remote deck on purpose. Its address is a socket that a tunnel forwards, so ask `EndpointTunnels` for a lease. Do not wrap a forwarded socket in `LocalEndpoint`, which would hand it back to the operations above.
+`Endpoint::connect_address()` errors for a remote deck on purpose. Its address is a socket that a tunnel forwards, or [there is none](#a-deck-with-windows-at-either-end), so ask `EndpointTunnels` for a lease and the lease for a client. Do not wrap a forwarded socket in `LocalEndpoint`, which would hand it back to the operations above.
 
 ## Trust is a property of the deck's kind
 
@@ -24,7 +24,7 @@ For a remote deck:
 - **The host-key check is forced on** (`StrictHostKeyChecking=yes`, on both hops). Without that, a `StrictHostKeyChecking no` in the user's config would leave a long-lived channel that the app presents as trusted with no check at all.
 - **What the check is anchored to is not forced.** `KnownHostsCommand`, `UserKnownHostsFile` and `GlobalKnownHostsFile` come from the user's config, because fleets distribute host keys through them. A `KnownHostsCommand` that repeats whatever key the server presents satisfies the forced check, so **Test connection** shows which source is in use.
 - **The app does not accept a new key for the user**, neither with `accept-new` nor with `no`. It cannot show a fingerprint, so the remedy it gives is to run `ssh <target>` once in a terminal.
-- **The forwarded socket's mode is forced** to `0600`, and it lies in a `0700` directory the app creates.
+- **A tunnelled deck's forwarded socket has its mode forced** to `0600`, and it lies in a `0700` directory the app creates.
 
 ## Where the decks are stored
 
@@ -40,7 +40,7 @@ Remote decks live in `remotes.toml`, the CLI's registry (`~/.config/dot-agent-de
 
 ### The fields
 
-Each field is a validating newtype in [`src/remote_tunnel.rs`](../../src/remote_tunnel.rs) or `deck_list`, and each `Deserialize` runs the same check as the constructor, so a hand-edited file cannot get past what the form applies. `String` is not available here: linkage-check's `ALLOWED_FIELD_TYPES` refuses it ([desktop-gui-settings.md](desktop-gui-settings.md#credentials-stay-out)). The bounds are in each type's doc comment. These are the decisions behind them:
+Each field is a validating type in [`src/remote_tunnel.rs`](../../src/remote_tunnel.rs), `remote` or `deck_list`, and each `Deserialize` runs the same check as the constructor, so a hand-edited file cannot get past what the form applies. `String` is not available here: linkage-check's `ALLOWED_FIELD_TYPES` refuses it ([desktop-gui-settings.md](desktop-gui-settings.md#credentials-stay-out)). The bounds are in each type's doc comment. These are the decisions behind them:
 
 | Field | What to know |
 |---|---|
@@ -48,12 +48,14 @@ Each field is a validating newtype in [`src/remote_tunnel.rs`](../../src/remote_
 | `id` | An opaque token and not the address, so that editing a host or removing a row does not move the selection. `local` and `all` are reserved. |
 | `port` | A `NonZeroU16`, because `port = 0` in a hand-edited file once reached `ssh` as `-p 0`. |
 | `user` | `user@realm` is allowed. |
-| `identity` | A path to a key, and not key material. It is not called `key`, as in `remotes.toml`, because that name trips the settings tripwire, whose list of exceptions is empty and should stay so. |
+| `identity` | A path to a key, and not key material. In an app on Windows it may start with a drive letter: the file is on the app's machine, so that machine's rules apply and not the deck's. It is not called `key`, as in `remotes.toml`, because that name trips the settings tripwire, whose list of exceptions is empty and should stay so. |
 | `jump` | The name of a `Host` block in the user's `ssh` config, so that the bastion's own details stay there. |
-| `socket` | Optional. At most 104 bytes, which is the smaller platform limit, since the far host's system is not known. |
+| `socket` | Optional. A Unix path of at most 104 bytes, which is the smaller platform limit, since the far host's system is not known. Or a named pipe, `\\.\pipe\…`, on a Windows host. |
+| `platform` | What `remotes.toml` records. A platform this build does not know reads as none here and stays in the file. It decides the transport and the shell commands are written for. |
+| `windows_binary`, `binary` | The deck to run on a Windows or a Unix host, when one is recorded. |
 | `name` | The user's name for the deck. It follows the deck list's rules for `connect <name>`. |
 
-**A row without a `socket` can be stored and not connected to.** The path cannot be derived: OpenSSH expands neither `~` nor a variable on the remote side of `-L`, and the far host's uid is not known here. **Test connection** discovers it, and it is written back only when a daemon answered there (`remote_test::socket_to_record`), because discovery can print a computed path that nothing listens on. The webview does that write, so that the settings document has one writer in the app.
+**A row without a `socket` can be stored, and between two Unix machines not connected to.** The path cannot be derived: OpenSSH expands neither `~` nor a variable on the remote side of `-L`, and the far host's uid is not known here. **Test connection** discovers it, and it is written back only when a daemon answered there (`remote_test::socket_to_record`), because discovery can print a computed path that nothing listens on. The webview does that write, so that the settings document has one writer in the app.
 
 ### `Option<EndpointSettings>` is merge protection, and it puts an obligation on every future panel
 
@@ -79,7 +81,42 @@ The app runs the system `ssh`, one long-lived `ssh -N -L` child for each remote 
 - It adds about 80 crates, most of them `0.x` cryptography, and pins two release candidates exactly. Without `ring` or `aws-lc-rs`, both of which need a C toolchain, it does not compile.
 - Authentication is the hard part, and `ssh` already does it: the user's `Host` blocks, `Include`, `Match`, `ProxyJump`, agents, hardware keys, certificates and `known_hosts`.
 
-**`ssh <host> dot-agent-deck daemon proxy-stdio` was not chosen yet.** The child's standard input and output would be the transport, so there would be no local socket, and it would serve Windows too. The verb exists and `remote test` uses it. It was held back because the app keeps many connections open at once (one for each shown terminal, up to three warm ones, the event stream and requests), and each would be an `ssh` session of its own, against sshd's default `MaxSessions` of 10. With `-L`, one child carries them all. That forwarded channels do not count as sessions is recalled and was not measured. Whether the app adopts it is [#2829](https://github.com/vfarcic/dot-agent-deck/issues/2829), and the measurement comes first. A remote binary from before the verb fails with `unknown subcommand`.
+**`ssh <host> dot-agent-deck daemon proxy-stdio` carries a deck with Windows at either end**, because such a pair has no Unix socket to forward (PRD [#2829](https://github.com/vfarcic/dot-agent-deck/issues/2829)). Between two Unix machines `-L` stays: one login carries every connection, where the proxy logs in once for each. [The next section](#a-deck-with-windows-at-either-end) has the design.
+
+## A deck with Windows at either end
+
+`RemoteEndpointSettings::route` picks the transport with `remote_test::transport_for`, the rule `remote test` uses: a tunnel between two Unix machines, `daemon proxy-stdio` otherwise. The choice is part of `RemoteEndpoint` (`RemoteRoute`), so a row whose platform changes is a different endpoint and is connected again.
+
+[`src/proxy_transport.rs`](../../src/proxy_transport.rs) is the client half, and its module doc has the ownership rules. In short:
+
+- **One ssh child per connection.** A handshake, a request, the event stream and each terminal attach start their own `ssh <host> dot-agent-deck daemon proxy-stdio`, and the attach protocol goes through its input and output. `EndpointTunnels` leases a `ProxyConnector` where a tunnelled deck has its tunnel, and everything above it uses the same `DaemonClient`.
+- **A connection that ends takes its child with it.** Dropping the write half closes the child's input. A child still there two seconds later is ended, because a Windows daemon's named pipe has no half-close and would not notice. Leaving the app ends the children that are left and waits for them.
+- **A terminal whose connection ends is opened again at once** (`TauriDeckBridge.terminalCut` in `desktop/src/lib/bridge.ts`), without waiting for the next snapshot, which comes several ssh logins later. What is typed meanwhile is held and sent in order, with the bound an attach's input has. One that ended within two seconds of its attach is left to the snapshot, so that a deck that refuses attaches is not asked in a loop.
+- **No daemon or agent is stopped by any of that.** The daemon sees a client disconnect. On a Windows host the relay itself also stops 30 seconds after its input closes, so an app that crashed does not stay attached.
+- **Trust is ssh's, with `remote test`'s options** (`PROXY_PROBE_OPTIONS`): no agent, X11 or Kerberos credential is forwarded, the user's forwards are dropped, no connection is shared, and the host key is checked. **Test connection** therefore lists no forwards for such a deck.
+- **A Windows app does not go through a jump host.** Those options do not reach the jump host's own ssh there, so each child is preceded by an `ssh -G` that asks how it would be routed, and is refused with a sentence that says so when a jump host is on the way. The app's other ssh commands, which find out why a deck is disconnected and start, install and restart one, make the same check: `SystemSshExecutor::for_app` turns it on, so give an executor the app uses that call.
+- **A row needs no `socket`.** The host's own deck knows its default endpoint. A recorded one, a named pipe on Windows, is passed on as `DOT_AGENT_DECK_ATTACH_SOCKET`.
+- **A failed connection says what `remote test` says.** The child's exit status and stderr go through `remote_test::proxy_failure`, so a deck too old for `proxy-stdio` gets the same advice to upgrade, and a missing one the same advice to install.
+- **Test connection learns the platform.** When a tunnel fails in a way that a Windows host would explain, it asks the host, tests it as what it is, and hands the platform and the deck it found to the webview, which writes them to the row and drops a socket of the other kind (`rowWithLearned`).
+
+### Load on a default `sshd`
+
+`MaxSessions` (10) counts sessions inside one connection, and nothing is shared here, so it does not apply. `MaxStartups` (`10:30:100`) does: from the tenth connection that has not logged in yet, `sshd` starts to drop new ones at random. An app that reconnects to a deck with eleven panes would pass that at once, so `proxy_transport` lets four connections to one host log in at a time (`LOGINS_AT_ONCE`) and queues the rest. A slot is freed by the first byte back.
+
+Measured 2026-12-29 over loopback on a 16-core Linux machine (OpenSSH 10.2, default limits, debug build, three runs): twelve streams asked for at once were all open after 0.26 to 0.27 s. Twenty short requests beside them took 89 to 93 ms each at the median and 101 ms at most. Dropping all twelve and opening them again took 0.26 to 0.27 s. `sshd` refused nothing. These are the costs of the logins and processes alone: over a real network each request adds the round trips of an ssh login, which a tunnelled deck does not pay.
+
+`fleet/observe/003` (`tests/e2e_remote_deck_transport.rs`) holds twelve streams and fails when `sshd` refuses one. It prints the times: `cargo test-e2e observe_003 --no-capture`.
+
+The same against Windows' OpenSSH server (Windows Server 2025 with 4 virtual CPUs, OpenSSH for Windows 9.5p2, default limits, three runs, from a Linux machine), where it refused nothing either:
+
+| | Same network | Over the internet |
+|---|---|---|
+| Twelve streams open | 1.97 to 2.40 s | 3.12 to 3.38 s |
+| Twenty short requests beside them, median | 383 to 405 ms | 750 to 776 ms |
+| The slowest of them | 533 ms | 954 ms |
+| Dropping all twelve and opening them again | 2.13 to 2.40 s | 2.92 to 3.24 s |
+
+With the queue turned off, that server dropped a connection `past MaxStartups` in 2 of 2 runs, so the queue is needed there too.
 
 ## Constraints on the tunnel
 
@@ -137,7 +174,7 @@ On the machine that hosts the deck, run `dot-agent-deck daemon serve`, with an a
 | `host_unreachable` | Refused, unresolvable, no route or timed out. |
 | `host_key_unverified` | The key is unknown or has changed. The remedy names the endpoint the tunnel uses, bastion and port included. |
 | `auth_failed` | The host answered and refused the login. |
-| `transport_failed` | `ssh` logged in and something else failed, such as a forward that would not bind. |
+| `transport_failed` | `ssh` logged in and something else failed, such as a forward that would not bind, or a deck on the host that is missing or too old for `proxy-stdio`. |
 | `deck_not_answering` | `ssh` works, and nothing listens on the socket path. A daemon that takes the connection and never answers is reported in this state too, with a sentence of its own (`remote_test::unanswered_message`), because "nothing is listening" would send the user to start a daemon that is there and stuck. |
 | `handshake_refused` | A daemon answered and refused the `Hello`. |
 | `protocol_refused` | The protocol versions differ. No override reaches this. |

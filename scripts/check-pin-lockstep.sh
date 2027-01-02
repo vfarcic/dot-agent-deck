@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 #
 # Issue #648 — the Rust toolchain and cargo-nextest versions are pinned TWICE,
-# once in `devbox.json` (what a `devbox shell` gets) and once in
-# `.github/workflows/` (what CI gets). `devbox.json`'s `packages` has two
+# once for the devbox shell and once in `.github/workflows/` (what CI gets).
+# For cargo-nextest and pnpm the devbox half is a `devbox.json` package; for the
+# Rust toolchain it is `rustVersion` in `rust-official/flake.nix`, which
+# `devbox.json` refers to (issue #3123). `devbox.json`'s `packages` has two
 # spellings and this reads both — see `devbox_pins` below, and issue #791 for
 # the day devbox rewrote the file from one to the other. Nothing checked that the two agree, and
 # on 2026-08-11 they stopped agreeing: `devbox.json` moved to cargo-nextest
@@ -59,8 +61,9 @@
 #   2. At least one site exists on each side, so a rename cannot make the whole
 #      check pass vacuously.
 #   3. All sites within a side agree with each other (every `toolchain:` line
-#      across the workflows; devbox's rustc/cargo/clippy/rustfmt, which are one
-#      toolchain). The site count is derived, never written down here — it was
+#      across the workflows; the Rust flake's version and the version its
+#      hashes were written for, which Renovate cannot update). The site
+#      count is derived, never written down here — it was
 #      "seven" in this comment while the files carried nine.
 #   4. The two sides agree with each other. This is the lockstep itself.
 #
@@ -555,9 +558,10 @@ devbox_pins() {
           obj_at = RLENGTH
           obj_end = close_at(body, obj_at)
           v = versionof(substr(body, obj_at, obj_end - obj_at))
-          # An object with no `version` key pins nothing, and is reported as
-          # absent by `scan_devbox` — loud, and the only honest answer.
-          if (v != "") print unquote(head) "\t" v
+          # An object with no `version` key is still an entry, and is printed
+          # with an EMPTY version: `scan_devbox` reports that as unreadable, and
+          # `scan_rust_flake` asks only whether the entry is there.
+          print unquote(head) "\t" v
           body = substr(body, obj_end)
           continue
         }
@@ -600,21 +604,121 @@ scan_devbox() {
     done < <(printf '%s\n' "$pins" | awk -F'\t' -v n="$name" '$1 == n { print $2 }')
     # A component that VANISHED is not a component that agrees. `compare` only
     # ever sees the versions that were found, so without this a devbox.json
-    # which dropped or renamed `clippy` would leave the other three agreeing
+    # which dropped or renamed one package of a class would leave the others agreeing
     # with the workflows and the whole class passing. Check 2 catches that only
-    # when EVERY name in the class is gone; this is its per-name half, and the
-    # four Rust components are exactly where it matters, since they are one
-    # toolchain spelled four ways.
+    # when EVERY name in the class is gone; this is its per-name half.
     if [ "$found" -eq 0 ]; then
       printf '%s%s\n' "$SCAN_ERR" "devbox.json pins no $name at all. Each package named here is half of a version duplicated into .github/workflows/, so an absent one cannot be in lockstep with anything. If it was removed or renamed deliberately, update this script's caller to match."
     fi
   done
 }
 
+# The devbox half of the Rust toolchain (issue #3123): the version
+# `rust-official/flake.nix` asks for and the one the hashes in it are for, each
+# as "<site> <version>".
+#
+# Renovate raises the first and cannot run the script that writes the second, so
+# a mismatch is what every Renovate Rust PR looks like until somebody runs it.
+# Nix would refuse too, but only in a job that builds the shell; this needs
+# nothing but the checkout.
+#
+# It also requires every component for every system. The two lists are written
+# out HERE and not read from the flake, because CI's `devbox` job builds the
+# shell on x86_64 Linux only: a Mac toolchain without clippy would fail nowhere.
+# scripts/update-rust-hashes.sh has the same two lists.
+RUST_COMPONENTS=(rustc rust-std cargo clippy rustfmt)
+RUST_SYSTEMS=(
+  "x86_64-linux x86_64-unknown-linux-gnu"
+  "aarch64-linux aarch64-unknown-linux-gnu"
+  "aarch64-darwin aarch64-apple-darwin"
+)
+scan_rust_flake() {
+  local flake="rust-official/flake.nix" lock="rust-official/flake.lock"
+  local entry="path:rust-official#rust-toolchain" pins name hits version="" hashed=""
+  local system target component installs revs code
+  # `grep -q` stops reading at its first match. In a pipe, whatever writes to it
+  # can then die of SIGPIPE, which `pipefail` turns into "no match", now and
+  # then. So no search in this function reads from a pipe.
+  pins="$(devbox_pins | cut -f1)"
+  if ! grep -qxF "$entry" <<<"$pins"; then
+    printf '%s%s\n' "$SCAN_ERR" "devbox.json has no \"$entry\" entry, so the devbox shell does not get the Rust toolchain this check compares."
+  fi
+  # Beside the official toolchain, a nixpkgs one of these would shadow it or be
+  # shadowed by it, at a version nothing here compares.
+  for name in rustc cargo clippy rustfmt rustup; do
+    if grep -qxF "$name" <<<"$pins"; then
+      printf '%s%s\n' "$SCAN_ERR" "devbox.json lists $name beside \"$entry\". The devbox shell takes all of its Rust tools from $flake; remove the package."
+    fi
+  done
+
+  # The shape renovate.json's customManager reads, and exactly one of it.
+  hits="$(grep -nE '^[[:space:]]*rustVersion = "[0-9]+\.[0-9]+\.[0-9]+";' "$root/$flake" 2>/dev/null || true)"
+  if [ -z "$hits" ] || [ "$(printf '%s\n' "$hits" | wc -l)" -ne 1 ]; then
+    printf '%s%s\n' "$SCAN_ERR" "$flake must have exactly one \`rustVersion = \"X.Y.Z\";\` line. The customManager in renovate.json matches that; anything else silently stops being tracked."
+  else
+    version="$(printf '%s' "$hits" | cut -d'"' -f2)"
+    printf '%s:%s %s\n' "$flake" "${hits%%:*}" "$version"
+  fi
+  hashed="$(grep -nE '^[[:space:]]*version = "[0-9]+\.[0-9]+\.[0-9]+";$' "$root/$flake" 2>/dev/null || true)"
+  if [ -z "$hashed" ] || [ "$(printf '%s\n' "$hashed" | wc -l)" -ne 1 ]; then
+    printf '%s%s\n' "$SCAN_ERR" "$flake does not name the one Rust version its hashes are for. Run scripts/update-rust-hashes.sh."
+  else
+    printf '%s:%s %s\n' "$flake" "${hashed%%:*}" "$(printf '%s' "$hashed" | cut -d'"' -f2)"
+    hashed="$(printf '%s' "$hashed" | cut -d'"' -f2)"
+    if [ -n "$version" ] && [ "$version" != "$hashed" ]; then
+      printf '%s%s\n' "$SCAN_ERR" "$flake holds the hashes of Rust $hashed, but its rustVersion is $version. Run scripts/update-rust-hashes.sh and commit the result."
+    fi
+  fi
+
+  # "<target> <component>" for every hash, and "install <component>" for every
+  # entry of the list the flake installs from.
+  installs="$(awk '
+    /^[[:space:]]*[a-z0-9_-]+ = \{$/ { target = $1; next }
+    /^[[:space:]]*\};$/ { target = ""; next }
+    target != "" && /^[[:space:]]*[a-z-]+ = "[0-9a-f]+";$/ && length($3) == 67 { print target, $1 }
+    /^[[:space:]]*components = \[.*\];$/ {
+      gsub(/.*\[|\].*|"/, ""); n = split($0, c, " ")
+      for (i = 1; i <= n; i++) print "install", c[i]
+    }
+  ' "$root/$flake" 2>/dev/null || true)"
+  for component in "${RUST_COMPONENTS[@]}"; do
+    if ! grep -qxF "install $component" <<<"$installs"; then
+      printf '%s%s\n' "$SCAN_ERR" "$flake does not install $component: its \`components\` list must name it."
+    fi
+  done
+  for target in "${RUST_SYSTEMS[@]}"; do
+    system="${target%% *}" target="${target#* }"
+    if ! grep -qE "^[[:space:]]*$system = \"$target\";\$" "$root/$flake" 2>/dev/null; then
+      printf '%s%s\n' "$SCAN_ERR" "$flake does not supply $system ($target), which the devbox shell supports."
+    fi
+    for component in "${RUST_COMPONENTS[@]}"; do
+      if ! grep -qxF "$target $component" <<<"$installs"; then
+        printf '%s%s\n' "$SCAN_ERR" "$flake has no hash of $component for $target. Run scripts/update-rust-hashes.sh and commit the result."
+      fi
+    done
+  done
+
+  # devbox decides from flake.nix alone whether a shell is up to date, so what
+  # the toolchain is built from must be named there: nixpkgs by revision, with
+  # the lock on the same one, and nothing read from a second file.
+  name="$(sed -nE 's/^[[:space:]]*inputs\.nixpkgs\.url = "github:NixOS\/nixpkgs\/([0-9a-f]{40})";$/\1/p' "$root/$flake" 2>/dev/null || true)"
+  revs="$(sed -nE 's/^[[:space:]]*"rev": "([0-9a-f]{40})",?$/\1/p' "$root/$lock" 2>/dev/null | sort -u || true)"
+  if [ -z "$name" ]; then
+    printf '%s%s\n' "$SCAN_ERR" "$flake must name nixpkgs by its full revision. With a branch, a change to $lock alone leaves existing devbox shells on the old toolchain."
+  elif [ "$revs" != "$name" ]; then
+    printf '%s%s\n' "$SCAN_ERR" "$lock is not at the nixpkgs revision $flake names ($name). Change the revision in flake.nix, then run \`nix flake lock path:rust-official\`."
+  fi
+  code="$(grep -vE '^[[:space:]]*#' "$root/$flake" 2>/dev/null || true)"
+  if grep -qE 'readFile|import|[ (]\./' <<<"$code"; then
+    printf '%s%s\n' "$SCAN_ERR" "$flake reads another file. devbox does not notice a change to that file, so existing shells would stay on the old toolchain; keep the value in flake.nix."
+  fi
+}
+
 # Both sides of one pin class. `$1` is the human name, `$2`/`$3` the collected
-# "<site> <version>" lines.
+# "<site> <version>" lines, `$4` what to call the devbox side when it is not
+# devbox.json itself.
 compare() {
-  local class="$1" devbox_raw="$2" workflow_raw="$3"
+  local class="$1" devbox_raw="$2" workflow_raw="$3" devbox_name="${4:-devbox.json}"
   local devbox_sites workflow_sites devbox_versions workflow_versions
 
   note_scan_errors "$devbox_raw"
@@ -623,11 +727,11 @@ compare() {
   workflow_sites="$(sites_only "$workflow_raw")"
 
   if [ -z "$devbox_sites" ]; then
-    err "$class: devbox.json pins nothing for this class. Either the package was removed (drop it from this script) or its spelling changed (fix the script) — passing vacuously is not an option."
+    err "$class: $devbox_name pins nothing for this class. Either the pin was removed (drop it from this script) or its spelling changed (fix the script) — passing vacuously is not an option."
     return
   fi
   if [ -z "$workflow_sites" ]; then
-    err "$class: no workflow pins this class. .github/workflows/ must pin the same version devbox.json does; an absent pin means CI floats."
+    err "$class: no workflow pins this class. .github/workflows/ must pin the same version $devbox_name does; an absent pin means CI floats."
     return
   fi
 
@@ -635,7 +739,7 @@ compare() {
   workflow_versions="$(printf '%s\n' "$workflow_sites" | awk '{print $2}' | sort -u)"
 
   if [ "$(printf '%s\n' "$devbox_versions" | wc -l)" -ne 1 ]; then
-    err "$class: devbox.json is internally inconsistent ($(printf '%s' "$devbox_versions" | tr '\n' ' ')):"
+    err "$class: $devbox_name is internally inconsistent ($(printf '%s' "$devbox_versions" | tr '\n' ' ')):"
     printf '%s\n' "$devbox_sites" | sed 's/^/         /' >&2
     return
   fi
@@ -646,7 +750,7 @@ compare() {
   fi
 
   if [ "$devbox_versions" != "$workflow_versions" ]; then
-    err "$class: devbox.json pins $devbox_versions, .github/workflows/ pins $workflow_versions. The local gate and CI would run different builds."
+    err "$class: $devbox_name pins $devbox_versions, .github/workflows/ pins $workflow_versions. The local gate and CI would run different builds."
     printf '%s\n%s\n' "$devbox_sites" "$workflow_sites" | sed 's/^/         /' >&2
     return
   fi
@@ -668,12 +772,12 @@ if [ "${nextest_sites_only:-0}" -eq 1 ]; then
   exit 0
 fi
 
-# `rustc`/`cargo`/`clippy`/`rustfmt` are four devbox packages carrying ONE
-# toolchain version, and the workflows express the same thing as a single
-# `toolchain:` input, so they are one class with four devbox sites.
+# rustc, cargo, clippy and rustfmt come from one flake at one version, as the
+# workflows' single `toolchain:` input gives CI all four.
 compare "Rust toolchain" \
-  "$(scan_devbox rustc cargo clippy rustfmt)" \
-  "$(scan_workflow_toolchain)"
+  "$(scan_rust_flake)" \
+  "$(scan_workflow_toolchain)" \
+  "rust-official/"
 
 compare "cargo-nextest" \
   "$(scan_devbox cargo-nextest)" \
@@ -690,7 +794,7 @@ compare "pnpm" \
 if [ "$fail" -ne 0 ]; then
   cat >&2 <<'EOF'
 
-The pins in devbox.json and .github/workflows/ must match exactly: `cargo
+The pins of the devbox shell and .github/workflows/ must match exactly: `cargo
 test-fast` / `cargo test-e2e` in a devbox shell and `cargo nextest run` in CI
 are supposed to be the same claim, and so are `pnpm install` / `pnpm test` in
 desktop/, and they are not while these disagree.
