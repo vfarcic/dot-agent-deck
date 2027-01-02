@@ -13,7 +13,7 @@ Statuses come from each agent's hooks ([Agent Hooks](agent-hooks.md)). The deskt
 | thinking | **Thinking** | `Thinking` | The agent is reasoning before it acts. | Nothing. |
 | working | **Working** | `Working` | The agent is running a tool; the card shows which. | Nothing. |
 | compacting | **Compacting** | `Compacting` | The agent is compressing its context window. | Nothing. |
-| needs input | **Needs Input** | `WaitingForInput` | The agent waits for a permission answer, a menu choice or other input. | Answer it in the pane. In the TUI's command mode, `y` / `n` on the selected card type `y` or `n` into the pane (Codex takes them as approve / deny; Claude Code and OpenCode ignore them). |
+| needs input | **Needs Input** | `WaitingForInput` | The agent waits for a permission answer, a menu choice or other input. | Answer it in the pane. In the TUI's command mode, press `Enter` on the selected card to go to it; `y` and `n` send nothing to the agent. |
 | idle | **Idle** | `Idle` | The agent finished its turn, or you interrupted it, and it waits for a prompt. | Give it the next prompt. |
 | waiting | **Waiting** | `Waiting` | The turn ended while a command or subagent started in it still runs, such as a build, a server or a subagent reviewing code ([Work left running after a turn](#work-left-running-after-a-turn)). | Nothing: it turns **Idle** when they end. You can still prompt it. |
 | error | **Error** | `Error` | The agent reported a failure (an API error, a model the account cannot use), or a deck message could not be delivered. | Read the pane and any `not delivered: …` notice. |

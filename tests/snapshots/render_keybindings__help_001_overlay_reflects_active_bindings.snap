@@ -30,7 +30,7 @@ expression: text
         │  Esc                Clear filter                                                                    │         
         │  r / Ctrl+r         Rename agent                    Session                                         │         
         │  g / Ctrl+g         Generate .dot-agent-deck.toml                                                   │         
-        │  y / n              Approve / deny permission       Panes auto-saved continuously.                  │         
+        │  y / n              Needs Input: sends nothing      Panes auto-saved continuously.                  │         
         │  s / Ctrl+s         Schedules manager               Restored automatically on launch.               │         
         │  m / Ctrl+m         Host of this deck                                                               │         
         │  i                  Deck messages: Retry or Cancel  Updates                                         │         
