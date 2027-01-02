@@ -241,6 +241,16 @@ impl Fixture {
         }
     }
 
+    /// Make the Unix stand-in pause between binding the forwarded socket and
+    /// listening on it, the order in which a real ssh does the two.
+    fn listening_late(self, pause: Duration) -> Self {
+        let script = fs::read_to_string(&self.ssh).unwrap();
+        assert_eq!(script.matches("listener.listen()").count(), 1);
+        let late = format!("time.sleep({})\nlistener.listen()", pause.as_secs_f64());
+        fs::write(&self.ssh, script.replace("listener.listen()", &late)).unwrap();
+        self
+    }
+
     /// Every argv the stand-in was run with, in order.
     fn ssh_commands(&self) -> Vec<Vec<String>> {
         windows_host::recorded_commands(&self.command_log)
@@ -1126,4 +1136,19 @@ fn remote_test_021_nothing_in_a_pipe_runs_on_a_unix_host() {
             assert!(text.contains("linux-amd64"), "{lines}\n{text}");
         }
     }
+}
+
+/// Scenario: Register a remote and run remote test through an SSH stand-in that forwards to a sandbox daemon and listens on its forwarded socket only some time after the socket's file appears. The command waits for it, reports Reachable, exits 0 and saves the daemon's socket, instead of saying that nothing listens on the remote machine.
+#[spec("remote/test/022")]
+#[test]
+fn remote_test_022_a_forward_that_listens_late_is_waited_for() {
+    let daemon = common::spawn_daemon_serve(None, "0");
+    let fixture =
+        Fixture::new(&daemon.attach_socket, false).listening_late(Duration::from_millis(300));
+    let output = fixture.run("sandbox");
+    let text = output_text(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(text.contains("remote test sandbox: Reachable"), "{text}");
+    fixture.assert_recorded(&daemon.attach_socket);
+    fixture.assert_ssh_reaped();
 }

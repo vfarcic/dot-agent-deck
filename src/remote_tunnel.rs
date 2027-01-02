@@ -1216,8 +1216,8 @@ mod tunnel {
     const TUNNEL_KEEPALIVE_INTERVAL_SECS: u64 = 15;
     const TUNNEL_KEEPALIVE_COUNT_MAX: u64 = 3;
 
-    /// How long [`RemoteTunnel::open`] waits for the forwarded socket to
-    /// appear. Generous relative to the connect timeout because ssh has to
+    /// How long [`RemoteTunnel::open`] waits for the forwarded socket to take
+    /// connections. Generous relative to the connect timeout because ssh has to
     /// authenticate first, and authentication can involve a hardware key the
     /// user has to touch.
     const FORWARD_READY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -1453,7 +1453,8 @@ mod tunnel {
             Ok(tunnel)
         }
 
-        /// Poll for the forwarded socket, failing fast if the child dies first.
+        /// Poll until the forwarded socket takes connections, failing fast if
+        /// the child dies first.
         fn await_forward(
             &mut self,
             endpoint: &RemoteEndpoint,
@@ -1461,9 +1462,10 @@ mod tunnel {
         ) -> Result<(), TunnelError> {
             let deadline = Instant::now() + ready_timeout;
             loop {
-                // The socket's *appearance* is an establishment signal, not a
-                // health signal — it means the local ssh client bound it. What
-                // is on the far end is the daemon's business and the
+                // A socket that takes connections is an establishment signal,
+                // not a health signal — it means the local ssh client listens
+                // on it. ssh takes the connection before it asks the far end,
+                // so what is there is the daemon's business and the
                 // handshake's.
                 //
                 // `is_socket()` rather than "any inode exists": this was the
@@ -1471,7 +1473,7 @@ mod tunnel {
                 // while `clear_stale_socket` plus the 0700 directory make a
                 // non-socket here near-unreachable, "near-unreachable" is not
                 // the standard every other check in this file is held to.
-                if is_socket(&self.socket) {
+                if is_socket(&self.socket) && listens(&self.socket) {
                     return Ok(());
                 }
                 match self.child.try_wait() {
@@ -3024,6 +3026,20 @@ mod tunnel {
         std::fs::symlink_metadata(path)
             .map(|metadata| metadata.file_type().is_socket())
             .unwrap_or(false)
+    }
+
+    /// Whether the socket at `path` is past the gap between `bind(2)`, when its
+    /// file appears, and `listen(2)`: a connect in between is refused. Any
+    /// other answer is left to the client's own connect.
+    ///
+    /// The connection is closed unused. ssh passes it on, and the daemon reads
+    /// it as a clean end before a first frame.
+    fn listens(path: &Path) -> bool {
+        // No budget: a full accept queue is a listening socket's.
+        !matches!(
+            crate::platform::ipc::IpcClient::connect_timeout(path, Duration::ZERO),
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused
+        )
     }
 
     /// Remove `path` only if it is still a socket. Used at teardown, where a
@@ -5249,14 +5265,22 @@ mod tunnel_tests {
     /// A stand-in that binds the forwarded socket and then sleeps, which is
     /// what a real `ssh -N -L` does from this side.
     fn binding_standin(dir: &Path) -> SshProgram {
+        binding_standin_that(dir, "s.listen(1)")
+    }
+
+    /// [`binding_standin`] with `after_bind`, a line of Python, in place of its
+    /// `listen`.
+    fn binding_standin_that(dir: &Path, after_bind: &str) -> SshProgram {
         let binder = dir.join("bind.py");
         std::fs::write(
             &binder,
-            "import socket, sys, time\n\
-             s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n\
-             s.bind(sys.argv[1])\n\
-             s.listen(1)\n\
-             time.sleep(3600)\n",
+            format!(
+                "import socket, sys, time\n\
+                 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n\
+                 s.bind(sys.argv[1])\n\
+                 {after_bind}\n\
+                 time.sleep(3600)\n"
+            ),
         )
         .expect("write the binder");
         standin_ssh(
@@ -5316,6 +5340,43 @@ mod tunnel_tests {
         );
         assert_eq!(tunnel.health(), TunnelHealth::Alive);
         assert_eq!(tunnel.deck(), "build-box");
+    }
+
+    /// ssh binds the forwarded socket and then listens on it, and a connect in
+    /// between is refused. The tunnel is not up before a client's first connect
+    /// is taken.
+    #[test]
+    fn a_tunnel_is_up_once_its_forwarded_socket_takes_a_connection() {
+        if !python3_available() {
+            println!("SKIP: python3 is not available, so no stand-in can bind a Unix socket");
+            return;
+        }
+        let temp = tempfile::tempdir().expect("tempdir");
+        let ssh = binding_standin_that(temp.path(), "time.sleep(0.3); s.listen(5)");
+        let tunnel = RemoteTunnel::open_at(&ssh, &deck(), socket_in(temp.path())).expect("opens");
+        std::os::unix::net::UnixStream::connect(tunnel.connect_address())
+            .expect("the first connect is taken");
+    }
+
+    /// A forwarded socket that never listens is a forward that did not come up,
+    /// reported within the limit.
+    #[test]
+    fn a_forwarded_socket_that_never_listens_times_out() {
+        if !python3_available() {
+            println!("SKIP: python3 is not available, so no stand-in can bind a Unix socket");
+            return;
+        }
+        let temp = tempfile::tempdir().expect("tempdir");
+        let ssh = binding_standin_that(temp.path(), "pass");
+        let socket = socket_in(temp.path());
+        let opened =
+            RemoteTunnel::open_at_within(&ssh, &deck(), socket.clone(), Duration::from_secs(1));
+        assert!(
+            matches!(opened, Err(TunnelError::ForwardTimeout { .. })),
+            "a socket nobody listens on is no tunnel: {:?}",
+            opened.err()
+        );
+        assert!(!socket.exists(), "the socket goes with the tunnel");
     }
 
     /// Teardown: the child's whole process group goes, the child is **reaped**
