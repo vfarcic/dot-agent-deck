@@ -191,6 +191,74 @@ async function withScriptBrief(name: string, run: (deck: Deck, view: (version: n
   });
 }
 
+/** Waits for the app's next three animation frames. It does not look at the screen: by then a page the document already holds is likely drawn, or about to be. That three are enough rests on agent_page_006, which passed 34 of 34 times on CI's runners with this wait, and 1 of 10 with a fixed 1.5 s (#3123). */
+async function nextFrames(deck: Deck): Promise<void> {
+  await deck.session.execute("window.__framesDone = false; let left = 3; const next = () => { left -= 1; if (left > 0) requestAnimationFrame(next); else window.__framesDone = true; }; requestAnimationFrame(next);");
+  await waitFor("the next three animation frames", () => deck.session.execute<boolean>("return window.__framesDone"));
+}
+
+/// Scenario: an agent's Brief holds a page taller than the tab, first one without scripts and then one with scripts. The display's own wheel turns one notch over each, as the first scroll there. The Brief scrolls under the first page, and the second page scrolls in its own view and says how far.
+test("agent_page_006 the first turn of the wheel scrolls a Brief of either kind (desktop/fleet-view/065)", async () => {
+  const binary = join(dirname(fileURLToPath(import.meta.url)), "../../target/debug/dot-agent-deck");
+  await withDeck("agent_page_006", { daemonFirst: true, defaultCommand: "bash --noprofile --norc" }, async (deck) => {
+    const tall = '<body style="margin:0"><h1 style="margin:0">Tall page</h1><div style="height:3000px">A long page</div>';
+    const pages = {
+      html: { component: "HtmlPage", html: `${tall}</body>` },
+      script: { component: "ScriptPage", html: `${tall}<script>let settled; addEventListener("scroll", () => { clearTimeout(settled); settled = setTimeout(() => deck.send("Scrolled " + Math.round(scrollY)), 500); });</script></body>` },
+    };
+    for (const [name, page] of Object.entries(pages)) {
+      writeFileSync(join(deck.project, `${name}.json`), JSON.stringify([
+        { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+        { version: "1.0", updateComponents: { surfaceId: "fleet", components: [{ id: "root", component: "Column", children: ["page"] }, { id: "page", ...page }] } },
+        { version: "1.0", updateDataModel: { surfaceId: "fleet", path: "/composedAt", value: new Date().toISOString() } },
+      ]));
+    }
+    await newAgent(deck);
+    // Let Brief negotiate catalog four before the agent publishes ScriptPage.
+    await deck.session.click(await deck.element(BRIEF));
+    await deck.session.click(await deck.element(TERMINAL));
+    await deck.setWindowFocus(true);
+    const send = async (name: string) => {
+      await deck.session.click(await deck.element(TERMINAL));
+      await deck.session.type(await deck.element(`${PANE} textarea.xterm-helper-textarea:not([disabled])`), `${shellQuote(binary)} brief send --file ${name}.json > ${name}.out 2>&1; echo "exit $?" > ${name}.sent${ENTER}`);
+      // Brief takes no input for the terminal, so the command has to be through first.
+      const sent = join(deck.project, `${name}.sent`);
+      await waitFor(`${name}.json to be sent`, async () => existsSync(sent) && readFileSync(sent, "utf8").includes("exit"));
+      assert.equal(readFileSync(sent, "utf8").trim(), "exit 0", readFileSync(join(deck.project, `${name}.out`), "utf8"));
+      await deck.session.click(await deck.element(BRIEF));
+    };
+    /* The middle of what the tab shows of the page. */
+    const middle = (selector: string) => deck.session.execute<{ x: number; y: number }>(
+      "const tab = document.querySelector('.agent-brief').getBoundingClientRect(), page = document.querySelector(arguments[0]).getBoundingClientRect(); return { x: Math.round(page.x + page.width / 2), y: Math.round((Math.max(tab.top, page.top) + Math.min(tab.bottom, page.bottom)) / 2) }", [selector]);
+
+    await send("html");
+    const frame = `${PANE} iframe.fleet-page-frame`;
+    await deck.element(frame);
+    await waitFor("the frame to be as tall as its page", () => deck.session.execute<boolean>("return document.querySelector(arguments[0]).clientHeight > 3000", [frame]));
+    /* The document can be ahead of the screen: in 13 filmed runs on CI's runners that lost the turn, the window still showed the dashboard 1.5 s after the frame had this height. All 18 turns made once the Brief was visible scrolled it. Probably WebKit scrolls by what it drew last. */
+    await nextFrames(deck);
+    const scrolled = () => deck.session.execute<number>("return document.querySelector('.agent-brief').scrollTop");
+    const turn = async () => {
+      await deck.onScreen({ wheel: await middle(frame) });
+      await pause(1_500);
+      return scrolled();
+    };
+    const first = await turn();
+    assert.ok(first > 20, `the first turn of the wheel scrolls the Brief: it moved ${first}px, and ${await turn()}px after a second turn`);
+
+    await send("script");
+    await deck.element(`${PANE} .agent-page-enter`);
+    await waitFor("the page with scripts to replace the other", async () => await deck.session.find(frame) === null);
+    /* Nothing here can ask whether the native view has been drawn yet. */
+    await pause(1_500);
+    await deck.onScreen({ wheel: await middle(`${PANE} .agent-page-slot`) });
+    const said = await questionText(deck);
+    assert.match(said, /^Scrolled \d+$/);
+    assert.ok(Number(said.slice("Scrolled ".length)) > 20, `one turn of the wheel scrolls the page with scripts: ${said}`);
+    await answerQuestion(deck, "Cancel");
+  });
+});
+
 /// Scenario: a shell agent started through New agent publishes ScriptPage with a form and Mermaid in its actual Brief. Display keys enter a value that survives a new version and Terminal; a real pointer confirms its exact text, the agent receives it once and the receipt under the native view is visible. Cancel sends nothing, and components beside the page scroll independently of the slot and dock.
 test("agent_page_003 a scripted form and diagram in the real Brief send through the deck (desktop/agent-page/028)", async () => {
   await withScriptBrief("agent_page_003", async (deck, view, receipt) => {

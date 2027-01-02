@@ -10,13 +10,15 @@
 //! agents it starts to run it (issue #3013).
 //!
 //! Exit codes: 0 done; 1 refused, invalid input or failed (the message names
-//! a stable `[code]`); 2 the running daemon does not support this; 3 no deck
+//! a stable `[code]`; `unanswered` means the daemon was late and nothing was
+//! sent, so the command can be run again); 2 the running daemon does not support this; 3 no deck
 //! daemon is running.
 
 use crate::agent_waiting::{AgentReport, ReportStatus};
 use crate::close_cli::{EXIT_DAEMON_TOO_OLD, EXIT_OK, EXIT_REFUSED, EXIT_UNREACHABLE};
 use crate::pane_cli::{
-    CODE_NO_DAEMON, CODE_NOT_IN_PANE, CODE_UNCONFIRMED, CODE_UNSUPPORTED, pane_identity,
+    CODE_NO_DAEMON, CODE_NOT_IN_PANE, CODE_UNANSWERED, CODE_UNCONFIRMED, CODE_UNSUPPORTED,
+    UNANSWERED, pane_identity,
 };
 use crate::roles_cli::CliOutput;
 
@@ -160,6 +162,9 @@ fn output(sent: crate::hook::Gated) -> CliOutput {
             refusal: Some((code, message)),
             ..
         } => return refused(&message, &code),
+        Gated::NotConfirmed { why, .. } if why == crate::hook::GATED_NO_ANSWER => {
+            return error(UNANSWERED, CODE_UNANSWERED, EXIT_REFUSED);
+        }
         Gated::NotConfirmed { why, .. } if why == crate::hook::GATED_NO_DAEMON => {
             return error(
                 "no deck daemon is running.",
@@ -210,6 +215,11 @@ mod tests {
             EXIT_UNREACHABLE
         );
         assert_eq!(not_confirmed(None, "old").code, EXIT_DAEMON_TOO_OLD);
+        // A daemon that is late is not one that is too old.
+        let late = not_confirmed(None, crate::hook::GATED_NO_ANSWER);
+        assert_eq!(late.code, EXIT_REFUSED);
+        assert!(late.stderr.contains("[unanswered]"), "{}", late.stderr);
+        assert!(late.stderr.contains("nothing was sent"), "{}", late.stderr);
         let refused = not_confirmed(Some(("missing_token".into(), "no token".into())), "refused");
         assert_eq!(refused.code, EXIT_REFUSED);
         assert!(refused.stderr.contains("[missing_token]"));

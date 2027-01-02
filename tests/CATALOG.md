@@ -5401,9 +5401,9 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Platform coverage:** linux.
 
 ##### daemon/service/008 — The TUI opens on the deck's service although the service's stop outlasts the TUI's own start wait (issue #2861).
-- **Layer:** L2, PTY-attached, lane 1 (deterministic): the REAL TUI in a vt100 terminal, with the stand-in `systemctl` of 006 and the TUI's start wait at its 15 s floor, so this one holds the stop for about 16 s of real time; no LLM.
+- **Layer:** L2, PTY-attached, lane 1 (deterministic): the REAL TUI in a vt100 terminal, with the stand-in `systemctl` of 006 and the TUI's start wait at its 15 s floor, so this one holds the stop for about 20 s of real time; no LLM.
 - **Agent:** none.
-- **Asserts:** while the unit is `deactivating` for longer than the start wait, nothing takes the sockets; once the service's daemon starts, the dashboard appears and that daemon is the one serving.
+- **Asserts:** while the unit is `deactivating` for longer than the start wait, nothing takes the sockets, also after a `systemctl show` that had not answered when the deck gave up on it (issue #3123: that once read as a service that had gone); once the service's daemon starts, the dashboard appears and that daemon is the one serving.
 - **Does not assert:** any sign of the wait on the screen (there is none); a real systemd (see 006).
 - **Platform coverage:** linux.
 
@@ -8022,6 +8022,7 @@ without depending on the config struct API.
 - **Layer:** L2 (PTY + vt100 against the real TUI and its lazy-spawned daemon).
 - **Agent:** none.
 - **Asserts:** with isolated fallback and e2e-only legacy roots, `XDG_RUNTIME_DIR` absent and both endpoint overrides absent, the dashboard renders; `<TMPDIR>/dot-agent-deck-<uid>` is a directory at mode `0o700`; `hook.sock` and `attach.sock` inside it are Unix sockets; the old attach spelling under `TMPDIR` is not created. Issue #1213: nothing is created at the redirected pre-#1121 hook and attach spellings while the daemon runs, so the alias issue #1211 bound there stays removed. A second real-binary launch with `XDG_RUNTIME_DIR` set asserts the established `dot-agent-deck.sock` and `dot-agent-deck-attach.sock` spellings remain Unix sockets directly under that directory and that nothing is created at the pre-#1121 spellings on that arm either. Read-only before/after metadata snapshots assert that both literal `/tmp/dot-agent-deck[-attach]-<uid>.sock` production paths remain exactly as the test found them.
+- **A slow teardown:** when `daemon stop` reports that the daemon it asked was still there after five seconds, the test waits for that process to exit and requires a second `daemon stop` to succeed.
 - **Does not assert:** the operator-facing error when the per-uid directory is untrusted; how a client from before #1121 behaves against this daemon; Windows named-pipe resolution.
 - **Platform coverage:** mac+linux (Unix-domain sockets and Unix permission bits).
 
@@ -9535,6 +9536,7 @@ without depending on the config struct API.
 - **Agent:** none — the caller and the unit are the routing stand-in of `tests/support/inbox_route.rs`; the unit's statuses are hook events tagged with its agent id, its `waiting` and `work-done` go through the real CLI.
 - **Asserts:** after the acknowledgement, a `waiting_for_input` answered inside the debounce and an ended turn (`idle`) post nothing; a `waiting_for_input` that stays posts exactly one `unit waiting for the user` message from `the dispatch of "<unit>"`, which the caller's in-pane CLI fetches (daemon-report opening clause, `not a request to answer or approve`) and its attached pane renders; the same wait reported again posts nothing; `dot-agent-deck waiting` run with no pane id, no token, another pane's token or another agent's id exits 1 with `not_in_pane`, `missing_token`, `token_names_another_pane` or `token_names_another_agent` and posts nothing; run by the unit it posts one notice quoting the question; the same wait reported again, through the hidden `card publish` a daemon from a release with agent cards tells its agents to run, and a prompt reached while it still waits post nothing; after a new turn, a prompt that stays posts one notice, a wait reported at that prompt posts nothing, and when the prompt ends with that wait still on, one notice quotes it; after the unit's `work-done --done` report, a wait posts nothing.
 - **Test:** `dispatch_waiting_001_single_unit_waiting_for_the_user_tells_its_dispatcher_once` in `tests/e2e_dispatch_waiting.rs`, fixture `dispatch_waiting` in `tests/support/inbox_route.rs`.
+- **Late answers:** a CLI that reports `[unanswered]` sent nothing and is run again; deletes that follow a doorbell line's Enter are accepted only when there is exactly one per character of that line, which is how the deck takes back a line whose Enter the agent was late to take.
 - **Does not assert:** a real agent's prompt or question (`dispatch/waiting/003`), the default 30-second debounce, the per-pane cooldown's delay, a follow-up reopening a reported unit, or the notice to a dispatcher that exited.
 - **Platform coverage:** mac+linux.
 
@@ -15192,7 +15194,7 @@ The receipt spool (`src/inbox_receipt.rs`, PRD #1666 design v3.2 §3, §5): the 
 ##### inbox/protocol/024 — A silent daemon gets no report.
 - **Layer:** fast unit (`src/hook.rs`; the real sender against a scripted daemon socket).
 - **Agent:** none.
-- **Asserts:** No answer within the wait: not confirmed, and no mutation is read.
+- **Asserts:** No answer within the wait: not confirmed, with the reason `GATED_NO_ANSWER` that the CLIs report as a busy daemon rather than an old one (issue #3123), and no mutation is read.
 - **Asserts (round 5 fixes, auditor U3-6):** a confirmation dripped a byte at a time, each byte inside the wait, is cut at the question's whole wait: not confirmed in well under the drip's total, and no mutation read.
 - **Why it exists:** PRD #1666 part 3, round 5 (plan D1): a worker's `work-done` names its task, is kept before it is acknowledged, and never reaches a successor.
 - **Does not assert:** a real agent; the CLI's own wording beyond `work_done_text`; the desktop app.
@@ -15235,7 +15237,7 @@ The receipt spool (`src/inbox_receipt.rs`, PRD #1666 design v3.2 §3, §5): the 
 ##### inbox/protocol/029 — The real CLI asks first and reports on the confirming connection.
 - **Layer:** L2 synthetic, lane 1 (real binary, isolated daemon, scripted agent; no credential).
 - **Agent:** none.
-- **Asserts:** against a stub hook socket that never answers the capability question, the real `work-done --task-id` sends only the question and exits 1 saying the daemon did not confirm it supports task reports; against a stub that confirms version 1, it sends `work_done_task` with the task id and report on the same connection, opens no second connection and sends nothing more, and the stub's `accepted` answer makes it print `Reported task <id> to the orchestrator.` and exit 0.
+- **Asserts:** against a stub hook socket that never answers the capability question, the real `work-done --task-id` sends only the question and exits 1 saying the daemon did not confirm in time that it takes task reports, that nothing was reported and that the same command can be run again; against a stub that confirms version 1, it sends `work_done_task` with the task id and report on the same connection, opens no second connection and sends nothing more, and the stub's `accepted` answer makes it print `Reported task <id> to the orchestrator.` and exit 0.
 - **Test:** `protocol_029_the_real_cli_asks_first_and_reports_on_the_confirming_connection` in `tests/e2e_work_done_reporting.rs`.
 - **Why it exists:** PRD #1666 part 3, round 5 (plan D1, §6.5): `/024` and `/027` drive `send_gated` in-crate; this drives the shipped binary's argv path.
 - **Does not assert:** a real daemon (`orchestration/work-done/033`); the other gate outcomes (`inbox/protocol/025`, `/026`, `/028`, `/030`, `/031`).
@@ -16742,7 +16744,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 
 ##### inbox/probe/046 — The attached real TUI displays and clears live held typing, then reports retirement loss.
 
-- **Observation barriers:** the helper pauses before its decision until the attached card actually shows held typing. After release and the composer's return, its own settled drain must appear before the test checks the next probe's schedule; a cleared card alone does not prove settlement. The second probe waits for `schedule-status.due` and must answer `written` before any retirement typing is sent. No keystroke makes that probe due.
+- **Observation barriers:** the agent's card is on the attached dashboard before the first check starts. The helper pauses before its decision until the attached card actually shows held typing. After release and the composer's return, its own settled drain must appear before the test checks the next probe's schedule; a cleared card alone does not prove settlement. The second probe waits for `schedule-status.due` and must answer `written` before any retirement typing is sent. No keystroke makes that probe due.
 
 - **Export-chain branches (Q105b.1):** the test runs the daemon's `verify_export` rule against the first export while its helper is paused (the composer creates the export before it runs the editor and removes it only after the editor returns, and the test requires the file to exist there) and prints the selected branch. A supported chain must become due naturally after the empty check settles. That branch runs where lane 1 has a supported temp filesystem, which is GitHub Actions' lane 1; a run on an unsupported temp filesystem exercises only the unsupported branch, whose green is no evidence for the supported one. The first GitHub lane-1 run after this row's S-20g fix ([run 41337404875](https://github.com/vfarcic/dot-agent-deck/actions/runs/41337404875), 2026-11-01) passed it on runners where `probe_026` printed the supported branch, but did not print `probe_046`'s own branch; `.config/nextest.toml` now has an override for each test that prints the branch it ran on a pass. An unsupported chain must report `Unreadable`, leave `observed` unchanged and answer `not_due` without publishing a second arm; the test then advances only the production schedule's `NON_EMPTY_RECHECK` deadline and waits for `due`, exercising the same display/retirement history without claiming an empty observation. `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1` makes the unsupported branch fail as UNVERIFIED after those display assertions. The first helper's Armed decision releases its typing in either branch; this row queues no mail and does not establish unreadable-export mail retention.
 
@@ -20758,7 +20760,7 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Platform coverage:** mac+linux.
 
 ##### fleet-view/cli/003 — Catalog three adds an agent-designed HTML page without retiring older catalogs.
-- **Script catalog extension:** `fleet_view_cli_003_script_catalog_teaches_pages_and_bundled_libraries` asks the public catalog builders for version four and checks ScriptPage, the offline page model, deck.send and its three answers, deck-update, library paths and versions from `PageLibrary::version()`, and form/chart/diagram examples. `fleet_view_cli_003_legacy_catalog_text_is_unchanged` compares versions one through three with pre-change text fixtures (trailing whitespace excluded).
+- **Script catalog extension:** `fleet_view_cli_003_script_catalog_teaches_pages_and_bundled_libraries` asks the public catalog builders for version four and checks ScriptPage, the offline page model, deck.send and its three answers, deck-update, library paths and versions from `PageLibrary::version()`, and form/chart/diagram examples. `fleet_view_cli_003_legacy_catalog_text_is_unchanged` compares versions one through three with pre-change text fixtures (trailing whitespace excluded). `fleet_view_cli_003_script_catalog_says_once_how_to_open_something` checks that version four, as text and as JSON, says in one section that an `http(s)` link or `data-fleet-open` on any element opens something and that a pressed badge opens its target.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_fleet_view.rs`, `fleet_view_cli_003_html_catalog_is_additive_and_needs_no_daemon`).
 - **Agent:** none.
 - **Asserts:** explicit catalog versions three, one and two print without starting a daemon; only three offers HtmlPage with html, data-fleet-prompt and data-fleet-open; structured Item and PromptButton remain offered in three; the text and JSON html prop do not advertise scripts, and both formats explain scripts do not run and warn against 100vh and height: 100% on html/body.
@@ -21618,6 +21620,22 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 - **Layer:** desktop jsdom (`desktop/src/components/brief-agent.test.tsx`).
 - **Asserts:** the missing brief capability produces an update sentence, distinct from not-answering, without a read or compose request.
 
+##### desktop/fleet-view/065 — The first scroll over a page scrolls the Brief.
+
+- **Layer:** desktop Playwright (`desktop/e2e/brief-scroll.spec.ts`) and the native Tauri/WebKitGTK driver (`desktop/driver/agent-page.test.ts`, `agent_page_006`).
+- **Agent:** none; a catalog-three HTML fixture in the browser, and an ordinary shell stand-in that publishes an HtmlPage and then a ScriptPage in the driver.
+- **Asserts:** with a page taller than the tab, one turn of the wheel over it scrolls the Brief and moves nothing inside the page's frame, as one turn above the page does; in the app's own window, one notch of the display's wheel scrolls the Brief under an HtmlPage, and a ScriptPage in its own view.
+- **Does not assert:** a trackpad's gesture or its momentum, macOS or Windows, or a page whose content lies outside its body.
+- **Platform coverage:** Chromium and WebKit; WebKitGTK on Linux.
+
+##### desktop/fleet-view/066 — A page's badge opens what it names.
+
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-page-frame.test.tsx`, `desktop/src/lib/fleetPage.test.ts`) and Playwright (`desktop/e2e/brief-badge.spec.ts`). A page with scripts is `desktop/agent-page/018`.
+- **Agent:** none; facts for a pull request, an issue and an agent in `checkedRefs`.
+- **Asserts:** a pressed pull request or issue badge opens the page the deck checked in the browser, and an agent's badge its pane, which its preview says; Enter does what a click does, once, and not with Ctrl; a badge the deck has not filled in, or can no longer check, opens nothing and is as the page wrote it; a badge that changes keeps the focus; a badge inside a button, a deck link, a web link, a `<summary>`, a `<label>` or an element with `role="button"` leaves the press to it and is no stop for Tab; `data-fleet-open` on a card or a table row is reached and pressed with the keyboard. In both engines and both themes the badge is underlined, shows the hand, lights up under the pointer and draws a ring when Tab reaches it.
+- **Does not assert:** a real GitHub page, or what a screen reader says.
+- **Platform coverage:** Chromium and WebKit; browser-independent bridge behavior.
+
 ## Desktop agent pages (webview)
 
 ##### desktop/agent-page/001 — Executable page content selects the separate native view.
@@ -21765,7 +21783,7 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 
 - **Layer:** desktop jsdom (`desktop/src/lib/agent-page-bridge.test.ts`).
 - **Agent:** none.
-- **Asserts:** a declared prompt with its decision and its button's key, a deck link and a web link become requests; of two buttons that send the same text, the key is the pressed one's; a link the page's script handles, a link within the page and a `javascript:` link do not.
+- **Asserts:** a declared prompt with its decision and its button's key, a deck link and a web link become requests, and so does a badge once the deck filled it in, pressed or with Enter; what a script draws to open something is a stop for Tab at once, and a body that opens something stays one in the next version; of two buttons that send the same text, the key is the pressed one's; a link the page's script handles, a link within the page and a `javascript:` link do not.
 - **Does not assert:** a real press (`desktop/driver/agent-page.test.ts` makes one), or what the deck does with a request (024, 026).
 - **Platform coverage:** browser-independent script behavior.
 

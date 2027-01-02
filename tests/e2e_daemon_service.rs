@@ -33,7 +33,9 @@ printf '%s\n' "$*" >> "$STUB_DIR/systemctl.log"
 case "$*" in
   *is-active*) exit 3 ;;
   *FragmentPath*) printf '%s\n' "$XDG_CONFIG_HOME/systemd/user/dot-agent-deck.service" ;;
-  *ActiveState*) cat "$STUB_DIR/unit-state" 2>/dev/null ;;
+  *ActiveState*)
+    mv "$STUB_DIR/answer-late" "$STUB_DIR/answered-late" 2>/dev/null && exec sleep 60
+    cat "$STUB_DIR/unit-state" 2>/dev/null ;;
   *"enable --now"*)
     unit="$XDG_CONFIG_HOME/systemd/user/dot-agent-deck.service"
     bin=$(sed -n 's/^ExecStart="\(.*\)" daemon serve$/\1/p' "$unit")
@@ -144,6 +146,12 @@ fn unit_is(root: &Path, active: &str, sub: &str) {
     .expect("write the unit state");
     std::fs::rename(stubs.join("unit-state.tmp"), stubs.join("unit-state"))
         .expect("publish the unit state");
+}
+
+/// Have `systemctl show` not answer the next question about the unit's state,
+/// as on a starved machine: the deck gives up on that one after three seconds.
+fn next_answer_is_late(root: &Path) {
+    std::fs::write(root.join("stubs/answer-late"), "").expect("arm the late answer");
 }
 
 /// How often the deck has asked `systemctl` for the unit's state.
@@ -459,7 +467,7 @@ fn daemon_service_007_a_service_that_finds_another_daemon_stops_instead_of_retry
     );
 }
 
-/// Scenario: Launch the TUI while a stand-in systemd is still stopping the deck's service, and let the stop outlast the TUI's own wait for a daemon. The TUI must not report a failed start: once the service's daemon is up the dashboard appears, attached to that daemon.
+/// Scenario: Launch the TUI while a stand-in systemd is still stopping the deck's service, and let the stop outlast the TUI's own wait for a daemon; systemd does not answer one of the questions in time. The TUI must not report a failed start: once the service's daemon is up the dashboard appears, attached to that daemon.
 #[spec("daemon/service/008")]
 #[test]
 fn daemon_service_008_the_tui_opens_on_a_service_whose_stop_outlasts_its_start_wait() {
@@ -491,6 +499,28 @@ fn daemon_service_008_the_tui_opens_on_a_service_whose_stop_outlasts_its_start_w
     assert!(
         common::wait_until(WAIT, || state_queries(root) >= 3),
         "nothing waits for the service; screen:\n{}",
+        deck.snapshot_grid()
+    );
+    // A late answer says nothing about the service, so the wait goes on: what
+    // is asked after it shows that.
+    next_answer_is_late(root);
+    let asked_late = root.join("stubs/answered-late");
+    assert!(
+        common::wait_until(WAIT, || asked_late.exists()),
+        "nothing asked systemd again; screen:\n{}",
+        deck.snapshot_grid()
+    );
+    let queries = state_queries(root);
+    assert!(
+        common::wait_until(WAIT, || state_queries(root) >= queries + 2
+            || serving_pid(root).is_some()),
+        "the wait ended with the late answer; screen:\n{}",
+        deck.snapshot_grid()
+    );
+    assert_eq!(
+        serving_pid(root),
+        None,
+        "a daemon started beside the service after a late answer; screen:\n{}",
         deck.snapshot_grid()
     );
     // The TUI began its wait before the daemon it started asked anything.

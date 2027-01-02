@@ -11,6 +11,15 @@ pub const CODE_NOT_IN_PANE: &str = "not_in_pane";
 /// The daemon took the request and its answer never arrived.
 pub const CODE_UNCONFIRMED: &str = "unconfirmed";
 
+/// The daemon did not say in time whether it supports the command, so nothing
+/// was sent ([`crate::hook::GATED_NO_ANSWER`]).
+pub const CODE_UNANSWERED: &str = "unanswered";
+
+/// What a command says with [`CODE_UNANSWERED`].
+pub const UNANSWERED: &str = "the deck daemon did not answer in time, so nothing was sent. It may \
+     be busy: try again. If this keeps happening, the daemon may be older than this \
+     dot-agent-deck and need an upgrade.";
+
 /// The pane identity a command sends with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaneIdentity {
