@@ -119,11 +119,14 @@ runs:
         features=()
         if [ "$TEST_INPUTS" = true ]; then
           features=(--features dot-agent-deck/e2e)
-          # `src/lib.rs` compiles the `e2e` feature only with debug assertions.
+          # Both library crates (`src/app/lib.rs`, `src/lib.rs`) compile the
+          # `e2e` feature only with debug assertions.
           # The rest takes minutes off compiling programs that need not be fast.
           {
-            printf '\n[profile.release.package.%s]\n' dot-agent-deck
-            printf '%s\n' 'debug-assertions = true' 'opt-level = 1' 'codegen-units = 256'
+            for package in dot-agent-deck dot-agent-deck-core; do
+              printf '\n[profile.release.package.%s]\n' "$package"
+              printf '%s\n' 'debug-assertions = true' 'opt-level = 1' 'codegen-units = 256'
+            done
             printf '\n[profile.release.package.%s]\n' dot-agent-deck-desktop
             printf '%s\n' 'opt-level = 1' 'codegen-units = 256'
           } >> "$(cygpath -u "${CARGO_HOME:-$USERPROFILE/.cargo}")/config.toml"
