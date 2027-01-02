@@ -1,7 +1,7 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { flushSync } from "react-dom";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { OVERLAY_LAYER, useInertBackground, useOverlaySheet } from "./useInertBackground";
 
@@ -44,19 +44,28 @@ function onTheWay(type: "blur" | "focusout", what: () => void) {
   }, { once: true, capture: true });
 }
 
-afterEach(cleanup);
+/** Runs what the hook put off until a move is over: taking the focus back if the move did not arrive. */
+const moveIsOver = () => vi.runAllTimers();
+
+beforeEach(() => { vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }); });
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 describe("an overlay keeps the keyboard focus inside it (issue #3136)", () => {
-  /// Scenario: the keyboard focus is on a pane's first button and moves to its second. The pane is drawn again in the moment between the two. The second button has the focus, as the user asked, and not the pane as a whole.
+  /// Scenario: the keyboard focus is on a pane's first button and moves to its second. The pane is drawn again in the moment between the two. The second button has the focus, as the user asked, and keeps it once the move is over; the pane as a whole does not take it.
   test.each(["blur", "focusout"] as const)("a commit during a move inside it (%s) does not take the focus", (type) => {
     render(<Pane />);
     named("First").focus();
     onTheWay(type, () => commit());
     named("Second").focus();
     expect(document.activeElement).toBe(named("Second"));
+    moveIsOver();
+    expect(document.activeElement).toBe(named("Second"));
   });
 
-  /// Scenario: a sheet is open under the pane, and it closes while the keyboard focus moves from the pane's first button to its second. The second button has the focus: the sheet's closing does not make the pane forget the move.
+  /// Scenario: a sheet is open under the pane, and it closes while the keyboard focus moves from the pane's first button to its second. The second button has the focus and keeps it once the move is over: the sheet's closing does not make the pane forget the move.
   test.each(["blur", "focusout"] as const)("another overlay closing during the move (%s) does not take the focus", (type) => {
     render(<PaneOverSheet />);
     named("First").focus();
@@ -64,17 +73,20 @@ describe("an overlay keeps the keyboard focus inside it (issue #3136)", () => {
     named("Second").focus();
     expect(screen.queryByTestId("sheet")).toBeNull();
     expect(document.activeElement).toBe(named("Second"));
+    moveIsOver();
+    expect(document.activeElement).toBe(named("Second"));
   });
 
   /// Scenario: the focus leaves the first button for the second and does not arrive, and the pane is drawn again meanwhile. The pane has the focus a moment later, so the next Tab starts inside it.
-  test("a move that never arrives leaves the focus with the pane", async () => {
+  test("a move that never arrives leaves the focus with the pane", () => {
     render(<Pane />);
     named("First").focus();
     named("First").blur();
     named("First").dispatchEvent(new FocusEvent("blur", { relatedTarget: named("Second") }));
     commit();
     expect(document.activeElement).toBe(document.body);
-    await waitFor(() => expect(document.activeElement).toBe(pane()));
+    moveIsOver();
+    expect(document.activeElement).toBe(pane());
   });
 
   /// Scenario: the focus is on no control at all, and the pane is drawn again. The pane takes it at once.
@@ -83,6 +95,8 @@ describe("an overlay keeps the keyboard focus inside it (issue #3136)", () => {
     named("First").focus();
     named("First").blur();
     commit();
+    expect(document.activeElement).toBe(pane());
+    moveIsOver();
     expect(document.activeElement).toBe(pane());
   });
 });
