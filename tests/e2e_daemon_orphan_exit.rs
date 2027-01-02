@@ -355,9 +355,11 @@ async fn sigterm_003_signal_shutdown_names_the_agents_and_roles_it_destroys() {
     let daemon_pid = daemon.id() as i32;
     assert!(
         common::wait_until(common::load_scaled(Duration::from_secs(10)), || {
-            attach_socket.exists()
+            // Not `exists()`: the file appears at `bind(2)`, before the daemon
+            // listens, and the connect below would be refused.
+            std::os::unix::net::UnixStream::connect(&attach_socket).is_ok()
         }),
-        "daemon never bound its attach socket"
+        "daemon never took connections on its attach socket"
     );
 
     // One agent, registered as an orchestration role by the production

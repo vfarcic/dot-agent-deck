@@ -1827,6 +1827,31 @@ impl TuiDeck {
         self.wait_until_grid(&format!("absence of {needle:?}"), |g| !g.contains(needle));
     }
 
+    /// Put the deck in command mode, with `Ctrl+D` when the keyboard is in a
+    /// pane, so that the next key goes to the deck. Use this before a
+    /// `Ctrl+C` that should open the quit dialog: in a pane that key belongs
+    /// to the program. Do not ask `snapshot_grid()` once whether the pane has
+    /// the keyboard: see [`leave_pane_input_on`].
+    ///
+    /// Not for the filter and rename fields, which show no mode.
+    pub fn leave_pane_input(&self) {
+        self.leave_pane_input_within(WAIT_TIMEOUT);
+    }
+
+    /// [`Self::leave_pane_input`] with a limit of the caller's, for a test that
+    /// runs on a budget of its own.
+    pub fn leave_pane_input_within(&self, timeout: Duration) {
+        leave_pane_input_on(
+            || self.snapshot_grid(),
+            |keys| self.send_keys(keys),
+            timeout,
+            GRID_POLL_INTERVAL,
+        )
+        .unwrap_or_else(|grid| {
+            panic!("the deck was not in command mode within {timeout:?}.\nFinal grid:\n{grid}")
+        });
+    }
+
     /// Opt-in fast wait when the test knows the screen contents it is
     /// looking for. Decision 21: use sparingly.
     pub fn wait_for_string(&self, needle: &str) {
@@ -2833,6 +2858,57 @@ impl TuiDeck {
                  Final grid:\n{grid}"
             ),
         }
+    }
+}
+
+/// Whether the keyboard is in a pane, from the mode the status row starts
+/// with. `None` when `grid` shows no mode, as in a frame that is drawn down to
+/// some row above it.
+pub(crate) fn typing_in_pane(grid: &str) -> Option<bool> {
+    grid.lines().rev().find_map(|line| {
+        if line.starts_with(" TYPING ") {
+            Some(true)
+        } else if line.starts_with(" COMMAND ") {
+            Some(false)
+        } else {
+            None
+        }
+    })
+}
+
+/// [`TuiDeck::leave_pane_input`] over any source of grids, so that the harness
+/// unit tests can give it a scripted sequence of frames. `Err` holds the last
+/// grid read.
+///
+/// The deck writes a frame in pieces, from the top row down, and the harness
+/// can read the grid between two of them. In the first frame of a deck, a card
+/// can then be on screen while the status row is not. A single read that looks
+/// for `[Command Mode Ctrl+D]` takes that for command mode, and the `Ctrl+C`
+/// after it goes to the program in the pane. So this waits until the row says
+/// which mode it is. It cannot tell a row left from the frame before: after a
+/// key or a click that changes the mode, wait for that change first.
+pub(crate) fn leave_pane_input_on(
+    mut read_grid: impl FnMut() -> String,
+    send_keys: impl Fn(&[u8]),
+    timeout: Duration,
+    poll_interval: Duration,
+) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    let mut sent = false;
+    loop {
+        let grid = read_grid();
+        match typing_in_pane(&grid) {
+            Some(false) => return Ok(()),
+            Some(true) if !sent => {
+                send_keys(b"\x04");
+                sent = true;
+            }
+            _ => {}
+        }
+        if Instant::now() > deadline {
+            return Err(grid);
+        }
+        std::thread::sleep(poll_interval);
     }
 }
 

@@ -157,10 +157,7 @@ fn tabstrip_004_a_digit_in_the_burst_of_a_tab_click_focuses_that_tabs_card() {
         .expect("tab strip should render a Dashboard header");
     deck.click(col + 1, row);
     deck.wait_for_string("dot-agent-deck \u{2014} 0/");
-    if !deck.snapshot_grid().contains(" COMMAND ") {
-        deck.send_bytes(b"\x04");
-    }
-    deck.wait_for_string(" COMMAND ");
+    deck.leave_pane_input();
 
     // The tab is named after the folder and its start role.
     let (col, row) = deck
