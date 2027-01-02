@@ -300,7 +300,7 @@ jobs:
       # site in .github/workflows/ is not an exact version or disagrees with it.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
-          version: 12.9.0
+          version: 12.10.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
@@ -345,7 +345,7 @@ jobs:
       # The same pnpm and Node as `desktop-web`, for the reasons given there.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
-          version: 12.9.0
+          version: 12.10.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
@@ -431,7 +431,7 @@ jobs:
       # Exact, and in lockstep with devbox.json — see `desktop-web` above.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
-          version: 12.9.0
+          version: 12.10.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
@@ -700,7 +700,7 @@ jobs:
       # Exact, and in lockstep with devbox.json — see `desktop-web` above.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
-          version: 12.9.0
+          version: 12.10.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
@@ -1011,7 +1011,7 @@ jobs:
       # dependencies of the app; pnpm's cache is left to the jobs that build it.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
-          version: 12.9.0
+          version: 12.10.0
       - run: pnpm install --frozen-lockfile --prod --ignore-scripts
         working-directory: desktop
       # The desktop crate's Linux build deps — the comment on `clippy`'s copy of
@@ -1814,7 +1814,7 @@ jobs:
       # PRD #3038: as in the Linux `test` job.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
-          version: 12.9.0
+          version: 12.10.0
       - run: pnpm install --frozen-lockfile --prod --ignore-scripts
         working-directory: desktop
       # Issue #2850: `CARGO_BUILD_WARNINGS=deny` (cargo's `build.warnings`) here
@@ -1978,7 +1978,7 @@ jobs:
           targets: x86_64-pc-windows-msvc
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
-          version: 12.9.0
+          version: 12.10.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
@@ -2139,7 +2139,7 @@ jobs:
       # PRD #3038: as in the Linux `test` job.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
-          version: 12.9.0
+          version: 12.10.0
       - run: pnpm install --frozen-lockfile --prod --ignore-scripts
         working-directory: desktop
       # PRD #3038: as the Linux `test` job's step of this name, and this workflow's

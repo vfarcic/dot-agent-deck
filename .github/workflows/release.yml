@@ -777,7 +777,7 @@ jobs:
             patchelf fakeroot file desktop-file-utils
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
-          version: 12.9.0
+          version: 12.10.0
       # pnpm and Node match ci.yml's `desktop-web` job, so what is tested is
       # what is shipped. pnpm is also the exact version devbox.json pins, and
       # `scripts/check-pin-lockstep.sh` fails if any of those sites disagree
