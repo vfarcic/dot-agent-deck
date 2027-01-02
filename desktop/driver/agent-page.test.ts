@@ -191,6 +191,12 @@ async function withScriptBrief(name: string, run: (deck: Deck, view: (version: n
   });
 }
 
+/** Waits for the app's next three animation frames. It does not look at the screen: by then a page the document already holds is likely drawn, or about to be. That three are enough rests on agent_page_006, which passed 34 of 34 times on CI's runners with this wait, and 1 of 10 with a fixed 1.5 s (#3123). */
+async function nextFrames(deck: Deck): Promise<void> {
+  await deck.session.execute("window.__framesDone = false; let left = 3; const next = () => { left -= 1; if (left > 0) requestAnimationFrame(next); else window.__framesDone = true; }; requestAnimationFrame(next);");
+  await waitFor("the next three animation frames", () => deck.session.execute<boolean>("return window.__framesDone"));
+}
+
 /// Scenario: an agent's Brief holds a page taller than the tab, first one without scripts and then one with scripts. The display's own wheel turns one notch over each, as the first scroll there. The Brief scrolls under the first page, and the second page scrolls in its own view and says how far.
 test("agent_page_006 the first turn of the wheel scrolls a Brief of either kind (desktop/fleet-view/065)", async () => {
   const binary = join(dirname(fileURLToPath(import.meta.url)), "../../target/debug/dot-agent-deck");
@@ -229,8 +235,8 @@ test("agent_page_006 the first turn of the wheel scrolls a Brief of either kind 
     const frame = `${PANE} iframe.fleet-page-frame`;
     await deck.element(frame);
     await waitFor("the frame to be as tall as its page", () => deck.session.execute<boolean>("return document.querySelector(arguments[0]).clientHeight > 3000", [frame]));
-    /* The height is there before it is drawn, and WebKit scrolls by what it drew last. */
-    await pause(1_500);
+    /* The document can be ahead of the screen: in 13 filmed runs on CI's runners that lost the turn, the window still showed the dashboard 1.5 s after the frame had this height. All 18 turns made once the Brief was visible scrolled it. Probably WebKit scrolls by what it drew last. */
+    await nextFrames(deck);
     const scrolled = () => deck.session.execute<number>("return document.querySelector('.agent-brief').scrollTop");
     const turn = async () => {
       await deck.onScreen({ wheel: await middle(frame) });
