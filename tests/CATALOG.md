@@ -11055,6 +11055,13 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** PowerShell, which no host here runs (`an_attach_address_is_a_socket_path_or_a_named_pipe` pins the refused characters).
 - **Platform coverage:** mac+linux (needs Python 3).
 
+##### remote/test/022 — A tunnel whose forwarded socket listens late is waited for.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
+- **Agent:** none; the Python ssh stand-in binds the forwarded socket, listens on it only after a connect was refused (after a moment where the system leaves no trace of that), and forwards to a sandbox daemon.
+- **Asserts:** `remote test` reports Reachable, exits 0, records the discovered socket and reaps the stand-in.
+- **Does not assert:** how long a real ssh takes between the two, or a socket that never listens (unit tests in `src/remote_tunnel.rs`).
+- **Platform coverage:** mac+linux (needs Python 3).
+
 #### remote/proxy-stdio
 
 ##### remote/proxy-stdio/001 — A Hello through the proxy reaches the daemon and its reply comes back unchanged.
@@ -22006,6 +22013,14 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 - **Asserts:** in the app's smallest window, with the terminal held at 900 px, as a grid the daemon has not yet changed after the window shrank is too tall for the pane, the pane's header, assignment, instruments, tab row, panels and footer keep their places and heights (issue #3136).
 - **Does not assert:** the daemon's resize, or the native view.
 - **Platform coverage:** Chromium and WebKit.
+
+##### desktop/agent-page/035 — A focus move inside the agent's pane is not taken by the pane.
+
+- **Layer:** desktop jsdom (`desktop/src/hooks/useInertBackground.test.tsx`).
+- **Agent:** none.
+- **Asserts:** a commit forced between the blur of one control in an overlay and the focus of the next, at `blur` and at `focusout`, leaves the focus with the next control, also once the move is over, and also when that commit closes another overlay (a sheet under the pane); a move that never arrives ends with the focus on the overlay; a commit with the focus nowhere gives it to the overlay at once (issue #3136).
+- **Does not assert:** what commits at that moment in the real webview; `agent_page_003` goes through the same step there.
+- **Platform coverage:** jsdom on Node.
 
 ## Test Case Catalog — Failed tool calls (issue #1835)
 

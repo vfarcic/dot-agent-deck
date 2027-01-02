@@ -528,7 +528,11 @@ fn fake_daemon_process() {
         return;
     };
     let spec: FakeDaemon = serde_json::from_str(&spec).expect("the fake daemon's spec");
-    let listener = std::os::unix::net::UnixListener::bind(&spec.sock).expect("bind");
+    // The file appears at `bind(2)`, before the socket listens, and a connect
+    // in between is refused. Renamed, it appears once it takes connections.
+    let binding = spec.sock.with_extension("binding");
+    let listener = std::os::unix::net::UnixListener::bind(&binding).expect("bind");
+    std::fs::rename(&binding, &spec.sock).expect("publish the socket");
     let slow = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
         spec.answer == "slow_first",
     ));

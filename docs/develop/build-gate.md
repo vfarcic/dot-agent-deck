@@ -260,9 +260,9 @@ The cap on building units a dispatcher may start (`MemTotal / 7 GiB`, issue #266
 
 Issue #863 listed four candidate mitigations and shipped two, the cross-worktree cap and the link-parallelism bound, which turned out to be the same mechanism at the right granularity. Issues #864 and #927 asked for the rest to be measured rather than assumed: `sccache`, a shared `CARGO_TARGET_DIR`, pre-warmed dispatch worktrees, and debug info, which #863 did not list. The gate is about not doing the work all *at once*; these are about not doing it *twice*, so none of them would remove the need for a bound.
 
-**The outcome: split debug info is on for Linux, and the other three are declined.** `.cargo/config.toml` passes `-C split-debuginfo=unpacked` for `x86_64-unknown-linux-gnu`, which roughly halves a target directory and the largest link's memory while gdb still shows local variables. Issue #2670 later reduced the debug info itself: dev and test builds now carry line tables for the workspace and none for dependencies ([below](#line-tables-only-since-issue-2670)), which gives up gdb's variables by default in exchange for a smaller compile and a smaller `target/`. `sccache`, a shared target directory and seeding a worktree from a warm one each turned out to reuse nothing across worktrees as the repository is configured today, and the first two would cost more than they saved even if they did.
+**The outcome: split debug info is on for Linux, and the other three are declined.** `.cargo/config.toml` passes `-C split-debuginfo=unpacked` for `x86_64-unknown-linux-gnu`, which roughly halves a target directory and the largest link's memory while gdb still shows local variables. Issue #2670 later reduced the debug info itself: dev and test builds now carry line tables for the workspace and none for dependencies ([below](#line-tables-only-since-issue-2670)), which gives up gdb's variables by default in exchange for a smaller compile and a smaller `target/`. A shared target directory and seeding a worktree from a warm one turned out to reuse nothing across worktrees as the repository is configured today, and the first would cost more than it saved even if it did. `sccache` can share dependencies between worktrees, and costs more than that saves.
 
-All of it was measured on 2026-10-23/24 on the 16-core / 62 GiB dev box, in a devbox shell (nixpkgs `rustc` 1.99.0, links by mold), sharing the box with other dispatched units throughout. Each number below carries the load average it was measured at; the wall-clock numbers move by about 20% with that load, and the sizes and memory peaks barely move at all. Peak link memory comes from running each link under `/usr/bin/time` with mold's `--no-fork`, through a `DAD_LINKER` wrapper, the same method as issue #906's mold measurement.
+Except where a subsection gives its own date, this was measured on 2026-10-23/24 on the 16-core / 62 GiB dev box, in a devbox shell (nixpkgs `rustc` 1.99.0, links by mold), sharing the box with other dispatched units throughout. Each number below carries the load average it was measured at; the wall-clock numbers move by about 20% with that load, and the sizes and memory peaks barely move at all. Peak link memory comes from running each link under `/usr/bin/time` with mold's `--no-fork`, through a `DAD_LINKER` wrapper, the same method as issue #906's mold measurement.
 
 ### What a fresh dispatch worktree's first gate costs
 
@@ -350,21 +350,44 @@ The variable alone leaves dependencies at `debug = false`, because a `[profile.d
 
 ### `sccache`
 
-`sccache` 0.18.0 from nixpkgs, wired through `RUSTC_WRAPPER`, with a cold gate in one worktree and then a gate in a second worktree on a commit 12 behind:
+**Declined everywhere.** It can share the dependencies, which are under a third of a cold test build's CPU. It never caches a test harness, and passing each one through makes it dearer. Measured on 2027-01-02 (issue #3123) with `sccache` 0.23.0 and a cache on the local disk, on one of GitHub's 4-core runners, outside a devbox shell, with the official Rust 1.100.1. Medians of three rounds, each of them `cargo test-fast --no-run`, at load averages of 4.7 to 6.7 with nothing else running:
 
-| | Rust cache hits | other |
+| build | wall, without / with | CPU, without / with |
 | --- | --- | --- |
-| second worktree, `cargo clippy` | 0 of 571 | 262 calls not cacheable (`incremental`), 131 (`crate-type`) |
-| second worktree, test build | 0 of 460 | 262 `incremental`, 64 `crate-type` |
-| the same with `SCCACHE_BASEDIRS` listing both worktree roots | 0 | |
+| a second checkout at the same commit, full cache | 337 s / 310 s | 919 s / 746 s |
+| a second checkout at a later commit, full cache | 328 s / 302 s | 882 s / 749 s |
+| filling an empty cache | 337 s / 388 s | 919 s / 1,060 s |
+| after a one-line edit in `src/ui.rs` (nine pairs) | 266 s / 275 s | 479 s / 553 s |
 
-The C and assembler compiles from `cc` build scripts hit 100% (377 of 377); those are a small part of the build. With no Rust hit at all, dependencies and workspace crates split the same way, 0 and 0. Against a warm cache the second worktree's gate took 3:07 / 3:01 for `cargo clippy` and 5:18 / 5:34 for the test build (load averages 8–17), within the range the cold runs span. The wrapper's cold run of `cargo clippy` took 3:39, against 3:19 without it, and the cache cost 0.7 GB per worktree it served.
+Equal builds differed by up to 13% in CPU and 18% in wall time (32% for the edits), so only the CPU columns are firm.
 
-A probe on a single crate narrowed it down: a Rust cache entry was reused only by the same worktree building into the same target directory. The same worktree with a different target directory missed, and so did another worktree with the same target directory (which also differs in [its linker path](#why-nothing-is-reused-across-worktrees-today), so that probe does not separate the two). `SCCACHE_BASEDIRS` changed nothing for Rust, checked against an empty cache. Every dispatch worktree has its own path, so in these measurements `sccache` shared no Rust compile between them. What it can serve is the same worktree rebuilding from a cleaned target directory at the same path, which is rare here.
+| place | the number that decides |
+| --- | --- |
+| a developer's box with many worktrees | a full cache saves about 110 CPU-seconds in a new worktree, and each one-line edit then costs about 70 more, so the gain is gone after two edits. Carried over from the runner, not measured on the box |
+| CI | `Swatinem/rust-cache` already restores the dependencies, the part that gains. The cache would need another 544 MiB for the test build, and the repository's caches held 10.35 GB on 2027-01-02, against a limit of 10 GB |
+| a contributor with one checkout | about 15% more CPU per edit, and nothing back while `target/` is there |
+| agent pods | 13% less CPU at a later commit, against 42% for [a dependency layer in the image](#what-an-image-for-agent-pods-should-carry) |
+
+**A remote cache adds two conditions, and did not meet the first:**
+
+- **Without the cache, a build must go on as an ordinary one.** With the remote cache (a local redis) unreachable from the start, the build failed after 11 seconds. With the cache gone a minute into the build, it crawled: 490 of 1,055 compiles were done when it was stopped after 20 minutes, and `SCCACHE_IGNORE_SERVER_IO_ERROR=1` did not help. A check before the build answers the first case and not the second. A cache on the local disk does go on: builds passed with the server killed and with the cache directory deleted.
+- **Nothing private may be in it.** Two made-up secrets in the build's environment were not found in the entries, and the file names are hashes. The home directory was in 702 of 920 entries, and on a person's machine it contains their user name. Besides, whoever can write to a shared cache can put code into other people's builds.
+
+**What would make it worth another look:** `sccache` caching test harnesses, or passing them through at no cost; or builds that start without a `target/` so often that dependencies dominate, where an image cannot carry them. A wrapper that sends only the dependencies through `sccache` would avoid the cost per edit; by calculation it saves about 160 CPU-seconds per new checkout, less than half of the dependency layer's 368. For a remote cache, it would also have to survive the cache going away during a build.
+
+To measure it again, these settings decide the result:
+
+- **`DAD_RUSTC_WRAPPER=sccache`**, so the [compile gate](#a-wrapper-you-already-use-sccache) stays in front.
+- **`SCCACHE_CLIENT_SIDE=1`.** Without it rustc runs under the `sccache` server, and on a probe it outlived a killed cargo whose compile slot was already free.
+- **`SCCACHE_MAX_FRAME_LENGTH=1073741824`** (bytes, 1 GiB). At its default of 8 MiB, client-side mode did not store six large crates, `gtk` and the main library among them, and the statistics did not show it.
+- **`SCCACHE_BASEDIRS`** with every checkout, and **`SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH`**. On a probe there were no hits between checkouts without the first, and with the first alone a hit carried the other checkout's path. With both, the main library misses in another checkout even at the same commit, because it reads `CARGO_MANIFEST_DIR`; that miss is wanted.
+- **`SCCACHE_ALLOW_INCREMENTAL=cache`, `SCCACHE_CACHE_PROC_MACROS=1`, `CC="sccache cc"` and `CXX="sccache c++"`**, which cache more than the defaults do.
+
+An earlier trial, 0.18.0 in October 2026, had no Rust hit between worktrees at all.
 
 ### Why nothing is reused across worktrees today
 
-The `linker` key in `.cargo/config.toml` is a relative path, which cargo resolves against each checkout, so each worktree compiles with `-C linker=<its own path>/scripts/link-gate.sh`. That path evidently enters every unit's fingerprint, as three measurements show. Copying a warm target directory from one worktree into another and building there recompiled all 494 + 453 units and grew the copy to 77 GB. On a probe crate with a dependency, the same setup recompiled even the dependency in the second worktree, and with `linker = "cc"` it reused everything. So as configured, every artifact belongs to one worktree, whether the worktrees share a target directory, seed from one another or sit behind `sccache`.
+The `linker` key in `.cargo/config.toml` is a relative path, which cargo resolves against each checkout, so each worktree compiles with `-C linker=<its own path>/scripts/link-gate.sh`. That path evidently enters every unit's fingerprint, as three measurements show. Copying a warm target directory from one worktree into another and building there recompiled all 494 + 453 units and grew the copy to 77 GB. On a probe crate with a dependency, the same setup recompiled even the dependency in the second worktree, and with `linker = "cc"` it reused everything. So as configured, every artifact belongs to one worktree, whether the worktrees share a target directory or seed from one another. `sccache` can be told to ignore that path ([above](#sccache)).
 
 That is a property of the gate's design: each worktree runs its own copy of the script, which is what makes a checkout's gate the code that checkout contains. Making the path identical in every worktree would change that, and that would only pay off if one of the levers below were worth having.
 
@@ -399,3 +422,25 @@ It also has two ways to go silently wrong, both measured on the probe crate:
 - **A hardlinked seed (`cp -al`) is corrupted by the build that uses it.** It copies instantly, but cargo rewrites fingerprint and dep-info files in place, so two interrupted builds in the seeded worktree changed 857 files in the original target directory.
 
 **Declined for now.** The wall-time saving is small for the reason the first subsection gives, and getting the CPU saving needs three things: a linker path that is the same in every worktree, a seeding step in `dot-agent-deck dispatch`, and a protocol that keeps the seed older than the checkout. Re-open it with numbers if concurrent cold starts make CPU, rather than wall time or memory, the constraint on the box.
+
+### What an image for agent pods should carry
+
+A new agent pod that starts without a `target/` pays for a cold build. No image for such pods is in this repository. One should carry:
+
+- **The official Rust toolchain and mold, in the versions the devbox shell has** ([the toolchain](rust-toolchain.md), [the linkers](#which-linker-each-environment-uses)). Another toolchain makes the dependency layer useless, because cargo's fingerprints include the compiler.
+- **A dependency layer**: a `target/` that holds the built dependencies and none of the workspace's own crates.
+
+To make the layer, check the repository out at the path the pod will work in, run `cargo test-fast --no-run`, then `cargo clean --workspace`, and keep `target/`. In the pod, check out the wanted commit **at that same path**, because [the linker's path is part of each fingerprint](#why-nothing-is-reused-across-worktrees-today). The layer holds no workspace crate, so those are compiled from the pod's own checkout, and the stale-code hazard of a seeded worktree does not arise for them.
+
+Medians from the same runs as [the `sccache` numbers](#sccache), three builds each except where noted:
+
+| build | wall | CPU |
+| --- | --- | --- |
+| a later commit, from nothing | 328 s | 882 s |
+| a later commit, with the layer | 257 s | 515 s |
+| a later commit that also bumps `thiserror`, from nothing (one build) | 350 s | 885 s |
+| the same, with the layer | 266 s | 549 s |
+
+Per round the layer saved 41–43% of the CPU and 14–28% of the wall time at the later commit. It took 1.8 GB unpacked, against 14.9 GB for the whole `target/`. The bump recompiled 31 of 593 dependency units, so the layer survives small changes to `Cargo.lock`.
+
+**What was not measured:** anything in a pod, the time to pull the larger image, and a layer for `cargo clippy`. Clippy builds most dependencies as units of its own, not the test build's, so a pod that runs the gates would need the clippy command run before the clean as well.

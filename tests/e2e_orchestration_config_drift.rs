@@ -118,10 +118,7 @@ fn wait_for_rebuilt_tab(deck: &TuiDeck) {
 /// Detach-quit through the real quit dialog so `session_warnings` are flushed,
 /// then wait for the process to exit and its bytes to drain.
 fn detach_quit(deck: &mut TuiDeck) {
-    if deck.snapshot_grid().contains("[Command Mode Ctrl+D]") {
-        deck.send_keys(b"\x04"); // Ctrl+D → command mode, so Ctrl+C reaches the deck
-        deck.wait_for_absence("[Command Mode Ctrl+D]");
-    }
+    deck.leave_pane_input();
     deck.send_keys(b"\x03"); // Ctrl+C → quit-confirm modal
     deck.wait_for_string("Quit dot-agent-deck?");
     deck.send_keys(b"\r"); // Enter → Detach (default)

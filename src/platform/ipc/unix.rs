@@ -460,6 +460,15 @@ impl IpcClient {
         Ok(Self(stream))
     }
 
+    /// Make one connection to `endpoint` and close it unused, without waiting.
+    ///
+    /// The error is `connect(2)`'s own, or that of creating the socket.
+    /// [`connect_timeout`](Self::connect_timeout) reports a full queue and an
+    /// interrupted attempt alike as `TimedOut`; here they stay apart.
+    pub(crate) fn probe(endpoint: &Path) -> io::Result<()> {
+        nonblocking_connect(endpoint).map(drop)
+    }
+
     /// Apply a read+write timeout (used by the ui request/response path so a
     /// wedged daemon can't hang the sync TUI key path). Lift of the paired
     /// `set_read_timeout` / `set_write_timeout` calls.
@@ -616,6 +625,25 @@ fn cloexec_stream_socket() -> io::Result<std::os::unix::net::UnixStream> {
     Ok(stream)
 }
 
+/// One non-blocking `connect(2)` to `path`.
+///
+/// A non-blocking socket never parks: against a full queue Linux answers
+/// `EAGAIN` (`WouldBlock`) and the BSDs `ECONNREFUSED`, and against a queue
+/// with room the connect completes on the spot, because an `AF_UNIX` connect
+/// has no handshake to wait for.
+fn nonblocking_connect(path: &Path) -> io::Result<std::os::unix::net::UnixStream> {
+    let stream = cloexec_stream_socket()?;
+    stream.set_nonblocking(true)?;
+    let (addr, len) = sockaddr_un(path)?;
+    // SAFETY: `addr`/`len` describe a well-formed `sockaddr_un` that outlives
+    // the call, and the fd is the socket `stream` owns.
+    let rc = unsafe { libc::connect(stream.as_raw_fd(), std::ptr::addr_of!(addr).cast(), len) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(stream)
+}
+
 /// Gap before the FIRST `connect(2)` retry in [`IpcClient::connect_timeout`].
 /// Short enough that a listener draining its queue costs the caller nothing
 /// measurable.
@@ -747,26 +775,6 @@ pub(crate) mod tests {
         /// connection and could leave the queue short of full.
         _late: Vec<mpsc::Receiver<io::Result<UnixStream>>>,
         pub(crate) behaviour: QueueFull,
-    }
-
-    /// One non-blocking `connect(2)` to `path`, the probe
-    /// [`SaturatedListener::new`] uses to tell a full queue from a slow thread.
-    ///
-    /// A non-blocking socket never parks: against a full queue Linux answers
-    /// `EAGAIN` (`WouldBlock`) and the BSDs `ECONNREFUSED`, and against a queue
-    /// with room the connect completes on the spot, because an `AF_UNIX`
-    /// connect has no handshake to wait for.
-    fn nonblocking_connect(path: &std::path::Path) -> io::Result<UnixStream> {
-        let stream = cloexec_stream_socket()?;
-        stream.set_nonblocking(true)?;
-        let (addr, len) = sockaddr_un(path)?;
-        // SAFETY: `addr`/`len` describe a well-formed `sockaddr_un` that
-        // outlives the call, and the fd is the socket `stream` owns.
-        let rc = unsafe { libc::connect(stream.as_raw_fd(), std::ptr::addr_of!(addr).cast(), len) };
-        if rc != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(stream)
     }
 
     impl SaturatedListener {

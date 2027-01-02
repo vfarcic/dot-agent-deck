@@ -1,0 +1,1 @@
+In the desktop app, moving the keyboard from one control to another in an open agent's pane no longer loses it to the pane. Before, the pane itself could take the keyboard if it was redrawn at that moment, so the next key, such as `Space` on **Move the keyboard into the page**, did nothing.

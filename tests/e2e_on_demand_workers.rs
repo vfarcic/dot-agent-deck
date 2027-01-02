@@ -389,12 +389,21 @@ fn on_demand_010_user_closes_an_idle_instance_from_its_tab() {
         "a forgotten reviewer-1 must be visibly Idle in its own card:\n{}",
         deck.snapshot_grid()
     );
-    let (col, row) = deck.wait_for_in_grid("reviewer-1");
+    // Both cards first: reviewer-2's pane takes the focus when its card comes,
+    // and the click must come after that. Then the card's own label: the name
+    // alone is also the title of the pane on the right.
+    deck.wait_until_grid("both reviewers' cards", |grid| {
+        has_role_card(grid, "reviewer-1") && has_role_card(grid, "reviewer-2")
+    });
+    let (col, row) = deck.wait_for_in_grid("· reviewer-1 ");
     deck.click(col, row);
-    if !deck.snapshot_grid().contains("COMMAND") {
-        deck.send_keys(b"\x04"); // Ctrl+D: leave typing before closing.
-        deck.wait_for_string("COMMAND");
-    }
+    deck.wait_until_grid("reviewer-1's card is selected", |grid| {
+        grid.lines().any(|line| {
+            line.split_once("· reviewer-1 ")
+                .is_some_and(|(before, _)| before.contains('▸'))
+        })
+    });
+    deck.leave_pane_input();
     deck.send_keys(b"\x17"); // Ctrl+W: close the focused instance.
     deck.wait_for_string("Cancel");
     deck.send_keys(b"\x1b[B\r"); // Move from Cancel to Close and confirm.
@@ -1089,10 +1098,7 @@ fn restart(run: &mut RestartableDeck) -> TuiDeck {
 /// [`restart`], with `env` added to the new TUI's and daemon's environment.
 fn restart_with(run: &mut RestartableDeck, env: &[(&str, &str)]) -> TuiDeck {
     let deck = &mut run.deck;
-    if deck.snapshot_grid().contains("[Command Mode Ctrl+D]") {
-        deck.send_keys(b"\x04");
-        deck.wait_for_absence("[Command Mode Ctrl+D]");
-    }
+    deck.leave_pane_input();
     deck.send_keys(b"\x03");
     deck.wait_for_string("Quit dot-agent-deck?");
     deck.send_keys(b"\r");
@@ -1683,10 +1689,7 @@ fn on_demand_020_reconnect_without_the_project_file_keeps_each_instance() {
     wait_for_instance(&deck, "reviewer-1", "ON_DEMAND_TASK_1");
     delegate(&deck, 2);
     wait_for_instance(&deck, "reviewer-2", "ON_DEMAND_TASK_2");
-    if deck.snapshot_grid().contains("[Command Mode Ctrl+D]") {
-        deck.send_keys(b"\x04");
-        deck.wait_for_absence("[Command Mode Ctrl+D]");
-    }
+    deck.leave_pane_input();
     deck.send_keys(b"\x03");
     deck.wait_for_string("Quit dot-agent-deck?");
     deck.send_keys(b"\r");

@@ -134,6 +134,36 @@ while True:
     threading.Thread(target=forward, args=(client,), daemon=True).start()
 "#;
 
+/// The stand-in's `listen`, held back until `remote test` has met the socket
+/// that is bound and does not listen yet.
+///
+/// On Linux a connect to a bound socket sets its file's access time, also when
+/// it is then refused, so the stand-in sets that time to 0 and waits for it to
+/// change. It waits for two connects, because the first one may not have been
+/// refused yet when its mark shows; the second comes only after that refusal.
+/// Where its own connect leaves no mark (macOS, or a `noatime` mount) the
+/// stand-in waits a moment instead. A stalled machine can then pass the test
+/// without meeting the gap, and cannot fail it.
+const LISTEN_AFTER_A_REFUSED_CONNECT: &str = r#"
+def unmark():
+    os.utime(local, (0, 0))
+
+def marked():
+    return os.stat(local).st_atime_ns != 0
+
+unmark()
+with socket.socket(socket.AF_UNIX) as own:
+    own.connect_ex(local)
+if marked():
+    for _ in range(2):
+        unmark()
+        while not marked():
+            time.sleep(0.005)
+else:
+    time.sleep(0.3)
+listener.listen()
+"#;
+
 struct Fixture {
     root: tempfile::TempDir,
     remotes: PathBuf,
@@ -239,6 +269,16 @@ impl Fixture {
             pid_log,
             command_log,
         }
+    }
+
+    /// Make the Unix stand-in listen on its forwarded socket only after a
+    /// connect to it was refused ([`LISTEN_AFTER_A_REFUSED_CONNECT`]).
+    fn listening_late(self) -> Self {
+        let script = fs::read_to_string(&self.ssh).unwrap();
+        assert_eq!(script.matches("listener.listen()\n").count(), 1);
+        let late = script.replace("listener.listen()\n", LISTEN_AFTER_A_REFUSED_CONNECT);
+        fs::write(&self.ssh, late).unwrap();
+        self
     }
 
     /// Every argv the stand-in was run with, in order.
@@ -1126,4 +1166,18 @@ fn remote_test_021_nothing_in_a_pipe_runs_on_a_unix_host() {
             assert!(text.contains("linux-amd64"), "{lines}\n{text}");
         }
     }
+}
+
+/// Scenario: Register a remote and run remote test through an SSH stand-in that forwards to a sandbox daemon and listens on its forwarded socket only after a connect to it was refused. The command waits for it, reports Reachable, exits 0 and saves the daemon's socket, instead of saying that nothing listens on the remote machine.
+#[spec("remote/test/022")]
+#[test]
+fn remote_test_022_a_forward_that_listens_late_is_waited_for() {
+    let daemon = common::spawn_daemon_serve(None, "0");
+    let fixture = Fixture::new(&daemon.attach_socket, false).listening_late();
+    let output = fixture.run("sandbox");
+    let text = output_text(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(text.contains("remote test sandbox: Reachable"), "{text}");
+    fixture.assert_recorded(&daemon.attach_socket);
+    fixture.assert_ssh_reaped();
 }

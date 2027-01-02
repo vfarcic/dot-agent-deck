@@ -1330,10 +1330,7 @@ impl ChangedRestore {
 /// Detach-quit `deck` through the quit dialog and wait for it to exit. From
 /// pane input it first leaves for command mode, so `Ctrl+C` opens the dialog.
 fn detach_quit(deck: &mut TuiDeck) {
-    if deck.snapshot_grid().contains("[Command Mode Ctrl+D]") {
-        deck.send_keys(b"\x04"); // Ctrl+D -> command mode
-        deck.wait_for_absence("[Command Mode Ctrl+D]");
-    }
+    deck.leave_pane_input();
     deck.send_keys(b"\x03"); // Ctrl+C -> quit-confirm modal
     deck.wait_for_string("Quit dot-agent-deck?");
     deck.send_keys(b"\r"); // Enter -> Detach (default)

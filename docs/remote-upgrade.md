@@ -42,7 +42,7 @@ What happens to the running daemon:
   Restart now? [r] / Keep current daemon [K]:
   ```
 
-  `r` restarts now; the new daemon brings back the agents it can. Anything else, including `Enter`, keeps the current daemon with your agents, and its next restart runs the new release. If the list changes while you decide, you are asked again.
+  `r` restarts now; the new daemon brings back the agents it can. Anything else, including `Enter`, keeps the current daemon with your agents; the new release stays installed. Run the upgrade again when they have finished. A restart before that runs the new release only if the daemon was started from the copy you upgraded, not from the desktop app's own copy. If the list changes while you decide, you are asked again.
 - **Agents running, no terminal** (a script, a scheduled job): it installs, keeps the current daemon, and lists what still runs. Run it again from a terminal to choose.
 - **No daemon running**: it installs; the next daemon runs the new release.
 - **Started by the desktop app on that host**: the app has its own copy of the daemon, which this upgrade does not update. The daemon is restarted onto the release just installed in `~/.local/bin` or Homebrew instead. When agents run, you first choose whether to restart now or keep the current daemon. On macOS, Claude Code may then ask you to log in again ([macOS as a remote host](remote-requirements.md#macos-as-a-remote-host)). Update the app there too, so that both are on the same release.
@@ -81,7 +81,7 @@ Each remote is **Upgraded**, **Kept running** (installed, old daemon still runni
 - **`… the daemon restarts only onto the copy it was started from. …`** The daemon was started from another copy of DOT Deck than the one just upgraded and cannot be moved off it, usually because it runs as a service that starts that copy. Nothing was stopped. On the host, update the copy the message names (for one inside the desktop app, update the app), then run the upgrade again.
 - **`… and it is still the daemon that was asked to restart`** Run `remote upgrade` again, or `dot-agent-deck daemon restart` on the host.
 - **`… another restart of it is already in progress.`** Wait for the other restart to finish.
-- **`… the remote command did not finish within 45s, so it was stopped`** (100s while restarting). While restarting, the daemon may have restarted anyway: run `dot-agent-deck connect my-vm` and `dot-agent-deck remote doctor my-vm`.
+- **`… the remote command did not finish within 45s, so it was stopped`** (153s while restarting). While restarting, the daemon may have restarted anyway: run `dot-agent-deck connect my-vm` and `dot-agent-deck remote doctor my-vm`.
 - **`Installed 0.40.0 on 'my-vm'. The daemon was not restarted, because 0.40.0 is too old to restart it from here; …`** You moved to an older release. It is installed and the daemon keeps running; `dot-agent-deck connect my-vm` restarts it onto that release.
 
 ## The upgrade offer on connect

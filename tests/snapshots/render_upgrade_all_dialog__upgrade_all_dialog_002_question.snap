@@ -19,8 +19,8 @@ expression: text
   │   Agent lead (pane 4, in /home/u/project)                                                    │  
   │   Agent coder (pane 5)                                                                       │  
   │   Role orchestrator of release-team, pane 4 (the orchestrator)                               │  
-  │ Keep current daemon leaves them running on the old version; the new version stays installed  │  
-  │ for its next restart.                                                                        │  
+  │ Keep current daemon leaves them running on the old version; the new version stays installed. │  
+  │ Upgrade again when they have finished.                                                       │  
   │                                                                                              │  
   │ > Keep current daemon                                                                        │  
   │   Restart now                                                                                │  
