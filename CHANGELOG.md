@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.52.7] - 2027-01-02
+
+### Added
+
+- **See why a message is waiting for an idle agent**
+  When the deck holds a message for an agent, it now names the exact cause instead of only that the message waits: for example that the deck could not read the agent's version when it started, that a dialog is open in its pane, or that it typed its notice and the agent never fetched the message. The TUI card and the desktop tile show the same words, with what to do about it. `dot-agent-deck daemon status` prints them under its table, and `--json` has the cause in `inbox.hold_detail.cause`.
+  The daemon also keeps a log without being asked to: `daemon-events.log` in its state directory (`~/.local/state/dot-agent-deck/` by default). It records each change of cause, so you can find out later why an agent never took its work. It holds no message text, prompts or screen contents, and stays under about 10 MB. Setting `DOT_AGENT_DECK_LOG` still writes the full debug log, in place of this one.
+  See [Troubleshooting → The daemon's own log](https://deck.devopstoolkit.ai/docs/troubleshooting.md#the-daemons-own-log) and [Why a message is waiting](https://deck.devopstoolkit.ai/docs/orchestration-delivery.md#why-a-message-is-waiting).
+- **New orchestrations start their workers on demand**
+  An orchestration you create now sets `on_demand = true`, the recommended setting: opening it starts only the orchestrator, and each task the orchestrator gives a role starts a worker for it, so two tasks for one role can run side by side. The file `dot-agent-deck init` writes has the line, and the agent you ask with **Generate config** in the desktop app, or `g` in the TUI, proposes it for each orchestration it adds. To start every role when the orchestration opens, set `on_demand = false`.
+  Orchestrations you already have do not change: one that does not set `on_demand` still starts every role when it opens. On-demand workers are no longer planned to become the default for those files. To switch one over, add `on_demand = true` to it.
+  See [On-demand workers](https://deck.devopstoolkit.ai/docs/orchestration-on-demand.md).
+
+### Fixed
+
+- **Codex with its own sandbox comes back after a restart on Windows**
+  On native Windows, a Codex that runs with its own sandbox (`sandbox = "unelevated"` in the `[windows]` section of Codex's `config.toml`) now comes back by itself, with its conversation, after the deck's daemon restarts. Before, it was left in Interrupted work with "… can be changed by the account S-1-5-21-…, so the deck did not bring this agent back on its own", because the permission Codex's sandbox adds to the project folder was taken for another person's account. Other agents in the same folder come back too.
+  A folder that another account on the computer can change is still left for you to restore. On a computer joined to a Windows domain, a folder Codex's sandbox was given is also still left for you. So is a folder used with Codex's `sandbox = "elevated"` setting, which gives real accounts on the computer access to it.
+  See [When nothing comes back on its own](https://deck.devopstoolkit.ai/docs/interrupted-work.md#when-nothing-comes-back-on-its-own).
+- **A busy daemon is no longer reported as an outdated one**
+  On a heavily loaded computer, the deck's daemon can take several seconds to answer. `dot-agent-deck waiting`, `work-done`, `brief`, `instance`, `delegate --addendum` and `dispatch` with `--command` or `--agent` then said that the daemon was too old and had to be upgraded. They now say that it did not answer in time and that nothing was sent, so you or your agent can run the same command again. `waiting`, `brief` and `instance` end that message with the code `[unanswered]` and exit with status 1; status 2 still means that the daemon needs an upgrade.
+  On Linux, when the daemon runs as a systemd service, starting the deck while that service is still stopping no longer starts a second daemon because systemd was slow to answer. If systemd does not answer at all, the deck waits about 10 seconds, instead of 3, before it starts a daemon itself.
+  See [`work-done` is refused, pending or unconfirmed](https://deck.devopstoolkit.ai/docs/troubleshooting-orchestration.md#work-done-is-refused-pending-or-unconfirmed).
+  Schedules now run in both passes of the hour that repeats when clocks go back. Before, a schedule such as `30 1 * * *` did not run at all that night, and `0 * * * *` missed two runs.
+  The next run that `dot-agent-deck schedule list` and the TUI's schedule manager show around a clock change is now the one that happens. Before, it could be the later of the two passes, or a time that the change skips.
+  See [Scheduled Tasks](https://deck.devopstoolkit.ai/docs/scheduled-tasks.md#keep-schedules-running).
+- **A Brief page that quickly takes a lot of memory is closed in time**
+  The desktop app closes a page in the **Brief** tab that uses more than 1.5 GB of memory, so that it does not slow down your machine. A page that grew very fast could go far past that before it was closed, and on macOS a page that did so while it was loading was often not closed at all until it had taken all it wanted. The app now notices both sooner.
+  See [Brief](https://deck.devopstoolkit.ai/docs/brief.md).
+- **Upgrading a remote whose daemon the desktop app started**
+  Upgrading a remote now works when its daemon was started by the desktop app on that machine. The daemon is restarted onto the release just installed in Homebrew or `~/.local/bin` and keeps its settings, and you are asked first when agents run. This covers **Upgrade** and **Upgrade all** in the desktop app, `dot-agent-deck remote upgrade`, and the upgrade offered by `dot-agent-deck connect`, and it works when the remote's daemon is still on an older release.
+  When the daemon runs as a service that starts another copy, nothing is stopped, and the message says which copy to update before you upgrade again.
+  On macOS, a daemon that the desktop app started is no longer mistaken for a launchd service after a restart.
+  See [Upgrading a Remote](https://deck.devopstoolkit.ai/docs/remote-upgrade.md#upgrade-one-remote).
+  The first scroll over an agent's Brief in the desktop app now scrolls it. Before, the page only moved a little, and the second scroll worked.
+  In the desktop app's Brief, you can now press a pull request, issue or agent badge to open what it names: a pull request or issue opens in your browser, and an agent opens its pane. Before, a badge showed the state and did nothing when pressed.
+  A badge that opens something is underlined and lights up under the pointer. You can also move to it with `Tab` and press `Enter`. The box that says what a press opens now names the pull request, issue or agent.
+  See [Links and badges the deck checks](https://deck.devopstoolkit.ai/docs/brief.md#links-and-badges-the-deck-checks).
+
+
+
 ## [0.52.6] - 2026-12-31
 
 ### Added

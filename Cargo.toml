@@ -26,7 +26,7 @@ exclude = ["vendor/crossterm", "vendor/portable-pty"]
 # overlay users into.
 #
 # THIS IS THE TOOLCHAIN THIS PROJECT ACTUALLY TESTS, and that is the whole
-# reason it is this number. It equals the pin in `devbox.json` and in every
+# reason it is this number. It equals the pin in `rust-official/flake.nix` and in every
 # `.github/workflows/` job, so `the_declared_msrv_matches_the_pinned_toolchain`
 # in `xtask/linkage-check/src/pin_lockstep.rs` fails the build when the two
 # drift apart — move this line and the pins together, or that test says so.
