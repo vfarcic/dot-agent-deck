@@ -236,6 +236,9 @@ pub mod project_config_write;
 pub mod project_resolve;
 // PRD #1885: remembered approvals of a project's orchestration commands and prompts.
 pub mod project_trust;
+// PRD #2829: the client half of `daemon proxy-stdio`, one ssh child per
+// connection, for a remote deck where either side is Windows.
+pub mod proxy_transport;
 // Issue #1884: the bounded macOS retry of PTY allocation.
 pub mod pty_open_retry;
 // PRD #1401: the pull request an agent's work produced, on the session wire.
@@ -255,8 +258,11 @@ pub mod remote_setup;
 pub mod remote_test;
 pub mod remote_tunnel;
 pub mod repo_identity;
+// PRD #2829: the screen a viewer is replayed after a resize on Windows.
+pub(crate) mod replay_screen;
 pub mod report_recovery;
 pub mod request_origin;
+pub mod restart_installed;
 // Issue #2492: a restore confirmed from the agent's own conversation store.
 pub(crate) mod resume_witness;
 pub mod retained_store;

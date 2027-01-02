@@ -482,6 +482,22 @@ pub fn spawn_restart_successor(state_dir: &Path, exe: &Path) -> std::io::Result<
     )
 }
 
+/// [`spawn_restart_successor`] started by another process than the daemon it
+/// replaces, whose environment is `env` (issue #3150).
+#[cfg(unix)]
+pub fn spawn_restart_successor_in_env(
+    state_dir: &Path,
+    exe: &Path,
+    env: &[(std::ffi::OsString, std::ffi::OsString)],
+) -> std::io::Result<u32> {
+    crate::platform::detach::spawn_daemon_serve_detached_in_env(
+        state_dir,
+        exe,
+        Some(env),
+        &[crate::agent_pty::DOT_AGENT_DECK_EXIT_WHEN_ORPHANED],
+    )
+}
+
 /// Returns true if `DOT_AGENT_DECK_VIA_DAEMON` is set to a truthy value
 /// (`1`, `true`, `yes`, case-insensitive). Pre-PRD-93 this controlled the
 /// in-process-vs-external decision directly; now (PRD #93 M1.1) the default

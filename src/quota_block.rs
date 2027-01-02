@@ -15,8 +15,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::untrusted_text::strip_control_and_bidi;
-
 /// Metadata key on a `quota_blocked` event carrying the [`BlockedKind`] wire
 /// value. Set by the producer; the daemon maps anything it does not know to
 /// [`BlockedKind::Unknown`] and strips the key from every other event type.
@@ -168,7 +166,7 @@ pub struct BlockedReason {
 /// [`MAX_DETAIL_CHARS`] — the one scrub every [`BlockedReason::detail`] passes
 /// through, at the producer and again wherever the value is ingested.
 pub fn scrub_detail(text: &str) -> String {
-    let stripped = strip_control_and_bidi(text, false);
+    let stripped = crate::untrusted_text::one_safe_line(text);
     let collapsed = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.chars().count() <= MAX_DETAIL_CHARS {
         return collapsed;

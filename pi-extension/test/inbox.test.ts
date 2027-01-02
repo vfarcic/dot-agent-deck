@@ -1273,7 +1273,7 @@ test("pi_016 doorbell: fetched to the receiver and transformed in place", async 
 
 /// Scenario: Doorbell lines naming the deck by an absolute path, by a quoted path with a space and by an older deck's bare name are each submitted to Pi; each is fetched and transformed in place. A line whose command is two words is left for the model.
 test("pi_016 doorbell: the command word is the deck's path, or an older deck's bare name", async () => {
-	for (const word of ["/opt/deck/dot-agent-deck", "'/Users/me/My Apps/dot-agent-deck'", "dot-agent-deck"]) {
+	for (const word of ["/opt/deck/dot-agent-deck", "'/Users/me/My Apps/dot-agent-deck'", `C:/"Users/Jo O'Hara/DOT Deck/dot-agent-deck.exe"`, "dot-agent-deck"]) {
 		const { pi } = await started();
 		pi.pi.exec = async (_bin: string, argv: string[]) => {
 			pi.execs.push(argv);

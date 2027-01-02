@@ -25,8 +25,8 @@
 use std::path::{Path, PathBuf};
 
 use dot_agent_deck::deck_list::{self, DeckName, DeckRef, NameDigest, RenameDeckError};
-use dot_agent_deck::remote::{RemoteConfigError, RemoteEntry, RemotesFile};
-use dot_agent_deck::remote_tunnel::{Hostname, RemoteSocketPath, SshPort, SshUser};
+use dot_agent_deck::remote::{PlatformTag, RemoteConfigError, RemoteEntry, RemotesFile};
+use dot_agent_deck::remote_tunnel::{Hostname, RemoteAttachAddress, SshPort, SshUser};
 
 use crate::settings::{EndpointId, RemoteEndpointSettings};
 
@@ -97,9 +97,14 @@ pub fn row_from_entry(entry: &RemoteEntry) -> Result<RemoteEndpointSettings, Str
         socket: entry
             .socket
             .as_deref()
-            .map(RemoteSocketPath::parse)
+            .map(RemoteAttachAddress::parse)
             .transpose()
             .map_err(|error| invalid("socket", &error))?,
+        // A platform this build does not know reads as none, and stays in the
+        // file: a save writes only what it changed.
+        platform: entry.platform.as_deref().and_then(PlatformTag::parse),
+        windows_binary: entry.windows_binary.clone(),
+        binary: entry.binary.clone(),
         user: destination.user().cloned(),
     })
 }
@@ -140,10 +145,15 @@ fn new_entry(row: &RemoteEndpointSettings, taken: &[RemoteEntry]) -> RemoteEntry
             .as_ref()
             .map(|socket| socket.as_str().to_string()),
         install: None,
-        binary: None,
-        platform: None,
-        windows_binary: None,
+        binary: row.binary.clone(),
+        platform: row.platform.map(|tag| tag.as_str().to_string()),
+        windows_binary: row.windows_binary.clone(),
     }
+}
+
+/// `row` as the registry would hold it: what the shared test procedure takes.
+pub(crate) fn entry_for_row(row: &RemoteEndpointSettings) -> RemoteEntry {
+    new_entry(row, &[])
 }
 
 /// Write onto `entry` the fields that differ between `before` and `after` —
@@ -195,6 +205,15 @@ fn apply_fields(
             .as_ref()
             .map(|socket| socket.as_str().to_string());
     }
+    if changed(before.map(|row| row.platform) == Some(after.platform)) {
+        entry.platform = after.platform.map(|tag| tag.as_str().to_string());
+    }
+    if changed(before.map(|row| &row.windows_binary) == Some(&after.windows_binary)) {
+        entry.windows_binary.clone_from(&after.windows_binary);
+    }
+    if changed(before.map(|row| &row.binary) == Some(&after.binary)) {
+        entry.binary.clone_from(&after.binary);
+    }
 }
 
 /// One change the user made to the deck list, as the registry receives it.
@@ -203,6 +222,9 @@ fn apply_fields(
 /// id: the id alone does not say the row on disk is still that deck (see
 /// [`apply`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
+// A save holds a handful of these for as long as it takes, so an update being
+// two rows wide costs nothing worth an allocation.
+#[allow(clippy::large_enum_variant)]
 pub enum DeckEdit {
     Add(RemoteEndpointSettings),
     Update {
@@ -632,7 +654,7 @@ mod tests {
             identity: Some(KeyPath::parse("~/.ssh/id_ed25519").unwrap()),
             jump: Some(HostAlias::parse("bastion").unwrap()),
             port: SshPort::parse(2222).unwrap(),
-            socket: Some(RemoteSocketPath::parse("/run/user/1000/dad.sock").unwrap()),
+            socket: Some(RemoteAttachAddress::parse("/run/user/1000/dad.sock").unwrap()),
             user: Some(SshUser::parse("dev").unwrap()),
             ..row(id, host)
         }
@@ -643,6 +665,45 @@ mod tests {
         let path = dir.path().join("remotes.toml");
         std::fs::write(&path, contents).unwrap();
         (dir, path)
+    }
+
+    /// PRD #2829: the platform and the binaries a Windows or Homebrew deck was
+    /// added with reach the app's row, a save of something else leaves them and
+    /// a platform this build does not know as they were, and what a Test
+    /// connection learned is written.
+    #[test]
+    fn a_rows_platform_and_binaries_come_from_the_registry_and_survive_a_save() {
+        let binary = r"C:\Tools\dot-agent-deck\dot-agent-deck.exe";
+        let entry: RemoteEntry = toml_edit::de::from_str(&format!(
+            "name = \"win\"\ntype = \"ssh\"\nhost = \"dev@win\"\nport = 22\nversion = \"1.0.0\"\nadded_at = \"x\"\nplatform = \"windows-amd64\"\nwindows_binary = '{binary}'\nsocket = '\\\\.\\pipe\\deck'\n"
+        ))
+        .unwrap();
+        let row = row_from_entry(&entry).unwrap();
+        assert_eq!(row.platform.map(PlatformTag::as_str), Some("windows-amd64"));
+        assert_eq!(
+            row.windows_binary.as_ref().map(|path| path.as_str()),
+            Some(binary)
+        );
+        assert!(row.socket.as_ref().is_some_and(|socket| socket.is_pipe()));
+
+        let mut moved = entry.clone();
+        let mut after = row.clone();
+        after.port = SshPort::parse(2222).unwrap();
+        apply_fields(&mut moved, Some(&row), &after);
+        assert_eq!(moved.platform, entry.platform);
+        assert_eq!(moved.windows_binary, entry.windows_binary);
+
+        let mut newer = entry.clone();
+        newer.platform = Some("beos-ppc".to_string());
+        let row = row_from_entry(&newer).unwrap();
+        assert_eq!(row.platform, None);
+        let mut after = row.clone();
+        after.port = SshPort::parse(2222).unwrap();
+        apply_fields(&mut newer, Some(&row), &after);
+        assert_eq!(newer.platform.as_deref(), Some("beos-ppc"));
+        after.platform = PlatformTag::parse("linux-arm64");
+        apply_fields(&mut newer, Some(&row), &after);
+        assert_eq!(newer.platform.as_deref(), Some("linux-arm64"));
     }
 
     const CLI_ROW: &str = "[[remotes]]\nname = \"prod\"\ntype = \"ssh\"\n\
@@ -824,7 +885,7 @@ mod tests {
         .unwrap();
 
         let mut next = loaded.clone();
-        next[0].socket = Some(RemoteSocketPath::parse("/run/user/1000/found.sock").unwrap());
+        next[0].socket = Some(RemoteAttachAddress::parse("/run/user/1000/found.sock").unwrap());
         next.push(row("fedcba9876543210", "new.example"));
         apply(&path, &edits(&loaded, &next)).unwrap();
 
@@ -837,7 +898,7 @@ mod tests {
         assert_eq!(names, ["prod", "added-in-a-terminal", "new.example"]);
         let rows = load_rows(&path).unwrap();
         assert_eq!(
-            rows[0].socket.as_ref().map(RemoteSocketPath::as_str),
+            rows[0].socket.as_ref().map(RemoteAttachAddress::as_str),
             Some("/run/user/1000/found.sock")
         );
     }

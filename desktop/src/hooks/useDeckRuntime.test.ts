@@ -35,6 +35,7 @@ const { bridge } = vi.hoisted(() => ({
     resizeTerminal: vi.fn(async () => {}),
     onTerminalGeometry: vi.fn((_listener: (agentId: string, rows: number, cols: number, deckId?: string, incarnation?: string) => void) => () => {}),
     setZoom: vi.fn(async (level: number) => level),
+    setWindowTheme: vi.fn(async () => undefined),
     getSettings: vi.fn(async () => ({ settings: {} })),
     saveSettings: vi.fn(async (settings: unknown) => settings),
     testEndpoint: vi.fn(),

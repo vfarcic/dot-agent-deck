@@ -1,3 +1,4 @@
+import { commandsOnDeck } from "./cliProgram";
 import type { ConfirmRefusal } from "../components/ConfirmDialog";
 import type { ConnectionView } from "../types";
 import { StopRefusedError } from "./actionError";
@@ -35,6 +36,11 @@ export const STOP_REFUSED_TITLE = "Stop refused";
  */
 export const STOP_ANYWAY_HINT = "To stop anyway, run: dot-agent-deck daemon stop --force";
 
+/** `hint` for a daemon on another machine, named by its deck. */
+function hintOn(deck: string, hint: string): string {
+  return `This daemon is not on this machine, so run the command on ${deck}. ${hint}`;
+}
+
 /** Where a Stop daemon confirmation says the daemon runs: this machine, or the deck's name. */
 function where(connection: ConnectionView): string {
   return connection.deckKind === "remote" ? deckName(connection) : "this machine";
@@ -56,9 +62,14 @@ export function stopDaemonConfirmCopy(connection: ConnectionView): { title: stri
  * TUI's Stop refusal line for line: {@link STOP_REFUSED_TITLE}, the daemon's
  * summary, one line per agent that holds the stop up, and
  * {@link STOP_ANYWAY_HINT} or the crate's own hint. `undefined` for any other failure, which the
- * caller reports as it did.
+ * caller reports as it did. For `deckId`'s own machine the hint's command is
+ * spelled so that it runs there (`cliProgram.ts`). For a deck on another machine,
+ * called `remote`, either hint says where to run it (PRD #2829): run here, it would stop
+ * this machine's daemon.
  */
-export function stopRefusalFrom(cause: unknown): ConfirmRefusal | undefined {
+export function stopRefusalFrom(cause: unknown, deckId?: string, remote?: string): ConfirmRefusal | undefined {
   if (!(cause instanceof StopRefusedError)) return undefined;
-  return { title: STOP_REFUSED_TITLE, summary: cause.summary, lines: cause.heldBy, hint: cause.hint ?? STOP_ANYWAY_HINT };
+  const said = cause.hint ?? STOP_ANYWAY_HINT;
+  const hint = remote === undefined ? said : hintOn(remote, said);
+  return { title: STOP_REFUSED_TITLE, summary: cause.summary, lines: cause.heldBy, hint: commandsOnDeck(hint, deckId) };
 }

@@ -381,6 +381,14 @@ pub fn verify_endpoint_trusted(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Whether there is no pipe at the daemon endpoint `path`, as when no daemon
+/// runs: what [`verify_endpoint_trusted`] cannot open for that reason alone,
+/// told apart from a pipe that is there and must not be trusted.
+pub fn endpoint_is_absent(path: &Path) -> bool {
+    crate::platform::ipc::IpcClient::connect(path)
+        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
 // ---------------------------------------------------------------------------
 // Pipe security descriptor + server-SID verification (the #163 [BLOCKER])
 // ---------------------------------------------------------------------------

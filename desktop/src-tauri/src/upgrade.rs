@@ -27,6 +27,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -35,14 +36,38 @@ use std::time::Duration;
 use dot_agent_deck::daemon_client::Endpoint;
 use dot_agent_deck::daemon_protocol::{RestartAgent, RestartStopSet, RestartSuccessor};
 use dot_agent_deck::daemon_upgrade::{
-    CLIENT_VERSION, NotRestartedReason, RestartChoice, RestartDecider, UpgradeOutcome,
-    UpgradeProgress, UpgradeStage,
+    CLIENT_VERSION, NotRestartedReason, RestartChoice, RestartDecider, SshInstaller,
+    UpgradeOutcome, UpgradeProgress, UpgradeStage,
 };
-use dot_agent_deck::remote::{RemoteEntry, RemotesFile};
+use dot_agent_deck::remote::{RemoteEntry, RemotesFile, SystemSshExecutor};
+use dot_agent_deck::remote_daemon::SshDaemonPort;
 use dot_agent_deck::state::OrchestrationRoleRecord;
 use serde::Serialize;
 
 use crate::dto::safe_message;
+
+/// The ssh sessions of an upgrade this app runs. On Windows they are refused
+/// through a jump host, as the app's connection to that deck is.
+pub(crate) fn ssh_executor() -> SystemSshExecutor {
+    dot_agent_deck::daemon_upgrade::upgrade_ssh_executor().for_app()
+}
+
+/// What installs on the deck of the deck-list row `entry` and what restarts its
+/// daemon, for the upgrade of that one deck.
+pub(crate) fn remote_parts(
+    entry: &RemoteEntry,
+    remotes_path: PathBuf,
+) -> (SshInstaller, SshDaemonPort<SystemSshExecutor>) {
+    (
+        SshInstaller::for_entry(
+            entry,
+            remotes_path,
+            ssh_executor(),
+            Box::new(std::io::sink()),
+        ),
+        SshDaemonPort::for_entry(ssh_executor(), entry),
+    )
+}
 
 /// The event a running upgrade reports its stage on.
 pub(crate) const PROGRESS_EVENT: &str = "desktop://upgrade-progress";
@@ -621,6 +646,20 @@ pub(crate) fn plan_version() -> String {
 mod tests {
     use super::*;
     use std::thread;
+
+    /// Scenario (PRD #2829): the installer and the daemon port of one deck's
+    /// upgrade, as the app makes them, both have the app's jump-host check.
+    #[test]
+    fn the_upgrade_of_one_deck_has_the_apps_jump_host_check() {
+        let entry: RemoteEntry = serde_json::from_value(serde_json::json!({
+            "name": "win", "type": "ssh", "host": "build-box", "port": 22,
+            "version": "1.0.0", "added_at": "",
+        }))
+        .unwrap();
+        let (installer, port) = remote_parts(&entry, PathBuf::from("remotes.toml"));
+        assert!(installer.executor.is_for_app());
+        assert!(port.executor().is_for_app());
+    }
 
     fn stop_set() -> RestartStopSet {
         RestartStopSet {

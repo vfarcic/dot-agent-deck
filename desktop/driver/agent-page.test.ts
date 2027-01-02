@@ -14,7 +14,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { type Deck, waitFor, withDeck } from "./harness.ts";
-import { answerQuestion, BRIEF, focusPage, newAgent, PANE, questionText, shellQuote, TERMINAL } from "./brief-page.ts";
+import { answerQuestion, BRIEF, focusPage, newAgent, PANE, questionText, shellQuote, steady, TERMINAL } from "./brief-page.ts";
 import { ENTER } from "./webdriver.ts";
 
 const PLACE = { left: 200, top: 200, width: 400, height: 300 };
@@ -191,6 +191,12 @@ async function withScriptBrief(name: string, run: (deck: Deck, view: (version: n
   });
 }
 
+/** Waits for the app's next three animation frames. It does not look at the screen: by then a page the document already holds is likely drawn, or about to be. That three are enough rests on agent_page_006, which passed 34 of 34 times on CI's runners with this wait, and 1 of 10 with a fixed 1.5 s (#3123). */
+async function nextFrames(deck: Deck): Promise<void> {
+  await deck.session.execute("window.__framesDone = false; let left = 3; const next = () => { left -= 1; if (left > 0) requestAnimationFrame(next); else window.__framesDone = true; }; requestAnimationFrame(next);");
+  await waitFor("the next three animation frames", () => deck.session.execute<boolean>("return window.__framesDone"));
+}
+
 /// Scenario: an agent's Brief holds a page taller than the tab, first one without scripts and then one with scripts. The display's own wheel turns one notch over each, as the first scroll there. The Brief scrolls under the first page, and the second page scrolls in its own view and says how far.
 test("agent_page_006 the first turn of the wheel scrolls a Brief of either kind (desktop/fleet-view/065)", async () => {
   const binary = join(dirname(fileURLToPath(import.meta.url)), "../../target/debug/dot-agent-deck");
@@ -229,8 +235,8 @@ test("agent_page_006 the first turn of the wheel scrolls a Brief of either kind 
     const frame = `${PANE} iframe.fleet-page-frame`;
     await deck.element(frame);
     await waitFor("the frame to be as tall as its page", () => deck.session.execute<boolean>("return document.querySelector(arguments[0]).clientHeight > 3000", [frame]));
-    /* The height is there before it is drawn, and WebKit scrolls by what it drew last. */
-    await pause(1_500);
+    /* The document can be ahead of the screen: in 13 filmed runs on CI's runners that lost the turn, the window still showed the dashboard 1.5 s after the frame had this height. All 18 turns made once the Brief was visible scrolled it. Probably WebKit scrolls by what it drew last. */
+    await nextFrames(deck);
     const scrolled = () => deck.session.execute<number>("return document.querySelector('.agent-brief').scrollTop");
     const turn = async () => {
       await deck.onScreen({ wheel: await middle(frame) });
@@ -298,6 +304,31 @@ const EXTENT = (zoom: number) => `<!doctype html><style>body{margin:0;background
   addEventListener("mousedown", (press) => deck.send(JSON.stringify({ left: Math.round(press.screenX - press.clientX * ${zoom}), top: Math.round(press.screenY - press.clientY * ${zoom}), width: Math.round(innerWidth * ${zoom}), height: Math.round(innerHeight * ${zoom}) })));
 </script>`;
 
+type Box = { left: number; top: number; right: number; bottom: number };
+
+/** Whether `press`, in the window's pixels, is on the page's view when `slot` and what is `seen` of the Brief, in CSS pixels, are its place. As `set_bounds` in `desktop/agent-page/src/linux.rs` rounds it, the start and the length each on its own; the pixel at the start is the view's, the one at the end is not. */
+function onPage(press: { x: number; y: number }, slot: Box, seen: Box, zoom: number): boolean {
+  const within = (at: number, start: number, end: number) => {
+    const first = Math.round(start * zoom);
+    return at >= first && at < first + Math.round((end - start) * zoom);
+  };
+  return within(press.x, Math.max(slot.left, seen.left), Math.min(slot.right, seen.right)) && within(press.y, Math.max(slot.top, seen.top), Math.min(slot.bottom, seen.bottom));
+}
+
+/// Scenario: presses inside the place of a native page, outside it and on each of its edges, at the zooms the small Brief is shown in. The first pixel on the left and at the top is the page's, and the one at its right and its bottom limit is not, also where the limit is no whole pixel.
+test("agent_page_007 a press on the right or bottom limit of a page's place is beside the page", () => {
+  const slot = { left: 20, top: 100, right: 220, bottom: 400 }, seen = { left: 0, top: 120, right: 300, bottom: 300 };
+  for (const zoom of [1, 1.25, 1.5, 2, 3]) {
+    const on = (x: number, y: number) => onPage({ x, y }, slot, seen, zoom);
+    const [left, top, right, bottom] = [20 * zoom, 120 * zoom, 220 * zoom, 300 * zoom];
+    for (const [x, y] of [[left + 50, top + 50], [left, top + 50], [left + 50, top], [right - 1, top + 50], [left + 50, bottom - 1]]) assert.ok(on(Math.round(x), Math.round(y)), `${x},${y} is on the page at ${zoom}`);
+    for (const [x, y] of [[left - 1, top + 50], [left + 50, top - 1], [right, top + 50], [left + 50, bottom], [right + 50, bottom + 50]]) assert.ok(!on(Math.round(x), Math.round(y)), `${x},${y} is beside the page at ${zoom}`);
+  }
+  // The view is given 304 to 616 here: from 304.484375, and 312 long.
+  const between = { left: 0, top: 304.484375, right: 100, bottom: 616.4 };
+  assert.deepEqual([303, 304, 615, 616].map((y) => onPage({ x: 50, y }, between, between, 1)), [false, true, true, false]);
+});
+
 /// Scenario: a Brief with a page of its own, receipts in its dock and warnings above it is open in the app's smallest window, and the app is zoomed step by step to 300%. At each step a press of the display's pointer has the page say where the engine drew it: that is inside what is to be seen of the Brief, so it covers none of the deck's lines around it. Where too little is left, the page is hidden and the deck says so; at 100% it is back.
 test("agent_page_005 the native page stays inside a small, zoomed Brief (desktop/agent-page/010)", async () => {
   await withScriptBrief("agent_page_005", async (deck, view) => {
@@ -306,12 +337,29 @@ test("agent_page_005 the native page stays inside a small, zoomed Brief (desktop
       await deck.session.execute("Array.from(document.querySelectorAll(arguments[0] + ' button')).find((button) => button.textContent.trim() === 'Cancel').click()", [`${PANE} .agent-page-question`]);
       await waitFor("the question to go", async () => await deck.session.find(`${PANE} .agent-page-question`) === null);
     };
+    /**
+     * What the app is told of its pages from here on, with this test's own marks among it, in the order of the app's document and in milliseconds since now.
+     * It tells a page that did not load, and one the app heard nothing from, from one whose message brought no question. It does not tell a native view that is hidden or misplaced from a press that was lost.
+     */
+    type Told = { at: number; pageId?: string; kind?: string; message?: string; press?: number };
+    await deck.session.execute(`const from = Date.now(); window.__told = []; window.__tell = (what) => { window.__told.push({ at: Date.now() - from, ...what }); };
+      const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
+      return invoke('plugin:event|listen', { event: 'desktop://agent-page', target: { kind: 'Any' }, handler: transformCallback(({ payload }) => window.__tell(payload)) });`);
+    const told = () => deck.session.execute<Told[]>("return window.__told");
+    const mark = (what: Omit<Told, "at">) => deck.session.execute("window.__tell(arguments[0])", [what]);
+    /** Publishes the page for this zoom, and waits until the app has loaded it: its scripts are other ones, so it is a view of its own. */
     const publish = async (level: number) => {
+      const before = (await told()).length;
       const next = view(1) as { updateComponents?: { components: { id: string; component: string; html?: string }[] } }[];
       next[1].updateComponents!.components = [{ id: "root", component: "ScriptPage", html: EXTENT(level) }];
       rmSync(join(deck.project, "published"), { force: true });
       writeFileSync(join(deck.project, "page.json"), JSON.stringify(next));
       await waitFor("the agent to publish the page for this zoom", async () => existsSync(join(deck.project, "published")));
+      try {
+        await waitFor("the page for this zoom to load", async () => (await told()).slice(before).some(({ kind }) => kind === "loaded"));
+      } catch (error) {
+        throw new Error(`${(error as Error).message}, at ${level}; the app was told ${JSON.stringify((await told()).slice(before))}, and runs ${deck.webProcesses()} page processes`);
+      }
     };
     /** In CSS pixels: the page's slot, what is to be seen of the Brief, whether the page is shown, and what the deck says in its place. */
     const layout = () => deck.session.execute<{ slot: Box; seen: Box; shown: boolean; says: string }>(`
@@ -319,7 +367,8 @@ test("agent_page_005 the native page stays inside a small, zoomed Brief (desktop
       const slot = box(document.querySelector('.agent-page-slot').getBoundingClientRect()), seen = box(document.querySelector('.agent-brief').getBoundingClientRect());
       return { slot, seen: { left: Math.max(0, seen.left), top: Math.max(0, seen.top), right: Math.min(innerWidth, seen.right), bottom: Math.min(innerHeight, seen.bottom) },
         shown: document.querySelector('.agent-page-enter') !== null, says: document.querySelector('.agent-page-slot').textContent };`);
-    type Box = { left: number; top: number; right: number; bottom: number };
+    /** {@link layout}, once it held still for a second: what is above the page can still change its height some two seconds after the page came, and the page's view is placed a moment after the document. */
+    const settled = () => steady("the Brief's layout", layout, 1_000);
 
     await deck.session.setWindowRect({ width: 1024, height: 680 });
     const window = await deck.session.windowRect();
@@ -332,8 +381,7 @@ test("agent_page_005 the native page stays inside a small, zoomed Brief (desktop
     for (const level of [1, 1.25, 1.5, 2, 3, 1]) {
       await zoom(level);
       await publish(level);
-      await pause(1_500);
-      const at = await layout();
+      let at = await settled();
       if (process.env.DAD_DRIVER_DISPLAY_CAPTURE) await promisify(execFile)(process.env.DAD_DRIVER_DISPLAY_CAPTURE_BIN ?? "import", ["-window", "root", process.env.DAD_DRIVER_DISPLAY_CAPTURE.replace(/\.png$/, `-small-${seen.length}.png`)], { env: deck.env });
       if (!at.shown) {
         seen.push(`${level}: hidden, ${JSON.stringify(at)}`);
@@ -345,11 +393,28 @@ test("agent_page_005 the native page stays inside a small, zoomed Brief (desktop
         wrong.push(`the native page is shown where nothing is to be seen of its place: ${seen.at(-1)}`);
         continue;
       }
-      const inside = { x: (Math.max(at.slot.left, at.seen.left) + Math.min(at.slot.right, at.seen.right)) / 2, y: Math.max(at.slot.top, at.seen.top) + 8 };
-      await waitFor("the press to reach the page", async () => {
-        await deck.onScreen({ press: { x: Math.round(inside.x * level), y: Math.round(inside.y * level) } });
-        return waitFor("the page's question", async () => (await deck.session.find(`${PANE} .agent-page-question-text`)) !== null, 2_000).then(() => true, () => false);
-      });
+      // One press. Another is made only where the page moved away from the point that was pressed, as the press was then aimed at where the page had been (issue #3136): one on a place where the page still is, and that it does not answer, fails here.
+      const before = (await told()).length;
+      for (let presses = 1; ; presses += 1) {
+        const inside = { x: (Math.max(at.slot.left, at.seen.left) + Math.min(at.slot.right, at.seen.right)) / 2, y: Math.max(at.slot.top, at.seen.top) + 8 };
+        // A pixel beside the last, for `onScreen`.
+        const press = { x: Math.round(inside.x * level) + presses % 2, y: Math.round(inside.y * level) };
+        await mark({ press: presses });
+        try {
+          await deck.onScreen({ press });
+          const came = await waitFor("the press to reach the page", async () => {
+            if ((await deck.session.find(`${PANE} .agent-page-question-text`)) !== null) return "question";
+            const { slot, seen } = await layout();
+            return !onPage(press, slot, seen, level) && presses < 5 && "moved";
+          });
+          if (came === "question") break;
+        } catch (error) {
+          throw new Error(`${(error as Error).message}, at ${level}: press ${presses}, at ${JSON.stringify(press)}, brought no question. The app was told, with the presses among it, ${JSON.stringify(await told())}; the layout is ${JSON.stringify(await layout())}, was ${JSON.stringify(at)}, and ${deck.webProcesses()} page processes run`);
+        }
+        const was = at.slot;
+        at = await settled();
+        console.log(`agent_page_005: at ${level} the page's place moved from ${JSON.stringify(was)} to ${JSON.stringify(at.slot)} as it was pressed: ${JSON.stringify((await told()).slice(before))}`);
+      }
       const { left, top, width, height } = JSON.parse(await questionText(deck)) as { left: number; top: number; width: number; height: number };
       const native = { left: left - window.x, top: top - window.y, right: left - window.x + width, bottom: top - window.y + height };
       const place = Object.fromEntries(Object.entries(at.seen).map(([side, edge]) => [side, edge * level])) as unknown as Box;

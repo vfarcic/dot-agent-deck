@@ -9,7 +9,7 @@ Without `--out` the command writes into `docs/img/`, a symlink to `site/static/i
 
 ## Prerequisites
 
-- The Rust toolchain and `cargo-nextest` from `devbox.json`, the same ones `cargo test-fast` needs.
+- The Rust toolchain at the version in `rust-official/flake.nix` and `cargo-nextest` from `devbox.json`, the same ones `cargo test-fast` needs.
 - The desktop's Node dependencies and Playwright's Chromium: `pnpm install` and then `pnpm exec playwright install chromium`, both in `desktop/`. The Chromium build is the one `@playwright/test` pins in `desktop/package.json`.
 - **Fonts are whatever the host has.** The TUI renderer's stack is `"DejaVu Sans Mono", "Liberation Mono", monospace`; the desktop's is `Geist, "IBM Plex Sans", "Avenir Next", system-ui` and `"JetBrains Mono"` for code. A host without a family renders in the next one it has, and the image's pixels change while its content does not. That is accepted: the maintainer reviews the landing page and the installation page whenever their images change, and a PR's screenshots are looked at for what they show (issue #2438). Installing Geist, IBM Plex Sans and JetBrains Mono (each free, from its project's releases) gets the desktop images closest to the design; `fc-match <family>` says whether one is installed.
 - A Unix host for the TUI half. `tests/e2e_docs_screenshots.rs` is `#![cfg(all(feature = "e2e", unix))]` because the harness injects hook events over a Unix socket, so on Windows only `--client desktop` works.

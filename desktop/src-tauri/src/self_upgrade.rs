@@ -250,6 +250,11 @@ impl SelfUpgradeState {
                 dot_agent_deck::login_shell::capture_login_shell_path().map(OsString::from)
             })
             .clone()
+            // Windows has no login shell to ask: a program started from the Start
+            // menu has the user's `PATH` already. Given rather than left out, so
+            // that every folder on it is searched for a CLI and not only the first
+            // that has one, which can be the app's own.
+            .or_else(|| cfg!(windows).then(|| std::env::var_os("PATH")).flatten())
     }
 
     /// The id of a check about to start: higher than every one before it.
@@ -343,15 +348,14 @@ impl SelfUpgradeState {
     }
 
     /// Remember that an upgrade of `copy` failed with `error`, when that is
-    /// an install that may still be running as root
-    /// ([`UpgradeError::InstallUnfinished`]). Until the app restarts, the
-    /// copy is not started again — a second install would race the first —
-    /// and its plan says so. This app cannot tell when that install ends: it
-    /// runs as root, and the core only reaps it.
+    /// an install that may still be running
+    /// ([`UpgradeError::may_still_be_running`]): one behind the password prompt,
+    /// which runs as root, or a Windows installer that could not be stopped.
+    /// Until the app restarts, the copy is not started again — a second install
+    /// would race the first — and its plan says so. This app cannot tell when
+    /// that install ends.
     pub(crate) fn mark_unfinished(&self, copy: SelfCopy, error: &UpgradeError) {
-        if let UpgradeError::InstallUnfinished(unfinished) = error
-            && unfinished.may_still_be_running.is_some()
-        {
+        if error.may_still_be_running() {
             let mut copies = lock(&self.inner.unfinished);
             if !copies.contains(&copy) {
                 copies.push(copy);
@@ -464,6 +468,7 @@ fn action_name(action: &PlanAction) -> &'static str {
         PlanAction::StagedInstall { .. } => "staged-install",
         PlanAction::InstallDeb { .. } => "install-deb",
         PlanAction::SwapApp { .. } => "swap-app",
+        PlanAction::RunInstaller { .. } => "run-installer",
         PlanAction::ManualDownload { .. } => "manual-download",
         PlanAction::UpgradeCollector { .. } => "upgrade-collector",
     }
@@ -560,8 +565,9 @@ pub(crate) fn check_dto(
 }
 
 /// What an upgrade of `copy` did, for the webview. Relaunch is offered when
-/// the app's own copy was installed: the `.dmg` swap, or the `.deb` installed
-/// behind the password prompt, which replaces the running app's files.
+/// the app's own copy was installed: the `.dmg` swap, the `.deb` installed
+/// behind the password prompt, or the Windows installer, each of which replaces
+/// the running app's files.
 /// `hooks` is what the core says about the agents' hooks after it
 /// ([`agent_hooks::after_upgrade`], PRD #1666 part 3 R-3), shown last.
 pub(crate) fn outcome_dto(copy: SelfCopy, outcome: &Outcome, hooks: Vec<PlanLine>) -> RunDto {
@@ -701,6 +707,20 @@ pub(crate) async fn desktop_self_upgrade_run<R: tauri::Runtime>(
             failure_dto(copy, &error)
         }
     })
+}
+
+/// On Windows, delete the program files an update of this app set aside
+/// ([`dot_agent_deck::self_upgrade::replace_running`]). More than once: the app that
+/// was relaunched still runs from one while it ends.
+pub(crate) fn remove_replaced_app_in_background() {
+    if cfg!(windows) {
+        std::thread::spawn(|| {
+            for _ in 0..10 {
+                dot_agent_deck::self_upgrade::replace_running::sweep_running();
+                std::thread::sleep(std::time::Duration::from_secs(3));
+            }
+        });
+    }
 }
 
 /// Restart the app onto the bundle an upgrade put in place. Refused unless
@@ -1904,6 +1924,84 @@ mod tests {
 
         state.mark_unfinished(SelfCopy::Cli, &unfinished(false));
         assert!(state.claim(SelfCopy::Cli, id).is_ok());
+    }
+
+    /// Scenario: the app its Windows installer put there is behind, with a
+    /// downloaded CLI in another folder. The app is offered through its installer
+    /// and the CLI through its own file. After the installer ran, the result offers
+    /// Relaunch; after one that failed, the app is offered again, and after one
+    /// that may still be running it is not.
+    #[test]
+    fn self_upgrade_044_the_windows_app_is_upgraded_by_its_installer() {
+        use dot_agent_deck::self_upgrade::{InstallMethod, InstallerLeft};
+        let dir = PathBuf::from(r"C:\Users\me\AppData\Local\DOT Deck");
+        let cli_exe = PathBuf::from(r"C:\tools\dot-agent-deck.exe");
+        let install = |copy, executable: PathBuf, method| Installation {
+            copy,
+            executable,
+            version: CURRENT.into(),
+            platform: Some(Platform::WindowsAmd64),
+            method,
+            tools: Default::default(),
+        };
+        let app = install(
+            CopyKind::Desktop,
+            dir.join("dot-agent-deck-desktop.exe"),
+            InstallMethod::DesktopWindows {
+                dir: dir.clone(),
+                registered: true,
+            },
+        );
+        let cli = install(
+            CopyKind::Cli,
+            cli_exe.clone(),
+            InstallMethod::DownloadedWritable { binary: cli_exe },
+        );
+        let checked = plan_copies(&app, Some(&cli), &LATEST.into(), &test_options());
+        let dto = first_check(&checked);
+        assert_eq!(dto.app.action, "run-installer");
+        assert!(dto.app.actionable && dto.update_available);
+        assert_eq!(
+            dto.app.confirm_question.as_deref(),
+            Some("Upgrade DOT Deck (desktop app) to v0.47.0?")
+        );
+        let cli = dto.cli.unwrap();
+        assert_eq!(cli.action, "replace-binary");
+        assert!(
+            texts(&cli.lines)
+                .join("\n")
+                .contains("dot-agent-deck-windows-amd64.exe")
+        );
+
+        let state = SelfUpgradeState::default();
+        let id = state.next_check_id();
+        state.store(id, checked);
+        let failed = |left| UpgradeError::InstallerFailed {
+            version: LATEST.into(),
+            detail: "it was cancelled".into(),
+            left,
+        };
+        let error = failed(InstallerLeft::Previous);
+        let result = failure_dto(SelfCopy::App, &error);
+        assert!(!result.ok && !result.installed && !result.relaunch);
+        assert!(result.lines[0].text.ends_with("Nothing was changed."));
+        state.mark_unfinished(SelfCopy::App, &error);
+        assert!(state.claim(SelfCopy::App, id).is_ok());
+        assert!(!state.relaunch_ready());
+
+        let outcome = Outcome::AppReplaced {
+            app: dir,
+            version: LATEST.into(),
+            provenance: dot_agent_deck::self_upgrade::Provenance::Verified,
+            mount_left: None,
+        };
+        let result = outcome_dto(SelfCopy::App, &outcome, Vec::new());
+        assert!(result.ok && result.installed && result.relaunch);
+        state.mark_unfinished(SelfCopy::App, &failed(InstallerLeft::MayStillBeRunning));
+        assert_eq!(
+            state.claim(SelfCopy::App, id).err().as_deref(),
+            Some(INSTALL_MAY_BE_RUNNING)
+        );
     }
 
     /// PRD #1666 part 3 (R-3): a CLI at a path no command can show faithfully

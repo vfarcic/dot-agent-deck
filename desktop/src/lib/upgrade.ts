@@ -1,3 +1,4 @@
+import { commandsHere } from "./cliProgram";
 import { forecastLine, type ComesBackKind } from "./agentIdentity";
 /**
  * PRD #1487 M5 — the desktop's half of upgrading a daemon: the shapes the
@@ -281,7 +282,7 @@ export function outcomeView(outcome: UpgradeOutcome, deck: string, kind: Upgrade
             title: "Installed — the daemon was not restarted",
             body: [
               `${installed}That version is too old to restart the daemon from this app, so ${keeps.charAt(0).toLowerCase()}${keeps.slice(1)}.`,
-              `To switch to ${outcome.installedVersion}, run \`dot-agent-deck connect ${deck}\` in a terminal: the TUI on that machine restarts the daemon onto it, asking first when agents are running.`,
+              `To switch to ${outcome.installedVersion}, run \`${commandsHere(`dot-agent-deck connect ${deck}`)}\` in a terminal: the TUI on that machine restarts the daemon onto it, asking first when agents are running.`,
             ],
           };
         case "older-daemon-busy":

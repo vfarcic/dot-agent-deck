@@ -134,7 +134,7 @@ const DESKTOP_SRC: &str = "desktop/src";
 /// layer. That is why `Option<String>` and `Vec<String>` still have no way in —
 /// they resolve to `String`, which is absent — and why there is no row for each
 /// container shape.
-const ALLOWED_FIELD_TYPES: [(&str, FieldKind, &str); 18] = [
+const ALLOWED_FIELD_TYPES: [(&str, FieldKind, &str); 21] = [
     (
         "u32",
         FieldKind::Scalar,
@@ -214,12 +214,39 @@ const ALLOWED_FIELD_TYPES: [(&str, FieldKind, &str); 18] = [
          config rather than being copied here",
     ),
     (
-        "RemoteSocketPath",
+        "RemoteAttachAddress",
         FieldKind::Scalar,
-        "a newtype over String bounded at 104 bytes — the smaller of the two \
-         sun_path limits — restricted to ASCII alphanumerics, '.', '-', '_' and \
-         '/', and required to be absolute; ':' is refused because ssh parses \
-         its -L forward specification by splitting on it",
+        "a newtype over String holding where a daemon listens on its host. \
+         Either a RemoteSocketPath: at most 104 bytes of ASCII alphanumerics, \
+         '.', '-', '_' and '/', absolute, ':' refused because ssh parses its -L \
+         forward specification by splitting on it. Or a Windows named pipe: at \
+         most 256 bytes, starting with the local pipe prefix, the name \
+         printable ASCII without '\"', '%', '!', '/' or a further '\\'. A \
+         single-line token would fit after that prefix; what rules it out is \
+         that the value is used as an address and reaches no authentication \
+         surface",
+    ),
+    // PRD #2829: how a row with Windows at either end is reached.
+    (
+        "PlatformTag",
+        FieldKind::Scalar,
+        "one of six fixed platform names; its deserializer refuses anything \
+         else, so there is no text for a credential to be",
+    ),
+    (
+        "WindowsBinaryPath",
+        FieldKind::Scalar,
+        "a newtype over String holding an absolute path to a .exe on a Windows \
+         host: a drive letter, then letters, digits, space and '._+-()' between \
+         backslashes. The value is run as a program and reaches no \
+         authentication surface",
+    ),
+    (
+        "RemoteBinaryPath",
+        FieldKind::Scalar,
+        "a newtype over String holding the path of the deck to run on a Unix \
+         host, restricted to a charset that needs no shell quoting. The value \
+         is run as a program and reaches no authentication surface",
     ),
     // Issue #1426: the deck's name in the shared deck list, the one the CLI's
     // `connect <name>` takes.
@@ -357,7 +384,7 @@ const KEYLESS_MEMBERS: [&str; 3] = ["clear", "key", "length"];
 /// name scan on this side would repeat the mistake #827 is about: `endpoint:
 /// string` passes any name check and is a free-text field. A diff here is the
 /// review prompt.
-const PINNED_TS_FIELDS: [(&str, &str, &str); 21] = [
+const PINNED_TS_FIELDS: [(&str, &str, &str); 24] = [
     ("DesktopSettingsDto", "version", "number"),
     (
         "DesktopSettingsDto",
@@ -399,6 +426,9 @@ const PINNED_TS_FIELDS: [(&str, &str, &str); 21] = [
     ("RemoteEndpointDto", "name_digest?", "string"),
     ("RemoteEndpointDto", "port", "number"),
     ("RemoteEndpointDto", "socket?", "string"),
+    ("RemoteEndpointDto", "platform?", "string"),
+    ("RemoteEndpointDto", "windows_binary?", "string"),
+    ("RemoteEndpointDto", "binary?", "string"),
     ("RemoteEndpointDto", "user?", "string"),
     ("QuestionSettingsDto", "notify", "number"),
     (

@@ -16,6 +16,7 @@ import { fleetDispatcherBlocked, fleetDispatcherBusy, fleetListedUnconfirmed, fl
 import { fleetListedDeliveries } from "../lib/fleetNotSent";
 import { fleetPressButton, fleetPressHolding, fleetPressOnButton, fleetStructuredKey, type FleetKeptPress, type FleetPressedButton } from "../lib/fleetPressHold";
 import { FLEET_PAGE_NOT_CONFIRMED, FLEET_PAGE_SENDING, fleetPageListedStage, fleetPageListing, fleetPageNotSentPast, fleetPageNotSentView, fleetPressTaken, type FleetPagePressAnswer, type FleetPagePressStage, type FleetPageStage, type FleetPressAnswered } from "../lib/fleetPageListing";
+import { commandsOnDeck } from "../lib/cliProgram";
 import { inboxHandoffUncertainWords, typedRouteWords, typedStatus } from "../lib/typedDelivery";
 import { reportRefusal } from "../lib/appControls";
 import { linkAnswers, type LinkAnswer } from "../lib/githubLinks";
@@ -74,7 +75,7 @@ export interface FleetRefreshBy {
 
 /** What a press of a view's control or Refresh does, bound by the overview to the deck it is on. */
 export interface FleetDeckControls {
-  /** PRD #3038 — the deck these are of: agents of two decks can have one pane and agent id. */
+  /** The deck these are of: agents of two decks can have one pane and agent id (PRD #3038), and a command is spelled for its machine. */
   deckId?: string;
   /** Ask the dispatcher for a fresh view (Refresh). Answers why not, or `undefined`. */
   refresh: (dispatcher: FleetDispatcher, by?: FleetRefreshBy) => string | undefined;
@@ -1039,8 +1040,9 @@ function latestDelivery(deliveries: readonly FleetDelivery[], sourceComponentId:
  * cancelled) and the route it took when the deck typed it or handed it over;
  * a press made with an inbox verb keeps the inbox's words.
  */
-function deliveryWords(delivery: FleetDelivery): { route?: string; state: string; cancellable: boolean } {
-  const route = typedRouteWords(delivery.route, delivery.inboxReason);
+function deliveryWords(delivery: FleetDelivery, deckId?: string): { route?: string; state: string; cancellable: boolean } {
+  const said = typedRouteWords(delivery.route, delivery.inboxReason);
+  const route = said === undefined ? undefined : commandsOnDeck(said, deckId);
   const typed = typedStatus(delivery, "the agent");
   if (typed !== undefined) return { ...(route !== undefined ? { route } : {}), state: typed.text, cancellable: typed.cancellable };
   const uncertain = inboxHandoffUncertainWords(delivery, "the agent");
@@ -1126,7 +1128,7 @@ function pressLetGo(delivery: FleetDelivery, controls: FleetDeckControls): boole
 
 /** The receipt of a sent text: the text exactly as sent, every invisible or reordering character as a marker (review of 2026-11-28, blocker 1). */
 function DeliveryLine({ delivery, controls, onDismiss, onPressAgain, clamp = false }: { delivery: FleetDelivery; controls?: FleetDeckControls; onDismiss?: () => void; onPressAgain?: () => void; clamp?: boolean }) {
-  const words = deliveryWords(delivery);
+  const words = deliveryWords(delivery, controls?.deckId);
   const text = clampText(delivery.text, FLEET_LIMITS.sentText);
   const clear = pressNotConfirmed(delivery) ? controls?.clearKeptPress : undefined;
   return (

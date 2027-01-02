@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { ArrowUp, Check, Folder, FolderGit2, Loader2, Plus, Server, Trash2, X } from "lucide-react";
+import { ArrowUp, Check, Folder, FolderGit2, HardDrive, Loader2, Plus, Server, Trash2, X } from "lucide-react";
 import { LaunchCleanupError } from "../lib/actionError";
 import { CleanupWarning } from "./CleanupWarning";
 import { ProjectTrustDialog } from "./ProjectTrustDialog";
@@ -125,8 +125,13 @@ export interface NewAgentVariant {
 
 type Listing = Extract<DeckDirectoryListing, { kind: "listing" }>;
 
-/** One row of the directory panel: the parent (`..`), or a subdirectory. */
-type DirectoryRow = { kind: "up"; path: string } | { kind: "entry"; entry: DeckDirectoryEntry };
+/** One row of the directory panel: the parent (`..`), another drive, or a subdirectory. */
+type DirectoryRow = { kind: "up"; path: string } | { kind: "drive"; path: string } | { kind: "entry"; entry: DeckDirectoryEntry };
+
+/** How many rows stand above a listing's first subdirectory: `..`, or the other drives at the top of one. */
+function rowsAbove(listing: Listing): number {
+  return (listing.parent === undefined ? 0 : 1) + (listing.drives?.length ?? 0);
+}
 
 /** #1247 — the part of a saved draft that hangs off its deck, replayed once that deck answers. */
 type Resume = Pick<NewAgentDraft, "browsing" | "directory" | "mode" | "modeTouched">;
@@ -622,7 +627,8 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   const rows = useMemo<DirectoryRow[]>(() => {
     if (!listing) return [];
     const up: DirectoryRow[] = listing.parent === undefined ? [] : [{ kind: "up", path: listing.parent }];
-    return [...up, ...filterDirectoryEntries((searchedHere ?? listing).entries, filter).map((entry): DirectoryRow => ({ kind: "entry", entry }))];
+    const drives = (listing.drives ?? []).map((path): DirectoryRow => ({ kind: "drive", path }));
+    return [...up, ...drives, ...filterDirectoryEntries((searchedHere ?? listing).entries, filter).map((entry): DirectoryRow => ({ kind: "entry", entry }))];
   }, [filter, listing, searchedHere]);
 
   /*
@@ -699,7 +705,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
       const requested = typeof focusPath === "string" ? { path: focusPath } : focusPath;
       const focus = moved ? browse.current.row : requested;
       const shown = filterDirectoryEntries(reply.entries, kept);
-      const offset = reply.parent === undefined ? 0 : 1;
+      const offset = rowsAbove(reply);
       const focused = focusIndex(shown, focus);
       const landed = focused >= 0 ? focused + offset : shown.length > 0 ? offset : 0;
       searchFocus.current = keepFilter && focus ? { focus, cursor: landed } : undefined;
@@ -1019,7 +1025,7 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
           for (const entry of reply.entries) projectMarks.current.set(entry.path, entry.isProject);
           setSearchError(undefined);
           setSearched({ path, filter: wanted, listing: reply });
-          const offset = listing.parent === undefined ? 0 : 1;
+          const offset = rowsAbove(listing);
           const shown = filterDirectoryEntries(reply.entries, wanted);
           const pending = searchFocus.current;
           searchFocus.current = undefined;
@@ -1054,14 +1060,14 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
   /** The TUI picker's Enter / `l` / Right: a directory with no subdirectories is confirmed, otherwise the row under the cursor is entered. */
   const openRow = () => {
     if (!deck || !listing) return;
-    if (listing.entries.length === 0) {
+    if (listing.entries.length === 0 && rows[cursor]?.kind !== "drive") {
       confirmCurrent();
       return;
     }
     const row = rows[cursor];
     if (!row) return;
     if (row.kind === "up") goUp();
-    else void loadListing(deck.deckId, row.entry.path);
+    else void loadListing(deck.deckId, row.kind === "drive" ? row.path : row.entry.path);
   };
 
   const agents: NewAgentOption[] = options?.kind === "deck" ? options.agents : options?.kind === "unsupported" ? options.desktopAgents : [];
@@ -1643,21 +1649,23 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
             {rows.map((row, index) => (
               <li
                 // Name and path: a symlink shares its target's path (issue #1240).
-                key={row.kind === "up" ? ".." : `${row.entry.displayName}\u0000${row.entry.path}`}
+                key={row.kind === "up" ? ".." : row.kind === "drive" ? row.path : `${row.entry.displayName}\u0000${row.entry.path}`}
                 id={`${titleId}-row-${index}`}
                 role="option"
                 aria-selected={index === cursor}
                 className={`new-agent-row${index === cursor ? " is-active" : ""}`}
-                data-path={row.kind === "up" ? row.path : row.entry.path}
+                data-path={row.kind === "entry" ? row.entry.path : row.path}
                 onClick={() => {
                   if (busy) return;
                   setCursor(index);
                   if (row.kind === "up") goUp();
-                  else if (deck) void loadListing(deck.deckId, row.entry.path);
+                  else if (deck) void loadListing(deck.deckId, row.kind === "drive" ? row.path : row.entry.path);
                 }}
               >
                 {row.kind === "up"
                   ? <><ArrowUp size={13} aria-hidden="true" /><span className="new-agent-row-name">..</span></>
+                  : row.kind === "drive"
+                  ? <><HardDrive size={13} aria-hidden="true" /><span className="new-agent-row-name">{displayText(row.path, DISPLAY_LIMITS.name)}</span></>
                   : (
                     <>
                       {row.entry.isProject ? <FolderGit2 size={13} aria-hidden="true" /> : <Folder size={13} aria-hidden="true" />}
@@ -1765,8 +1773,9 @@ export function NewAgentDialog({ runtime, initialDeckId, draft, onClose, onAppea
           }}
         />
       </label>}
-      {titleTaken && <p className="new-agent-error" role="alert" data-testid="new-agent-title-taken">{ORCHESTRATION_TITLE_TAKEN}</p>}
-      {!titleTaken && sameDirectory && <p className="new-agent-hint" data-testid="new-agent-same-directory">{SAME_DIRECTORY_ORCHESTRATION}</p>}
+      {/* PRD #2829 — not once it is starting: the live run that holds the name, and the directory, is then this one. */}
+      {!busy && titleTaken && <p className="new-agent-error" role="alert" data-testid="new-agent-title-taken">{ORCHESTRATION_TITLE_TAKEN}</p>}
+      {!busy && !titleTaken && sameDirectory && <p className="new-agent-hint" data-testid="new-agent-same-directory">{SAME_DIRECTORY_ORCHESTRATION}</p>}
       {!selectedOrchestration && <label className="new-agent-field">
         <span data-testid="new-agent-command-label">{commandCopy.label}</span>
         <input

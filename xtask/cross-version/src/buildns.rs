@@ -274,7 +274,7 @@ impl Toolchain {
 /// and the deck's own variables — the rustup proxy reads `RUSTUP_HOME`,
 /// `RUSTUP_TOOLCHAIN` and its settings from it. It executes the proxy and the
 /// compiler it selects, and nothing of the branch's. A sysroot carrying no
-/// `bin/cargo` — a nix or devbox `rustc` package, whose cargo is a separate
+/// `bin/cargo` — a nixpkgs `rustc` package, whose cargo is a separate
 /// store path — is refused rather than widened into: the build namespace's
 /// `PATH` is that one directory plus the system's.
 pub fn resolve_toolchain() -> Result<Toolchain, String> {

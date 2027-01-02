@@ -95,7 +95,7 @@ export function fleetRuntime(views = fleetViews(), _enabled = true, capable = tr
   const runtime = {
     mode: "fixture", snapshot, fleet, terminalData: {},
     clearError: vi.fn(), runAction: vi.fn(), sendTerminalInput: vi.fn(), resizeTerminal: vi.fn(), setShownTerminals: vi.fn(), reconnect: vi.fn(),
-    getSettings: vi.fn(async () => ({ settings: DEFAULT_DESKTOP_SETTINGS, path: undefined })), saveSettings: vi.fn(), testEndpoint: vi.fn(), setZoom: vi.fn(),
+    getSettings: vi.fn(async () => ({ settings: DEFAULT_DESKTOP_SETTINGS, path: undefined })), saveSettings: vi.fn(), testEndpoint: vi.fn(), setZoom: vi.fn(), setWindowTheme: vi.fn(async () => undefined),
     fleetViews: { [DECK]: views },
     /* The deck runtime's store of unconfirmed presses, which outlives the overview (round 15). */
     fleetPresses: createFleetPressStore(),

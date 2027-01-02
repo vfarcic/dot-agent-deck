@@ -851,3 +851,161 @@ fn observe_002_a_remote_deck_is_reached_over_a_real_ssh_tunnel() {
 
     drop(sshd);
 }
+
+/// How many connections the load scenario holds open at once: the desktop app
+/// with eight shown terminals, three warm ones and the event stream.
+const HELD_STREAMS: usize = 12;
+
+/// How many short requests are timed while those streams are held.
+const TIMED_REQUESTS: usize = 20;
+
+/// Scenario: run a private `sshd` with its default `MaxStartups` and
+/// `MaxSessions`, start one real daemon with a stand-in agent, and reach it the
+/// way the desktop app reaches a deck when either side is Windows, with one
+/// `ssh … daemon proxy-stdio` child per connection. Open twelve streams at
+/// once, keep them open while twenty short requests run, drop them all and open
+/// twelve again. Every connection must succeed, `sshd` must refuse none, and at
+/// the end no ssh child may be left while the daemon and its agent keep
+/// running.
+#[spec("fleet/observe/003")]
+#[test]
+fn observe_003_many_proxied_streams_fit_a_default_sshd() {
+    use dot_agent_deck::daemon_client::{ProxyRoute, RemoteRoute};
+    use dot_agent_deck::proxy_transport::ProxyConnector;
+    use dot_agent_deck::remote::{RemoteBinaryPath, RemoteDeckBinary};
+    use dot_agent_deck::remote_tunnel::RemoteAttachAddress;
+    use std::time::Instant;
+
+    // SAFETY: as in `observe_002`: one test per process, and nothing this test
+    // drives has started yet.
+    let runtime_dir = common::harness_temp_root().join("rt");
+    std::fs::create_dir_all(&runtime_dir).expect("create the sandbox XDG_RUNTIME_DIR");
+    unsafe {
+        std::env::set_var("XDG_RUNTIME_DIR", &runtime_dir);
+    }
+    let (real_ssh, sshd_bin) = match preflight(&runtime_dir) {
+        Ok(found) => found,
+        Err(reason) => {
+            skip_unless!(Err(reason));
+            unreachable!()
+        }
+    };
+    common::init_test_env();
+    let sshd_dir = common::harness_temp_root().join("sshd");
+    let sshd = match SandboxSshd::start(&sshd_dir, &sshd_bin) {
+        Ok(sshd) => sshd,
+        Err(reason) => {
+            skip_unless!(Err(reason));
+            unreachable!()
+        }
+    };
+    let wrapper = sshd_dir.join("ssh-wrapper");
+    write_ssh_wrapper(&wrapper, real_ssh.path(), &sshd.known_hosts).expect("write the ssh wrapper");
+    if let Err(reason) = sshd.smoke(&wrapper) {
+        skip_unless!(Err(reason));
+        unreachable!()
+    }
+
+    let daemon = spawn_daemon_serve_with_env(None, "0", &[]);
+    start_stand_in(&daemon, REMOTE_AGENT, "pane-remote");
+
+    let deck = env!("CARGO_BIN_EXE_dot-agent-deck").to_string();
+    let deck = match RemoteBinaryPath::try_from(deck) {
+        Ok(deck) => deck,
+        Err(reason) => {
+            skip_unless!(Err(reason));
+            unreachable!()
+        }
+    };
+    let attach = RemoteAttachAddress::parse(&daemon.attach_socket.to_string_lossy())
+        .expect("the harness attach socket path is a valid address");
+    let remote = RemoteEndpoint::with_route(
+        Hostname::parse("127.0.0.1").expect("a loopback literal is a valid host"),
+        RemoteRoute::Proxy(ProxyRoute {
+            attach: Some(attach),
+            binary: RemoteDeckBinary::recorded_or_default(Some(&deck)),
+        }),
+    )
+    .with_port(sshd.port)
+    .with_key(KeyPath::parse(&sshd.client_key.to_string_lossy()).expect("the generated key path"));
+    let connector = ProxyConnector::new(
+        SshProgram::at(&wrapper).expect("the wrapper path is absolute"),
+        &remote,
+        "load".to_string(),
+    )
+    .expect("a connector for the proxied deck");
+    let client = DaemonClient::for_proxy(connector.clone());
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("build the load runtime");
+    runtime.block_on(async {
+        let agent = client.list_agents().await.expect("list over the proxy")[0]
+            .id
+            .clone();
+        // One event stream and the rest terminal attaches, all asked for at
+        // the same moment.
+        let open_all = || async {
+            let started = Instant::now();
+            let mut opening = tokio::task::JoinSet::new();
+            for _ in 1..HELD_STREAMS {
+                let (client, agent) = (client.clone(), agent.clone());
+                opening.spawn(async move { client.attach(&agent).await });
+            }
+            let events = client.subscribe_events().await.expect("the event stream");
+            let mut held = Vec::new();
+            while let Some(attached) = opening.join_next().await {
+                held.push(attached.expect("no panic").expect("a terminal attach"));
+            }
+            assert_eq!(held.len() + 1, HELD_STREAMS);
+            (held, events, started.elapsed())
+        };
+
+        let (held, events, opened) = open_all().await;
+        assert!(
+            connector.live() >= HELD_STREAMS,
+            "each stream has an ssh child"
+        );
+        // One latency sample per request, sent one after the other.
+        let mut requests = [Duration::ZERO; TIMED_REQUESTS];
+        for latency in &mut requests {
+            let started = Instant::now();
+            client
+                .list_agents()
+                .await
+                .expect("a short request beside the held streams");
+            *latency = started.elapsed();
+        }
+        requests.sort();
+
+        drop((held, events));
+        let (held, events, reopened) = open_all().await;
+        println!(
+            "{HELD_STREAMS} streams opened in {opened:?}; {TIMED_REQUESTS} requests beside them: median {:?}, \
+             slowest {:?}; all streams dropped and reopened in {reopened:?}",
+            requests[requests.len() / 2],
+            requests[requests.len() - 1],
+        );
+
+        drop((held, events));
+        connector.close(Duration::from_secs(20)).await;
+        assert_eq!(connector.live(), 0, "no ssh child outlives the app");
+    });
+
+    let log = std::fs::read_to_string(&sshd.log).unwrap_or_default();
+    let refused: Vec<&str> = log
+        .lines()
+        .filter(|line| {
+            let line = line.to_ascii_lowercase();
+            line.contains("maxstartups") || line.contains("drop connection")
+        })
+        .collect();
+    assert!(refused.is_empty(), "sshd refused connections: {refused:?}");
+    assert_eq!(
+        daemon.wait_for_agent_count(1, Duration::from_secs(5)).len(),
+        1,
+        "closing every connection ends no agent"
+    );
+}

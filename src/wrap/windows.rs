@@ -31,7 +31,9 @@
 //!   pseudoconsole hands over what the child wrote last only when it closes.
 //!   Off Unix there is no line discipline to read, so the wrapper announces
 //!   the child's interface only from its output settling
-//!   ([`InterfaceFact::OutputSettled`]), and it reports no input mode.
+//!   ([`InterfaceFact::OutputSettled`]), and it reports no input mode. What
+//!   Codex asks its console about pastes the wrapper answers where the console
+//!   does not ([`super::paste_questions`]).
 //! - **How the child is started** ([`Launch`]): a program name is looked up the
 //!   way `cmd.exe` would, through `PATHEXT`, so npm's `codex.cmd` starts rather
 //!   than the `sh` script beside it; a batch file and a `cmd /C <line>` run
@@ -475,7 +477,9 @@ fn run_console(
     ))));
     let interface = Arc::new(InterfaceWatch::output_only());
     let output_done = Arc::new(AtomicBool::new(false));
+    let writer = Arc::new(Mutex::new(writer));
     {
+        let typed = Arc::clone(&writer);
         let (emitter, detector, watch, done) = (
             Arc::clone(emitter),
             Arc::clone(&detector),
@@ -488,7 +492,17 @@ fn run_console(
             } else {
                 Outer::Stdout
             };
-            tee(reader, ActivityWriter { inner, watch }, |line| {
+            let shown = ActivityWriter { inner, watch };
+            // As the key events a console reads characters from, which reach a
+            // program whatever its input mode.
+            let answer = |answer: &[u8]| {
+                let mut keys = typed.lock().unwrap_or_else(|p| p.into_inner());
+                let _ = keys
+                    .write_all(&crate::status_osc::as_key_events(answer, false))
+                    .and_then(|()| keys.flush());
+            };
+            let shown = super::paste_questions::Answering::new(shown, answer);
+            tee(reader, shown, |line| {
                 classify_and_emit(line, &detector, &emitter);
             });
             done.store(true, Ordering::SeqCst);
@@ -558,8 +572,11 @@ fn run_console(
 
 /// Copy what is typed into the wrapper's stdin to the child's console: keys
 /// read raw from a console, or bytes from a redirected stdin, until it ends.
-fn forward_input(mut writer: Box<dyn Write + Send>) {
-    let mut send = |bytes: &[u8]| writer.write_all(bytes).and_then(|()| writer.flush());
+fn forward_input(writer: Arc<Mutex<Box<dyn Write + Send>>>) {
+    let send = |bytes: &[u8]| {
+        let mut writer = writer.lock().unwrap_or_else(|p| p.into_inner());
+        writer.write_all(bytes).and_then(|()| writer.flush())
+    };
     if let Some(mut console) = crate::platform::console::ConsoleInput::stdin() {
         while let Ok(bytes) = console.read() {
             if send(&bytes).is_err() {

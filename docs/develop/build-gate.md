@@ -103,7 +103,7 @@ Waiters scan slots from a random offset and, when all are busy, block on a rando
 | `DAD_LINK_JOBS=0` | run every link ungated — the kill switch |
 | `DAD_LINK_JOBS=N` | use N link slots instead of the computed default |
 | `DAD_LINKER=clang` | use a different linker driver. Also suppresses the mold injection below — naming your own driver means getting it unmodified |
-| `DAD_NO_MOLD=1` | keep the default linker even where mold is installed, for bisecting a suspected linker difference. Only the exact value `1` opts out |
+| `DAD_NO_MOLD=1` | keep the default linker even where mold is installed, for bisecting a suspected linker difference. Only the exact value `1` opts out. In a devbox shell that is GNU ld; `DAD_LINKER=cc` gives rustc's bundled rust-lld there, whose desktop binaries do not start |
 | `DAD_BUILD_GATE_DIR=<path>` | put the pools somewhere else: the link gate's in `<path>/link` and the compile gate's in `<path>/rustc`. Every build that should share a bound has to agree on this, so set it everywhere or nowhere |
 | `DAD_BUILD_GATE_WAIT=<seconds>` | how long a link may wait for a slot before giving up and running ungated |
 
@@ -111,19 +111,23 @@ Waiters scan slots from a random offset and, when all are busy, block on a rando
 
 `DAD_NO_MOLD` exists because `link-gate.sh` prepends `-fuse-ld=mold` to rustc's argv when mold is on `PATH` (issue #906) — mold links this workspace's ~130 test binaries with far less I/O and in much less time (PR #926 measured 2.2× faster and 4.8× less I/O), though not with less memory ([below](#what-mold-costs-in-memory)). **Detected at run time rather than set in `RUSTFLAGS`**, and that is a failure mode rather than a preference: `-C link-arg=-fuse-ld=mold` in `.cargo/config.toml` would hard-fail every build on a host without mold with `cannot find -fuse-ld=mold`, including a plain `cargo build` outside a devbox shell. Detection keeps a mold-less host building exactly as before, which is the same contract every other rung of the gate honours — degrade to working, never fail for a reason the gate invented. `devbox.json` pins mold for a devbox shell; CI links with rust-lld instead ([below](#which-linker-each-environment-uses)).
 
-The flag is **prepended**, not appended, because `-fuse-ld=` is last-wins: appending would silently override a `-fuse-ld` rustc itself passed instead of deferring to it. All of that is pinned by tests in `xtask/linkage-check/src/build_gate.rs`, which build a `PATH` holding only the tools the scripts use and so decide mold's presence themselves — the ambient `PATH` would otherwise assert the opposite condition inside a devbox shell than outside one.
+The flag is **prepended**, not appended, because `-fuse-ld=` is last-wins: appending would silently override a `-fuse-ld` somebody passed through `-C link-arg` instead of deferring to it. All of that is pinned by tests in `xtask/linkage-check/src/build_gate.rs`, which build a `PATH` holding only the tools the scripts use and so decide mold's presence themselves — the ambient `PATH` would otherwise assert the opposite condition inside a devbox shell than outside one.
 
 ### Which linker each environment uses
 
-The prepended flag means mold applies only where rustc chooses no linker of its own, and that is not the same everywhere:
+The table is about `x86_64-unknown-linux-gnu`, the one target `.cargo/config.toml` sets `link-gate.sh` for. Three things decide there: whether mold is on `PATH`, whether the shell is a Nix one, and whether rustc brings a linker of its own:
 
 | where | toolchain | links with | why |
 | --- | --- | --- | --- |
-| a devbox shell | nixpkgs `rustc`, which ships no `rust-lld` (its `lib/rustlib/x86_64-unknown-linux-gnu/bin` holds only `rust-objcopy`) | **mold** | rustc passes no `-fuse-ld`, so the flag `link-gate.sh` prepends decides |
-| CI (GitHub Actions) | the official 1.100.1 toolchain (`dtolnay/rust-toolchain`), which bundles `rust-lld` | **rust-lld** | since Rust 1.90 rustc links `x86_64-unknown-linux-gnu` with its bundled LLD and passes `-fuse-ld=lld` itself, which wins over the prepended flag |
-| any other host | whatever its `rustc` ships | rust-lld with an official toolchain of 1.90 or later, otherwise mold where it is on `PATH`, otherwise the system `ld` | the same two rules |
+| a devbox shell | the official toolchain ([rust-toolchain.md](rust-toolchain.md)), which bundles `rust-lld` | **mold** | `link-gate.sh` removes rustc's own request for its bundled lld and prepends mold's flag |
+| CI (GitHub Actions) | the same official version (`dtolnay/rust-toolchain`), which bundles `rust-lld` | **rust-lld** | since Rust 1.90 rustc links `x86_64-unknown-linux-gnu` with its bundled LLD and passes `-fuse-ld=lld` itself; with no mold on `PATH` and no Nix `cc`, the script leaves that alone |
+| any other host | whatever its `rustc` ships | mold where it is on `PATH`, otherwise rust-lld with an official toolchain of 1.90 or later, otherwise the system `ld` | the same rules |
 
-Measured on 2026-10-23 on RWX, the CI backend pull requests used then (issue #906): a default `cargo build` with that toolchain records `Linker: LLD 23.1.1` in its binary's `.comment` section, and a run of its test task there with mold installed on `PATH` produced a `dot-agent-deck` whose `.comment` named no mold. GitHub Actions installs the same official toolchain through rustup, so the same default applies there; that half is inferred, not measured. So CI has had a fast linker without any CI change, and installing mold there would change nothing while rustc picks LLD. `readelf -p .comment <binary>` shows which linker produced a binary.
+On arm64 Linux and on macOS cargo does not go through the script, in a devbox shell or outside it: rustc calls `cc`, and `cc`'s own linker does the work, with mold unused. That works in an arm64 devbox shell, because a rustc built for arm64 does not ask for its bundled lld. Ask that rustc and not an x86_64 one: `--print target-spec-json --target aarch64-unknown-linux-gnu` answers `gnu-lld-cc` from the x86_64 build of 1.100.1 and `gnu-cc` from the arm64 build.
+
+**Why rustc's lld is removed in a devbox shell on x86_64 Linux** (issue #3123). Nix's `ld` wrapper is what gives a binary its run path into `/nix/store`. rustc finds its bundled lld through a `-B` of its own, which goes around that wrapper, so a binary that needs a library from the store links and then does not start: `error while loading shared libraries`. Every `dot-agent-deck-desktop` binary needs such libraries. mold in that shell is wrapped, and so is the GNU ld that `DAD_NO_MOLD=1` falls back to, which is why the script removes the request there even when mold is switched off. An argv with a second `-fuse-ld`, which is somebody's own `-C link-arg`, is left as it is. `scripts/devbox-check-rust.sh` links and runs a program against a store library to check all this.
+
+Measured on 2026-10-23 on RWX, the CI backend pull requests used then (issue #906): a default `cargo build` with that toolchain records `Linker: LLD 23.1.1` in its binary's `.comment` section, and a run of its test task there with mold installed on `PATH` produced a `dot-agent-deck` whose `.comment` named no mold. GitHub Actions installs the same official toolchain through rustup, so the same default applies there; that half is inferred, not measured. So CI has had a fast linker without any CI change. Since issue #3123 installing mold there would switch CI to mold, because the script now prefers it. `readelf -p .comment <binary>` shows which linker produced a binary.
 
 ### What mold costs in memory
 

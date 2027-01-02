@@ -1,6 +1,28 @@
+import { plainPath } from "./displayText";
+
 /** Whether `path` is a Windows deck's: it starts with a drive or a share. */
 export function isWindowsPath(path: string): boolean {
   return /^(?:[A-Za-z]:\\|\\\\)/.test(path);
+}
+
+/** Whether `path` is a whole path rather than some other text, on either platform. */
+export function isAbsolutePath(path: string): boolean {
+  return path.startsWith("/") || isWindowsPath(path);
+}
+
+/**
+ * The last component of a path a deck reported, by the rules of the deck's
+ * platform, which the path itself shows (PRD #2829): `C:\Users\me\app` is
+ * `app` in an app on Linux, and a `\` in a Linux folder's name stays part of
+ * it. Empty for a root, a drive or a share. The same rule as the Rust
+ * `base_name`.
+ */
+export function pathName(path: string): string {
+  if (!/^(?:[A-Za-z]:[\\/]|\\\\)/.test(path)) return path.split("/").filter(Boolean).at(-1) ?? "";
+  const plain = plainPath(path);
+  const parts = plain.split(/[\\/]+/).filter(Boolean);
+  const root = plain.startsWith("\\\\") ? 2 : 1;
+  return parts.length > root ? parts[parts.length - 1] : "";
 }
 
 /**

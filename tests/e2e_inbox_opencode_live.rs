@@ -262,8 +262,10 @@ fn opencode_022_live_unarmed_is_held_without_typing() {
     op.interrupted_cancellable_wait();
     let name = "opencode-doorbell-52a1cd.txt";
     let id = op.delegate_execution(name, "022-52a1");
+    // The interrupted turn holds the agent's messages for a minute (issue
+    // #2944), and the card names its own reason only after that.
     assert!(
-        common::wait_until(std::time::Duration::from_secs(60), || op.record()["inbox"]
+        common::wait_until(std::time::Duration::from_secs(120), || op.record()["inbox"]
             ["wake_hold"]
             .to_string()
             .contains("cannot_type")),

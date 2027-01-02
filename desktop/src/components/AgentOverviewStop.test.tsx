@@ -1,11 +1,13 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureFleet, createFixtureStartedAgent, FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID } from "../data/fixture";
 import type { AgentSession, DeckActionResult, DeckFleet, DeckRuntimeState } from "../types";
 import { actionErrorFrom, StopRefusedError } from "../lib/actionError";
+import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { STOP_ANYWAY_HINT, STOP_REFUSED_TITLE } from "../lib/stopDaemon";
+import { pressNeedsYouOnly } from "../test/needsYouMenu";
 import { AgentOverview, agentKey } from "./AgentOverview";
 
 /**
@@ -13,6 +15,12 @@ import { AgentOverview, agentKey } from "./AgentOverview";
  * one agent from its row, and a whole orchestration from its card. Both ask for
  * confirmation first and name the daemon the agent is ON, never the selected one.
  */
+
+// What the dashboard shows is remembered between mounts.
+beforeEach(() => {
+  window.localStorage.clear();
+  act(() => setDashboardFilter(clearDashboardFilter()));
+});
 
 /** A role of the `loop` orchestration on `deckId`. */
 function role(deckId: string, id: string, roleName: string, roleIndex: number): AgentSession {
@@ -333,6 +341,35 @@ describe("stopping from the overview (PRD #1223 U4)", () => {
       type: "stop_orchestration",
       deckId: FIXTURE_REMOTE_DAEMON_ID,
       roles: [{ agentId: "41", name: "planner", incarnation: "listed-process-a" }, { agentId: "42", name: "builder", incarnation: "listed-process-a" }],
+    });
+  });
+
+  /// Scenario (PRD #2829): three roles run and the dashboard shows one of them, once through a filter and once through Needs you only. A team of the same name runs on the same deck and another on a second deck. Close on the group's header still names all three, looks at the worktree of all three, and closes all three, and no role of the other teams.
+  it.each(["a filter", "Needs you only"])("closes and names the roles %s hides too", async (hiddenBy) => {
+    const runAction = vi.fn(async (): Promise<DeckActionResult> => ({ ok: true }));
+    const other = role(FIXTURE_REMOTE_DAEMON_ID, "51", "writer", 0);
+    const sameName = { ...other, tab: { ...other.tab, orchestrationId: "orc-loop-again" } } as AgentSession;
+    const fleet = fleetWithOrchestration().map((deck) => deck.connection.deckId === FIXTURE_REMOTE_DAEMON_ID
+      ? { ...deck, agents: [...deck.agents.map((agent) => agent.id === "42" && agent.tab.kind === "orchestration" ? { ...agent, status: "needs_input" as const } : agent), role(FIXTURE_REMOTE_DAEMON_ID, "43", "tester", 2), sameName] }
+      : deck.connection.deckId === FIXTURE_DAEMON_ID
+        ? { ...deck, agents: [...deck.agents, role(FIXTURE_DAEMON_ID, "61", "writer", 0)] }
+        : deck);
+    const preview = vi.fn(async () => undefined);
+    render(<AgentOverview runtime={{ ...runtime(runAction, fleet), previewWorktreeClose: preview } as unknown as DeckRuntimeState} onNavigate={vi.fn()} />);
+    if (hiddenBy === "a filter") fireEvent.change(screen.getByRole("textbox", { name: "Filter agents" }), { target: { value: "builder" } });
+    else pressNeedsYouOnly();
+    expect(row(FIXTURE_REMOTE_DAEMON_ID, "42")).toBeVisible();
+    expect(screen.queryByTestId(`overview-agent-${agentKey({ daemonId: FIXTURE_REMOTE_DAEMON_ID, id: "43" })}`)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close demo-project-orchestrator-1 orchestration" }));
+    expect(confirmation()).toHaveTextContent("all 3 of its roles: planner, builder, tester.");
+    const close = await within(confirmation()!).findByRole("button", { name: "Close all 3 roles" });
+    expect(JSON.stringify(preview.mock.calls)).toMatch(/pane-41.*pane-42.*pane-43/);
+    await act(async () => fireEvent.click(close));
+    expect(runAction).toHaveBeenCalledExactlyOnceWith({
+      type: "stop_orchestration",
+      deckId: FIXTURE_REMOTE_DAEMON_ID,
+      roles: [["41", "planner"], ["42", "builder"], ["43", "tester"]].map(([agentId, name]) => ({ agentId, name, incarnation: "listed-process-a" })),
     });
   });
 

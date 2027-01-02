@@ -219,6 +219,11 @@ pub enum SshError {
     HostKeyVerificationFailed { target: String, remedy: String },
     #[error("ssh to {target} failed: {detail}")]
     Other { target: String, detail: String },
+    /// Refused here, before anything ran on the remote: the session would go
+    /// through a jump host, or whether it would could not be checked
+    /// ([`SystemSshExecutor::refusing_jump_hosts`]).
+    #[error("ssh to {target} was not started: {reason}")]
+    JumpHostRefused { target: String, reason: String },
 }
 
 /// Scrub text the *remote* wrote — ssh's own stderr, or the stdout/stderr of a
@@ -259,6 +264,19 @@ pub(crate) fn scrub_remote_text(s: &str) -> String {
     strip_control_and_bidi(s, true).trim().to_string()
 }
 
+/// `text`, ssh's stderr made fit to show, without the advice OpenSSH 10 prints
+/// ahead of everything else on a connection to a server with an older key
+/// exchange: three lines that start with `** ` (PRD #2829). They are not why
+/// anything failed, and where a message is cut they took the reason's place.
+pub(crate) fn without_ssh_advice(text: &str) -> String {
+    text.lines()
+        .filter(|line| !line.starts_with("** "))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
 /// Map ssh's stderr output (when the process exited with 255) onto a typed
 /// `SshError` variant. Extracted from `SystemSshExecutor::run` so it can be
 /// unit-tested without spawning a process.
@@ -296,7 +314,7 @@ pub fn classify_ssh_error_with_remedy(
     host_key_remedy: &str,
 ) -> SshError {
     let lower = stderr.to_ascii_lowercase();
-    let detail = scrub_remote_text(stderr);
+    let detail = without_ssh_advice(&scrub_remote_text(stderr));
     if lower.contains("connection refused")
         || lower.contains("network is unreachable")
         || lower.contains("no route to host")
@@ -525,6 +543,17 @@ pub const fn wallclock_kill_secs(ssh_budget_secs: u64) -> u64 {
     ssh_worst_case.saturating_add(WALLCLOCK_KILL_MARGIN_SECS)
 }
 
+/// What an executor does with a session that would go through a jump host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JumpHosts {
+    /// Goes through it, as the ssh config says.
+    Followed,
+    /// See [`SystemSshExecutor::for_app`].
+    AsTheAppDoes,
+    /// See [`SystemSshExecutor::refusing_jump_hosts`].
+    Refused,
+}
+
 /// Production implementation: shells out to the `ssh` binary on the user's
 /// machine. No new dependency on a Rust ssh client — we deliberately reuse
 /// the user's existing ssh config (`~/.ssh/config`, agent, known_hosts).
@@ -565,6 +594,8 @@ pub struct SystemSshExecutor {
     /// host whose key is not already trusted instead of following a permissive
     /// user `Host` block. See [`Self::requiring_known_host_key`].
     require_known_host_key: bool,
+    /// Whether a session that would go through a jump host is refused.
+    jump_hosts: JumpHosts,
     /// The ssh client to run: `ssh`, found on `PATH`. Only a unit test points
     /// it elsewhere, at a stand-in that misbehaves the way a hostile remote
     /// would, so the production executor's own bounds are what get exercised.
@@ -590,6 +621,7 @@ impl SystemSshExecutor {
             observation: false,
             keepalive: None,
             require_known_host_key: false,
+            jump_hosts: JumpHosts::Followed,
             program: "ssh".into(),
         }
     }
@@ -604,6 +636,7 @@ impl SystemSshExecutor {
             observation: false,
             keepalive: None,
             require_known_host_key: false,
+            jump_hosts: JumpHosts::Followed,
             program: "ssh".into(),
         }
     }
@@ -624,6 +657,7 @@ impl SystemSshExecutor {
             observation: true,
             keepalive: None,
             require_known_host_key: false,
+            jump_hosts: JumpHosts::Followed,
             program: "ssh".into(),
         }
     }
@@ -646,6 +680,7 @@ impl SystemSshExecutor {
                 count_max,
             }),
             require_known_host_key: false,
+            jump_hosts: JumpHosts::Followed,
             program: "ssh".into(),
         }
     }
@@ -689,6 +724,36 @@ impl SystemSshExecutor {
         self
     }
 
+    /// The executor for an app on Windows: refuse, before connecting, a session
+    /// that would go through a jump host, named by the deck's row or added by
+    /// the user's ssh config, with the same sentence as the app's connection
+    /// (PRD #2829). Options on the command line do not reach a jump host's own
+    /// ssh, and on Windows there is no generated config that would.
+    pub fn refusing_jump_hosts(mut self) -> Self {
+        self.jump_hosts = JumpHosts::Refused;
+        self
+    }
+
+    /// [`Self::refusing_jump_hosts`] where the app has no generated ssh config,
+    /// and no such check elsewhere.
+    pub fn for_app(mut self) -> Self {
+        self.jump_hosts = JumpHosts::AsTheAppDoes;
+        self
+    }
+
+    /// Whether [`Self::for_app`] was called, which on Unix changes nothing else.
+    pub fn is_for_app(&self) -> bool {
+        self.jump_hosts == JumpHosts::AsTheAppDoes
+    }
+
+    fn refuses_jump_hosts(&self) -> bool {
+        match self.jump_hosts {
+            JumpHosts::Followed => false,
+            JumpHosts::AsTheAppDoes => !cfg!(unix),
+            JumpHosts::Refused => true,
+        }
+    }
+
     /// The laptop-side wallclock deadline this executor arms on each ssh
     /// invocation, in seconds — `None` when it imposes no kill at all.
     ///
@@ -712,6 +777,31 @@ impl SystemSshExecutor {
     /// can verify argument quoting without forking a subprocess.
     pub fn build_command(&self, target: &SshTarget, remote_command: &str) -> Command {
         self.build_command_with(target, remote_command, false)
+    }
+
+    /// [`Self::build_command_with`] for a session about to start, or why it may
+    /// not: an executor that [`Self::refusing_jump_hosts`] first asks `ssh -G`,
+    /// with these very arguments and for at most `secs`, how it would go.
+    fn command_to_run(
+        &self,
+        target: &SshTarget,
+        remote_command: &str,
+        input: bool,
+        secs: u64,
+    ) -> Result<Command, SshError> {
+        let command = self.build_command_with(target, remote_command, input);
+        if !self.refuses_jump_hosts() {
+            return Ok(command);
+        }
+        let mut resolve = Command::new(&self.program);
+        resolve.arg("-G").args(command.get_args());
+        match crate::remote_test::jump_route_refusal(target.jump.as_deref(), &mut resolve, secs) {
+            Some(reason) => Err(SshError::JumpHostRefused {
+                target: target.user_host(),
+                reason,
+            }),
+            None => Ok(command),
+        }
     }
 
     /// [`Self::build_command`], with `-T` when the session carries input on
@@ -904,7 +994,7 @@ impl Default for SystemSshExecutor {
 
 impl SshExecutor for SystemSshExecutor {
     fn run(&self, target: &SshTarget, command: &str) -> Result<SshOutput, SshError> {
-        let mut cmd = self.build_command(target, command);
+        let mut cmd = self.command_to_run(target, command, false, u64::MAX)?;
         let output = match self.kill_deadline_secs() {
             // Uncapped, so the truncation flag is always false here.
             Some(secs) => run_with_wallclock_kill(&mut cmd, target, secs, None)?.0,
@@ -970,7 +1060,7 @@ impl SshExecutor for SystemSshExecutor {
             return Ok(CappedOutput { output, truncated });
         };
 
-        let mut cmd = self.build_command(target, command);
+        let mut cmd = self.command_to_run(target, command, false, secs)?;
         let (output, truncated) =
             run_with_wallclock_kill(&mut cmd, target, secs, Some(max_capture_bytes))?;
         let status = output.status.code().unwrap_or(-1);
@@ -1025,7 +1115,13 @@ impl SshExecutor for SystemSshExecutor {
     }
 
     fn min_bounded_run(&self) -> std::time::Duration {
-        MIN_BOUNDED_REMOTE_RUN
+        if self.refuses_jump_hosts() {
+            // The check before the session takes its part, and what is left is
+            // rounded down.
+            MIN_BOUNDED_REMOTE_RUN * 2
+        } else {
+            MIN_BOUNDED_REMOTE_RUN
+        }
     }
 }
 
@@ -1044,21 +1140,28 @@ impl SystemSshExecutor {
         // deadline under one second cannot be honoured, so nothing is started
         // rather than granting the session a whole second the caller does not
         // have (PRD #1487, Qodo review item 13).
-        let mut secs = deadline.as_secs();
-        if let Some(own) = self.kill_deadline_secs() {
-            secs = secs.min(own);
-        }
-        if secs == 0 {
-            return Err(SshError::Other {
+        let whole_secs = |left: std::time::Duration| {
+            let secs = left
+                .as_secs()
+                .min(self.kill_deadline_secs().unwrap_or(u64::MAX));
+            if secs > 0 {
+                return Ok(secs);
+            }
+            Err(SshError::Other {
                 target: target.user_host(),
                 detail: format!(
                     "{:.1}s left is less than the {}s a remote command needs, so it was not started",
-                    deadline.as_secs_f64(),
+                    left.as_secs_f64(),
                     MIN_BOUNDED_REMOTE_RUN.as_secs()
                 ),
-            });
+            })
+        };
+        let mut secs = whole_secs(deadline)?;
+        let started = std::time::Instant::now();
+        let mut cmd = self.command_to_run(target, command, input.is_some(), secs)?;
+        if self.refuses_jump_hosts() {
+            secs = whole_secs(deadline.saturating_sub(started.elapsed()))?;
         }
-        let mut cmd = self.build_command_with(target, command, input.is_some());
         // Its own process group: a `ProxyCommand` or jump-route helper that
         // outlives the session is killed with it (PRD #1487 re-check R1).
         let capture = run_local_bounded_in(&mut cmd, secs, max_capture_bytes, true, input)
@@ -1249,6 +1352,9 @@ fn run_local_bounded_in(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
+    // The desktop app has no console on Windows, where each of these would
+    // otherwise open a console window of its own (PRD #2829).
+    crate::platform::helper::HelperCommand::as_helper(cmd);
     let child = cmd.spawn()?;
     let mut leader = Leader::new(child, own_group);
     // Dropped on every return below, which cancels it.
@@ -1480,7 +1586,7 @@ impl Leader {
 
 /// Whether child `pid` has exited, observed without reaping it.
 #[cfg(unix)]
-fn exited_unreaped(pid: u32) -> std::io::Result<bool> {
+pub(crate) fn exited_unreaped(pid: u32) -> std::io::Result<bool> {
     loop {
         // SAFETY: an all-zero `siginfo_t` is a valid out-parameter, and
         // `waitid` writes no more than one. `WNOWAIT` leaves the child
@@ -1891,14 +1997,57 @@ pub enum HostPlatform {
     Unknown,
 }
 
+/// A [`RemoteEntry::platform`] tag this build knows (PRD #2829): one of a
+/// fixed list, so the desktop's settings document can hold it. A tag a newer
+/// build wrote is not one, and its row keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(into = "&'static str")]
+pub struct PlatformTag(&'static str);
+
+impl PlatformTag {
+    const KNOWN: [(&'static str, HostPlatform); 6] = [
+        ("linux-amd64", HostPlatform::Unix),
+        ("linux-arm64", HostPlatform::Unix),
+        ("darwin-amd64", HostPlatform::Unix),
+        ("darwin-arm64", HostPlatform::Unix),
+        ("windows-amd64", HostPlatform::Windows),
+        ("windows-arm64", HostPlatform::Windows),
+    ];
+
+    /// `tag`, when this build knows it.
+    pub fn parse(tag: &str) -> Option<Self> {
+        Self::KNOWN
+            .iter()
+            .find(|(known, _)| *known == tag)
+            .map(|(known, _)| Self(known))
+    }
+
+    pub fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
+impl From<PlatformTag> for &'static str {
+    fn from(tag: PlatformTag) -> Self {
+        tag.0
+    }
+}
+
+impl<'de> Deserialize<'de> for PlatformTag {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let tag = String::deserialize(deserializer)?;
+        Self::parse(&tag)
+            .ok_or_else(|| serde::de::Error::custom("not a platform this version knows"))
+    }
+}
+
 impl HostPlatform {
     /// The platform a recorded tag names.
     pub fn from_tag(tag: Option<&str>) -> Self {
-        match tag {
-            Some("linux-amd64" | "linux-arm64" | "darwin-amd64" | "darwin-arm64") => Self::Unix,
-            Some("windows-amd64" | "windows-arm64") => Self::Windows,
-            _ => Self::Unknown,
-        }
+        PlatformTag::KNOWN
+            .iter()
+            .find(|(known, _)| Some(*known) == tag)
+            .map_or(Self::Unknown, |(_, host)| *host)
     }
 
     /// The shell the host's ssh server runs a remote command in.
@@ -1978,18 +2127,30 @@ pub(crate) fn as_windows_sshd_runs(line: &str) -> Command {
 
 /// Whether `value` can go inside double quotes on a `cmd.exe` command line
 /// and reach the program as written: no `"`, which ends the quoted span, no
-/// `%` or `!`, which `cmd.exe` expands there, and no control character.
+/// `%` or `!`, which `cmd.exe` expands there, and no control character. Nor a
+/// `$` or a backtick, which `cmd.exe` takes as written: a host that is not the
+/// Windows one its row says hands the line to a shell that acts on them.
 pub fn cmd_value_is_safe(value: &str) -> bool {
     !value.is_empty()
         && !value
             .chars()
-            .any(|c| c.is_control() || matches!(c, '"' | '%' | '!'))
+            .any(|c| c.is_control() || matches!(c, '"' | '%' | '!' | '$' | '`'))
 }
 
 impl RemoteEntry {
-    /// The host's platform, from [`Self::platform`].
+    /// The host's platform, from [`Self::platform`]. A named pipe in
+    /// [`Self::socket`] says Windows by itself, where no platform this build
+    /// knows is recorded: the desktop app reads its rows the same way.
     pub fn host_platform(&self) -> HostPlatform {
-        HostPlatform::from_tag(self.platform.as_deref())
+        let recorded = HostPlatform::from_tag(self.platform.as_deref());
+        let pipe = |socket: &String| {
+            crate::remote_tunnel::RemoteAttachAddress::parse(socket)
+                .is_ok_and(|address| address.is_pipe())
+        };
+        if recorded == HostPlatform::Unknown && self.socket.as_ref().is_some_and(pipe) {
+            return HostPlatform::Windows;
+        }
+        recorded
     }
 
     /// Reconstruct an [`SshTarget`] from this entry's stored host/port/key. The
@@ -2067,7 +2228,7 @@ pub const WINDOWS_DEFAULT_BINARY: &str = r"%USERPROFILE%\scoop\shims\dot-agent-d
 /// `"`, `%`, `!` or control character, so [`cmd_line`] can quote it without
 /// escaping, and it is checked both when the host's answer is parsed and when
 /// the deck list is read.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct WindowsBinaryPath(String);
 
@@ -2132,7 +2293,7 @@ pub const HOMEBREW_PREFIXES: &[&str] =
 /// as-is. The restriction is enforced on both ways in — parsing the remote's
 /// own answer, and deserializing `remotes.toml` — so a hand-edited or hostile
 /// value is refused rather than handed to the remote shell.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct RemoteBinaryPath(String);
 
@@ -2172,7 +2333,7 @@ impl From<RemoteBinaryPath> for String {
 /// safe to put **unquoted** at the start of a remote shell command (issue
 /// #1490): the default install or a validated [`RemoteBinaryPath`]. A raw
 /// string enters only through [`TryFrom<&str>`], which refuses anything else.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RemoteDeckBinary {
     /// [`REMOTE_INSTALL_PATH`], the `~/.local/bin` install. Its leading `~` is
     /// deliberately left unquoted so the remote shell expands it to the remote
@@ -2443,10 +2604,10 @@ pub enum RemoteAddError {
         "The remote is Windows with PowerShell as its ssh shell, and DOT Deck needs cmd.exe there. On the host, remove the DefaultShell value under HKLM\\SOFTWARE\\OpenSSH, or set it to C:\\Windows\\System32\\cmd.exe, then run this again."
     )]
     PowerShellShell,
-    /// PRD #164: the host is Windows and has no deck on `PATH`; the deck does
-    /// not install onto Windows.
+    /// PRD #164: the host is Windows and has no deck on `PATH` and none the
+    /// app's installer recorded; the deck does not install onto Windows.
     #[error(
-        "The remote is Windows and `where dot-agent-deck.exe` found no deck there. Install it on the host yourself (Scoop, or the .exe on PATH) and run this again: installing waits for Windows releases."
+        "The remote is Windows, and no deck was found there: neither on PATH nor as an installed desktop app of the user you connect as. Install it on the host yourself (the desktop app, Scoop, or the .exe on PATH) and run this again: installing waits for Windows releases."
     )]
     WindowsNotInstalled,
     /// PRD #164: `where dot-agent-deck.exe` named a path the deck will not
@@ -3172,17 +3333,50 @@ pub fn windows_binary_from_where(stdout: &str) -> Result<WindowsBinaryPath, Remo
         .map_err(|detail| RemoteAddError::UnusableWindowsBinary { detail })
 }
 
-/// Find the deck on a Windows host with [`WHERE_DECK`]: the first path it
-/// prints, which must be a [`WindowsBinaryPath`].
+/// The command that asks a Windows host where the desktop app's installer put
+/// the deck, for a host [`WHERE_DECK`] finds none on: the installer adds its
+/// folder to no `PATH`, and the user may have chosen another folder than
+/// `%LOCALAPPDATA%\DOT Deck` (PRD #2829). The key is
+/// [`crate::self_upgrade::WINDOWS_UNINSTALL_KEY`].
+pub const APP_DECK: &str = r#"reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\DOT Deck" /v InstallLocation"#;
+
+/// Read [`APP_DECK`]'s output: the deck in the folder it names, which must be
+/// a [`WindowsBinaryPath`].
+pub fn windows_binary_from_app(stdout: &str) -> Result<WindowsBinaryPath, RemoteAddError> {
+    let folder = stdout.lines().find_map(|line| {
+        let (_, value) = line
+            .trim()
+            .strip_prefix("InstallLocation")?
+            .split_once("REG_SZ")?;
+        // The installer writes the folder in quotes.
+        let folder = value.trim().trim_matches('"').trim_end_matches('\\');
+        (!folder.is_empty()).then(|| folder.to_string())
+    });
+    let Some(folder) = folder else {
+        return Err(RemoteAddError::WindowsNotInstalled);
+    };
+    WindowsBinaryPath::try_from(format!(
+        "{folder}\\{}",
+        crate::self_upgrade::WINDOWS_CLI_EXE
+    ))
+    .map_err(|detail| RemoteAddError::UnusableWindowsBinary { detail })
+}
+
+/// Find the deck on a Windows host: with [`WHERE_DECK`], and where that finds
+/// none with [`APP_DECK`].
 fn locate_windows_binary(
     executor: &dyn SshExecutor,
     target: &SshTarget,
 ) -> Result<WindowsBinaryPath, RemoteAddError> {
     let found = executor.run(target, WHERE_DECK)?;
-    if found.status != 0 {
+    if found.status == 0 {
+        return windows_binary_from_where(&found.stdout);
+    }
+    let app = executor.run(target, APP_DECK)?;
+    if app.status != 0 {
         return Err(RemoteAddError::WindowsNotInstalled);
     }
-    windows_binary_from_where(&found.stdout)
+    windows_binary_from_app(&app.stdout)
 }
 
 /// The command line that would download `version` for `platform` (a
@@ -6521,6 +6715,8 @@ mod windows_host_tests {
         probe: &'static str,
         /// What `where dot-agent-deck.exe` prints, or `None` for no deck.
         located: Option<&'static str>,
+        /// The folder the app's installer recorded, or `None` for no app.
+        app: Option<&'static str>,
         /// The version the deck reports.
         version: &'static str,
         commands: RefCell<Vec<String>>,
@@ -6531,6 +6727,7 @@ mod windows_host_tests {
             Self {
                 probe: "Windows_NT:AMD64:$PSEdition:\r\n",
                 located,
+                app: None,
                 version: "1.2.3",
                 commands: RefCell::new(Vec::new()),
             }
@@ -6568,6 +6765,23 @@ mod windows_host_tests {
                         "INFO: Could not find files for the given pattern(s).\r\n",
                     ),
                 },
+                APP_DECK => match self.app {
+                    Some(folder) => output(
+                        0,
+                        &format!(
+                            "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\DOT Deck\r\n    InstallLocation    REG_SZ    \"{folder}\"\r\n\r\n"
+                        ),
+                        "",
+                    ),
+                    None => output(
+                        1,
+                        "",
+                        "ERROR: The system was unable to find the specified registry key or value.\r\n",
+                    ),
+                },
+                line if line.ends_with("--version") && line != version_line => {
+                    output(0, &format!("dot-agent-deck {}\r\n", self.version), "")
+                }
                 line if line == version_line => {
                     output(0, &format!("dot-agent-deck {}\r\n", self.version), "")
                 }
@@ -6682,7 +6896,7 @@ mod windows_host_tests {
             RemoteDeckBinary::DefaultInstall.command("--version"),
             "~/.local/bin/dot-agent-deck --version"
         );
-        for unsafe_value in ["", "a\"b", "%PATH%", "a!b!", "a\r\nb"] {
+        for unsafe_value in ["", "a\"b", "%PATH%", "a!b!", "a\r\nb", "a$(b)", "a`b`"] {
             assert!(!cmd_value_is_safe(unsafe_value), "{unsafe_value:?}");
         }
         assert!(cmd_value_is_safe(r"\\.\pipe\dot-agent-deck (me)"));
@@ -6758,6 +6972,59 @@ mod windows_host_tests {
         assert!(out.contains(&format!("deck at {SHIM}")), "{out}");
     }
 
+    /// PRD #2829: a host with only the desktop app has no deck on `PATH`. The
+    /// deck its installer recorded is registered, from a folder with a space
+    /// and from one the user chose.
+    #[test]
+    fn remote_add_registers_the_deck_the_desktop_app_brought() {
+        assert!(APP_DECK.contains(crate::self_upgrade::WINDOWS_UNINSTALL_KEY));
+        for folder in [
+            r"C:\Users\deck\AppData\Local\DOT Deck",
+            r"D:\My Tools\Deck (2)",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("remotes.toml");
+            let host = WindowsHost {
+                app: Some(folder),
+                ..WindowsHost::cmd(None)
+            };
+            let entry = add_reporting_to(&add_options(false, false), &host, &path, &mut Vec::new())
+                .unwrap();
+            let deck = format!(r"{folder}\dot-agent-deck.exe");
+            assert_eq!(
+                entry.windows_binary.as_ref().map(WindowsBinaryPath::as_str),
+                Some(deck.as_str())
+            );
+            assert_eq!(
+                host.sent()[2..],
+                [
+                    WHERE_DECK.to_string(),
+                    APP_DECK.to_string(),
+                    deck_line(&deck, "--version"),
+                    deck_line(&deck, "hooks install"),
+                ]
+            );
+        }
+    }
+
+    /// PRD #2829: OpenSSH 10's advice about the key exchange, printed ahead of
+    /// the reason, is not part of what a failure says.
+    #[test]
+    fn a_failure_leaves_out_ssh_s_advice_about_the_key_exchange() {
+        let advice = "** WARNING: connection is not using a post-quantum key exchange algorithm.\r\n** This session may be vulnerable to \"store now, decrypt later\" attacks.\r\n** The server may need to be upgraded. See https://openssh.com/pq.html\r\n";
+        let target = SshTarget::parse("u@h", 22, None);
+        let said = classify_ssh_error(
+            &target,
+            &format!("{advice}u@h: Permission denied (publickey).\r\n"),
+        )
+        .to_string();
+        assert!(said.contains("Permission denied"), "{said}");
+        assert!(
+            !said.contains("post-quantum") && !said.contains("**"),
+            "{said}"
+        );
+    }
+
     /// A version other than `--version` is recorded and reported, since the
     /// deck cannot install the one asked for; `--no-install` refuses it.
     #[test]
@@ -6818,10 +7085,7 @@ mod windows_host_tests {
             err.to_string().contains("waits for Windows releases"),
             "{err}"
         );
-        assert_eq!(
-            empty.sent().last().map(String::as_str),
-            Some("where dot-agent-deck.exe")
-        );
+        assert_eq!(empty.sent().last().map(String::as_str), Some(APP_DECK));
 
         let odd = WindowsHost::cmd(Some(r"C:\Users\%USERNAME%\dot-agent-deck.exe"));
         let err =

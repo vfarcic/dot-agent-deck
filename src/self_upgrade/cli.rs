@@ -156,6 +156,8 @@ struct Listening {
 ///   except a cleanup command ([`Host::run_cleanup`]: the disk-image detach,
 ///   and the `dpkg-deb`/`dpkg-query` reads of a stopped `.deb` install), which
 ///   still runs, bounded but not cancellable;
+/// - one that must not be ended half way ([`Host::run_to_the_end`]: the Windows
+///   installer) is not started either, but finishes when it already was;
 /// - a command that exited successfully is reported as cancelled
 ///   ([`super::cancelled_after_exit`]) rather than as its success, so the
 ///   upgrade never acts on a check whose run the user cancelled, even one
@@ -194,6 +196,28 @@ impl Host for CliHost {
         args: &[&OsStr],
     ) -> std::io::Result<super::CommandOutput> {
         self.inner.run(program, args)
+    }
+    fn run_to_the_end(
+        &self,
+        program: &Path,
+        args: &[&OsStr],
+        timeout: std::time::Duration,
+    ) -> std::io::Result<super::CommandOutput> {
+        if self.interrupt.is_set() {
+            return Err(super::cancelled_before_start());
+        }
+        self.inner.run_within(program, args, timeout)
+    }
+    fn registry_string(&self, key: &str, name: &str) -> Option<String> {
+        self.inner.registry_string(key, name)
+    }
+    fn set_registry_string(
+        &self,
+        key: &str,
+        name: &str,
+        text: Option<&str>,
+    ) -> std::io::Result<()> {
+        self.inner.set_registry_string(key, name, text)
     }
     fn find_program(&self, name: &str) -> Option<PathBuf> {
         self.inner.find_program(name)

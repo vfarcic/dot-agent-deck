@@ -1055,6 +1055,7 @@ fn dispatch_prompt(
     if matches!(target, crate::spawn::SpawnTarget::Orchestration { .. }) {
         return task.to_string();
     }
+    use crate::platform::paths::for_agent_shells;
     let bin = crate::platform::paths::binary_name();
     let mut prompt = String::new();
     let task = task.trim();
@@ -1069,13 +1070,13 @@ fn dispatch_prompt(
     // `dispatch/return/006`: the completion step is stated as the task's own
     // last step, right after it, so an agent that answers the task in its
     // conversation has been told that this answer is not where it ends.
-    prompt.push_str(&format!(
+    prompt.push_str(&for_agent_shells(format!(
         "This task ends with your report, and is not done until you have sent it: as your \
          last step, write your report to `{report_path}` and run \
          `{bin} work-done --done --task-file '{report_path}'`, as described below. An answer \
          you only write in this conversation reaches no one: the agent that dispatched you \
          does not read this pane.\n\n"
-    ));
+    )));
     // Issue #2896: a question written as plain text ends the turn like
     // finished work, so the deck can tell the dispatcher about it only if the
     // unit says so.
@@ -1085,7 +1086,7 @@ fn dispatch_prompt(
          can tell the agent that dispatched you that you are waiting for the user. The user \
          answers you here.\n\n"
     ));
-    prompt.push_str(&format!(
+    prompt.push_str(&for_agent_shells(format!(
         "When this work is finished — or if you are blocked and cannot finish it — report \
          back to the agent that asked for it by running:\n\n\
          ```bash\n\
@@ -1112,7 +1113,7 @@ fn dispatch_prompt(
          changed.",
         max_updates = crate::report_recovery::MAX_REPORT_UPDATES,
         first_flagged = crate::report_recovery::USUAL_REPORT_UPDATES + 1
-    ));
+    )));
     // Issue #550: the report above travels back over the wire and is deleted, so
     // it needs nowhere durable. Anything BIGGER than that does — the return edge
     // carries bounded text, not an artifact — and this directory is a worktree
@@ -3290,7 +3291,12 @@ mod tests {
         // PRD #220 Phase 2 review (finding A2): the daemon's literal path rides
         // into the prompt, and no placeholder is left for the model to fill in.
         assert!(
-            prompt.contains("'.dot-agent-deck/dispatch-report-verify-pr-99990000.md'"),
+            prompt.contains(if cfg!(windows) {
+                // cmd.exe takes a single quote for part of the name (PRD #2829).
+                r#"".dot-agent-deck/dispatch-report-verify-pr-99990000.md""#
+            } else {
+                "'.dot-agent-deck/dispatch-report-verify-pr-99990000.md'"
+            }),
             "the generated report path must reach the unit as a literal:\n{prompt}"
         );
         assert!(
@@ -3324,7 +3330,9 @@ mod tests {
             .unwrap_or_default()
             .to_string();
         assert!(
-            next.contains(&format!("{bin} work-done --done --task-file '{report}'")),
+            next.contains(&crate::platform::paths::for_agent_shells(format!(
+                "{bin} work-done --done --task-file '{report}'"
+            ))),
             "the paragraph after the task names the exact completion command:\n{next}"
         );
         assert!(
