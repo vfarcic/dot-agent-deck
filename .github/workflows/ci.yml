@@ -1885,7 +1885,9 @@ jobs:
   # A job of its own because these tests share the clipboard, the keyboard and the
   # screen on Windows, so they run one at a time and take over six minutes, and
   # `build-windows`, which a merge waits for, is the longest job of most runs.
-  # That job still compiles them, with warnings denied.
+  # That job still compiles them, with warnings denied. Here only a test that fails
+  # is let pass: the job is red when they cannot be fetched or compiled, or when
+  # none of them ran.
   page-view-windows:
     needs: changes
     if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_windows)
@@ -1909,13 +1911,27 @@ jobs:
           version: 12.9.0
       - run: pnpm install --frozen-lockfile --prod --ignore-scripts
         working-directory: desktop
+      # A step of its own, which may not fail. `--workspace`, so that Wry has the
+      # features the app builds it with. The step below names the same target in the
+      # same way and in the same shell, so it compiles nothing again.
+      - name: Compile the page view's tests
+        shell: bash
+        run: cargo test --workspace --test engine --no-run
       - name: The page view keeps a page in (WebView2, not blocking)
         continue-on-error: true
         timeout-minutes: 30
-        # `--workspace`, so that Wry has the features the app builds it with.
-        run: cargo test --workspace --test engine
+        shell: bash
+        run: cargo test --workspace --test engine 2>&1 | tee "$RUNNER_TEMP/page-view.log"
         env:
           DAD_PAGE_ENGINE_TESTS: "1"
+      # Without that variable the tests are ignored and the step above is green, and
+      # it is let pass too when their program cannot start.
+      - name: The page view's tests ran
+        shell: bash
+        run: |
+          ran=$(grep -cE '^test .+ \.\.\. (ok|FAILED|TIMED OUT) ' "$RUNNER_TEMP/page-view.log" || true)
+          echo "${ran:-0} tests gave a result"
+          [ "${ran:-0}" -gt 0 ] || { echo "::error::No test of the page view ran on WebView2"; exit 1; }
 
   # PRD #164 — the release build of the Windows binaries, which nothing
   # publishes yet (docs/develop/windows.md): release profile, static C runtime,

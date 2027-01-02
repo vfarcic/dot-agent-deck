@@ -81,7 +81,7 @@ On pull requests, on `main` and on a dispatch, for x86_64. It builds, lints and 
 
 ### Where `page-view-windows` runs
 
-On the same events as `build-windows`. It runs the [page view's tests](agent-page.md#the-tests) on WebView2 and does not block: a test that fails there leaves the job green, so read its log after a change to `desktop/agent-page`.
+On the same events as `build-windows`. It runs the [page view's tests](agent-page.md#the-tests) on WebView2 and does not block: a test that fails there leaves the job green, so read its log after a change to `desktop/agent-page`. The job is red when its setup fails, when the tests cannot be fetched or compiled, or when none of them ran. That does not block a pull request either, but on `main` it turns the run red.
 
 ### Where `build-windows-release` runs
 
