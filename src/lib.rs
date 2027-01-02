@@ -262,6 +262,7 @@ pub mod repo_identity;
 pub(crate) mod replay_screen;
 pub mod report_recovery;
 pub mod request_origin;
+pub mod restart_installed;
 // Issue #2492: a restore confirmed from the agent's own conversation store.
 pub(crate) mod resume_witness;
 pub mod retained_store;

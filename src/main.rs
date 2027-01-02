@@ -5302,7 +5302,9 @@ async fn run_daemon_probe_cli(json: bool) -> ExitCode {
 /// [--confirm-hex H | --confirm-stdin]` (PRD #1487, hidden plumbing). Asks the
 /// running daemon at this host's endpoint to restart onto the build installed
 /// at its own path, through [`DaemonClient::restart_daemon`] — the verb's only
-/// sender, which withholds it from a daemon that does not advertise it.
+/// sender, which withholds it from a daemon that does not advertise it. A
+/// daemon started from another copy of the deck is replaced by this build
+/// instead ([`dot_agent_deck::restart_installed`], issue #3150).
 /// Prints one [`dot_agent_deck::daemon_restart::RemoteRestartReport`]: no daemon running,
 /// the daemon too old for the verb, or the daemon's reply (accepted, needs
 /// confirmation, refused) — all exit 0, because each is an answer. A failure
@@ -5386,7 +5388,22 @@ async fn run_daemon_restart_installed_cli(
         expected_version: expect_version,
         successor: RestartSuccessor::Installed,
     };
-    let report = match client.restart_daemon(request).await {
+    // Issue #3150: a daemon started from another copy of the deck than this one
+    // refuses to restart onto its own, and this build then takes its place. Not
+    // on Windows, where nothing upgrades a remote.
+    let take_over = async {
+        #[cfg(unix)]
+        let start =
+            dot_agent_deck::restart_installed::RunningDaemon::at(&client_attach_socket_path())
+                .await
+                .filter(|daemon| daemon.is_replaceable())
+                .map(|daemon| move || daemon.replace_with_this_build());
+        #[cfg(not(unix))]
+        let start = None::<fn() -> std::io::Result<()>>;
+        start
+    };
+    let answer = dot_agent_deck::restart_installed::restart_installed(&client, request, take_over);
+    let report = match answer.await {
         Ok(GatedQuery::Answered(reply)) => RemoteRestartReport {
             running: true,
             reply: Some(reply),
