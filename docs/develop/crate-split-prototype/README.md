@@ -2,7 +2,7 @@
 
 **Drop the commit that adds this folder before the split is merged.** It is here so that the split of issue #3123 can be made again on a later `main`. Nothing else uses it.
 
-The branch has the mechanical part, which `split-ui.py` makes; the part by hand, in two commits; and this folder, in two commits.
+The branch has the mechanical part, which `split-ui.py` makes; the part by hand, in three commits; this folder, in three commits; and merges of `main`.
 
 ## Make it again on a later `main`
 
