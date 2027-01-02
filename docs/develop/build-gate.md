@@ -379,7 +379,7 @@ To measure it again, these settings decide the result:
 
 - **`DAD_RUSTC_WRAPPER=sccache`**, so the [compile gate](#a-wrapper-you-already-use-sccache) stays in front.
 - **`SCCACHE_CLIENT_SIDE=1`.** Without it rustc runs under the `sccache` server, and on a probe it outlived a killed cargo whose compile slot was already free.
-- **`SCCACHE_MAX_FRAME_LENGTH`**, raised. At its default, client-side mode did not store six large crates, `gtk` and the main library among them, and the statistics did not show it.
+- **`SCCACHE_MAX_FRAME_LENGTH=1073741824`** (bytes, 1 GiB). At its default of 8 MiB, client-side mode did not store six large crates, `gtk` and the main library among them, and the statistics did not show it.
 - **`SCCACHE_BASEDIRS`** with every checkout, and **`SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH`**. On a probe there were no hits between checkouts without the first, and with the first alone a hit carried the other checkout's path. With both, the main library misses in another checkout even at the same commit, because it reads `CARGO_MANIFEST_DIR`; that miss is wanted.
 - **`SCCACHE_ALLOW_INCREMENTAL=cache`, `SCCACHE_CACHE_PROC_MACROS=1`, `CC="sccache cc"` and `CXX="sccache c++"`**, which cache more than the defaults do.
 
