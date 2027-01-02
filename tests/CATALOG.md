@@ -8340,6 +8340,15 @@ without depending on the config struct API.
 - **Test:** `on_demand_024_a_restart_leaves_idle_instances_and_brings_back_the_rest`.
 - **Does not assert:** the spawns (orchestration/on-demand/011).
 
+##### orchestration/on-demand/025 — A new instance leaves the keyboard where you are typing.
+
+- **Layer:** fast in-process (`src/ui.rs`), the real tab manager and pane controller with inert panes, no daemon.
+- **Agent:** none.
+- **Asserts:** while the person types in the orchestrator, a new instance joins the tab and neither the focused pane nor the pane the tab shows changes, also under a notice that returns to typing and just after the typed-in pane has gone; in command mode the next instance gets both.
+- **Test:** `on_demand_025_a_new_instance_leaves_the_keyboard_where_you_are_typing`.
+- **Does not assert:** the keystrokes reaching an agent, an instance joining a background tab, or the rendered screen.
+- **Platform coverage:** mac+linux.
+
 ### Orchestration delegation
 
 #### orchestration/start
@@ -12717,7 +12726,7 @@ A shell's screen in a pane after the pane's size changed, on the console the des
 ##### pane/spawn/005 — Spawning a role into an orchestration that already has an ATTACHED tab open makes the new role's card join that SAME tab, not a duplicate second tab (issue #868).
 - **Layer:** L2 (PTY-attached, real `dot-agent-deck` binary via `TuiDeck` — the `e2e` tier). Uses the `pane-spawn-live` fixture (`orchestrator` [start] + `coder`).
 - **Agent:** none (`cat` role stand-ins; the real binary and daemon are what's under test).
-- **Asserts:** after opening the orchestration tab (both configured roles visible, exactly Dashboard + 1 orchestration tab), rewriting the running orchestration's own `.dot-agent-deck.toml` to INSERT a `reviewer` role between `orchestrator` and `coder` (issue #1096's shape — the fixture used to append it) and invoking the real `dot-agent-deck pane spawn reviewer` CLI subprocess, reviewer's card joins the SAME already-open tab (visible without any tab switch), the tab bar still shows exactly 2 tabs (not a duplicate orchestration tab), and reviewer renders as its own bordered role pane box.
+- **Asserts:** after opening the orchestration tab (both configured roles visible, exactly Dashboard + 1 orchestration tab) and leaving typing with Ctrl+D (while typing, the new pane is not shown: issue #3142), rewriting the running orchestration's own `.dot-agent-deck.toml` to INSERT a `reviewer` role between `orchestrator` and `coder` (issue #1096's shape — the fixture used to append it) and invoking the real `dot-agent-deck pane spawn reviewer` CLI subprocess, reviewer's card joins the SAME already-open tab (visible without any tab switch), the tab bar still shows exactly 2 tabs (not a duplicate orchestration tab), and reviewer renders as its own bordered role pane box.
 - **Does not assert:** the daemon-side handler contract itself (`pane/spawn/001`-`004`/`007`/`008`/`011` pin that at the L1 level).
 - **Platform coverage:** mac+linux (unix-only — spawns a real daemon/TUI subprocess).
 

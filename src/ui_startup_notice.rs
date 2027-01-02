@@ -78,6 +78,11 @@ pub(super) fn is_open(ui: &UiState) -> bool {
     ui.startup_notice.0.is_some()
 }
 
+/// The mode closing it returns to, while it is open.
+pub(super) fn resume_mode(ui: &UiState) -> Option<UiMode> {
+    ui.startup_notice.0.as_ref().map(|open| open.resume)
+}
+
 /// Close it, for good when `hide`.
 pub(super) fn close(ui: &mut UiState, hide: bool) {
     let Some(open) = ui.startup_notice.0.take() else {

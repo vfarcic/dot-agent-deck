@@ -6237,6 +6237,31 @@ fn retire_slots_a_restart_left(
     }
 }
 
+/// Issue #3142: whether the keyboard belongs to a pane, so that it must not
+/// move on its own: the person is typing in one, or a dialog the deck opened
+/// over their typing hands the keyboard back when it closes. A typed-in pane
+/// that has just gone counts too: the frame's reconcile then leaves typing, and
+/// a newly started agent must not take its place first.
+fn keyboard_is_with_a_pane(ui: &UiState) -> bool {
+    let resumes = match ui.mode {
+        UiMode::TrustPrompt => ui
+            .trust_prompt
+            .as_ref()
+            .and_then(|prompt| match prompt.purpose {
+                TrustPromptPurpose::Request { return_to, .. } => Some(return_to),
+                _ => None,
+            }),
+        UiMode::AgentPermissionPrompt => ui
+            .agent_permission_prompt
+            .as_ref()
+            .map(|prompt| prompt.return_to),
+        UiMode::AntigravityNotice => Some(ui.antigravity_notice_resume),
+        UiMode::StartupNotice => startup_notice_view::resume_mode(ui),
+        mode => Some(mode),
+    };
+    resumes == Some(UiMode::PaneInput)
+}
+
 /// Build one live orchestration tab from a daemon [`OrchestrationSurface`].
 /// Idempotent on the role pane ids, so a duplicate broadcast (or a race with a
 /// reconnect that already hydrated the tab) doesn't double-build.
@@ -6562,15 +6587,22 @@ fn surface_one_orchestration(
                 // tab itself so switching to it later lands on the role that
                 // was actually just spawned, rather than yanking focus away
                 // from whatever tab the operator is looking at right now.
-                if existing_tab_index == tab_manager.active_index() {
-                    let _ = embedded.focus_pane(&role.pane_id);
-                }
-                if let Some(Tab::Orchestration {
-                    focused_role_pane_id,
-                    ..
-                }) = tab_manager.tabs_mut().get_mut(existing_tab_index)
-                {
-                    *focused_role_pane_id = Some(role.pane_id.clone());
+                //
+                // Issue #3142: on screen with the keyboard in a pane, neither
+                // moves. The person's keys and Enter stay with that pane, which
+                // stays on screen; the new role gets its card.
+                let on_screen = existing_tab_index == tab_manager.active_index();
+                if !(on_screen && keyboard_is_with_a_pane(ui)) {
+                    if on_screen {
+                        let _ = embedded.focus_pane(&role.pane_id);
+                    }
+                    if let Some(Tab::Orchestration {
+                        focused_role_pane_id,
+                        ..
+                    }) = tab_manager.tabs_mut().get_mut(existing_tab_index)
+                    {
+                        *focused_role_pane_id = Some(role.pane_id.clone());
+                    }
                 }
                 // Issue #868: the New-Pane-form-opened path
                 // (`open_orchestration_tab`) captures a `SavedPane {
@@ -54779,6 +54811,116 @@ mod tests {
         surface_one_orchestration(&state, &embedded, &mut tabs, surface, &deck, &mut ui);
         assert_eq!(tabs.tab_count(), 2, "the worker got a tab of its own");
         assert_eq!(cards_by_pane(&state), [AgentType::Codex]);
+    }
+
+    /// Scenario: the person is typing in the orchestrator of an on-demand team
+    /// when the deck starts worker instances: directly, under a notice that
+    /// closes back to the pane, and just after the typed-in pane has gone. None
+    /// takes the focus or the screen; in command mode the next instance does.
+    #[spec("orchestration/on-demand/025")]
+    #[test]
+    fn on_demand_025_a_new_instance_leaves_the_keyboard_where_you_are_typing() {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(
+            project.path().join(crate::project_config::CONFIG_FILE_NAME),
+            "[[orchestrations]]\nname = 'team'\non_demand = true\n\
+             [[orchestrations.roles]]\nname = 'lead'\ncommand = 'claude'\nstart = true\n\
+             [[orchestrations.roles]]\nname = 'worker'\ncommand = 'claude'\n",
+        )
+        .unwrap();
+        let team = load_project_config(project.path())
+            .unwrap()
+            .unwrap()
+            .orchestrations
+            .remove(0);
+        let cwd = project.path().to_str().unwrap().to_owned();
+        let deck = crate::daemon_client::Incarnation::from(Some("a".to_string()));
+        let embedded = Arc::new(EmbeddedPaneController::for_render_only_tests());
+        for (pane_id, agent_id) in [
+            ("lead-pane", "1"),
+            ("worker-pane-1", "2"),
+            ("worker-pane-2", "3"),
+            ("worker-pane-3", "4"),
+            ("worker-pane-4", "5"),
+        ] {
+            embedded.insert_attached_pane_for_tests(pane_id, agent_id, Some(deck.clone()));
+        }
+        let mut tabs = TabManager::new(embedded.clone() as Arc<dyn PaneController>);
+        let identity = crate::state::OrchestrationIdentity {
+            id: "unit".into(),
+            name: "team".into(),
+        };
+        tabs.open_orchestration_tab_with_existing_role_panes(
+            &team,
+            &cwd,
+            vec![
+                Some("lead-pane".into()),
+                Some(dead_slot_pane_id(&identity, 1)),
+            ],
+            None,
+            Some("unit"),
+        )
+        .unwrap();
+        embedded.focus_pane("lead-pane").unwrap();
+        tabs.record_focus("lead-pane");
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        state
+            .blocking_write()
+            .learn_stream_incarnation(deck.clone());
+        let mut ui = default_ui();
+
+        let mut start_instance = |ui: &mut UiState, number: u8| {
+            let surface = OrchestrationSurface {
+                name: "team".into(),
+                cwd: cwd.clone(),
+                display_title: None,
+                orchestration_id: Some("unit".into()),
+                roles: vec![crate::event::OrchestrationSurfaceRole {
+                    pane_id: format!("worker-pane-{number}"),
+                    role_index: 1,
+                    role_name: format!("worker-{number}"),
+                    is_start_role: false,
+                    on_demand_instance: true,
+                }],
+                context_path: None,
+            };
+            surface_one_orchestration(&state, &embedded, &mut tabs, surface, &deck, ui);
+            let shown = match tabs.active_tab() {
+                Tab::Orchestration {
+                    role_pane_ids,
+                    focused_role_pane_id,
+                    ..
+                } => {
+                    assert!(
+                        role_pane_ids.contains(&format!("worker-pane-{number}")),
+                        "worker-{number} did not join the tab on screen"
+                    );
+                    focused_role_pane_id.clone()
+                }
+                _ => panic!("the orchestration tab is not on screen"),
+            };
+            (embedded.focused_pane_id(), shown)
+        };
+        let on = |pane_id: &str| (Some(pane_id.to_owned()), Some(pane_id.to_owned()));
+
+        ui.mode = UiMode::PaneInput;
+        assert_eq!(start_instance(&mut ui, 1), on("lead-pane"));
+        assert_eq!(ui.mode, UiMode::PaneInput);
+
+        ui.antigravity_notice_resume = UiMode::PaneInput;
+        ui.mode = UiMode::AntigravityNotice;
+        assert_eq!(start_instance(&mut ui, 2), on("lead-pane"));
+
+        ui.mode = UiMode::PaneInput;
+        // The inert pane has no I/O task to tell, so only the removal matters.
+        let _ = embedded.detach_pane("lead-pane");
+        assert_eq!(
+            start_instance(&mut ui, 3),
+            (None, Some("lead-pane".to_owned()))
+        );
+
+        ui.mode = UiMode::Normal;
+        assert_eq!(start_instance(&mut ui, 4), on("worker-pane-4"));
     }
 
     /// Scenario: a saved, approved team's project is on a disk that suits no
