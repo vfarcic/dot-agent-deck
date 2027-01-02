@@ -17688,6 +17688,20 @@ impl AppState {
         newest_before: DateTime<Utc>,
         shell_status_owned: bool,
     ) -> bool {
+        // The daemon announces an agent it started once the start is
+        // registered, and the agent's own reports can be applied first. That
+        // start says only that the agent began, so it changes nothing on a card
+        // that is already this agent's: not its status, and not a question
+        // (PRD #2905's startup question included) or a shell reading it holds.
+        if event.is_card_surface_session_start()
+            && session.agent_id.is_some()
+            && session.agent_id.as_ref()
+                == event
+                    .metadata
+                    .get(crate::event::SURFACED_AGENT_ID_METADATA_KEY)
+        {
+            return false;
+        }
         if !event.is_wrapper_session_start()
             && !event.is_wrapper_output_classified()
             && !event.is_daemon_synthetic()
@@ -17770,17 +17784,6 @@ impl AppState {
         });
 
         let at_startup_question = session.at_startup_question(event.agent_id.as_deref());
-        // PRD #2905: the daemon draws a card for the agent it spawned once
-        // the spawn returns, and the agent may have asked its startup question
-        // by then. That start says only that the agent began, so it does not
-        // take back a question the agent asked since.
-        let surfaced_at_question = event.is_card_surface_session_start()
-            && session.at_startup_question(
-                event
-                    .metadata
-                    .get(crate::event::SURFACED_AGENT_ID_METADATA_KEY)
-                    .map(String::as_str),
-            );
         let mut asserted_status = match event.event_type {
             // Issue #714: still blocked and this frame proves no work — it is
             // journalled below like any other, but asserts no status.
@@ -17935,7 +17938,6 @@ impl AppState {
             {
                 false
             }
-            EventType::SessionStart if surfaced_at_question => false,
             EventType::SessionStart => {
                 session.status = SessionStatus::Idle;
                 session.active_tool = None;
@@ -28146,6 +28148,83 @@ mod tests {
                 "{:#?}",
                 client.sessions
             );
+        }
+    }
+
+    /// Scenario: an agent reports faster than the daemon announces its start,
+    /// so the client applies that start after the agent's reports, and
+    /// registers the pane before or after it. A tool the agent is running, a
+    /// question it asks and a command the daemon saw in its pane all stay on
+    /// the card, and the command's end still returns it to Idle. Another
+    /// agent's start on the pane does reset the card (control).
+    #[test]
+    fn a_start_announced_after_the_agents_reports_leaves_its_card_as_it_is() {
+        let report = |event_type, secs| {
+            let mut event = quota_event(event_type, secs);
+            event.agent_type = AgentType::ClaudeCode;
+            event
+        };
+        let register = |client: &mut AppState| {
+            client.register_pane("pane-q".to_string());
+            client.insert_placeholder_session(
+                "pane-q".to_string(),
+                None,
+                Some(AgentType::ClaudeCode),
+                Some("agent-q".to_string()),
+            );
+        };
+        let start = |agent: &str| surfacing_start("pane-q", agent, &held_summary(0, None));
+        let card = |client: &AppState| {
+            assert_eq!(client.sessions.len(), 1, "{:#?}", client.sessions);
+            client.sessions.values().next().unwrap().clone()
+        };
+        let asked = crate::question::antigravity_permission(
+            "q-1".into(),
+            "Approve Bash: ls",
+            Some(&crate::question::AntigravityCall {
+                tool: "run_command",
+                use_id: Some("call-1"),
+                subject: "ls",
+            }),
+            1,
+            Some((1, 5, 9)),
+        )
+        .unwrap();
+        for registered_first in [true, false] {
+            let after_start = |reports: Vec<AgentEvent>, agent: &str| {
+                let mut client = AppState::default();
+                if registered_first {
+                    register(&mut client);
+                }
+                for event in reports {
+                    client.apply_event(event);
+                }
+                client.apply_event(start(agent));
+                if !registered_first {
+                    register(&mut client);
+                }
+                client
+            };
+            let begun = || report(EventType::SessionStart, 0);
+
+            let client = after_start(vec![begun(), report(EventType::ToolStart, 1)], "agent-q");
+            assert_eq!(card(&client).status, SessionStatus::Working);
+            assert!(card(&client).active_tool.is_some());
+            assert!(!client.untagged_status_panes.contains("pane-q"));
+
+            let mut asks = report(EventType::PermissionRequest, 1);
+            asks.set_question(&asked);
+            let client = after_start(vec![begun(), asks], "agent-q");
+            assert_eq!(card(&client).status, SessionStatus::WaitingForInput);
+            assert!(card(&client).pending_question.is_some());
+
+            let mut client = after_start(vec![begun(), report(EventType::ShellBusy, 1)], "agent-q");
+            assert_eq!(card(&client).status, SessionStatus::Working);
+            client.apply_event(report(EventType::ShellIdle, 2));
+            assert_eq!(card(&client).status, SessionStatus::Idle);
+
+            let client = after_start(vec![begun(), report(EventType::ToolStart, 1)], "agent-r");
+            assert_eq!(card(&client).status, SessionStatus::Idle);
         }
     }
 

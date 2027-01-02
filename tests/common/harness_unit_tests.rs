@@ -5752,6 +5752,90 @@ fn an_already_painted_target_costs_exactly_one_read() {
     assert_eq!(reads, 1, "no re-read when the first frame already has it");
 }
 
+/// The first frame of a deck that starts with the keyboard in a pane, read
+/// before its status row was written, and then whole.
+const FIRST_FRAME_HALF_DRAWN: &str = "\
+ dot-agent-deck \u{2014} 1 agent(s)
+\u{250c} 1 No agent \u{b7} saved-shell \u{2510}
+\u{2502}Dir:  repo            \u{2502}
+";
+const FIRST_FRAME: &str = "\
+ dot-agent-deck \u{2014} 1 agent(s)
+\u{250c} 1 No agent \u{b7} saved-shell \u{2510}
+\u{2502}Dir:  repo            \u{2502}
+\u{2514}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2518}
+ TYPING    [Command Mode Ctrl+D]
+";
+const IN_COMMAND_MODE: &str = "\
+ dot-agent-deck \u{2014} 1 agent(s)
+\u{250c} 1 No agent \u{b7} saved-shell \u{2510}
+ COMMAND  [New Agent n/Ctrl+N]
+";
+
+/// Keys that were sent, after the number of the read before them.
+type SentKeys = (usize, Vec<u8>);
+
+/// Run `leave_pane_input_on` over `frames`, the last one repeated, and return
+/// its outcome with the keys it sent.
+fn leave_pane_input_over(
+    frames: &[&str],
+    timeout: Duration,
+) -> (Result<(), String>, Vec<SentKeys>) {
+    let reads = std::cell::Cell::new(0usize);
+    let sent = std::cell::RefCell::new(Vec::new());
+    let outcome = leave_pane_input_on(
+        || {
+            let read = reads.get();
+            reads.set(read + 1);
+            frames[read.min(frames.len() - 1)].to_string()
+        },
+        |keys| sent.borrow_mut().push((reads.get(), keys.to_vec())),
+        timeout,
+        Duration::from_millis(1),
+    );
+    (outcome, sent.into_inner())
+}
+
+/// Scenario: Leave a pane while the first frame is still being drawn: the card is on screen and the status row is not. The helper must read on until the row says TYPING, and only then press Ctrl+D, once.
+#[test]
+fn leaving_a_pane_waits_for_the_status_row_of_a_half_drawn_frame() {
+    assert_eq!(
+        typing_in_pane(FIRST_FRAME_HALF_DRAWN),
+        None,
+        "a frame without its status row names no mode"
+    );
+    let (outcome, sent) = leave_pane_input_over(
+        &[
+            FIRST_FRAME_HALF_DRAWN,
+            FIRST_FRAME,
+            FIRST_FRAME,
+            IN_COMMAND_MODE,
+        ],
+        Duration::from_secs(5),
+    );
+    assert_eq!(outcome, Ok(()));
+    assert_eq!(sent, [(2, b"\x04".to_vec())]);
+}
+
+/// Scenario: Leave a pane on a deck that is already in command mode, where Ctrl+D would go back into a pane. The helper must press nothing.
+#[test]
+fn leaving_a_pane_presses_nothing_in_command_mode() {
+    let (outcome, sent) = leave_pane_input_over(
+        &[FIRST_FRAME_HALF_DRAWN, IN_COMMAND_MODE],
+        Duration::from_secs(5),
+    );
+    assert_eq!(outcome, Ok(()));
+    assert!(sent.is_empty(), "sent {sent:?}");
+}
+
+/// Scenario: Leave a pane on a deck that stays in it. The helper must give up with the grid it last read, after pressing Ctrl+D once and not again.
+#[test]
+fn leaving_a_pane_gives_up_without_pressing_twice() {
+    let (outcome, sent) = leave_pane_input_over(&[FIRST_FRAME], Duration::from_millis(60));
+    assert_eq!(outcome, Err(FIRST_FRAME.to_string()));
+    assert_eq!(sent.len(), 1, "sent {sent:?}");
+}
+
 /// Scenario: Locate a needle that sits behind box-drawing characters. The
 /// returned column must be a CHARACTER offset, not a byte offset — the grid
 /// is UTF-8 and every `│`/`─` costs three bytes, so a byte offset would click

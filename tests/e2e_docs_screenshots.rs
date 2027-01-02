@@ -4289,10 +4289,7 @@ impl AutoRestoreScene {
 /// Quit the TUI as a user does, `Ctrl+C` and `Enter` on the quit dialog's
 /// default, and wait until it has exited and printed its warnings.
 fn quit_deck(deck: &mut TuiDeck) {
-    if deck.snapshot_grid().contains("[Command Mode Ctrl+D]") {
-        deck.send_keys(b"\x04");
-        deck.wait_for_absence("[Command Mode Ctrl+D]");
-    }
+    deck.leave_pane_input();
     deck.send_keys(b"\x03");
     deck.wait_for_in_grid("Quit dot-agent-deck?");
     deck.send_keys(b"\r");
@@ -5127,10 +5124,12 @@ fn stage_on_demand(step: OnDemandStep) -> TuiDeck {
 
     let (col, row) = deck.wait_for_in_grid("· reviewer-1 ");
     deck.click(col, row);
-    if !deck.snapshot_grid().contains("COMMAND") {
-        deck.send_keys(b"\x04"); // Ctrl+D: leave the pane for the dashboard.
-        deck.wait_for_string("COMMAND");
-    }
+    deck.wait_until_grid("reviewer-1's card is selected", |grid| {
+        on_demand_card_line(grid, "reviewer-1")
+            .and_then(|line| line.split_once("· reviewer-1 "))
+            .is_some_and(|(before, _)| before.contains('▸'))
+    });
+    deck.leave_pane_input();
     deck.send_keys(b"\x17"); // Ctrl+W: close the selected instance.
     deck.wait_for_string("Close this instance only?");
     if step == OnDemandStep::CloseAsked {
