@@ -1795,10 +1795,7 @@ fn restore_019_cold_start_honours_the_remembered_tab_but_not_a_rebuilt_pane_id()
 /// Detach through the quit dialog and return the complete terminal stream,
 /// including warnings written to stderr after terminal mode is restored.
 fn detach_and_collect_output(deck: &mut TuiDeck) -> String {
-    if deck.snapshot_grid().contains("[Command Mode Ctrl+D]") {
-        deck.send_keys(b"\x04");
-        deck.wait_for_absence("[Command Mode Ctrl+D]");
-    }
+    deck.leave_pane_input();
     deck.send_keys(b"\x03");
     deck.wait_for_string("Quit dot-agent-deck?");
     deck.send_keys(b"\r");

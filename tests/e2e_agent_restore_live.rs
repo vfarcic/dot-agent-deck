@@ -1376,12 +1376,7 @@ fn grid(deck: &common::TuiDeck, what: &str, predicate: impl Fn(&str) -> bool) {
 }
 
 fn command_mode(deck: &common::TuiDeck) {
-    if deck.snapshot_grid().contains("[Command Mode Ctrl+D]") {
-        deck.send_keys(b"\x04");
-    }
-    grid(deck, "command mode", |frame| {
-        !frame.contains("[Command Mode Ctrl+D]")
-    });
+    deck.leave_pane_input_within(within(Duration::from_secs(30)));
 }
 
 fn focus(deck: &common::TuiDeck, agent: Agent) {

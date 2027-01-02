@@ -157,7 +157,7 @@ When a remote daemon runs an older release than the app, the app offers **Upgrad
 2. It shows progress: **Installing the new version**, **Restarting the daemon**, **Checking the new daemon answers**.
 3. If agents or orchestration roles run on that daemon, it asks **Restart and stop these?** and lists each one with what becomes of it, such as `back with its conversation, waiting for you` ([Interrupted Work → Before you stop, restart or upgrade](../interrupted-work.md#before-you-stop-restart-or-upgrade)).
    - **Restart now** stops exactly those and restarts the daemon.
-   - **Keep current daemon** (the default; `Escape` too) stops nothing: the new version stays installed and runs at the daemon's next restart.
+   - **Keep current daemon** (the default; `Escape` too) stops nothing: the new version stays installed. Press **Upgrade** again when the agents have finished; a restart alone may not run it.
    - If what is running changes while you decide, the dialog shows the new list and asks again.
 
    While the daemon restarts, a new agent on it fails with `the daemon is restarting; start the agent again once it is back`.
@@ -186,7 +186,7 @@ When a remote daemon runs an older release than the app, the Dashboard's top bar
 
 1. The dialog lists each remote with what will happen to it, such as `build-box: Will be upgraded from 0.44.0 to 0.45.0.` or `pi: Skipped: already runs 0.45.0.`, and asks `Upgrade 2 daemons? …`. **Cancel** has the focus; press **Upgrade** to start.
 2. Each remote's line shows its progress; the rest read `Waiting to be upgraded.`
-3. A remote with agents or orchestration roles running asks before stopping any. **Keep current daemon** (the focus; `Escape` too) leaves the new version installed for its next restart; **Restart now** stops what is listed. Either way, the next remote starts.
+3. A remote with agents or orchestration roles running asks before stopping any. **Keep current daemon** (the focus; `Escape` too) stops nothing: upgrade that remote again when its agents have finished; **Restart now** stops what is listed. Either way, the next remote starts.
 4. **Stop after this daemon** lets the current remote finish and starts no other.
 5. The dialog ends with a headline such as `Upgrade all: 1 upgraded, 1 kept running, 1 failed of 3 remote decks.` and one line per remote with the reason. Press **Close**.
 

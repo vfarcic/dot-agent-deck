@@ -26,8 +26,26 @@ use crate::daemon_protocol::{RestartDaemonReply, RestartRefusalReason, RestartSu
 /// How long the daemon that agreed to stop may take to leave its endpoint.
 pub const RELEASE_TIMEOUT: Duration = Duration::from_secs(15);
 const RELEASE_POLL: Duration = Duration::from_millis(100);
-/// Bound on one check of whether the endpoint was left.
-const RELEASE_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+/// Bound on one check of whether the endpoint was left, and on connecting to the
+/// running daemon to look at it ([`RunningDaemon::at`]). What is read from its
+/// process after that has no bound of its own.
+pub(crate) const RELEASE_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// What a takeover is allowed for its steps without a limit of their own: reading
+/// the running daemon's process, starting this build once that daemon has left,
+/// and printing the answer.
+pub(crate) const LAUNCH_ALLOWANCE: Duration = Duration::from_secs(10);
+
+/// What [`restart_installed`] may take when this build takes over: the request
+/// the daemon refuses, the look at the running daemon, the second request, the
+/// wait for the daemon to leave, and [`LAUNCH_ALLOWANCE`]. A caller that ends
+/// this process must allow all of it: between the daemon agreeing to stop and
+/// this build starting, the machine has no daemon (issue #3164).
+pub const RESTART_INSTALLED_LIMIT: Duration = crate::daemon_client::RESTART_REQUEST_TIMEOUT
+    .saturating_mul(2)
+    .saturating_add(RELEASE_PROBE_TIMEOUT)
+    .saturating_add(RELEASE_TIMEOUT)
+    .saturating_add(LAUNCH_ALLOWANCE);
 
 /// Whether a daemon that refused to restart onto its own copy gave a reason for
 /// this build to take over. [`RunningDaemon::is_replaceable`] says whether it can.
@@ -250,13 +268,18 @@ mod tests {
     /// the desktop app's bundled build and the upgrade went to Homebrew (issue
     /// #3150): the JSON is what that release writes, spelled out rather than
     /// built from this build's types. It leaves its endpoint once it accepted.
+    /// With `held_clock`, each restart answer and the leaving take one second
+    /// less than this client waits for them. It is what keeps the test's clock
+    /// still, and is dropped once the daemon has left.
     /// Returns what it was asked.
     async fn bundled_0_52_4_daemon(
         listener: crate::platform::ipc::IpcListener,
         path: std::path::PathBuf,
         busy: bool,
+        held_clock: Option<std::sync::mpsc::Sender<()>>,
     ) -> Vec<serde_json::Value> {
         use crate::daemon_protocol::{KIND_REQ, KIND_RESP, read_frame, write_frame};
+        let almost = |limit: Duration| tokio::time::advance(limit - Duration::from_secs(1));
         let mut asked = Vec::new();
         loop {
             let mut stream = listener.accept().await.expect("accept");
@@ -310,11 +333,19 @@ mod tests {
             };
             if request["op"] != "hello" {
                 asked.push(request);
+                if held_clock.is_some() {
+                    almost(crate::daemon_client::RESTART_REQUEST_TIMEOUT).await;
+                }
             }
             write_frame(&mut stream, KIND_RESP, reply.to_string().as_bytes())
                 .await
                 .expect("write reply");
             if leaves {
+                if held_clock.is_some() {
+                    // The client is waiting for the endpoint once it probes.
+                    drop((stream, listener.accept().await.expect("accept")));
+                    almost(RELEASE_TIMEOUT).await;
+                }
                 drop(listener);
                 let _ = std::fs::remove_file(&path);
                 return asked;
@@ -327,7 +358,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("old.sock");
         let listener = crate::daemon_protocol::bind_attach_listener(&path).expect("bind");
-        let daemon = tokio::spawn(bundled_0_52_4_daemon(listener, path.clone(), true));
+        let daemon = tokio::spawn(bundled_0_52_4_daemon(listener, path.clone(), true, None));
         let client = DaemonClient::new(path.clone());
         let spawned = std::cell::Cell::new(0);
         let ask = |confirm| {
@@ -375,7 +406,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("old.sock");
         let listener = crate::daemon_protocol::bind_attach_listener(&path).expect("bind");
-        let daemon = tokio::spawn(bundled_0_52_4_daemon(listener, path.clone(), false));
+        let daemon = tokio::spawn(bundled_0_52_4_daemon(listener, path.clone(), false, None));
         let answer = restart_installed(
             &DaemonClient::new(path),
             RestartDaemonRequest {
@@ -391,5 +422,61 @@ mod tests {
             Err(ClientError::Unanswered(why)) => assert!(why.contains("no such build"), "{why}"),
             other => panic!("the daemon is gone and nothing replaced it: {other:?}"),
         }
+    }
+
+    /// Issue #3164: every step stays within its own limit, and the ssh command
+    /// that runs them must not be ended before the last one.
+    #[tokio::test(start_paused = true)]
+    async fn a_takeover_from_a_slow_daemon_fits_the_limit_of_the_ssh_command() {
+        // A paused clock jumps to the next timer whenever the runtime is idle,
+        // and waiting for a socket is idle. It does not while a blocking task
+        // runs, so only the steps below move it until the daemon has left.
+        let (hold_clock, held) = std::sync::mpsc::channel::<()>();
+        tokio::task::spawn_blocking(move || held.recv());
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.sock");
+        let listener = crate::daemon_protocol::bind_attach_listener(&path).expect("bind");
+        let daemon = tokio::spawn(bundled_0_52_4_daemon(
+            listener,
+            path.clone(),
+            false,
+            Some(hold_clock),
+        ));
+        let started = tokio::time::Instant::now();
+        let replaced_after = std::cell::Cell::new(None);
+        let answer = restart_installed(
+            &DaemonClient::new(path),
+            RestartDaemonRequest {
+                confirm: None,
+                expected_version: Some(crate::daemon_upgrade::CLIENT_VERSION.into()),
+                successor: RestartSuccessor::Installed,
+            },
+            async {
+                // The look at the running daemon, as `RunningDaemon::at` bounds it.
+                tokio::time::advance(RELEASE_PROBE_TIMEOUT).await;
+                Some(|| {
+                    replaced_after.set(Some(started.elapsed()));
+                    Ok(())
+                })
+            },
+        )
+        .await;
+        assert!(
+            matches!(
+                answer,
+                Ok(GatedQuery::Answered(RestartDaemonReply::Accepted { .. }))
+            ),
+            "{answer:?}"
+        );
+        assert_eq!(daemon.await.unwrap().len(), 2);
+        let took = replaced_after.get().expect("the daemon was replaced");
+        // The probe's limit is the allowance for ssh and the binary to start.
+        let allowed = crate::remote_daemon::REMOTE_RESTART_DEADLINE
+            - crate::remote_daemon::REMOTE_PROBE_DEADLINE;
+        assert!(
+            took + LAUNCH_ALLOWANCE <= allowed,
+            "the replacement is started after {took:?}, and ssh is ended after {allowed:?}"
+        );
     }
 }
