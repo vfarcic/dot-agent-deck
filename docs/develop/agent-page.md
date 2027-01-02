@@ -230,14 +230,16 @@ On 2026-12-27, in CI, on the WebKitGTK of Ubuntu's runner, macOS 26.7 and 15.8, 
 Two pages not hearing each other held on all four and has no control anywhere. Pressing an address for another app (`mailto:`) leaves the page as it was; that no other app is started is not checked. macOS 14, the oldest a page opens on, is not checked: GitHub offers no such machine any more. macOS 15 was checked from a temporary commit; CI runs macOS 26. On macOS 15, 3 of about 160 test processes failed before a page was opened, because the test's own plain view did not answer within 20 or 60 seconds; the cause is not known.
 
 ```bash
-DAD_PAGE_ENGINE_TESTS=1 cargo nextest run -p agent-page --test engine -j1
+DAD_PAGE_ENGINE_TESTS=1 cargo test -p agent-page --test engine
 ```
 
-`-j1`, because the clipboard scenarios share the display's one clipboard and get in each other's way when they run at once.
+On Linux this runs several at once, in lanes: half as many as there are processors, and four at most. `DAD_PAGE_ENGINE_LANES` sets another number, and 1 runs them one after another. Each lane starts an X server of its own, with a key that only its own tests are given, so they share the clipboard, the selection, the keyboard and the screen with no other lane. It also has its own cache folder, where the content rules are compiled. A lane takes its next test once nothing that the last one started runs any more: each test has a process group of its own, and what is left of it is ended. If something cannot be stopped within ten seconds, the test fails and names it, the lane takes no more, and a test that no other lane takes is reported as `NOT RUN`, which makes the run fail. A scenario that keeps a processor busy or takes a lot of memory is marked `.greedy()` in `SCENARIOS`, and no two of those run at once. **On macOS and Windows they run one at a time**, as there is one clipboard and one screen, where a window covers another. In CI, WebView2 has a job of its own, `page-view-windows`, so that `build-windows` does not wait for it.
 
-Some scenarios take gigabytes when a protection fails, so run them under a limit, for example `systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0`. A run on Linux can leave a core file of a `WebKitWebProcess`: a page whose control leaves it running outlives the test, and ten seconds later WebKit aborts that process itself (`crashAfter10Seconds`, with `WebProcess didn't exit as expected after the UI process connection was closed` in the log).
+nextest starts each scenario by itself, on the display you have, so give it `-j1`: the clipboard scenarios get in each other's way when they run at once.
 
-Without the variable the scenarios are listed as ignored, so `cargo test-fast` neither needs a display nor puts windows on yours. On Linux without a display, wrap it in `xvfb-run -a -s "-noreset"`. With the Nix WebKitGTK of the devbox shell, Xvfb also needs Mesa named: set `__EGL_VENDOR_LIBRARY_FILENAMES` to `50_mesa.json` of a Mesa from the same nixpkgs as `tauri-deps/flake.nix`, or the web process aborts on `Could not create default EGL display`.
+Some scenarios take gigabytes when a protection fails, so run them under a limit, for example `systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0`. Under nextest, a run on Linux can leave a core file of a `WebKitWebProcess`: a page whose control leaves it running outlives the test, and ten seconds later WebKit aborts that process itself (`crashAfter10Seconds`, with `WebProcess didn't exit as expected after the UI process connection was closed` in the log).
+
+Without the variable the scenarios are listed as ignored, so `cargo test-fast` neither needs a display nor puts windows on yours. `cargo test` needs `Xvfb` on Linux and no display; nextest needs one, so without it wrap that in `xvfb-run -a -s "-noreset"`. With the Nix WebKitGTK of the devbox shell, Xvfb also needs Mesa named: set `__EGL_VENDOR_LIBRARY_FILENAMES` to `50_mesa.json` of a Mesa from the same nixpkgs as `tauri-deps/flake.nix`, or the web process aborts on `Could not create default EGL display`.
 
 On macOS a name lookup is heard by the test's own name server, for one made-up domain. macOS asks it once a file says so; without the file the scenarios whose control is a lookup fail as `::opened`:
 
@@ -245,7 +247,7 @@ On macOS a name lookup is heard by the test's own name server, for one made-up d
 printf 'nameserver 127.0.0.1\nport 53535\n' | sudo tee /etc/resolver/page-engine.example.com
 ```
 
-To add a scenario, write a function in `scenarios.rs` that returns what it saw get out, and list it in `SCENARIOS` with what must be off and everything it must then see. Where one protection hides a hole in another, the scenario keeps the hiding one off in both runs, as `requests` does with the proxy. A press or a copy goes through the window system or the engine's own command (`agent_page::probe`), so the engine takes it for the user's. These replace what is on your clipboard.
+To add a scenario, write a function in `scenarios.rs` that returns what it saw get out, and list it in `SCENARIOS` with what must be off and everything it must then see, and with `.greedy()` if it loops, floods or takes memory. Where one protection hides a hole in another, the scenario keeps the hiding one off in both runs, as `requests` does with the proxy. A press or a copy goes through the window system or the engine's own command (`agent_page::probe`), so the engine takes it for the user's. These replace what is on your clipboard.
 
 The scenarios that draw with the libraries read them from `desktop/node_modules`, so run `pnpm install --frozen-lockfile` in `desktop/` first.
 

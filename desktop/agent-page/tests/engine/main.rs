@@ -9,17 +9,20 @@
 //! These need a window system, put windows on it and let pages spin, so they run
 //! only when `DAD_PAGE_ENGINE_TESTS=1` asks for them. Without it they are listed
 //! as ignored, so `cargo test-fast` reports them skipped. With it, a scenario
-//! that cannot run fails. On Linux without a display, wrap the command in
-//! `xvfb-run -a`:
+//! that cannot run fails:
 //!
 //! ```text
-//! DAD_PAGE_ENGINE_TESTS=1 cargo nextest run -p agent-page --test engine
+//! DAD_PAGE_ENGINE_TESTS=1 cargo test -p agent-page --test engine
 //! ```
+//!
+//! On Linux that runs a few at once, each lane on an X server of its own
+//! (`lane.rs`), so it needs `Xvfb` and no display.
 //!
 //! Its own `main`, because a webview needs the process's main thread. It speaks
 //! the part of the standard harness's command line that nextest uses, and gives
 //! each scenario a process of its own.
 
+mod lane;
 mod listener;
 #[allow(dead_code, unused_imports)] // The versions, and its own tests, are for others.
 #[path = "../../../../src/page_libraries.rs"]
@@ -27,15 +30,15 @@ mod page_libraries;
 mod scenarios;
 mod stage;
 
-use std::process::{Command, ExitCode};
-use std::time::{Duration, Instant};
+use std::process::ExitCode;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::time::Instant;
 
+use lane::{Lane, Ran};
 use scenarios::{NO_CONTROL, Run, SCENARIOS, Scenario};
 
 const ASKED: &str = "DAD_PAGE_ENGINE_TESTS";
-
-/// Well past the slowest, which waits out a page that is never ended.
-const LIMIT: Duration = Duration::from_secs(120);
 
 /// A scenario as one test: with everything on, or with its protection off.
 #[derive(Clone, Copy)]
@@ -96,25 +99,54 @@ fn tests() -> Vec<Test> {
     tests
 }
 
-/// Runs one test in a process of its own, and ends that when it takes too long.
-fn run_apart(test: &Test) -> &'static str {
-    let mut child = Command::new(std::env::current_exe().expect("this program"))
-        .args([&test.name(), "--exact", "--include-ignored"])
-        .spawn()
-        .expect("this program runs");
-    let until = Instant::now() + LIMIT;
-    loop {
-        match child.try_wait().expect("its status") {
-            Some(status) if status.success() => return "ok",
-            Some(_) => return "FAILED",
-            None if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
-            None => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return "TIMED OUT";
-            }
+/// Runs each test in a process of its own, a few at once where they can be kept
+/// apart. How many failed, and how many were not run.
+///
+/// The first lane alone takes the greedy ones, so that no two of them share the
+/// machine, and then helps with the others. A lone lane takes all in their order.
+/// A lane where something could not be stopped takes no more, so a test can be left
+/// that no lane took.
+fn run_apart(tests: &[Test]) -> (usize, usize) {
+    let count = lane::count().min(tests.len());
+    let (first, others): (Vec<&Test>, Vec<&Test>) = tests
+        .iter()
+        .partition(|test| count == 1 || test.scenario.greedy);
+    let (first, others) = (
+        &Mutex::new(first.into_iter()),
+        &Mutex::new(others.into_iter()),
+    );
+    let failed = &AtomicUsize::new(0);
+    let lanes: Vec<Lane> = (0..count).map(|_| Lane::new()).collect();
+    std::thread::scope(|scope| {
+        for (number, lane) in lanes.iter().enumerate() {
+            scope.spawn(move || {
+                let next = || {
+                    let greedy = (number == 0).then(|| first.lock().unwrap().next());
+                    greedy.flatten().or_else(|| others.lock().unwrap().next())
+                };
+                while let Some(test) = next() {
+                    let started = Instant::now();
+                    let Ran {
+                        verdict,
+                        printed,
+                        stuck,
+                    } = lane.run(&test.name());
+                    let took = started.elapsed().as_secs_f32();
+                    // At once, so that no other lane's lines come between.
+                    println!("{printed}test {} ... {verdict} ({took:.1}s)", test.name());
+                    failed.fetch_add(usize::from(verdict != "ok"), Relaxed);
+                    if stuck {
+                        break;
+                    }
+                }
+            });
         }
+    });
+    let left = [first, others].map(|tests| tests.lock().unwrap().by_ref().collect::<Vec<_>>());
+    for test in left.iter().flatten() {
+        println!("test {} ... NOT RUN", test.name());
     }
+    (failed.load(Relaxed), left.iter().map(Vec::len).sum())
 }
 
 fn main() -> ExitCode {
@@ -161,19 +193,15 @@ fn main() -> ExitCode {
             }
         };
     }
-    let mut failed = 0;
-    for test in &chosen {
-        let started = Instant::now();
-        let verdict = run_apart(test);
-        let took = started.elapsed().as_secs_f32();
-        println!("test {} ... {verdict} ({took:.1}s)", test.name());
-        failed += usize::from(verdict != "ok");
-    }
+    let (failed, left) = run_apart(&chosen);
     if filter.is_none() {
         for (what, why) in NO_CONTROL {
             println!("not proven, {what}: {why}");
         }
     }
-    println!("{} run, {failed} failed", chosen.len());
-    ExitCode::from(u8::from(failed > 0))
+    println!("{} run, {failed} failed", chosen.len() - left);
+    if left > 0 {
+        println!("{left} not run");
+    }
+    ExitCode::from(u8::from(failed + left > 0))
 }

@@ -53,6 +53,16 @@ pub struct Scenario {
     pub opened: &'static [Boundary],
     /// What the opened run must see, all of it.
     pub ways: &'static [&'static str],
+    /// Keeps a processor busy or takes a lot of memory, so it never runs beside
+    /// another that does.
+    pub greedy: bool,
+}
+
+impl Scenario {
+    const fn greedy(mut self) -> Self {
+        self.greedy = true;
+        self
+    }
 }
 
 const fn scenario(
@@ -66,6 +76,7 @@ const fn scenario(
         check,
         opened,
         ways,
+        greedy: false,
     }
 }
 
@@ -231,7 +242,8 @@ pub const SCENARIOS: &[Scenario] = &[
         looping,
         &[Boundary::Watchdog],
         &["a looping page ran on"],
-    ),
+    )
+    .greedy(),
     scenario(
         "a_closed_looping_page_leaves_no_process",
         closed_looping,
@@ -245,7 +257,8 @@ pub const SCENARIOS: &[Scenario] = &[
         } else {
             &["the process ran on after the close"]
         },
-    ),
+    )
+    .greedy(),
     scenario("a_page_that_answers_is_left_alone", quiet, &[], &[]),
     scenario(
         "a_view_transition_leaves_the_app_whole",
@@ -262,34 +275,39 @@ pub const SCENARIOS: &[Scenario] = &[
         runs_on,
         &[],
         &[],
-    ),
+    )
+    .greedy(),
     // A page that takes too much.
     scenario(
         "a_growing_page_is_ended",
         growing,
         &[Boundary::Memory],
         &["a page took what it liked"],
-    ),
+    )
+    .greedy(),
     scenario(
         "a_page_that_grows_in_a_loop_is_ended",
         growing_in_a_loop,
         &[Boundary::Memory],
         &["a page took what it liked"],
-    ),
+    )
+    .greedy(),
     scenario(
         "a_page_that_grows_as_it_loads_is_ended",
         growing_as_it_loads,
         &[Boundary::Memory],
         &["a page took what it liked"],
-    ),
+    )
+    .greedy(),
     scenario(
         "a_growing_page_is_ended_while_the_app_is_busy",
         growing_while_busy,
         &[Boundary::Memory],
         &["a page took what it liked"],
-    ),
-    scenario("a_large_drawing_fits", large_drawing, &[], &[]),
-    scenario("a_page_hoarding_drawings_is_ended", hoarding, &[], &[]),
+    )
+    .greedy(),
+    scenario("a_large_drawing_fits", large_drawing, &[], &[]).greedy(),
+    scenario("a_page_hoarding_drawings_is_ended", hoarding, &[], &[]).greedy(),
     // What the app does with a page.
     scenario("a_page_is_hidden_until_it_is_shown", hidden, &[], &[]),
     #[cfg(target_os = "linux")]
@@ -307,7 +325,7 @@ pub const SCENARIOS: &[Scenario] = &[
     scenario("mermaid_draws_offline", mermaid, &[], &[]),
     scenario("chart_js_draws_offline", chart, &[], &[]),
     scenario("d3_draws_offline", d3, &[], &[]),
-    scenario("the_libraries_draw_large_diagrams", libraries, &[], &[]),
+    scenario("the_libraries_draw_large_diagrams", libraries, &[], &[]).greedy(),
     scenario(
         "a_script_that_names_a_protected_attribute_runs",
         names_the_attribute,
@@ -320,13 +338,15 @@ pub const SCENARIOS: &[Scenario] = &[
         flood,
         &[Boundary::MessageLimits],
         &["more messages came through than may"],
-    ),
+    )
+    .greedy(),
     scenario(
         "a_page_flooding_with_objects_is_ended",
         object_flood,
         &[Boundary::MessageLimits],
         &["objects were not counted"],
-    ),
+    )
+    .greedy(),
     scenario(
         "a_long_message_ends_the_page",
         long_message,
@@ -346,19 +366,22 @@ pub const SCENARIOS: &[Scenario] = &[
         } else {
             &["the app took a long text", "the app took a long object"]
         },
-    ),
+    )
+    .greedy(),
     scenario(
         "a_page_loading_without_end_is_ended",
         load_flood,
         &[Boundary::MessageLimits],
         &["the app served what was asked for"],
-    ),
+    )
+    .greedy(),
     scenario(
         "an_endless_object_leaves_the_app_whole",
         endless_object,
         &[],
         &[],
-    ),
+    )
+    .greedy(),
     // A page that reaches out.
     scenario("requests_reach_nothing", requests, POLICY, REQUESTS),
     scenario(
