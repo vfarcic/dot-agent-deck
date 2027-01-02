@@ -789,7 +789,8 @@ async fn delegate_022_delegate_during_an_in_flight_close_brings_the_role_back() 
 /// the notice came, correct, after the 5 s. The second delegate also waited out
 /// `DEFAULT_ROLE_START_SPACING`, 3 s, inside the same budget. Neither is the
 /// promptness this bounds, so neither counts against it, and the bound itself
-/// did not have to grow.
+/// did not have to grow. A lost notice fails, and so does one that waits much
+/// longer; one late by less than the test's own sync took does not.
 const DEAD_REPLACEMENT_NOTICE_BUDGET: Duration = Duration::from_secs(5);
 
 /// The next agent a daemon starts, seen through the launch record it writes for
@@ -815,12 +816,15 @@ impl ReplacementLaunch {
             .len()
     }
 
-    /// Wait until the replacement has been started and its launch record is on
-    /// disk, so what is measured from here is the daemon and not the disk.
+    /// Wait until the replacement has been started and this test has seen its
+    /// launch record on disk.
     ///
     /// The record's name appears after the sync of the file and before the sync
-    /// of the directory, which the daemon may still be in. This syncs the same
-    /// directory, and the daemon asked first, so both wait for the same disk.
+    /// of the directory, which the daemon may still be in. So this syncs the same
+    /// directory itself. That is the test's own sync, and it can end later than
+    /// the daemon's: a notice posted meanwhile is accepted however long this took.
+    /// What a budget from here shows is therefore that the notice is there within
+    /// it after the record was seen, not how soon after the daemon's own sync.
     async fn durable(self) {
         // The start itself: a child's boot, after the spacing between two
         // replacements when this is the second.
@@ -850,8 +854,8 @@ impl ReplacementLaunch {
 /// while a marker file sits beside it, drop that marker once the first worker is
 /// confirmed up, then delegate. The replacement dies before it can announce
 /// itself, and the orchestrator must be TOLD — as a daemon notice in its inbox
-/// naming what to do next, within five seconds of the replacement's start being
-/// on record — instead of being left to wait
+/// naming what to do next, there within five seconds after the test has seen the
+/// replacement's launch record on disk — instead of being left to wait
 /// for a `work-done` that can never arrive. The daemon must not log that death as a readiness
 /// timeout either (issue #1243).
 #[tokio::test(flavor = "multi_thread")]
@@ -1008,8 +1012,8 @@ async fn delegate_023_a_replacement_that_dies_is_reported_to_the_orchestrator() 
         assert!(
             tokio::time::Instant::now() < deadline,
             "the SECOND dead-replacement report never reached the orchestrator within \
-             {DEAD_REPLACEMENT_NOTICE_BUDGET:?} of the second replacement's start, after the \
-             user typed; \
+             {DEAD_REPLACEMENT_NOTICE_BUDGET:?} after its launch record was seen on disk, after \
+             the user typed; \
              orchestrator inbox = {text:?}"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;

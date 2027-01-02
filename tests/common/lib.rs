@@ -5572,7 +5572,7 @@ pub fn contained_deck_binary() -> &'static Path {
 /// holds [`link_shared_copy`]'s one copy of the build under test. Not a
 /// `dad-tests-` name: no process owns it, so `cargo xtask clean-e2e-tmp`, which
 /// decides by the owning PID, leaves it alone.
-const SHARED_DECK_DIR: &str = "dad-deck-under-test";
+pub const SHARED_DECK_DIR: &str = "dad-deck-under-test";
 
 /// Issue #2343: hard-link `binary` to a copy of `built` shared by every test
 /// process of this temp base, made once per build, for a temp root on another
@@ -5617,14 +5617,11 @@ fn link_shared_copy(built: &Path, binary: &Path) -> std::io::Result<()> {
     link_through_shared_copy(&base.join(SHARED_DECK_DIR), built, binary)
 }
 
-/// [`link_shared_copy`] with the shared directory given, so the harness's unit
-/// tests can run it in a directory of their own.
+/// [`link_shared_copy`] with the shared directory given, so a test can run it in
+/// a directory of its own: the harness's unit tests, and the one that holds the
+/// reader of the copy's name (`tests/editor_probe_permission.rs`) to it.
 #[cfg(unix)]
-pub(crate) fn link_through_shared_copy(
-    dir: &Path,
-    built: &Path,
-    binary: &Path,
-) -> std::io::Result<()> {
+pub fn link_through_shared_copy(dir: &Path, built: &Path, binary: &Path) -> std::io::Result<()> {
     use std::io::{Error, ErrorKind};
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};

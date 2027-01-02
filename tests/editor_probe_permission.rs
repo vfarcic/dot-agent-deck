@@ -408,11 +408,11 @@ fn deck_under_test_features() -> Option<Vec<String>> {
     recorded_features(built.parent()?, contained, &shared_deck_dir()?)
 }
 
-/// Where the harness keeps its shared copies (`SHARED_DECK_DIR` there).
+/// Where the harness keeps its shared copies.
 #[cfg(all(not(feature = "e2e"), target_os = "linux"))]
 fn shared_deck_dir() -> Option<std::path::PathBuf> {
     let base = common::harness_temp_root().parent()?;
-    Some(base.join("dad-deck-under-test"))
+    Some(base.join(common::SHARED_DECK_DIR))
 }
 
 /// The names and metadata of the files in `dir`; none when it cannot be read.
@@ -611,28 +611,29 @@ fn the_deck_under_test_is_identified_without_listing_every_build_file() {
 
 /// The harness names its shared copy the way [`is_shared_copy_of`] reads it.
 /// Were the two to part, `inbox/probe/012` would still pass, and would again
-/// read the whole deck twice before its daemon starts.
+/// read the whole deck twice before its daemon starts. The harness's own copy
+/// operation is run here on a small stand-in build, so this checks the same
+/// whether or not the build and the temp base share a filesystem.
 #[test]
 #[cfg(all(not(feature = "e2e"), target_os = "linux"))]
 fn the_harness_names_its_shared_deck_after_the_build_it_copied() {
-    use std::os::unix::fs::MetadataExt;
-    let built = || std::fs::metadata(common::deck_binary_path()).unwrap();
-    let before = built();
-    let frozen = common::contained_deck_binary().metadata().unwrap();
-    let after = built();
-    if frozen.dev() == after.dev() || frozen.nlink() == 1 {
-        // Linked straight to the build, or a copy of this process's own.
-        return;
+    let root = common::harness_tempdir().unwrap();
+    let [built, other, shared, link] =
+        ["built", "other", "shared", "link"].map(|name| root.path().join(name));
+    for build in [&built, &other] {
+        std::fs::write(build, "a stand-in build").unwrap();
     }
-    if (before.ino(), before.mtime_nsec()) != (after.ino(), after.mtime_nsec()) {
-        println!("SKIP: a concurrent build replaced the deck while it was being linked");
-        return;
-    }
+    common::link_through_shared_copy(&shared, &built, &link).unwrap();
+    let copies = shared_copies(&shared);
+    let names: Vec<&String> = copies.iter().map(|(name, _)| name).collect();
+    let frozen = link.metadata().unwrap();
     assert!(
-        is_shared_copy_of(&shared_copies(&shared_deck_dir().unwrap()), &frozen, &after),
-        "no copy in {:?} is named after the build {}",
-        shared_deck_dir(),
-        common::deck_binary_path()
+        is_shared_copy_of(&copies, &frozen, &built.metadata().unwrap()),
+        "no copy is recognised as made from the build: {names:?}"
+    );
+    assert!(
+        !is_shared_copy_of(&copies, &frozen, &other.metadata().unwrap()),
+        "a copy is taken for one of another build with the same bytes: {names:?}"
     );
 }
 
