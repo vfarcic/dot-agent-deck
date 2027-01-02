@@ -24,7 +24,7 @@ The **Brief** tab of an agent's pane is in [fleet-view.md](fleet-view.md), and w
 
 ## Prerequisites
 
-- Enter `devbox shell`, which provides the pinned toolchain: Rust with `cargo-nextest`, Clippy and rustfmt, Node.js 26, and pnpm. Without Devbox, provide the versions in `devbox.json` yourself.
+- Enter `devbox shell`, which provides the pinned toolchain: Rust with `cargo-nextest`, Clippy and rustfmt, Node.js 26, and pnpm. Without Devbox, provide the versions in `devbox.json` yourself, and Rust at the version in `rust-official/flake.nix`.
 - The frontend needs Node.js `^22.22.2 || ^24.15.0 || >=26.0.0`. `desktop/package.json` declares that range in `engines`, and pnpm does not enforce it, so an older Node is not refused. The range is that of the strictest package in the lockfile (`jsdom`): when a dependency moves its `engines`, update the field and this line. CI, the release and Devbox run Node 26, so the 22 and 24 lines are what the dependencies promise and are not tested here.
 - On macOS, install the [Tauri 2 system prerequisites](https://v2.tauri.app/start/prerequisites/), which include the Xcode command-line tools. On Linux, see [Linux system libraries](#linux-system-libraries).
 - Install the JavaScript dependencies once with `pnpm install` in `desktop/`. `task run-desktop` and `task run-all` do it on every start ([local-run.md](local-run.md)).

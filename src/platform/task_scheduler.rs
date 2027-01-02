@@ -1,6 +1,7 @@
-//! PRD #164: reading a Task Scheduler task's owner and permissions.
+//! PRD #164: reading a Task Scheduler task's owner and permissions, and its
+//! definition.
 //!
-//! `schtasks` reports neither, so this asks the Task Scheduler service over
+//! `schtasks` reports neither of the first two, so this asks the Task Scheduler service over
 //! its COM interface. `daemon install` and `daemon uninstall` need them before
 //! they touch a task ([`crate::daemon_service`]): the task library's root
 //! folder is shared by every account, so a task of the deck's name may be one
@@ -23,11 +24,33 @@ const OWNER_AND_DACL: i32 = 0x1 | 0x4;
 /// `None` when there is no such task. A task this user may not read is an
 /// error.
 pub(crate) fn security_descriptor(name: &str) -> io::Result<Option<String>> {
-    // On a thread of its own: COM is initialised per thread, and the caller's
-    // may be in an apartment of another kind.
+    on_own_thread(|| security_descriptor_here(name))
+}
+
+/// The XML definition of the task `name` in the root folder, or `None` when there
+/// is no such task. `schtasks /Query /XML` prints it in the console's code page on
+/// some builds, which loses characters a path can have.
+pub(crate) fn definition(name: &str) -> io::Result<Option<String>> {
+    on_own_thread(|| {
+        with_root_folder(|root| {
+            // SAFETY: as in `security_descriptor_here`.
+            let task = match unsafe { root.GetTask(&BSTR::from(format!("\\{name}"))) } {
+                Ok(task) => task,
+                Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => return Ok(None),
+                Err(e) => return Err(e),
+            };
+            // SAFETY: `task` is a live interface pointer.
+            unsafe { task.Xml() }.map(|xml| Some(xml.display().to_string()))
+        })
+    })
+}
+
+/// Run `f` on a thread of its own: COM is initialised per thread, and the caller's
+/// may be in an apartment of another kind.
+fn on_own_thread<T: Send>(f: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
     std::thread::scope(|scope| {
         scope
-            .spawn(|| security_descriptor_here(name))
+            .spawn(f)
             .join()
             .unwrap_or_else(|_| Err(io::Error::other("reading the task panicked")))
     })

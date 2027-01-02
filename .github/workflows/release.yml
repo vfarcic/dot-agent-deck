@@ -696,11 +696,10 @@ jobs:
   # whose download was a 404. `continue-on-error: true` stays forbidden: a
   # green run beside a draft that never publishes hides the failure.
   #
-  # Windows is deliberately absent. A Tauri bundle carries the daemon as a
-  # sidecar; no Windows daemon binary is published (this matrix has no
-  # `*-pc-windows-*` leg either); and a Windows GUI cannot reach a remote Linux
-  # daemon instead, because the IPC transport is a named pipe on Windows and a
-  # Unix socket everywhere else. See PRD #740 Decision 1, and issue #741.
+  # Windows is deliberately absent: no release publishes Windows builds yet
+  # (docs/develop/windows.md). `.github/actions/windows-desktop-build` builds the
+  # installer, and `ci.yml`'s `build-windows-desktop` runs it; a leg that
+  # publishes it calls that action (PRD #2829).
   desktop-bundle:
     needs: prepare
     # `inputs` is empty on a tag push, so this is true and the default is to

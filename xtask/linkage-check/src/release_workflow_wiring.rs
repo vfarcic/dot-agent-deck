@@ -4564,3 +4564,376 @@ fn the_windows_release_guards_reject_mutations() {
         assert!(rejected, "mutation accepted: {label}");
     }
 }
+
+const WINDOWS_DESKTOP_ACTION: &str = ".github/actions/windows-desktop-build/action.yml";
+const WINDOWS_CONSOLE_ACTION: &str = ".github/actions/windows-console/action.yml";
+const USES_WINDOWS_DESKTOP: &str = "./.github/actions/windows-desktop-build";
+
+/// The checks on the Windows installer's build action, over its text so the
+/// mutation test can feed it an edited copy.
+fn assert_windows_desktop_action(text: &str) {
+    let all_steps = action_steps(text);
+    let find = |needle: &str| {
+        all_steps
+            .iter()
+            .position(|s| s.contains(needle))
+            .unwrap_or_else(|| panic!("{WINDOWS_DESKTOP_ACTION} has no step with `{needle}`"))
+    };
+    let compiler_at = find("| sha256sum --check --strict");
+    let webview_at = find("$signature.Status -ne 'Valid' -or $signer -cne 'Microsoft Corporation'");
+    let console_at = find("uses: ./.github/actions/windows-console");
+    assert!(
+        all_steps[console_at].contains("into: desktop/src-tauri/binaries/conpty"),
+        "the console must be fetched to where the build takes it from"
+    );
+    let build_at = find("pnpm exec tauri build");
+    let baked_at = find("verify-baked-version.sh \"$cli\" \"$DAD_VERSION\" \"$sha\"");
+    let collect_at = find("dist-desktop/dot-agent-deck-desktop-windows-amd64.exe");
+    assert!(
+        compiler_at < build_at && webview_at < build_at && console_at < build_at,
+        "what the bundler runs or embeds must be checked before it builds"
+    );
+    let seams_at = find("grep -a -q -F DOT_AGENT_DECK_TEST_WINDOWS_BUILDS_PUBLISHED \"$exe\"");
+    assert!(build_at < baked_at && baked_at < collect_at);
+    assert!(build_at < seams_at && seams_at < collect_at);
+    assert!(
+        all_steps[seams_at].contains("if [ \"$found\" != \"$expected\" ]; then"),
+        "a build that reads the test-only inputs unasked must fail"
+    );
+    let (_, input) = text
+        .split_once("  test-inputs:\n")
+        .unwrap_or_else(|| panic!("{WINDOWS_DESKTOP_ACTION} has no input `test-inputs`"));
+    let default = input
+        .lines()
+        .take_while(|l| l.starts_with("    "))
+        .find_map(|l| l.trim().strip_prefix("default: "));
+    assert_eq!(
+        default,
+        Some("\"false\""),
+        "a build reads the test-only inputs only where its caller says so"
+    );
+    assert!(
+        all_steps[build_at].contains("if [ \"$TEST_INPUTS\" = true ]; then")
+            && all_steps[build_at].matches("e2e").count() == 1,
+        "the `e2e` feature must depend on `test-inputs`"
+    );
+    assert!(
+        all_steps[compiler_at].contains("echo \"NSIS_PATH="),
+        "without NSIS_PATH the bundler uses whichever makensis the runner has"
+    );
+    assert!(
+        all_steps[collect_at].contains("!= \"$WEBVIEW2_SETUP_SHA256\""),
+        "the bootstrapper in the installer must be the one whose signature was checked"
+    );
+    for required in [
+        "DAD_VERSION: ${{ inputs.version }}",
+        "RUSTC_WRAPPER: \"\"",
+        "RUSTFLAGS: -C target-feature=+crt-static",
+        "\"binaries/conpty/conpty.dll\": \"conpty.dll\",",
+        "\"binaries/conpty/OpenConsole.exe\": \"OpenConsole.exe\",",
+        "\"windows/conpty-LICENSE.txt\": \"conpty-LICENSE.txt\"",
+    ] {
+        assert!(
+            all_steps[build_at].lines().any(|l| l.trim() == required),
+            "{WINDOWS_DESKTOP_ACTION}'s build step lost `{required}`"
+        );
+    }
+    for step in &all_steps {
+        for key in ["if:", "continue-on-error:"] {
+            assert!(
+                !step.lines().any(|l| {
+                    let l = l.trim();
+                    l.strip_prefix("- ").unwrap_or(l).starts_with(key)
+                }),
+                "{WINDOWS_DESKTOP_ACTION} sets `{key}`, so a check can be skipped or ignored \
+                 while the build stays green.\n{step}"
+            );
+        }
+    }
+}
+
+/// The checks on the action that fetches Microsoft's console, over its text.
+fn assert_windows_console_action(text: &str) {
+    let steps = action_steps(text);
+    let [fetch] = steps.as_slice() else {
+        panic!("{WINDOWS_CONSOLE_ACTION} is one step");
+    };
+    assert!(
+        fetch.contains("if ($hash -ne $env:CONPTY_SHA256) { throw"),
+        "the console package must be the pinned one"
+    );
+    assert!(
+        fetch.contains("$signature.Status -ne 'Valid' -or $signedBy -cne 'Microsoft Corporation'"),
+        "the console files must be Microsoft's"
+    );
+    for key in ["if:", "continue-on-error:"] {
+        assert!(!fetch.lines().any(|l| l.trim().starts_with(key)));
+    }
+}
+
+/// The checks on `ci.yml`'s `build-windows-desktop`, over the workflow's text.
+fn assert_windows_desktop_job(ci: &str) {
+    let all = jobs(ci);
+    let block = job(&all, "build-windows-desktop");
+    assert!(
+        !code(block).contains("continue-on-error"),
+        "`build-windows-desktop` has a non-fatal step"
+    );
+    let steps: Vec<String> = steps(block).iter().map(|s| step_code(s)).collect();
+    let builds: Vec<usize> = (0..steps.len())
+        .filter(|&i| step_uses(&steps[i]) == Some(USES_WINDOWS_DESKTOP))
+        .collect();
+    let &[build_at, older_at] = builds.as_slice() else {
+        panic!("`build-windows-desktop` must build two installers through {USES_WINDOWS_DESKTOP}");
+    };
+    // The one that is smoke tested and updated to is what a release would carry.
+    assert!(!steps[build_at].contains("test-inputs"));
+    assert!(steps[older_at].contains("test-inputs: \"true\""));
+    let update_at = step_index(&steps, "windows-desktop-update.ps1", |s| {
+        s.contains("./.github/scripts/windows-desktop-update.ps1 -From ")
+    });
+    assert!(older_at < update_at);
+    assert_eq!(step_value(&steps[update_at], "if"), None);
+    let smoke_at = step_index(&steps, "windows-desktop-smoke.ps1", |s| {
+        s.contains("./.github/scripts/windows-desktop-smoke.ps1 -Installer")
+    });
+    assert!(build_at < smoke_at && smoke_at < older_at);
+    assert_eq!(step_value(&steps[smoke_at], "if"), None);
+    assert!(
+        code(block)
+            .lines()
+            .any(|l| l.trim()
+                == "INSTALLER_VERSION: 0.0.0-windows-desktop-check.${{ github.run_id }}"),
+        "CI must inject a per-run sentinel version"
+    );
+    // release.yml publishes what `dot-agent-deck-*` and `desktop-bundle-*` match.
+    let names: Vec<String> = steps
+        .iter()
+        .filter(|s| step_uses(s).is_some_and(|u| u.starts_with("actions/upload-artifact@")))
+        .map(|s| {
+            s.lines()
+                .filter_map(|l| l.strip_prefix("          name: "))
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "ci-windows-desktop-installer-attempt-${{ github.run_attempt }}",
+            "ci-windows-desktop-update-test-attempt-${{ github.run_attempt }}",
+        ],
+        "the installers CI builds must have names no release job downloads"
+    );
+}
+
+/// Scenario: Reads the action that builds the Windows installer and checks it
+/// verifies the installer compiler and the WebView2 bootstrapper before it
+/// builds, injects the version and finds it in the bundled CLI, and has no step
+/// that can be skipped or ignored.
+#[test]
+fn the_windows_installer_build_checks_what_it_downloads_and_the_version() {
+    assert_windows_desktop_action(&read_repo_file(WINDOWS_DESKTOP_ACTION));
+}
+
+/// Scenario: Reads the action that fetches Microsoft's console and checks it
+/// takes the pinned package and only files Microsoft signed, in a step that
+/// cannot be skipped or ignored.
+#[test]
+fn the_windows_console_is_the_pinned_one_and_signed() {
+    assert_windows_console_action(&read_repo_file(WINDOWS_CONSOLE_ACTION));
+}
+
+/// Scenario: Reads ci.yml and checks `build-windows-desktop` builds the
+/// installer through the shared action, tries it on the runner, updates an older
+/// test build to it, and keeps both under names no release job publishes.
+#[test]
+fn ci_builds_and_tries_the_windows_installer_and_publishes_nothing() {
+    assert_windows_desktop_job(&read_repo_file(".github/workflows/ci.yml"));
+}
+
+/// Every file below `dir`.
+fn files_below(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir).unwrap_or_else(|e| panic!("list {}: {e}", dir.display())) {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(files_below(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files
+}
+
+/// The name of the switch that makes a test build offer Windows builds.
+const WINDOWS_BUILDS_SEAM: &str = "\"DOT_AGENT_DECK_TEST_WINDOWS_BUILDS_PUBLISHED\"";
+
+/// Whether every use of [`WINDOWS_BUILDS_SEAM`] in `source` follows directly on a
+/// `cfg` for the `e2e` feature, and there is one.
+fn seam_is_test_only(source: &str) -> bool {
+    let lines: Vec<&str> = source.lines().map(str::trim).collect();
+    let uses: Vec<usize> = (0..lines.len())
+        .filter(|&i| lines[i].contains(WINDOWS_BUILDS_SEAM))
+        .collect();
+    !uses.is_empty()
+        && uses
+            .iter()
+            .all(|&i| i > 0 && lines[i - 1] == "#[cfg(feature = \"e2e\")]")
+}
+
+/// Scenario: Reads the updater and every workflow and action, and checks that the
+/// switch which makes a copy on Windows offer builds before any is published is
+/// compiled only with the `e2e` feature, that no other source file reads it, and
+/// that nothing but `build-windows-desktop` asks for an app with it.
+#[test]
+fn only_the_installer_test_can_make_windows_builds_look_published() {
+    let detect = read_repo_file("src/self_upgrade/detect.rs");
+    assert!(seam_is_test_only(&detect));
+    assert!(!seam_is_test_only(&replace_once(
+        &detect,
+        &format!("    #[cfg(feature = \"e2e\")]\n    if std::env::var_os({WINDOWS_BUILDS_SEAM})"),
+        &format!("    if std::env::var_os({WINDOWS_BUILDS_SEAM})"),
+    )));
+
+    let root = repo_root();
+    let mut readers = Vec::new();
+    let mut askers = Vec::new();
+    for dir in ["src", "desktop/src-tauri/src", ".github"] {
+        for path in files_below(&root.join(dir)) {
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let name = path.strip_prefix(&root).unwrap();
+            let name = name.to_string_lossy().replace('\\', "/");
+            if name.ends_with(".rs") && text.contains(WINDOWS_BUILDS_SEAM) {
+                readers.push(name);
+            } else if name.ends_with(".yml") && text.contains("test-inputs:") {
+                askers.push(name);
+            }
+        }
+    }
+    askers.sort();
+    assert_eq!(readers, ["src/self_upgrade/detect.rs"]);
+    assert_eq!(askers, [WINDOWS_DESKTOP_ACTION, ".github/workflows/ci.yml"]);
+}
+
+/// Scenario: Feeds the two guards above an action without the hash check, the
+/// signature check, the pinned compiler or the static C runtime, and a job with
+/// a publishable artifact name, a skippable smoke test and its own build, and
+/// checks each edit is rejected.
+#[test]
+fn the_windows_installer_guards_reject_mutations() {
+    let action = read_repo_file(WINDOWS_DESKTOP_ACTION);
+    let ci = read_repo_file(".github/workflows/ci.yml");
+    let build: &dyn Fn(&str) = &assert_windows_desktop_action;
+    let job: &dyn Fn(&str) = &assert_windows_desktop_job;
+    let console = read_repo_file(WINDOWS_CONSOLE_ACTION);
+    let fetch: &dyn Fn(&str) = &assert_windows_console_action;
+    let smoke = "      - name: Install, use, reinstall and uninstall it\n";
+    let cases = [
+        (
+            "NSIS unchecked",
+            replace_once(&action, "| sha256sum --check --strict", ">/dev/null"),
+            build,
+        ),
+        (
+            "NSIS not used",
+            replace_once(&action, "echo \"NSIS_PATH=", "echo \"UNUSED="),
+            build,
+        ),
+        (
+            "bootstrapper unchecked",
+            replace_once(&action, "$signer -cne 'Microsoft Corporation'", "$false"),
+            build,
+        ),
+        (
+            "static C runtime dropped",
+            replace_once(
+                &action,
+                "        RUSTFLAGS: -C target-feature=+crt-static\n",
+                "",
+            ),
+            build,
+        ),
+        (
+            "console package unchecked",
+            replace_once(&console, "$hash -ne $env:CONPTY_SHA256", "$false"),
+            fetch,
+        ),
+        (
+            "console files unsigned",
+            replace_once(&console, "$signedBy -cne 'Microsoft Corporation'", "$false"),
+            fetch,
+        ),
+        (
+            "console without its licence",
+            replace_once(
+                &action,
+                "\"windows/conpty-LICENSE.txt\": \"conpty-LICENSE.txt\"",
+                "",
+            ),
+            build,
+        ),
+        (
+            "test-only inputs by default",
+            replace_once(&action, "default: \"false\"", "default: \"true\""),
+            build,
+        ),
+        (
+            "test-only inputs always",
+            replace_once(
+                &action,
+                "        features=()\n",
+                "        features=(--features dot-agent-deck/e2e)\n",
+            ),
+            build,
+        ),
+        (
+            "test-only inputs unchecked",
+            replace_once(
+                &action,
+                "if [ \"$found\" != \"$expected\" ]; then",
+                "if false; then",
+            ),
+            build,
+        ),
+        (
+            "update to a test build",
+            replace_once(
+                &ci,
+                "          version: ${{ env.INSTALLER_VERSION }}\n",
+                "          version: ${{ env.INSTALLER_VERSION }}\n          test-inputs: \"true\"\n",
+            ),
+            job,
+        ),
+        (
+            "update test dropped",
+            replace_once(&ci, "windows-desktop-update.ps1 -From", "other.ps1 -From"),
+            job,
+        ),
+        (
+            "publishable artifact name",
+            replace_once(
+                &ci,
+                "name: ci-windows-desktop-installer-attempt-",
+                "name: desktop-bundle-windows-amd64-",
+            ),
+            job,
+        ),
+        (
+            "smoke test skippable",
+            replace_once(&ci, smoke, &format!("{smoke}        if: false\n")),
+            job,
+        ),
+        (
+            "shared build dropped",
+            ci.replacen(USES_WINDOWS_DESKTOP, "./.github/actions/other", 1),
+            job,
+        ),
+    ];
+    for (label, mutated, guard) in cases {
+        let rejected =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| guard(&mutated))).is_err();
+        assert!(rejected, "mutation accepted: {label}");
+    }
+}

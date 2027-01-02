@@ -445,7 +445,7 @@ fn sandbox_row(fixture: &Fixture) -> toml::Value {
     registry["remotes"][0].clone()
 }
 
-/// Scenario: Register a deck recorded as a Windows host (`platform = "windows-amd64"`) and run remote test through an ssh stand-in that plays a cmd.exe host whose deck relays to a sandbox daemon. The test runs `daemon proxy-stdio` on the host instead of opening an ssh tunnel, reports Reachable, exits 0, says `dot-agent-deck connect` reaches the deck while the desktop app cannot reach a Windows deck yet, and records no socket.
+/// Scenario: Register a Windows deck and run remote test through a cmd.exe SSH stand-in backed by a sandbox daemon. The command reaches it over proxy-stdio, reports success and its Dashboard availability without saying the desktop app cannot use it, and records no Unix socket.
 #[spec("remote/test/006")]
 #[test]
 fn remote_test_006_a_windows_host_is_reached_over_proxy_stdio() {
@@ -457,12 +457,12 @@ fn remote_test_006_a_windows_host_is_reached_over_proxy_stdio() {
     assert!(text.contains("remote test sandbox: Reachable"), "{text}");
     assert!(text.contains("dot-agent-deck connect sandbox"), "{text}");
     assert!(
-        text.contains("the desktop app cannot reach a Windows deck yet (#2829)"),
-        "{text}"
+        !text.contains("the desktop app cannot reach a Windows deck"),
+        "a reachable Windows deck must not be described as unavailable in the desktop app\n{text}"
     );
     assert!(
-        !text.contains("is on the desktop app's Dashboard"),
-        "a Windows deck was promised on the desktop app's Dashboard\n{text}"
+        text.contains("sandbox is on the desktop app's Dashboard"),
+        "the Windows deck should be offered on the Dashboard\n{text}"
     );
     fixture.assert_proxy_stdio_transport(&text);
     let row = sandbox_row(&fixture);
@@ -540,7 +540,7 @@ fn remote_test_009_a_legacy_row_on_a_windows_host_is_retried_and_recorded() {
     assert_eq!(output.status.code(), Some(0), "{text}");
     assert!(text.contains("remote test sandbox: Reachable"), "{text}");
     assert!(
-        text.contains("the desktop app cannot reach a Windows deck yet (#2829)"),
+        text.contains("sandbox is on the desktop app's Dashboard"),
         "{text}"
     );
 
@@ -669,7 +669,7 @@ fn remote_test_011_a_stale_unix_tag_on_a_windows_host_is_relearned() {
         "{text}"
     );
     assert!(
-        text.contains("the desktop app cannot reach a Windows deck yet (#2829)"),
+        text.contains("sandbox is on the desktop app's Dashboard"),
         "{text}"
     );
 
@@ -1048,4 +1048,82 @@ fn remote_test_019_a_daemon_that_never_answers_is_not_reported_as_absent() {
     assert!(!text.contains("nothing is listening"), "{text}");
     assert_eq!(fixture.registry(), before, "the deck list changed");
     fixture.assert_ssh_reaped();
+}
+
+/// Scenario: Register a deck whose `socket` is a nondefault named pipe and whose platform nobody recorded, as somebody writes it by hand, on a cmd.exe host with a running sandbox daemon answering only on that pipe. remote test points the host's deck at that pipe, reports Reachable, exits 0, and leaves the row as it was.
+#[spec("remote/test/020")]
+#[test]
+fn remote_test_020_a_pipe_without_a_platform_is_what_gets_tested() {
+    let daemon = common::spawn_daemon_serve(None, "0");
+    let registry =
+        format!("{SANDBOX_ROW}windows_binary = '{SCOOP_SHIM}'\nsocket = '{CUSTOM_ATTACH_PIPE}'\n");
+    let fixture = Fixture::windows_host_with(
+        &registry,
+        &WindowsHost {
+            attach_pipe: Some(CUSTOM_ATTACH_PIPE),
+            ..WindowsHost::cmd(&daemon.attach_socket, RemoteDeck::Current)
+        },
+    );
+    let before = fixture.registry();
+    let output = fixture.run("sandbox");
+    let text = output_text(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(text.contains("remote test sandbox: Reachable"), "{text}");
+    fixture.assert_proxy_stdio_transport(&text);
+    assert_eq!(fixture.registry(), before, "the deck list changed");
+    fixture.assert_ssh_reaped();
+}
+
+/// An ssh to a Linux host that hands the deck's `daemon proxy-stdio` line to a real POSIX shell, in `dir`, as sshd does, and names its platform. It opens no tunnel and answers nothing else.
+fn posix_shell_standin(dir: &Path) -> String {
+    format!(
+        r#"#!/bin/sh
+cd '{}' || exit 1
+for line; do :; done
+printf '%s\n' "$line" >> ssh-lines
+case "$line" in
+    'uname -s -m') echo 'Linux x86_64' ;;
+    *'daemon proxy-stdio'*) exec /bin/sh -c "$line" ;;
+    *) exit 1 ;;
+esac
+"#,
+        dir.display()
+    )
+}
+
+/// Scenario: Register a deck whose `socket` is a named pipe and whose platform nobody recorded, on a host that is really Linux and hands each command to its POSIX shell. A pipe holding a `$(…)` or backticks is refused, naming the character, before any ssh. One holding other shell characters reaches the shell inside its quotes: remote test learns that the host is Linux and fails. No command inside a pipe's name is run.
+#[spec("remote/test/021")]
+#[test]
+fn remote_test_021_nothing_in_a_pipe_runs_on_a_unix_host() {
+    for (pipe, refused) in [
+        (r"\\.\pipe\a$(touch ran)", Some("metacharacter '$'")),
+        (r"\\.\pipe\a`touch ran`", Some("metacharacter '`'")),
+        (r"\\.\pipe\a & touch ran; touch ran | (touch ran) 'b", None),
+    ] {
+        let registry = format!("{SANDBOX_ROW}socket = {}\n", toml::Value::from(pipe));
+        let fixture = Fixture::unix_host(&registry, Path::new("/nonexistent"), "Linux x86_64");
+        fs::write(&fixture.ssh, posix_shell_standin(fixture.root.path())).unwrap();
+        let output = fixture.run("sandbox");
+        let text = output_text(&output);
+        let lines = fs::read_to_string(fixture.root.path().join("ssh-lines")).unwrap_or_default();
+        assert!(
+            !fixture.root.path().join("ran").exists(),
+            "a command in the pipe's name was run: {pipe}\n{lines}\n{text}"
+        );
+        assert_ne!(output.status.code(), Some(0), "{pipe}\n{text}");
+        if let Some(character) = refused {
+            assert!(
+                text.contains("a named pipe whose name holds") && text.contains(character),
+                "{pipe}\n{text}"
+            );
+            assert_eq!(lines, "", "ssh ran for a refused row: {pipe}\n{text}");
+            assert_eq!(fixture.registry(), registry, "{pipe}");
+        } else {
+            assert!(
+                lines.contains(pipe) && lines.contains("uname -s -m"),
+                "the pipe never reached the host's shell: {lines}\n{text}"
+            );
+            assert!(text.contains("linux-amd64"), "{lines}\n{text}");
+        }
+    }
 }

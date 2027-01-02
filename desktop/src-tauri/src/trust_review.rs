@@ -256,8 +256,9 @@ pub(crate) fn older_deck_refusal(path: &str, orchestration: &str) -> String {
     ))
 }
 
-fn validate_target(path: &str, orchestration: &str) -> Result<(), String> {
-    validate_pasted_project_path(path)?;
+fn validate_target(deck_id: Option<&str>, path: &str, orchestration: &str) -> Result<(), String> {
+    let scope = crate::dto::DeckScope::resolve(deck_id)?;
+    validate_pasted_project_path(scope.endpoint(), path)?;
     if !is_valid_display_name(orchestration) {
         return Err(
             "orchestration name is invalid, oversized, empty, or contains control characters"
@@ -291,7 +292,7 @@ pub(crate) async fn project_trust_state_on(
     path: &str,
     orchestration: &str,
 ) -> Result<DesktopProjectTrust, String> {
-    validate_target(path, orchestration)?;
+    validate_target(deck_id, path, orchestration)?;
     let daemon = review_daemon(state, deck_id).await?;
     let answer = crate::daemon_bridge::bounded_reply(
         "ProjectTrustState",
@@ -317,13 +318,13 @@ pub(crate) async fn approve_project_trust_on(
     orchestration: &str,
     digest: &str,
 ) -> Result<DesktopProjectTrust, String> {
-    validate_target(path, orchestration)?;
     if digest.is_empty()
         || digest.chars().count() > DIGEST_MAX_CHARS
         || !digest.chars().all(|c| c.is_ascii_hexdigit())
     {
         return Err("the approval names no digest of the text that was shown".into());
     }
+    validate_target(deck_id, path, orchestration)?;
     let daemon = review_daemon(state, deck_id).await?;
     let answer = crate::daemon_bridge::bounded_reply(
         "ApproveProjectTrust",

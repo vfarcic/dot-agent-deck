@@ -229,7 +229,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
    * settings state instead of taking this one would re-create the bug.
    */
   const settings = useDesktopSettings(runtime);
-  useAppliedAppearance(settings);
+  useAppliedAppearance(settings, runtime.setWindowTheme);
   /* Issue #2075 — one OS notification per question left unanswered for the
      `[questions] notify` minutes, for every deck in the fleet, on every
      screen: which is why it is mounted here beside the settings it reads. */
@@ -1108,6 +1108,7 @@ function OverviewAgentPane({ brief, runtime, view, deck, agent, held, attached, 
       onTerminalInput={runtime.sendTerminalInput}
       onTerminalResize={runtime.resizeTerminal}
       appliedGeometry={runtime.appliedGeometry?.[boundAgentKey({ deckId: view.deckId, agentId: agent.id, incarnation: agent.incarnation })]}
+      terminalCut={runtime.terminalCuts?.[boundAgentKey({ deckId: view.deckId, agentId: agent.id, incarnation: agent.incarnation })]}
       onClose={onClose}
       stopContext={stopContext}
       generateConfig={generateConfig}
@@ -1160,7 +1161,7 @@ function AgentPaneFrame(tile: AgentTileProps) {
  * Called by the shell that owns the settings instance (`DeckShell`), not by a
  * screen, so a choice made in Settings applies at once on every screen.
  */
-function useAppliedAppearance(settings: DesktopSettingsState): void {
+function useAppliedAppearance(settings: DesktopSettingsState, setWindowTheme: DeckRuntimeState["setWindowTheme"]): void {
   useEffect(() => {
     // Issue #845: NOT before the mode is one somebody chose. Until then
     // `settings` holds the unread placeholder — mode "system" — and applying
@@ -1171,7 +1172,9 @@ function useAppliedAppearance(settings: DesktopSettingsState): void {
     // made before the read resolves must still apply on the click.
     if (!settings.chosen) return;
     applyAppearance(settings.settings.appearance.mode);
-  }, [settings.chosen, settings.settings.appearance.mode]);
+    // The title bar is the system's, which does not read the page (PRD #2829).
+    void setWindowTheme?.(settings.settings.appearance.mode).catch(() => undefined);
+  }, [setWindowTheme, settings.chosen, settings.settings.appearance.mode]);
 }
 
 /**

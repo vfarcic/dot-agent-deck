@@ -1,5 +1,6 @@
 import { ChevronDown, MessageSquare, Sparkles } from "lucide-react";
 
+import { commandsHere } from "../lib/cliProgram";
 import { OVERLAY_LAYER, useInertBackground, useOverlayStackEmpty } from "../hooks/useInertBackground";
 import { useMoreBelow } from "../hooks/useMoreBelow";
 import { useReminderKeys } from "../hooks/useReminderKeys";
@@ -73,7 +74,7 @@ export function WhatsNewDialog({ notes, onDismiss, onAsk }: { notes: WhatsNewNot
     <li key={index} className="whats-new-item">
       <span>{entry.text}</span>
       {entry.instead !== null && <span className="whats-new-instead">Instead: {entry.instead}</span>}
-      <span className="whats-new-docs">Docs: <code>dot-agent-deck docs {entry.page}</code></span>
+      <span className="whats-new-docs">Docs: <code>{commandsHere(`dot-agent-deck docs ${entry.page}`)}</code></span>
     </li>
   );
 

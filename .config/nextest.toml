@@ -1108,6 +1108,12 @@ success-output = "final"
 filter = 'test(windows_doorbell_017_the_deck_goes_by_what_this_windows_says_of_pastes)'
 success-output = "final"
 
+# PRD #2829: the same for the console the desktop app ships, and what each
+# console writes after a pane's size changed.
+[[profile.default.overrides]]
+filter = 'test(windows_doorbell_019_codex_gets_the_notice_on_the_shipped_console) | binary(windows_shipped_console)'
+success-output = "final"
+
 # Issue #3076: `build-macos` runs this tier with `--test-threads 6` on a
 # three-core runner, because most of its tests wait on timers and PTYs: at three
 # threads the run used about a third of the machine's CPU. The tests in these
@@ -1119,3 +1125,18 @@ success-output = "final"
 platform = 'cfg(target_os = "macos")'
 filter = 'binary(doorbell_evidence_state) | binary(doorbell_screen_profiles) | binary(codex_head_echo_evidence)'
 threads-required = 2
+
+# `tests/e2e_inbox_codex_live.rs` drives the real Codex, and each test asks the
+# model a probe question before it starts. All seven at once on 2026-12-30, on a
+# quiet 16-core machine: the probe alone ran past its 60 s ceiling in one, and
+# `codex_032_live_…`, which watches for 30 s and then waits up to 90 s for the
+# deck to ring again, was killed at 180 s in two runs of two, and passed alone in
+# 101 s. Two at a time, all seven passed, the longest in 131 s. So two run at a
+# time, and one has 300 s.
+[test-groups]
+codex-live = { max-threads = 2 }
+
+[[profile.default.overrides]]
+filter = 'binary(e2e_inbox_codex_live)'
+test-group = "codex-live"
+slow-timeout = { period = "60s", terminate-after = 5 }

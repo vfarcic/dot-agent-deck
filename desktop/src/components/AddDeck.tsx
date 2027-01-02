@@ -22,6 +22,7 @@
  * Settings → Daemons.
  */
 import { Play, Server, X } from "lucide-react";
+import { commandsHere } from "../lib/cliProgram";
 import { createContext, useEffect, useRef, useState } from "react";
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
 import { fleetLists, NEW_AGENT_APPEAR_TIMEOUT_MS } from "../lib/newAgent";
@@ -299,20 +300,20 @@ export function AddDeckDialog({
       }
       const { newAgentOptions, listDirectories } = runtime;
       if (!newAgentOptions || !listDirectories) {
-        setPhase({ kind: "blocked", message: "This window cannot ask the daemon which agents are installed. Run `dot-agent-deck remote setup` in a terminal instead." });
+        setPhase({ kind: "blocked", message: commandsHere("This window cannot ask the daemon which agents are installed. Run `dot-agent-deck remote setup` in a terminal instead.") });
         return;
       }
       try {
         const options = await newAgentOptions(deckId);
         if (cancelled) return;
         if (options.kind !== "deck" || !options.authoringKinds.includes(ADD_DECK_KIND)) {
-          setPhase({ kind: "blocked", message: "This machine's daemon is too old to start the agent that adds a deck. Upgrade the daemon (Upgrade on the Local daemon section of the Dashboard, or `dot-agent-deck daemon restart` in a terminal), then press Add a deck again." });
+          setPhase({ kind: "blocked", message: commandsHere("This machine's daemon is too old to start the agent that adds a deck. Upgrade the daemon (Upgrade on the Local daemon section of the Dashboard, or `dot-agent-deck daemon restart` in a terminal), then press Add a deck again.") });
           return;
         }
         const listing = await listDirectories(deckId);
         if (cancelled) return;
         if (listing.kind !== "listing") {
-          setPhase({ kind: "blocked", message: "This machine's daemon cannot say where its home directory is, so the agent cannot be started from here. Run `dot-agent-deck remote setup` in a terminal instead." });
+          setPhase({ kind: "blocked", message: commandsHere("This machine's daemon cannot say where its home directory is, so the agent cannot be started from here. Run `dot-agent-deck remote setup` in a terminal instead.") });
           return;
         }
         const target = { deckId, home: listing.path };
@@ -409,7 +410,7 @@ export function AddDeckDialog({
           <div className="add-deck-none" data-testid="add-deck-none">
             <p>No supported agent is installed on this machine.</p>
             <p>
-              <a href={INSTALL_DOCS_URL} target="_blank" rel="noreferrer" onClick={openDocs}>Install an agent</a> (see the installation docs), choose <strong>Other…</strong> to type the command that starts yours, or add the deck by hand in a terminal with <code>dot-agent-deck remote add &lt;name&gt; &lt;user@host&gt;</code>.
+              <a href={INSTALL_DOCS_URL} target="_blank" rel="noreferrer" onClick={openDocs}>Install an agent</a> (see the installation docs), choose <strong>Other…</strong> to type the command that starts yours, or add the deck by hand in a terminal with <code>{commandsHere("dot-agent-deck remote add <name> <user@host>")}</code>.
             </p>
           </div>
         )}

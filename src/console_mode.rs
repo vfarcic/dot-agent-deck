@@ -566,8 +566,13 @@ fn the_one_child(parent: u32, start: u64) -> Option<(u32, u64)> {
     }
     let mut children = children
         .into_iter()
-        // The console's own host is a child of whoever made the console.
-        .filter(|(pid, _)| !runs(*pid, "conhost"));
+        // The console's own host is a child of whoever made the console:
+        // Windows' own, or the one the desktop app ships.
+        .filter(|(pid, _)| {
+            !["conhost", "OpenConsole"]
+                .iter()
+                .any(|host| runs(*pid, host))
+        });
     children.next().filter(|_| children.next().is_none())
 }
 

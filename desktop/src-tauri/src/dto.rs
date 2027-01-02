@@ -1,10 +1,9 @@
-use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dot_agent_deck::agent_pty::{
     AgentRecord, TabMembership, clamp_pty_dims, is_valid_cwd, is_valid_display_name,
-    is_valid_orchestration_cwd, is_valid_pane_id_env,
+    is_valid_pane_id_env,
 };
 use dot_agent_deck::authoring_seeds::AuthoringKind;
 use dot_agent_deck::daemon_client::{Endpoint, Incarnation};
@@ -1697,7 +1696,6 @@ pub struct DesktopLaunchCleanupFailure {
 impl DesktopActionError {
     /// The sentence either variant carries.
     #[cfg(test)]
-    #[cfg(unix)]
     pub fn message(&self) -> &str {
         match self {
             Self::Message(message) => message,
@@ -1773,6 +1771,11 @@ pub struct TerminalAttachResult {
     pub applied_rows: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub applied_cols: Option<u16>,
+    /// PRD #2829 — how many bytes of the output, from its first, are the
+    /// daemon's replay, whose questions the terminal must not answer again.
+    /// Absent from a daemon that does not say, and on a reused session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replay_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1868,6 +1871,14 @@ fn display_only(identity: &str) -> String {
     safe_message(identity)
 }
 
+/// [`display_only`] for a path: without the `\\?\` a Windows daemon's canonical
+/// paths start with.
+fn display_path(path: &str) -> String {
+    display_only(&dot_agent_deck::platform::paths::without_verbatim_prefix(
+        path,
+    ))
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopResolvedProject {
@@ -1941,23 +1952,13 @@ pub(crate) fn map_resolved_project(project: ResolvedProject) -> DesktopResolvedP
     // the wrong label. The path itself is untouched by any of this — it is the
     // protocol identity and goes back to the daemon byte for byte.
     //
-    // PRD #819 Greptile P2(e): PLATFORM-AWARE, and it used to split on `/`
-    // alone. Project resolution is not refused on Windows — only
-    // `PrepareOrchestration` is, with `unsupported-platform`, because only its
-    // publish carries an owner-only guarantee it cannot deliver there. So a
-    // Windows client lists and resolves, and a canonical Windows path
-    // (`\\?\C:\Users\dev\project`) contains no `/` at all: the whole path
-    // fell through to the `unwrap_or` and the picker labelled the project with
-    // it. `Path::file_name` is the platform's own answer — under the Windows
-    // target it separates on `\` as well as `/` and understands the `\\?\`
-    // verbatim prefix, while on Unix it keeps a backslash as an ordinary
-    // filename byte, which is exactly what a Unix filename containing one means.
-    let basename = Path::new(project.path.as_str())
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(project.path.as_str());
+    // Read by the rules of the DECK's platform, which `std::path` does not know
+    // (PRD #2829): a Windows deck's `\\?\C:\Users\dev\project` is `project` in
+    // an app on Linux, and a backslash in a Linux folder's name is part of it.
+    let basename =
+        dot_agent_deck::platform::paths::base_name(&project.path).unwrap_or(project.path.as_str());
     DesktopResolvedProject {
-        display_path: display_only(&project.path),
+        display_path: display_path(&project.path),
         display_name: display_only(basename),
         path: project.path,
         orchestrations: project
@@ -1999,6 +2000,10 @@ pub enum DesktopDirectoryListing {
         /// what "up" sends. The webview never derives one by trimming `path`.
         #[serde(skip_serializing_if = "Option::is_none")]
         parent: Option<String>,
+        /// The roots of a Windows deck's other drives, at the root of one, which
+        /// the dialog offers where it has no parent to offer.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        drives: Vec<String>,
         entries: Vec<DesktopDirectoryEntry>,
         /// The daemon's entry cap or time budget cut the listing short.
         truncated: bool,
@@ -2056,11 +2061,15 @@ impl DesktopDirectoryListing {
         entries: impl IntoIterator<Item = (String, String, bool, bool)>,
         truncated: bool,
         in_git_repo: bool,
+        drives: Vec<String>,
     ) -> Self {
         Self::Listing {
-            display_path: display_only(&path),
+            // As a person knows it: a Windows daemon's canonical path starts
+            // with `\\?\`, which stays on `path` (PRD #2829).
+            display_path: display_path(&path),
             path,
             parent,
+            drives,
             entries: entries
                 .into_iter()
                 .map(
@@ -2206,10 +2215,11 @@ pub(crate) fn desktop_agent_registry() -> Vec<DesktopAgentOption> {
 /// It touches no filesystem, and it deliberately cannot: whether that path is a
 /// project is the daemon's answer, on the daemon's host. This rejects only what
 /// is malformed as a request — empty, relative, control-bearing, oversized —
-/// through the same `is_valid_orchestration_cwd` predicate the daemon validates
-/// the wire field with, so the two agree about what is even askable.
-pub(crate) fn validate_pasted_project_path(path: &str) -> Result<(), String> {
-    if !is_valid_orchestration_cwd(path) {
+/// by the rule of the machine `endpoint`'s daemon runs on
+/// ([`Endpoint::accepts_folder`], PRD #2829), which is the one the daemon
+/// validates the wire field with, so the two agree about what is even askable.
+pub(crate) fn validate_pasted_project_path(endpoint: &Endpoint, path: &str) -> Result<(), String> {
+    if !endpoint.accepts_folder(path) {
         return Err(
             "enter an absolute directory path, without control characters, that the daemon can see"
                 .into(),
@@ -2313,7 +2323,11 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
             detail: tool.detail.clone(),
         });
     let tool_count = live.map(|snapshot| snapshot.tool_count).unwrap_or(0);
-    let last_user_prompt = live.and_then(|snapshot| snapshot.last_user_prompt.clone());
+    // Issue #3116: on one line here, because the webview drops line breaks. A
+    // prompt folded from an event never passed the listing's own clean-up.
+    let last_user_prompt = live
+        .and_then(|snapshot| snapshot.last_user_prompt.as_deref())
+        .map(dot_agent_deck::untrusted_text::on_one_line);
     let write_lease = live
         .and_then(|snapshot| snapshot.live_target.as_ref())
         .map(|target| write_lease_name(&target.writable));
@@ -3865,7 +3879,6 @@ impl DeckScope {
     /// nothing to object to. A test about the boundary itself captures one of
     /// these and *then* moves the fleet.
     #[cfg(test)]
-    #[cfg(unix)]
     pub(crate) fn capturing(endpoint: Endpoint) -> Self {
         Self {
             endpoint,
@@ -4649,7 +4662,7 @@ mod tests {
         use crate::settings::{
             DesktopSettings, EndpointId, EndpointSettings, RemoteEndpointSettings, Selection,
         };
-        use dot_agent_deck::remote_tunnel::{Hostname, RemoteSocketPath};
+        use dot_agent_deck::remote_tunnel::{Hostname, RemoteAttachAddress};
 
         let id = EndpointId::parse("deck00000000000b").expect("a valid id");
         let mut row = RemoteEndpointSettings::new(
@@ -4658,7 +4671,7 @@ mod tests {
         );
         row.user = Some(dot_agent_deck::remote_tunnel::SshUser::parse("deploy").expect("user"));
         row.socket = Some(
-            RemoteSocketPath::parse("/run/user/1000/dot-agent-deck-attach.sock").expect("path"),
+            RemoteAttachAddress::parse("/run/user/1000/dot-agent-deck-attach.sock").expect("path"),
         );
         DesktopSettings {
             endpoints: Some(EndpointSettings {
@@ -4690,16 +4703,19 @@ mod tests {
     /// stores them together — a reader that got the two from different saves
     /// could show an unconfigured group for a deck that had just gained an
     /// address, beside the real group its new watcher emits.
+    ///
+    /// An app on Windows connects to that deck without a socket path (PRD
+    /// #2829), so there it is in both sets and nothing is unconfigured.
     #[test]
     fn the_wire_fleet_carries_the_unaddressed_deck_and_the_observed_set_does_not() {
         use crate::settings::{EndpointId, EndpointSettings, RemoteEndpointSettings, Selection};
-        use dot_agent_deck::remote_tunnel::{Hostname, RemoteSocketPath};
+        use dot_agent_deck::remote_tunnel::{Hostname, RemoteAttachAddress};
 
         let connectable = |index: usize, host: &str| {
             let id = EndpointId::parse(&format!("deck00000000000{index}")).expect("a valid id");
             let mut row =
                 RemoteEndpointSettings::new(id, Hostname::parse(host).expect("a valid host"));
-            row.socket = Some(RemoteSocketPath::parse("/run/deck.sock").expect("a path"));
+            row.socket = Some(RemoteAttachAddress::parse("/run/deck.sock").expect("a path"));
             row
         };
         let halfway = EndpointId::parse("halfway").expect("a valid id");
@@ -4726,9 +4742,10 @@ mod tests {
                 "the local deck, the two with an address, and the one without — the \
                  denominator the overview header states: {wire:?}"
             );
-            assert!(
+            assert_eq!(
                 wire.contains(&unconfigured_deck_id(&halfway)),
-                "the unaddressed deck is a member of the fleet: {wire:?}"
+                !cfg!(windows),
+                "a deck with no address is in the fleet as an unconfigured one: {wire:?}"
             );
             assert_eq!(
                 wire[0],
@@ -4737,11 +4754,16 @@ mod tests {
             );
             assert_eq!(
                 observed_decks().len(),
-                3,
-                "while the set that gets a watcher, a tunnel and a handshake is unchanged"
+                if cfg!(windows) { 4 } else { 3 },
+                "while the set that gets a watcher, a transport and a handshake holds \
+                 only the decks this app can reach"
             );
 
             let stated = unconfigured_fleet();
+            if cfg!(windows) {
+                assert!(stated.is_empty(), "nothing is unconfigured: {stated:?}");
+                return;
+            }
             assert_eq!(stated.len(), 1, "one deck to render as unconfigured");
             assert_eq!(stated[0].deck_id, unconfigured_deck_id(&halfway));
             assert_eq!(stated[0].label, "relay.example.com");
@@ -4764,7 +4786,7 @@ mod tests {
     fn the_wire_fleet_carries_each_remote_deck_s_name() {
         use crate::settings::{EndpointId, EndpointSettings, RemoteEndpointSettings, Selection};
         use dot_agent_deck::deck_list::DeckName;
-        use dot_agent_deck::remote_tunnel::{Hostname, RemoteSocketPath};
+        use dot_agent_deck::remote_tunnel::{Hostname, RemoteAttachAddress};
 
         let row = |id: &str, host: &str, name: Option<&str>, socket: bool| {
             let mut row = RemoteEndpointSettings::new(
@@ -4773,7 +4795,7 @@ mod tests {
             );
             row.name = name.map(|name| DeckName::parse(name).expect("a valid name"));
             if socket {
-                row.socket = Some(RemoteSocketPath::parse("/run/deck.sock").expect("a path"));
+                row.socket = Some(RemoteAttachAddress::parse("/run/deck.sock").expect("a path"));
             }
             row
         };
@@ -4815,19 +4837,28 @@ mod tests {
                 .filter(|(kind, _, _)| *kind == "remote")
                 .map(|(_, label, name)| (label.as_str(), name.as_deref()))
                 .collect();
+            // An app on Windows connects to the socketless deck too (PRD #2829).
+            let mut connectable = vec![
+                ("build-box.example.com", Some("build-box")),
+                ("plain.example.com", None),
+            ];
+            let mut socketless = vec![("relay.example.com", Some("relay"))];
+            if cfg!(windows) {
+                connectable.append(&mut socketless);
+            }
             assert_eq!(
-                remote,
-                [
-                    ("build-box.example.com", Some("build-box")),
-                    ("plain.example.com", None),
-                ],
+                remote, connectable,
                 "the label stays the address; the name rides beside it"
             );
 
             let unconfigured = unconfigured_fleet();
-            assert_eq!(unconfigured.len(), 1);
-            assert_eq!(unconfigured[0].label, "relay.example.com");
-            assert_eq!(unconfigured[0].name.as_deref(), Some("relay"));
+            assert_eq!(
+                unconfigured
+                    .iter()
+                    .map(|deck| (deck.label.as_str(), deck.name.as_deref()))
+                    .collect::<Vec<_>>(),
+                socketless
+            );
 
             let json = serde_json::to_value(observed_fleet_decks()).expect("serializes");
             let names: Vec<_> = json
@@ -4866,14 +4897,14 @@ mod tests {
     #[test]
     fn every_observed_deck_is_named_on_the_wire_before_it_reports() {
         use crate::settings::{EndpointId, EndpointSettings, RemoteEndpointSettings, Selection};
-        use dot_agent_deck::remote_tunnel::{Hostname, RemoteSocketPath};
+        use dot_agent_deck::remote_tunnel::{Hostname, RemoteAttachAddress};
 
         let id = EndpointId::parse("buildbox0000000").expect("a valid id");
         let mut row = RemoteEndpointSettings::new(
             id,
             Hostname::parse("build-box.example.com").expect("a valid host"),
         );
-        row.socket = Some(RemoteSocketPath::parse("/run/deck.sock").expect("a path"));
+        row.socket = Some(RemoteAttachAddress::parse("/run/deck.sock").expect("a path"));
         let settings = crate::settings::DesktopSettings {
             endpoints: Some(EndpointSettings {
                 remote: vec![row],
@@ -5008,6 +5039,9 @@ mod tests {
     /// The other fallback: a row that exists and has no socket path yet — the
     /// state M6 made a first-class answer so a half-configured deck is
     /// something the UI can explain rather than a save that refuses.
+    ///
+    /// An app on Windows needs no socket path (PRD #2829): it talks to that deck
+    /// and has nothing to explain.
     #[test]
     fn a_row_with_no_socket_path_falls_back_with_its_own_reason() {
         use crate::settings::{
@@ -5030,6 +5064,10 @@ mod tests {
         let (kind, _, fallback) =
             with_selection(&half_configured, || selection_fields(&selected_endpoint()));
 
+        if cfg!(windows) {
+            assert_eq!((kind, fallback), ("remote", None));
+            return;
+        }
         assert_eq!(kind, "local");
         let reason = fallback.expect("a socket-less row must be reported");
         assert!(
@@ -5054,14 +5092,14 @@ mod tests {
         use crate::settings::{
             DesktopSettings, EndpointId, EndpointSettings, RemoteEndpointSettings, Selection,
         };
-        use dot_agent_deck::remote_tunnel::{Hostname, RemoteSocketPath};
+        use dot_agent_deck::remote_tunnel::{Hostname, RemoteAttachAddress};
 
         let row = |id: &str, socket: &str| {
             let mut row = RemoteEndpointSettings::new(
                 EndpointId::parse(id).expect("a valid id"),
                 Hostname::parse("build-box").expect("a valid host"),
             );
-            row.socket = Some(RemoteSocketPath::parse(socket).expect("a valid remote socket"));
+            row.socket = Some(RemoteAttachAddress::parse(socket).expect("a valid remote socket"));
             row
         };
         DesktopSettings {
@@ -5701,6 +5739,19 @@ mod tests {
         assert_eq!(value["writeLease"], "write");
     }
 
+    /// Scenario (issue #3116): a prompt of three pasted lines reaches the
+    /// agent's tile as one line, with a space where each line ended.
+    #[test]
+    fn agent_mapping_keeps_the_lines_of_a_pasted_prompt_apart() {
+        let mut record = fixture_record();
+        record.live.as_mut().unwrap().last_user_prompt =
+            Some("first pasted line\nsecond pasted line\r\nthird pasted line".into());
+        assert_eq!(
+            map_agent(record).last_user_prompt.as_deref(),
+            Some("first pasted line second pasted line third pasted line")
+        );
+    }
+
     /// PRD #745 M9: the daemon's `last_activity_ms` reaches the webview as the
     /// same integer, under `lastActivityMs`, with no reformatting and no clamp.
     ///
@@ -6088,6 +6139,33 @@ mod tests {
         format!("/srv/pro{CONTROL}jects/api")
     }
 
+    /// Scenario: a Windows daemon lists the root of a drive. The path is shown
+    /// as a person knows it, what goes back to the daemon is its own spelling,
+    /// and the other drives reach the dialog. A Unix daemon's listing has
+    /// neither the prefix nor the drives.
+    #[test]
+    fn a_windows_listing_is_shown_without_its_prefix_and_carries_the_drives() {
+        let listing = |path: &str, drives: &[&str]| {
+            let drives = drives.iter().map(ToString::to_string).collect();
+            serde_json::to_value(DesktopDirectoryListing::listing(
+                path.into(),
+                None,
+                [],
+                false,
+                false,
+                drives,
+            ))
+            .expect("serialize")
+        };
+        let windows = listing(r"\\?\C:\", &[r"D:\"]);
+        assert_eq!(windows["path"], r"\\?\C:\");
+        assert_eq!(windows["displayPath"], r"C:\");
+        assert_eq!(windows["drives"], serde_json::json!([r"D:\"]));
+        let unix = listing("/", &[]);
+        assert_eq!(unix["displayPath"], "/");
+        assert!(unix.get("drives").is_none());
+    }
+
     /// Scenario: the daemon resolves a project whose canonical path carries a
     /// control character and whose config revision is echoed back on the
     /// launch. Both are identities; the basename shown beside them is not.
@@ -6360,7 +6438,7 @@ mod tests {
         use crate::settings::{
             DesktopSettings, EndpointId, EndpointSettings, RemoteEndpointSettings, Selection,
         };
-        use dot_agent_deck::remote_tunnel::{Hostname, RemoteSocketPath};
+        use dot_agent_deck::remote_tunnel::{Hostname, RemoteAttachAddress};
 
         let remote = hosts
             .iter()
@@ -6369,7 +6447,7 @@ mod tests {
                 let id = EndpointId::parse(&format!("deck00000000000{index}")).expect("a valid id");
                 let mut row =
                     RemoteEndpointSettings::new(id, Hostname::parse(host).expect("a valid host"));
-                row.socket = Some(RemoteSocketPath::parse("/run/deck.sock").expect("a path"));
+                row.socket = Some(RemoteAttachAddress::parse("/run/deck.sock").expect("a path"));
                 row
             })
             .collect();

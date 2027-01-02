@@ -1568,6 +1568,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml_edit",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

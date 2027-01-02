@@ -3617,7 +3617,7 @@ mod tests {
         }
         assert!(clean.binary.len() <= MAX_DECK_EXE_BYTES);
         assert!(
-            clean.binary.starts_with("/opt/old[2J/"),
+            clean.binary.starts_with("/opt/old[2J /"),
             "{}",
             &clean.binary[..20]
         );

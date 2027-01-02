@@ -1,5 +1,5 @@
 {
-  "note": "One table, two readers. desktop/src/lib/endpoints.test.ts asserts the webview's field predicates decide these verdicts; desktop/src-tauri/src/endpoint_field_parity.rs asserts the Deserialize impls of Hostname, SshUser, KeyPath, HostAlias and RemoteSocketPath decide the same ones. Rust is the authority: when the two disagree, the frontend moves. 'repeat' means the value repeated that many times, so a length bound can be pinned without a 4096-character literal. Empty values are deliberately absent - Rust refuses the empty string for all five types while the panel reads it as 'unset' and stores undefined, which is the single divergence and is pinned by its own test on each side.",
+  "note": "One table, two readers. desktop/src/lib/endpoints.test.ts asserts the webview's field predicates decide these verdicts; desktop/src-tauri/src/endpoint_field_parity.rs asserts the Deserialize impls of Hostname, SshUser, KeyPath, HostAlias and RemoteAttachAddress decide the same ones. Rust is the authority: when the two disagree, the frontend moves. 'repeat' means the value repeated that many times, so a length bound can be pinned without a 4096-character literal. 'acceptedOnWindows' is the verdict of a client on Windows where it differs: only a key file's path is read by this machine's rules. Empty values are deliberately absent - Rust refuses the empty string for all five types while the panel reads it as 'unset' and stores undefined, which is the single divergence and is pinned by its own test on each side.",
   "cases": [
     { "field": "host", "value": "build-box.example.com", "accepted": true, "why": "the Host field's own placeholder" },
     { "field": "host", "value": "[2001:db8::1]", "accepted": true, "why": "the bracketed IPv6 literal the field's own error text suggests" },
@@ -59,6 +59,13 @@
     { "field": "identity", "value": "/home/my keys/id", "accepted": false, "why": "whitespace is refused, which is the documented limitation of this field" },
     { "field": "identity", "value": "/home/vf/.ssh/id*", "accepted": false, "why": "'*' is refused by KeyPath's charset" },
     { "field": "identity", "value": "/home/vf/$USER/id", "accepted": false, "why": "'$' is a shell metacharacter, and nothing expands it here" },
+    { "field": "identity", "value": "C:\\Users\\dev\\.ssh\\id_ed25519", "accepted": false, "acceptedOnWindows": true, "why": "an absolute Windows path, which only ssh on Windows can open" },
+    { "field": "identity", "value": "C:/Users/dev/.ssh/id_ed25519", "accepted": false, "acceptedOnWindows": true, "why": "the same path with forward slashes" },
+    { "field": "identity", "value": "C:id_ed25519", "accepted": false, "why": "relative to the drive's working directory, which nobody chose" },
+    { "field": "identity", "value": "C:\\", "accepted": false, "why": "a drive names no file" },
+    { "field": "identity", "value": "C:\\keys\\id:rsa", "accepted": false, "why": "':' is only the drive separator" },
+    { "field": "identity", "value": "keys\\id_ed25519", "accepted": false, "why": "a relative path on either platform" },
+    { "field": "identity", "value": "C:\\Program Files\\id_ed25519", "accepted": false, "why": "whitespace is refused universally" },
 
     { "field": "jump", "value": "bastion", "accepted": true, "why": "a Host block name" },
     { "field": "jump", "value": "bastion.example.com", "accepted": true, "why": "a Host block may be named for its address" },
@@ -80,6 +87,22 @@
     { "field": "socket", "value": "/run/attach:sock", "accepted": false, "why": "-L is parsed by splitting on ':', so a colon would re-interpret the forward spec" },
     { "field": "socket", "value": "/run/~/attach.sock", "accepted": false, "why": "the remote side of -L gets no tilde expansion, so '~' is off the charset" },
     { "field": "socket", "value": "/run/attach sock", "accepted": false, "why": "whitespace is refused universally" },
-    { "field": "socket", "value": "/run/$XDG_RUNTIME_DIR/attach.sock", "accepted": false, "why": "'$' is a shell metacharacter, and the remote side of -L substitutes no environment" }
+    { "field": "socket", "value": "/run/$XDG_RUNTIME_DIR/attach.sock", "accepted": false, "why": "'$' is a shell metacharacter, and the remote side of -L substitutes no environment" },
+    { "field": "socket", "value": "\\\\.\\pipe\\dot-agent-deck-dev-attach", "accepted": true, "why": "a Windows daemon's named pipe" },
+    { "field": "socket", "value": "\\\\.\\PIPE\\deck", "accepted": true, "why": "Windows reads the prefix in any letter case" },
+    { "field": "socket", "value": "\\\\.\\pipe\\my deck (2) & more", "accepted": true, "why": "cmd.exe takes these as written inside quotes" },
+    { "field": "socket", "value": "\\\\.\\pipe\\", "accepted": false, "why": "a pipe with no name" },
+    { "field": "socket", "value": "\\\\server\\pipe\\deck", "accepted": false, "why": "a pipe on another machine, which the host's own deck would not be listening on" },
+    { "field": "socket", "value": "C:\\deck.sock", "accepted": false, "why": "a Windows file path is not a pipe" },
+    { "field": "socket", "value": "\\\\.\\pipe\\%USERNAME%", "accepted": false, "why": "cmd.exe expands '%' inside quotes too" },
+    { "field": "socket", "value": "\\\\.\\pipe\\a\"b", "accepted": false, "why": "a quote would end the quoted value" },
+    { "field": "socket", "value": "\\\\.\\pipe\\a!b", "accepted": false, "why": "cmd.exe can expand '!'" },
+    { "field": "socket", "value": "\\\\.\\pipe\\a$(id)", "accepted": false, "why": "a POSIX shell or PowerShell expands '$' inside double quotes" },
+    { "field": "socket", "value": "\\\\.\\pipe\\a`id`", "accepted": false, "why": "a POSIX shell runs what is between backticks, and PowerShell reads one as an escape" },
+    { "field": "socket", "value": "\\\\.\\pipe\\a\\b", "accepted": false, "why": "a pipe's name holds no further backslash" },
+    { "field": "socket", "value": "\\\\.\\pipe\\d\u00e9ck", "accepted": false, "why": "printable ASCII only" },
+    { "field": "socket", "value": "\\\\.\\pipe\\a\nb", "accepted": false, "why": "a line break would end the command" },
+    { "field": "socket", "value": "\\\\.\\pipe\\aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "accepted": false, "why": "257 bytes, one over what Windows allows a pipe's name" },
+    { "field": "socket", "value": "\\\\.\\pipe\\aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "accepted": true, "why": "exactly the 256 bytes Windows allows" }
   ]
 }

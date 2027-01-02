@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { reviewDeckChangedNotice } from "./projectTrust";
-import { isWindowsPath, windowsCommandWord } from "./windowsCommand";
+import { isWindowsPath, windowsCommandWord, pathName } from "./windowsCommand";
 
 const revoke = (project: string, orchestration: string) =>
   reviewDeckChangedNotice({ busy: true, view: { project, orchestration } }).detail;
@@ -51,6 +51,15 @@ describe("a command shown for a person on a Windows deck's host", () => {
   it("knows a Windows path by its drive or share", () => {
     expect(["C:\\a", "\\\\server\\share"].every(isWindowsPath)).toBe(true);
     expect(["/work/a b", "C:", "a\\b"].some(isWindowsPath)).toBe(false);
+  });
+
+  it("names a folder by the rules of the deck's platform", () => {
+    for (const [path, name] of [
+      ["/home/me/app", "app"], ["/home/me/a\\b", "a\\b"], ["/", ""],
+      ["C:\\Users\\me\\app", "app"], ["C:/Users/me/app", "app"], ["\\\\?\\C:\\Users\\me\\app\\", "app"],
+      ["\\\\server\\share\\app", "app"], ["\\\\?\\UNC\\server\\share\\app", "app"],
+      ["C:\\", ""], ["\\\\?\\C:\\", ""], ["\\\\server\\share", ""],
+    ]) expect(pathName(path)).toBe(name);
   });
 
   it("quotes the command that takes an approval back only for a Windows project", () => {

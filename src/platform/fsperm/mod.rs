@@ -34,9 +34,9 @@ mod windows;
 // property on Windows.
 #[cfg(unix)]
 pub use unix::{
-    bind_owner_only, create_owner_only_dir, ensure_owner_only_dir, set_create_mode_owner_only,
-    set_create_mode_owner_only_readable, set_endpoint_mode_owner_only, set_file_owner_only,
-    verify_endpoint_trusted,
+    bind_owner_only, create_owner_only_dir, endpoint_is_absent, ensure_owner_only_dir,
+    set_create_mode_owner_only, set_create_mode_owner_only_readable, set_endpoint_mode_owner_only,
+    set_file_owner_only, verify_endpoint_trusted,
 };
 // The Windows list carries extras with no Unix counterpart to export —
 // `pipe_security_descriptor` / `OwnedSecurityDescriptor` /
@@ -47,7 +47,7 @@ pub use unix::{
 // `metadata.uid()` comparison.
 #[cfg(windows)]
 pub use windows::{
-    OwnedSecurityDescriptor, create_owner_only_dir, ensure_owner_only_dir,
+    OwnedSecurityDescriptor, create_owner_only_dir, endpoint_is_absent, ensure_owner_only_dir,
     pipe_security_descriptor, set_create_mode_owner_only, set_create_mode_owner_only_readable,
     set_endpoint_mode_owner_only, set_file_owner_only, verify_endpoint_trusted,
     verify_file_owner_is_current_user, verify_object_owner_is_current_user,
@@ -328,6 +328,15 @@ pub(crate) const SITE_AUDIT: &[PermissionSite] = &[
         ),
     },
     PermissionSite {
+        function: "endpoint_is_absent",
+        unix: "lstat fails with ENOENT. Words an error verify_endpoint_trusted already refused; \
+               it admits nothing",
+        windows: WindowsCounterpart::Enforced(
+            "the guarded IpcClient::connect fails with ERROR_FILE_NOT_FOUND. Words an error \
+             verify_endpoint_trusted already refused; it admits nothing",
+        ),
+    },
+    PermissionSite {
         function: "verify_endpoint_trusted",
         unix: "lstat: is a socket (never a symlink), owned by our uid, mode 0o600 — out-of-band, \
                ahead of the connect. Since issue #1121 the connect itself is guarded too: a \
@@ -368,12 +377,13 @@ mod tests {
         let _: fn(&std::fs::File) -> std::io::Result<()> = set_file_owner_only;
         let _: fn(&Path) -> std::io::Result<()> = set_endpoint_mode_owner_only;
         let _: fn(&Path) -> Result<(), String> = verify_endpoint_trusted;
+        let _: fn(&Path) -> bool = endpoint_is_absent;
         #[cfg(unix)]
         let _: fn(&Path) -> std::io::Result<std::os::unix::net::UnixListener> = bind_owner_only;
 
         assert_eq!(
             SITE_AUDIT.len(),
-            8,
+            9,
             "every exported fsperm seam function needs exactly one audit row"
         );
         for site in SITE_AUDIT {

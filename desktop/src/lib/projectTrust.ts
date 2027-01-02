@@ -1,3 +1,4 @@
+import { commandsOnDeck } from "./cliProgram";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { plainPath } from "./displayText";
 import { startRefusalWords } from "./startRefusal";
@@ -337,7 +338,7 @@ export function reviewToken(review: Pick<ShownReview, "id" | "view">): string {
  * (a detail, because the toast clips its sentence and a clipped command is no
  * use).
  */
-export function reviewDeckChangedNotice(review: Pick<ShownReview, "busy" | "deckName"> & { view: Pick<ProjectTrustView, "project" | "orchestration"> }): { message: string; detail?: string } {
+export function reviewDeckChangedNotice(review: Pick<ShownReview, "busy" | "deckName"> & { target?: Pick<ProjectTrustTarget, "deckId"> } & { view: Pick<ProjectTrustView, "project" | "orchestration"> }): { message: string; detail?: string } {
   if (!review.busy) return { message: REVIEW_DECK_CHANGED };
   const deck = review.deckName === undefined ? "the daemon it was sent to" : `daemon ${review.deckName}`;
   const { project, orchestration } = review.view;
@@ -350,7 +351,7 @@ export function reviewDeckChangedNotice(review: Pick<ShownReview, "busy" | "deck
     // too, so there is none; a changed text voids this approval alone.
     detail: folder === undefined || name === undefined
       ? "to undo it, change a command or prompt of that orchestration in the project's .dot-agent-deck.toml on that daemon's host, and the daemon asks again before it starts it. No command is shown, because the project's folder or the orchestration's name is not safe to paste into a Windows terminal"
-      : `to undo it, run dot-agent-deck trust revoke ${folder} --orchestration ${name} on that daemon's host`,
+      : `to undo it, run ${commandsOnDeck("dot-agent-deck trust revoke", review.target?.deckId)} ${folder} --orchestration ${name} on that daemon's host`,
   };
 }
 
@@ -409,7 +410,7 @@ export function useProjectTrustReview(runtime: ProjectTrustRuntime) {
     } catch (cause) {
       return { kind: "refused", reason: `Nothing was started: the orchestration's approval could not be checked (${startRefusalWords(messageOf(cause))}).` };
     }
-    if (answer.kind === "unsupported") return { kind: "refused", reason: answer.reason };
+    if (answer.kind === "unsupported") return { kind: "refused", reason: commandsOnDeck(answer.reason, target.deckId) };
     const { kind: _kind, ...view } = answer;
     if (view.state === "approved") return { kind: "approved", view };
     if (!mounted.current) return { kind: "refused", reason: RUNTIME_CANNOT_REVIEW };
@@ -438,7 +439,7 @@ export function useProjectTrustReview(runtime: ProjectTrustRuntime) {
       const answer = await runtime.approveProjectTrust(asked.target, asked.view.digest);
       if (!still()) return;
       if (answer.kind === "unsupported") {
-        update({ ...asked, busy: false, error: answer.reason });
+        update({ ...asked, busy: false, error: commandsOnDeck(answer.reason, asked.target.deckId) });
         return;
       }
       const { kind: _kind, ...view } = answer;

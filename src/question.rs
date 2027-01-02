@@ -294,13 +294,28 @@ pub fn mint_question_id() -> String {
 }
 
 fn clean(raw: &str, max_bytes: usize, keep_newlines: bool) -> String {
-    let stripped = crate::untrusted_text::strip_control_and_bidi(raw, keep_newlines);
+    let stripped = if keep_newlines {
+        crate::untrusted_text::strip_control_and_bidi(raw, true)
+    } else {
+        crate::untrusted_text::one_safe_line(raw)
+    };
     crate::submitted_prompt::truncate_on_char_boundary(stripped.trim(), max_bytes)
 }
 
 fn clean_opt(raw: Option<String>, max_bytes: usize) -> Option<String> {
     raw.map(|s| clean(&s, max_bytes, false))
         .filter(|s| !s.is_empty())
+}
+
+/// An id of the agent's own: control and bidi characters are removed, blanks
+/// at its ends are trimmed, and one over [`MAX_LABEL_BYTES`] is cut. Unlike in
+/// text that is shown ([`clean`]), a line break does not become a space. The
+/// id on the agent's other events is compared as it was sent, so an id that
+/// this changes does not match it.
+fn clean_id(raw: &str) -> Option<String> {
+    let stripped = crate::untrusted_text::strip_control_and_bidi(raw, false);
+    let id = crate::submitted_prompt::truncate_on_char_boundary(stripped.trim(), MAX_LABEL_BYTES);
+    (!id.is_empty()).then_some(id)
 }
 
 impl PendingQuestion {
@@ -382,7 +397,7 @@ impl PendingQuestion {
             } else {
                 self.channel
             },
-            subagent_id: clean_opt(self.subagent_id, MAX_LABEL_BYTES),
+            subagent_id: self.subagent_id.as_deref().and_then(clean_id),
             revision: self.revision,
         })
     }
@@ -1448,6 +1463,16 @@ mod tests {
             subagent_id: None,
             revision: None,
         }
+    }
+
+    /// PRD #2829: a one-line field of several lines keeps its words apart.
+    #[test]
+    fn a_one_line_field_keeps_the_words_of_its_lines_apart() {
+        assert_eq!(
+            clean("Yes,\nand do not ask\n", 200, false),
+            "Yes, and do not ask"
+        );
+        assert_eq!(clean("first\nsecond", 200, true), "first\nsecond");
     }
 
     /// Scenario: A pending question with every optional field set is written

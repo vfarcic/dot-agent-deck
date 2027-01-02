@@ -28,7 +28,7 @@ use crate::platform::transport::{AttachTransport, TransportReadHalf, TransportWr
 use crate::remote_tunnel::{HostAlias, Hostname, KeyPath, RemoteSocketPath, SshUser};
 
 pub use crate::agent_pty::{
-    AgentRecord, TabMembership, validate_orchestration_surface, validate_tab_membership,
+    AgentRecord, TabMembership, validate_orchestration_surface, validate_reported_tab_membership,
 };
 use crate::daemon_protocol::{
     AttachRequest, AttachResponse, KIND_DETACH, KIND_EVENT, KIND_REQ, KIND_RESP, KIND_SHUTDOWN,
@@ -533,6 +533,26 @@ impl Endpoint {
         }
     }
 
+    /// Whether `path` is a whole path on the machine of this endpoint's daemon,
+    /// by that machine's rule and not by this one's (PRD #2829). The daemon
+    /// applies the same check to what it is sent.
+    pub fn accepts_folder(&self, path: &str) -> bool {
+        use crate::agent_pty::{
+            is_posix_absolute_path, is_valid_cwd, is_valid_orchestration_cwd, is_valid_reported_cwd,
+        };
+        match self {
+            Self::Local(_) => is_valid_orchestration_cwd(path),
+            Self::Remote(remote) => match &remote.route {
+                RemoteRoute::Proxy(route)
+                    if route.binary.shell() == crate::remote::RemoteShell::Cmd =>
+                {
+                    is_valid_reported_cwd(path)
+                }
+                _ => is_valid_cwd(path) && is_posix_absolute_path(path),
+            },
+        }
+    }
+
     /// How this endpoint is named in a message to the user. For a local deck
     /// that is its address, which is what the desktop's connection banner has
     /// always shown.
@@ -879,8 +899,8 @@ impl AsRef<Path> for LocalEndpoint {
 /// optional key *path*, optional jump-host *name*. `remotes.toml` has proved
 /// that sufficient since PRD #76.
 ///
-/// [`Self::socket`] is the one field the PRD's list did not anticipate, and it
-/// is required rather than derived; [`crate::remote_tunnel::RemoteSocketPath`]
+/// A tunnel's socket ([`Self::attach_address`]) is the one field the PRD's list
+/// did not anticipate, and it is required rather than derived; [`crate::remote_tunnel::RemoteSocketPath`]
 /// records why OpenSSH leaves us no way to compute it from here.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RemoteEndpoint {
@@ -893,7 +913,35 @@ pub struct RemoteEndpoint {
     key: Option<KeyPath>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     jump: Option<HostAlias>,
-    socket: RemoteSocketPath,
+    #[serde(rename = "socket")]
+    route: RemoteRoute,
+}
+
+/// How a client reaches the daemon once it can reach the host (PRD #2829).
+///
+/// Part of a deck's identity, so changing the route restarts the connection.
+/// Only what the route uses is in it: a tunnelled deck does not carry its
+/// recorded binary, so recording one does not disturb a connection that never
+/// runs it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RemoteRoute {
+    /// `ssh -N -L` to this socket on the host: a Unix client and a Unix host.
+    Tunnel(RemoteSocketPath),
+    /// `ssh <host> dot-agent-deck daemon proxy-stdio`, one per connection:
+    /// either side is Windows, which has no Unix socket to forward.
+    Proxy(ProxyRoute),
+}
+
+/// What `daemon proxy-stdio` is run with on the host.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ProxyRoute {
+    /// Where that host's daemon attaches, when the row records it. Without
+    /// one the host's own deck resolves its default endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attach: Option<crate::remote_tunnel::RemoteAttachAddress>,
+    /// The deck to run there. Its variant also says which shell the host has.
+    pub binary: crate::remote::RemoteDeckBinary,
 }
 
 fn default_ssh_port() -> u16 {
@@ -913,13 +961,18 @@ impl RemoteEndpoint {
     /// A remote deck at `host`, reached on the default ssh port, whose daemon
     /// listens on `socket` over there.
     pub fn new(host: Hostname, socket: RemoteSocketPath) -> Self {
+        Self::with_route(host, RemoteRoute::Tunnel(socket))
+    }
+
+    /// A remote deck at `host`, reached on the default ssh port by `route`.
+    pub fn with_route(host: Hostname, route: RemoteRoute) -> Self {
         Self {
             host,
             user: None,
             port: crate::remote::DEFAULT_SSH_PORT,
             key: None,
             jump: None,
-            socket,
+            route,
         }
     }
 
@@ -970,9 +1023,19 @@ impl RemoteEndpoint {
         self.jump.as_ref()
     }
 
-    /// The daemon's attach socket path **on the remote host**.
-    pub fn socket(&self) -> &RemoteSocketPath {
-        &self.socket
+    /// How this deck's daemon is reached.
+    pub fn route(&self) -> &RemoteRoute {
+        &self.route
+    }
+
+    /// Where the daemon attaches **on the remote host**: a socket path or a
+    /// named pipe. `None` when the row records none and the host's own deck
+    /// resolves it.
+    pub fn attach_address(&self) -> Option<&str> {
+        match &self.route {
+            RemoteRoute::Tunnel(socket) => Some(socket.as_str()),
+            RemoteRoute::Proxy(proxy) => proxy.attach.as_ref().map(|attach| attach.as_str()),
+        }
     }
 
     /// Everything `ssh` needs to reach this deck's host, with the attach socket
@@ -1251,14 +1314,6 @@ pub async fn issue_command<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
 /// 64 KiB is far above any real first prompt yet bounds the worst case.
 const MAX_FIRST_PROMPT_BYTES: usize = 65536;
 
-/// Drop ASCII/Unicode control characters from a daemon-supplied string so no
-/// raw control byte (ANSI escape, NUL, DEL, C1) survives into a rendered cell.
-/// Mirrors the `char::is_control` policy `login_shell` / the build-handshake
-/// render seam apply elsewhere on untrusted wire input.
-fn strip_control_chars(s: &str) -> String {
-    s.chars().filter(|c| !c.is_control()).collect()
-}
-
 /// Truncate `s` to at most `max_bytes`, snapping back to the nearest char
 /// boundary so a multi-byte UTF-8 sequence is never split.
 fn clamp_bytes(mut s: String, max_bytes: usize) -> String {
@@ -1308,7 +1363,7 @@ pub struct AgentListing {
 /// or older daemon could still echo an untrusted record. Two scrubs:
 ///
 /// - `tab_membership`: clamped to `None` if the embedded `name` fails
-///   [`validate_tab_membership`] (logged via `tracing::warn!` — the agent is
+///   [`validate_reported_tab_membership`] (logged via `tracing::warn!` — the agent is
 ///   real, we just don't trust the bucketing hint).
 /// - `display_name` (issue #833): scrubbed of control characters AND bidi
 ///   overrides and clamped to [`crate::agent_pty::DISPLAY_NAME_MAX_LEN`] via
@@ -1341,7 +1396,8 @@ pub struct AgentListing {
 /// `is_valid_display_name`'s did before issue #833 — `U+202E` is three bytes
 /// each above `0x20`. Deliberately out of scope for #833, which names two
 /// seams, and stated here rather than left for the next reader to rediscover.
-/// - `live` snapshot (PRD #162): control bytes are stripped from
+/// - `live` snapshot (PRD #162): prompts are put on one line
+///   ([`crate::untrusted_text::on_one_line`]), control bytes are stripped from
 ///   `last_user_prompt`, every `first_prompts` entry, and `active_tool.name` /
 ///   `.detail`, and each of those strings is length-bounded to
 ///   [`MAX_FIRST_PROMPT_BYTES`]; `first_prompts` is additionally clamped to at
@@ -1382,7 +1438,7 @@ fn sanitize_record_tab_membership(rec: &mut AgentRecord) {
 
     if let Some(tm) = rec.tab_membership.take() {
         let name_len = tm.name().len();
-        match validate_tab_membership(tm) {
+        match validate_reported_tab_membership(tm) {
             Some(v) => rec.tab_membership = Some(v),
             None => {
                 tracing::warn!(
@@ -1396,19 +1452,31 @@ fn sanitize_record_tab_membership(rec: &mut AgentRecord) {
 
     if let Some(live) = rec.live.as_mut() {
         if let Some(prompt) = live.last_user_prompt.as_mut() {
-            *prompt = clamp_bytes(strip_control_chars(prompt), MAX_FIRST_PROMPT_BYTES);
+            *prompt = clamp_bytes(
+                crate::untrusted_text::start_on_one_line(prompt, MAX_FIRST_PROMPT_BYTES),
+                MAX_FIRST_PROMPT_BYTES,
+            );
         }
         if let Some(tool) = live.active_tool.as_mut() {
-            tool.name = clamp_bytes(strip_control_chars(&tool.name), MAX_FIRST_PROMPT_BYTES);
+            tool.name = clamp_bytes(
+                crate::untrusted_text::start_on_one_line(&tool.name, MAX_FIRST_PROMPT_BYTES),
+                MAX_FIRST_PROMPT_BYTES,
+            );
             if let Some(detail) = tool.detail.as_mut() {
-                *detail = clamp_bytes(strip_control_chars(detail), MAX_FIRST_PROMPT_BYTES);
+                *detail = clamp_bytes(
+                    crate::untrusted_text::start_on_one_line(detail, MAX_FIRST_PROMPT_BYTES),
+                    MAX_FIRST_PROMPT_BYTES,
+                );
             }
         }
         // Clamp the count first, then scrub + length-bound each survivor so we
         // never waste work scrubbing entries we're about to drop.
         live.first_prompts.truncate(crate::state::MAX_FIRST_PROMPTS);
         for prompt in live.first_prompts.iter_mut() {
-            *prompt = clamp_bytes(strip_control_chars(prompt), MAX_FIRST_PROMPT_BYTES);
+            *prompt = clamp_bytes(
+                crate::untrusted_text::start_on_one_line(prompt, MAX_FIRST_PROMPT_BYTES),
+                MAX_FIRST_PROMPT_BYTES,
+            );
         }
     }
 }
@@ -1965,6 +2033,10 @@ pub struct DaemonClient {
     /// start the daemon never received (nothing to wait for) from one it may
     /// still be carrying out.
     start_sent: Option<Arc<AtomicBool>>,
+    /// PRD #2829: every connection is an `ssh … daemon proxy-stdio` child this
+    /// opens, rather than a connect to [`Self::socket_path`], which is then
+    /// only a label.
+    proxy: Option<crate::proxy_transport::ProxyConnector>,
 }
 
 /// A client's own verdict on a `Hello` reply that already names this binary's
@@ -1991,6 +2063,7 @@ impl DaemonClient {
             admission: None,
             bound: None,
             start_sent: None,
+            proxy: None,
         }
     }
 
@@ -2013,6 +2086,7 @@ impl DaemonClient {
             admission: None,
             bound: None,
             start_sent: None,
+            proxy: None,
         })
     }
 
@@ -2047,7 +2121,26 @@ impl DaemonClient {
             admission: None,
             bound: None,
             start_sent: None,
+            proxy: None,
         }
+    }
+
+    /// A client for a deck reached through `daemon proxy-stdio` (PRD #2829):
+    /// each connection it opens is an ssh child of `connector`'s. There is no
+    /// address on this machine, so [`Self::socket_path`] is a label and a
+    /// `stat` of it means nothing.
+    pub fn for_proxy(connector: crate::proxy_transport::ProxyConnector) -> Self {
+        Self {
+            socket_path: PathBuf::from(format!("ssh:{}", connector.deck())),
+            presence: EndpointPresence::Elsewhere,
+            proxy: Some(connector),
+            ..Self::new(PathBuf::new())
+        }
+    }
+
+    /// Open one connection for a caller that runs its own exchange on it.
+    pub async fn open(&self) -> io::Result<(TransportReadHalf, TransportWriteHalf)> {
+        self.connect().await
     }
 
     /// PRD #1105 — attach and claim focus as the client `client_id`.
@@ -2211,6 +2304,9 @@ impl DaemonClient {
     /// that flows, not what is underneath, and not the lifetime either (holding
     /// the connection open is M4).
     async fn connect(&self) -> io::Result<(TransportReadHalf, TransportWriteHalf)> {
+        if let Some(proxy) = &self.proxy {
+            return proxy.connect().await;
+        }
         Ok(IpcStream::connect(&self.socket_path)
             .await
             .map_err(|err| crate::platform::ipc::explain_refusal(err, &self.socket_path))?
@@ -5756,6 +5852,10 @@ impl DaemonClient {
         force: bool,
         legacy: bool,
     ) -> Result<crate::daemon_stop::CheckedStop, crate::daemon_stop::StopError> {
+        if let Some(proxy) = &self.proxy {
+            return crate::daemon_stop::stop_daemon_through(proxy, force, legacy, self.binding())
+                .await;
+        }
         crate::daemon_stop::stop_daemon_checked(
             &self.socket_path,
             self.presence,
@@ -5845,6 +5945,7 @@ impl DaemonClient {
             wr,
             viewer: resp.viewer,
             applied,
+            replay_bytes: resp.replay_bytes,
             incarnation,
         })
     }
@@ -6025,6 +6126,8 @@ pub struct AttachConnection {
     /// `KIND_GEOMETRY` frame, so a caller polling this after each read always
     /// has the grid the bytes it just received were written for.
     applied: Option<(u16, u16)>,
+    /// PRD #2829: see [`Self::replay_bytes`].
+    replay_bytes: Option<u64>,
     /// PRD #1666 part 2 (G-fix4): the daemon process that accepted this attach
     /// and issued [`Self::viewer`], from the `Hello` on its connection — what a
     /// later resize with that token, or an action on the attached agent, is
@@ -6075,6 +6178,13 @@ impl AttachConnection {
     /// last frame read through [`AttachConnection::next_output`].
     pub fn applied(&self) -> Option<(u16, u16)> {
         self.applied
+    }
+
+    /// PRD #2829 — how many bytes of the output, from its first, are the
+    /// daemon's replay of what the agent wrote before this attach. `None` from
+    /// a daemon that does not say.
+    pub fn replay_bytes(&self) -> Option<u64> {
+        self.replay_bytes
     }
 
     /// PRD #1666 part 2 (G-fix4): the daemon process that accepted this attach
@@ -6128,6 +6238,7 @@ impl AttachConnection {
                 wr,
                 viewer: None,
                 applied: None,
+                replay_bytes: None,
                 incarnation: None,
             },
             peer,
@@ -6417,6 +6528,42 @@ mod tests {
         )
     }
 
+    /// PRD #2829: a folder is judged by the rule of the machine its deck runs
+    /// on. A Windows deck takes a Windows path from an app on any system, a
+    /// Unix deck does not, and neither takes a relative one.
+    #[test]
+    fn a_folder_is_judged_by_the_rule_of_its_decks_machine() {
+        let host = || Hostname::parse("build-box").unwrap();
+        let through = |binary| {
+            Endpoint::Remote(RemoteEndpoint::with_route(
+                host(),
+                RemoteRoute::Proxy(ProxyRoute {
+                    attach: None,
+                    binary,
+                }),
+            ))
+        };
+        let windows = through(crate::remote::RemoteDeckBinary::WindowsDefault);
+        let unix = [
+            Endpoint::Remote(remote_deck()),
+            through(crate::remote::RemoteDeckBinary::DefaultInstall),
+        ];
+        for folder in [r"C:\Users\deck\my app", "D:/work"] {
+            assert!(windows.accepts_folder(folder), "{folder}");
+            for deck in &unix {
+                assert!(!deck.accepts_folder(folder), "{folder}");
+            }
+        }
+        for deck in unix.iter().chain([&windows]) {
+            for refused in ["repo", "~/repo", r"..\repo", "", "/home/a\nb"] {
+                assert!(!deck.accepts_folder(refused), "{refused:?}");
+            }
+        }
+        for deck in &unix {
+            assert!(deck.accepts_folder("/home/dev/app"));
+        }
+    }
+
     #[test]
     fn a_remote_endpoint_yields_no_local_endpoint() {
         let local = Endpoint::Local(LocalEndpoint::at("/tmp/attach.sock"));
@@ -6592,6 +6739,7 @@ mod tests {
             admission: None,
             bound: None,
             start_sent: None,
+            proxy: None,
         };
         assert!(
             pipe_client.ensure_socket_exists().is_ok(),
@@ -6609,6 +6757,7 @@ mod tests {
             admission: None,
             bound: None,
             start_sent: None,
+            proxy: None,
         };
         assert!(
             remote_client.ensure_socket_exists().is_ok(),
@@ -8884,6 +9033,7 @@ mod tests {
                                 truncated: false,
                                 options_applied: false,
                                 in_git_repo: false,
+                                drives: Vec::new(),
                             });
                             resp
                         }
@@ -10429,6 +10579,48 @@ start = true
         registry.close_agent(&id).unwrap();
     }
 
+    /// PRD #2829: an attach says how much of the output is the replay of what
+    /// the agent wrote before, and what the agent writes next is behind it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_attach_says_where_its_replay_ends() {
+        async fn output_until(conn: &mut AttachConnection, marker: &str) -> Vec<u8> {
+            let mut output = Vec::new();
+            while !String::from_utf8_lossy(&output).contains(marker) {
+                let next =
+                    tokio::time::timeout(std::time::Duration::from_secs(10), conn.next_output());
+                match next.await {
+                    Ok(Ok(Some(bytes))) => output.extend_from_slice(&bytes),
+                    other => panic!("no {marker} in {output:?}: {other:?}"),
+                }
+            }
+            output
+        }
+        let (_dir, path, registry) = spawn_test_server().await;
+        let client = DaemonClient::new(path);
+        let id = client
+            .start_agent(StartAgentOptions {
+                command: Some("stty -echo; echo BEFORE; cat".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let mut first = client.attach(&id).await.expect("attach");
+        output_until(&mut first, "BEFORE").await;
+
+        let mut second = client.attach(&id).await.expect("attach again");
+        let replay = second.replay_bytes().expect("the daemon says") as usize;
+        second.write_input(b"AFTER\n").await.unwrap();
+        let output = output_until(&mut second, "AFTER").await;
+        let (history, live) = output.split_at(replay);
+        assert!(String::from_utf8_lossy(history).contains("BEFORE"));
+        assert!(!String::from_utf8_lossy(history).contains("AFTER"));
+        assert!(String::from_utf8_lossy(live).contains("AFTER"));
+        assert!(!String::from_utf8_lossy(live).contains("BEFORE"));
+
+        registry.close_agent(&id).unwrap();
+    }
+
     /// PRD #1487: a synthetic daemon that answers `hello` with `hello` and
     /// counts every other frame by op, answering `restart-daemon` with an idle
     /// `Accepted`. Returns the socket, the server task and the op log.
@@ -11298,6 +11490,30 @@ start = true
         ok.display_name = Some("deployer".into());
         sanitize_record_tab_membership(&mut ok);
         assert_eq!(ok.display_name.as_deref(), Some("deployer"));
+    }
+
+    /// Issue #3116: a prompt of several lines keeps its words apart when the
+    /// listing is read, and loses its other control characters.
+    #[test]
+    fn sanitize_record_keeps_the_lines_of_a_prompt_apart() {
+        let snapshot: crate::state::SessionSnapshot = serde_json::from_value(serde_json::json!({
+            "status": "idle",
+            "tool_count": 0,
+            "first_prompts": ["one\r\ntwo"],
+            "last_user_prompt": "one\n\n\ttwo\u{1b}[31m three\n",
+            "active_tool": { "name": "Task", "detail": "first line\nsecond line" },
+        }))
+        .expect("a snapshot");
+        let mut rec: AgentRecord =
+            serde_json::from_value(serde_json::json!({ "id": "1", "rows": 24, "cols": 80 }))
+                .expect("a record");
+        rec.live = Some(snapshot);
+        sanitize_record_tab_membership(&mut rec);
+        let live = rec.live.expect("the snapshot is kept");
+        assert_eq!(live.last_user_prompt.as_deref(), Some("one two[31m three"));
+        assert_eq!(live.first_prompts, ["one two"]);
+        let tool = live.active_tool.expect("the tool is kept");
+        assert_eq!(tool.detail.as_deref(), Some("first line second line"));
     }
 
     #[test]

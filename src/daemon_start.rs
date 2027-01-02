@@ -90,6 +90,9 @@ pub const REMOTE_COMMAND_DEADLINE: Duration = Duration::from_secs(START_SSH_CONN
 /// needs a login to the host, never a credential delegated to it. The host key
 /// is held to the tunnel's policy, so a user `StrictHostKeyChecking accept-new`
 /// or `no` cannot have a check or start accept a key the tunnel then refuses.
+///
+/// Only the desktop app makes these sessions, so on Windows they are refused
+/// through a jump host, as its connection is ([`SystemSshExecutor::for_app`]).
 pub fn start_ssh_executor() -> SystemSshExecutor {
     SystemSshExecutor::with_keepalive(
         START_SSH_CONNECT_TIMEOUT,
@@ -98,6 +101,7 @@ pub fn start_ssh_executor() -> SystemSshExecutor {
     )
     .observing()
     .requiring_known_host_key()
+    .for_app()
 }
 
 /// Bound on one local socket check.
@@ -512,6 +516,13 @@ pub fn start_remote<E: SshExecutor>(deck: &RemoteDeck<E>, timing: StartTiming) -
     if let Err(error) = deck.port.start_detached() {
         let problem = match error {
             RemoteDaemonError::Ssh(ssh) => ssh_problem(&deck.host, &ssh),
+            // Refused here, before anything ran there: the refusal says what
+            // to do on that host instead, so it is the message.
+            RemoteDaemonError::NotSent(advice) => StartProblem::new(
+                StartFailure::StartFailed,
+                format!("Could not start the daemon on {}: {advice}.", deck.host),
+                None,
+            ),
             other => StartProblem::new(
                 StartFailure::StartFailed,
                 format!("Could not start the daemon on {}.", deck.host),
@@ -586,6 +597,12 @@ fn ssh_problem(host: &str, error: &SshError) -> StartProblem {
             ),
             None,
         ),
+        // The host was not asked anything, and the reason says what to do.
+        SshError::JumpHostRefused { reason, .. } => StartProblem::new(
+            StartFailure::HostUnreachable,
+            format!("The app does not connect to {host}: {reason}"),
+            None,
+        ),
         SshError::ConnectionRefused { .. } | SshError::Io { .. } | SshError::Other { .. } => {
             StartProblem::new(
                 StartFailure::HostUnreachable,
@@ -652,6 +669,17 @@ fn record_found(deck: &RemoteDeck<impl SshExecutor>) {
 /// both ways to install it rather than one.
 fn not_installed(deck: &RemoteDeck<impl SshExecutor>) -> StartProblem {
     let binary = deck.port.binary();
+    if deck.port.is_windows_host() {
+        return StartProblem::new(
+            StartFailure::NotInstalled,
+            format!(
+                "dot-agent-deck is not installed on {}. {}",
+                deck.host,
+                crate::remote_test::WINDOWS_INSTALL_ADVICE
+            ),
+            Some(format!("no deck binary at {binary}")),
+        );
+    }
     let detail = if deck.port.runs_default_install() {
         format!("no deck binary at {binary}, and no Homebrew install of dot-agent-deck")
     } else {
@@ -779,7 +807,9 @@ mod tests {
                 target: target.clone(),
                 detail: detail.clone(),
             }),
-            Err(SshError::Io { .. }) => panic!("the script does not use Io errors"),
+            Err(SshError::Io { .. } | SshError::JumpHostRefused { .. }) => {
+                panic!("the script does not use these errors")
+            }
         }
     }
 
@@ -935,6 +965,166 @@ mod tests {
             joined.contains("-p 2222 -i /home/me/.ssh/id_deck -J bastion -- deploy@build-box x"),
             "{joined}"
         );
+    }
+
+    /// An `ssh` that records the first argument of each call, and whose
+    /// `ssh -G` reports `proxyjump` when the user's config names `jump`.
+    fn recording_ssh(dir: &Path, jump: Option<&str>) -> (PathBuf, PathBuf) {
+        let log = dir.join("calls.log");
+        if cfg!(windows) {
+            let path = dir.join("ssh.cmd");
+            let jump = jump.map_or(String::new(), |jump| format!("& echo proxyjump {jump}"));
+            crate::test_isolation::write_script(
+                &path,
+                format!(
+                    "@>>\"{log}\" echo %1\r\n\
+                     @if \"%~1\"==\"-G\" (echo user dev{jump}& exit /b 0)\r\n\
+                     @exit /b 0\r\n",
+                    log = log.display()
+                ),
+            )
+            .unwrap();
+            return (path, log);
+        }
+        let path = dir.join("ssh");
+        let jump = jump.map_or(String::new(), |jump| format!("echo proxyjump {jump};"));
+        crate::test_isolation::write_script(
+            &path,
+            format!(
+                "#!/bin/sh\necho \"$1\" >> '{log}'\n\
+                 if [ \"$1\" = -G ]; then echo user dev; {jump} fi\nexit 0\n",
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        (path, log)
+    }
+
+    /// A deck on a Windows host, reached through `jump` when its row names one.
+    fn windows_host(jump: Option<&str>) -> RemoteEndpoint {
+        let endpoint = RemoteEndpoint::with_route(
+            Hostname::parse("build-box").unwrap(),
+            crate::daemon_client::RemoteRoute::Proxy(crate::daemon_client::ProxyRoute {
+                attach: None,
+                binary: RemoteDeckBinary::WindowsDefault,
+            }),
+        );
+        match jump {
+            Some(jump) => endpoint.with_jump(HostAlias::parse(jump).unwrap()),
+            None => endpoint,
+        }
+    }
+
+    /// Scenario (PRD #2829): from Windows, a deck's connection is refused
+    /// because of a jump host, once named by the deck's row and once only by the
+    /// ssh config. The check of why the deck is disconnected, Start, and each
+    /// part of an upgrade are then refused with the same sentence, and no ssh
+    /// connects anywhere: the recorded calls are `ssh -G` alone, or none.
+    #[test]
+    fn nothing_the_app_runs_from_windows_goes_through_a_jump_host() {
+        use crate::daemon_upgrade::{DaemonPort, Installer, SshInstaller, upgrade_ssh_executor};
+        for (row, config, named) in [
+            (Some("gate"), None, "the jump host gate"),
+            (None, Some("ops@bastion"), "the jump host ops@bastion"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (ssh, log) = recording_ssh(dir.path(), config);
+            let endpoint = windows_host(row);
+            let sentence =
+                format!("this ssh route goes through {named}, and from Windows DOT Deck does not");
+
+            #[cfg(windows)]
+            {
+                let connection = crate::proxy_transport::ProxyConnector::new(
+                    crate::remote_tunnel::SshProgram::at(ssh.clone()).unwrap(),
+                    &endpoint,
+                    "win".to_string(),
+                )
+                .unwrap();
+                let refused = tokio::runtime::Runtime::new()
+                    .unwrap()
+                    .block_on(connection.connect())
+                    .err()
+                    .expect("the connection is refused");
+                assert!(refused.to_string().contains(&sentence), "{refused}");
+            }
+
+            let deck = RemoteDeck::with_executor(
+                start_ssh_executor()
+                    .refusing_jump_hosts()
+                    .with_program(&ssh),
+                &endpoint,
+                None,
+            );
+            let reason = probe_remote(&deck);
+            assert!(
+                reason.summary("build-box").contains(&sentence),
+                "{reason:?}"
+            );
+            let start = start_remote(&deck, quick());
+            assert!(start.summary("build-box").contains(&sentence), "{start:?}");
+
+            let executor = || {
+                upgrade_ssh_executor()
+                    .refusing_jump_hosts()
+                    .with_program(&ssh)
+            };
+            let entry: RemoteEntry = serde_json::from_value(serde_json::json!({
+                "name": "win", "type": "ssh", "host": "build-box", "port": 22,
+                "version": "1.0.0", "added_at": "", "jump_host": row,
+            }))
+            .unwrap();
+            let installer = SshInstaller {
+                entry: entry.clone(),
+                remotes_path: dir.path().join("remotes.toml"),
+                executor: executor(),
+                no_install: false,
+                release_base: "http://127.0.0.1:9".to_string(),
+                out: RefCell::new(Box::new(std::io::sink())),
+            };
+            let install = installer.install("1.2.3").unwrap_err();
+            assert!(install.reason.contains(&sentence), "{}", install.reason);
+            let port = SshDaemonPort::for_entry(executor(), &entry);
+            let probe = DaemonPort::probe(&port).unwrap_err().to_string();
+            assert!(probe.contains(&sentence), "{probe}");
+            let restart = port.restart_installed(None, None).unwrap_err().to_string();
+            assert!(restart.contains(&sentence), "{restart}");
+
+            let calls = std::fs::read_to_string(&log).unwrap_or_default();
+            assert!(calls.lines().all(|first| first == "-G"), "{calls}");
+            assert_eq!(calls.is_empty(), row.is_some(), "{calls}");
+        }
+    }
+
+    /// Scenario (PRD #2829): the deck the app checks and starts, as the app makes
+    /// it, runs its commands with the app's jump-host check.
+    #[test]
+    fn the_deck_the_app_checks_and_starts_has_the_apps_jump_host_check() {
+        let deck = RemoteDeck::for_endpoint(&windows_host(None), None);
+        assert!(deck.port.executor().is_for_app());
+    }
+
+    /// Scenario: the same sessions from Windows with no jump host on the way.
+    /// Each is asked about first and then runs.
+    #[test]
+    fn a_session_from_windows_without_a_jump_host_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ssh, log) = recording_ssh(dir.path(), None);
+        let deck = RemoteDeck::with_executor(
+            start_ssh_executor()
+                .refusing_jump_hosts()
+                .with_program(&ssh),
+            &windows_host(None),
+            None,
+        );
+        let _ = deck.port.version();
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.lines().collect::<Vec<_>>(), ["-G", "-o"]);
     }
 
     /// Issue #1490 audit A1: the checks the desktop runs unattended and the

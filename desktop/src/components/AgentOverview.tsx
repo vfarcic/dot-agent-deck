@@ -7,6 +7,7 @@ import { modeScopedKey, type DesktopAgentDto } from "../lib/bridge";
 import { buildDashboardFilterHeader, clearDashboardFilter, clearDashboardFilterAndShowOverview, DASHBOARD_AGENT_TYPES, DASHBOARD_FILTER_TEXT_MAX, DASHBOARD_KINDS, DASHBOARD_STATUSES, dashboardFilterActive, filterDashboardAgents, removeDashboardFilterFacet, setDashboardFilter, useDashboardFilter, type DashboardFilter, type DashboardFilterFacts } from "../lib/dashboardFilter";
 import { reportRefusal, openAgentView, type AppControls, type AgentViewTarget } from "../lib/appControls";
 import { DECK_STATE_FALLBACK, deckUnavailableReason, isNewAgentShortcut } from "../lib/newAgent";
+import { keyPlatform } from "../lib/terminalKeys";
 import { ConfirmDialog, type ConfirmState } from "./ConfirmDialog";
 import { UpgradeDialog, type UpgradeTarget } from "./UpgradeDialog";
 import { UpgradeAllDialog } from "./UpgradeAllDialog";
@@ -1954,10 +1955,12 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
         // Issue #2436: the whole deck's roles, not only the rows a dashboard filter shows.
         setConfirm(stopAgentConfirmation(agent, deck.connection, runtime.runAction, undefined, runtime.previewWorktreeClose, orchestrationOf(agent, deck.agents.map(toOverviewAgent))));
       },
-      closeOrchestration: (group) => {
-        const deckId = group.agents[0]?.daemonId;
+      closeOrchestration: (shown) => {
+        const deckId = shown.agents[0]?.daemonId;
         const deck = deckId === undefined ? undefined : deckOf(deckId);
         if (deckId === undefined || !deck) return;
+        // The whole deck's roles, not only the rows a filter or Needs you only shows.
+        const group = groupAgents(deck.agents.map(toOverviewAgent)).find((whole) => whole.key === shown.key) ?? shown;
         const { title, body, label, roles } = orchestrationCloseOf(group, deck.connection);
         setConfirm({
           title: `Close ${title}?`,
@@ -2092,7 +2095,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
           // PRD #1790 review R10: a refusal stays in the dialog, as the TUI's
           // Stop shows it. The runtime files any other failure under its
           // global error.
-          return stopRefusalFrom(cause);
+          return stopRefusalFrom(cause, deckId, target.deckKind === "remote" ? deckName(target) : undefined);
         }
       },
     });
@@ -2179,7 +2182,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
                 <strong className={aggregate.decksUp === decks.length ? undefined : "count-failed"} title={decksUpTitle(aggregate.decksUp, decks.length)}>{aggregate.decksUp}/{decks.length}</strong>
               </OverviewInstrument>
             </DashboardCounters>
-            {newAgentAvailable && <button className="button primary compact" data-testid="overview-new-agent" aria-label="New agent" title="New agent (Ctrl+N / ⌘N)" onClick={() => overviewControls.openNewAgent(undefined)}><Plus size={14} /><span>New agent</span></button>}
+            {newAgentAvailable && <button className="button primary compact" data-testid="overview-new-agent" aria-label="New agent" title={`New agent (${keyPlatform() === "mac" ? "⌘N" : "Ctrl+N"})`} onClick={() => overviewControls.openNewAgent(undefined)}><Plus size={14} /><span>New agent</span></button>}
             {/* Issue #1600: shown while a remote deck runs an older daemon than this app, as each deck's own Upgrade is. */}
             {runtime.upgradeAll && runtime.decideUpgrade && upgradeAllOffered(decks.map((deck) => deck.snapshot.connection)) && <button type="button" className="button secondary compact" data-testid="overview-upgrade-all" aria-label="Upgrade all daemons" title="Upgrade every remote daemon older than this app" onClick={() => setUpgradeAllOpen(true)}><CircleArrowUp size={14} /><span>Upgrade all</span></button>}
             <DashboardFilterControls filter={filter} daemons={filterDaemons} />
@@ -2523,7 +2526,8 @@ function DeckGroup({ deck, now, columns, filtering, fleetSize, overrideError, st
   const titleId = useId();
   const sectionRef = useRef<HTMLElement>(null);
   const handleRef = useRef<HTMLButtonElement>(null);
-  const daemonMessage = connection.message ? displayText(connection.message, DISPLAY_LIMITS.message) : undefined;
+  // In full: a reason ends in what to do about it (PRD #2829).
+  const daemonMessage = connection.message ? displayText(connection.message, DISPLAY_LIMITS.detail) : undefined;
   /**
    * Whether the connection message says anything the lamp beside it does not
    * (PRD #745). A healthy connection's message is literally `Deck
@@ -2540,7 +2544,10 @@ function DeckGroup({ deck, now, columns, filtering, fleetSize, overrideError, st
    * exactly the branch that puts a message in `error`. So a naive "hide when
    * connected" is what this deliberately is not.
    */
-  const messageSaysSomethingNew = !deck.connected || connection.buildStampMismatchOnly === true;
+  const messageSaysSomethingNew = deck.connected
+    ? connection.buildStampMismatchOnly === true
+    // PRD #2829: with no daemon running, the note below already says it.
+    : connection.message === undefined || connection.message !== connection.disconnectedReason?.message;
   /**
    * Issue #801. Since the crate stopped refusing a daemon that names the same
    * release, the ordinary case is two builds from different commits connecting
@@ -2844,7 +2851,7 @@ function DaemonBody({ agents, sections, filtering, needsYouOnly, now, columns, c
     const offersStart = reason?.action === "start-daemon" && onStartDaemon !== undefined;
     return (
       <OverviewNote className={noteClass} testId="overview-disconnected" icon={<ShieldAlert size={24} />} title="Daemon disconnected">
-        <p>{reason ? displayText(reason.message, DISPLAY_LIMITS.message) : message ?? DECK_STATE_FALLBACK.disconnected}</p>
+        <p>{reason ? displayText(reason.message, DISPLAY_LIMITS.detail) : message ?? DECK_STATE_FALLBACK.disconnected}</p>
         <p className="overview-note-hint">Nothing can be said about the fleet until a daemon answers, so this list is blank rather than stale.{reason ? "" : " Start one, then reconnect."}</p>
         {/*
           PR #1623 review: the reason's sentence is the headline, and the

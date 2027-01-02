@@ -44,12 +44,12 @@
 //!    [`TransportWriteHalf::new`], rather than at every site that names the
 //!    half's type. (A generic version could carry the same bound; what the box
 //!    buys is that there is a single place to carry it.)
-//! 3. It makes the transports that *would* be genuine second implementors cheap
-//!    to add later without touching a signature: DECISION 1B (`proxy-stdio`,
-//!    whose remote half is [`crate::daemon_proxy_stdio`] and whose client is
-//!    not written yet — its halves are a child process's `ChildStdin`/`ChildStdout`,
-//!    see [`HalfCloseOnDrop`] for why that one is not merely a boxing question)
-//!    and a non-socket Windows path.
+//! 3. It made a genuine second implementor cheap to add without touching a
+//!    signature: DECISION 1B (`proxy-stdio`), whose remote half is
+//!    [`crate::daemon_proxy_stdio`] and whose client is
+//!    [`crate::proxy_transport`] (PRD #2829). Its halves are a child process's
+//!    pipes; see [`HalfCloseOnDrop`] for why that is not merely a boxing
+//!    question.
 //!
 //! # The half-close, which is the trap this module is shaped around
 //!
@@ -68,7 +68,8 @@
 //! in, and nothing about an `AsyncWrite` bound distinguishes the two. So the
 //! bound here is not `AsyncWrite`: [`TransportWriteHalf::new`] takes a
 //! [`HalfCloseOnDrop`], a marker whose `impl` sites are the places that have to
-//! argue the property. There are exactly two, one per IPC backend, and
+//! argue the property. There are three, one per IPC backend and the guarded
+//! half in [`crate::proxy_transport`], and
 //! `tokio::io::split`'s `WriteHalf` deliberately has no `impl` on Unix — so
 //! reintroducing the regression is a compile error rather than a silent
 //! behaviour change.
@@ -84,14 +85,11 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 /// A connection the attach protocol can run over.
 ///
-/// Implemented for [`crate::platform::ipc::IpcStream`], and — under PRD #741's
-/// DECISION 1A — **that is the only implementor M5 needs**. A remote deck is
-/// reached through an `ssh -N -L` forwarded Unix socket, which is an `IpcStream`
-/// like any other, so M5 adds no second `impl` here. Do not go looking for one:
-/// the seam exists so the client's long-lived structs stop *naming* the IPC
-/// backend's half types, not because a second backend is queued behind it. The
-/// candidates that would be a second implementor are both unwritten — DECISION
-/// 1B's `proxy-stdio` client and a non-socket Windows path.
+/// Implemented for [`crate::platform::ipc::IpcStream`]. A remote deck reached
+/// through an `ssh -N -L` forwarded Unix socket (PRD #741's DECISION 1A) is an
+/// `IpcStream` like any other. One reached through `daemon proxy-stdio`
+/// ([`crate::proxy_transport`]) has no `impl` either: its connector builds the
+/// two halves itself, because it also has to own the child they belong to.
 ///
 /// The contract is a **split**, not a stream, because every client call site
 /// splits immediately — see [`Self::split_transport`].
@@ -131,28 +129,19 @@ pub trait AttachTransport: Send + 'static {
 /// **And what this trait cannot check at all: a half that ends at a different
 /// machine than the daemon does.** The two answers above are both about *this*
 /// process's relationship to *the* peer, which holds while the write half is one
-/// end of a single connection. If PRD #741's deferred DECISION 1B
-/// (`proxy-stdio`) is ever picked up, that stops being true: its write half is
+/// end of a single connection. In a `proxy-stdio` connection the write half is
 /// the `ChildStdin` of a local `ssh` child, and
 /// `impl HalfCloseOnDrop for ChildStdin` **would compile while being wrong**.
 /// Dropping it closes the local child's stdin, which is a half-close of the
-/// *ssh hop*; the daemon at the far end sees EOF only if the remote
-/// `proxy-stdio` process notices its own stdin closing and propagates it as a
-/// half-close on the socket it holds. That is a property of a program on another
-/// host, and nothing here — not the type, not `Drop`, not the bound — can
-/// verify it. The remote program now exists ([`crate::daemon_proxy_stdio`], PRD
-/// #164): on a Unix far end it propagates the close as `SHUT_WR`
-/// (`remote/proxy-stdio/003`), and on a Windows far end, a named pipe with no
-/// half-close, it cannot, and keeps the connection open until the daemon closes
-/// it. So the answer depends on the far host's platform, which is one more
-/// reason no `impl` belongs here.
+/// *ssh hop*. A Unix far end passes that on to the daemon as `SHUT_WR`
+/// (`remote/proxy-stdio/003`); a Windows far end, a named pipe with no
+/// half-close, cannot, and the daemon would keep the session live while nothing
+/// local looked wrong.
 ///
-/// So for a cross-hop half an `impl` is an assertion about the **far end's**
-/// behaviour rather than about this type's drop glue, and it earns its place
-/// only once that propagation is implemented and tested end to end. Writing one
-/// because it compiles is how [`crate::platform::ipc`]'s recorded regression
-/// gets back in by a longer route: the client would close, the daemon would keep
-/// the session live, and nothing local would look wrong.
+/// So the `impl` for that transport is on a guard type,
+/// `crate::proxy_transport`'s write half, and rests on something this side does
+/// control: dropping the guard has the child ended within a fixed grace, which
+/// closes the daemon's connection whatever the far host is.
 pub trait HalfCloseOnDrop: AsyncWrite + Send + 'static {}
 
 /// Owned read half of an [`AttachTransport`].

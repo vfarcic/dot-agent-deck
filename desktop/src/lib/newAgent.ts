@@ -2,6 +2,7 @@ import type { AuthoringKind, ConnectionView, DaemonOrchestration, DeckDirectoryE
 import { DISPLAY_LIMITS, deckName, displayIdentity, displayText } from "./displayText";
 import { orchestrationTitle } from "./agentNames";
 import { sameIncarnation } from "./agentKey";
+import { pathName } from "./windowsCommand";
 
 /**
  * PRD #1223 M4/M5 — the rules of the New agent flow, kept out of the component
@@ -173,12 +174,12 @@ export function preselectedDeck(choices: readonly DeckChoice[], requested?: stri
 
 /**
  * The Name field's prefill: the last component of a path the DECK returned —
- * a label, never a path, and never sent back as one. Both separators are
- * accepted because the deck's platform need not be this one. The root, which
- * has no last component, gives an empty name, as the TUI's `file_name()` does.
+ * a label, never a path, and never sent back as one. Read by the rules of the
+ * deck's platform, which need not be this one. The root, which has no last
+ * component, gives an empty name, as the TUI's `file_name()` does.
  */
 export function directoryLabel(path: string): string {
-  return path.split(/[\\/]+/).filter(Boolean).at(-1) ?? "";
+  return pathName(path);
 }
 
 /**

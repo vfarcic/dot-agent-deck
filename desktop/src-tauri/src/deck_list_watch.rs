@@ -288,22 +288,13 @@ async fn run(app: AppHandle, started_with: Vec<RemoteEndpointSettings>) {
 mod tests {
     use super::*;
     use crate::settings::{EndpointId, Selection};
-    use dot_agent_deck::remote_tunnel::{Hostname, RemoteSocketPath, SshPort};
+    use dot_agent_deck::remote_tunnel::{Hostname, RemoteAttachAddress};
     use std::cell::RefCell;
     use std::collections::VecDeque;
 
     fn row(id: &str, host: &str) -> RemoteEndpointSettings {
-        RemoteEndpointSettings {
-            host: Hostname::parse(host).unwrap(),
-            id: EndpointId::parse(id).unwrap(),
-            identity: None,
-            jump: None,
-            name: None,
-            name_digest: None,
-            port: SshPort::parse(22).unwrap(),
-            socket: None,
-            user: None,
-        }
+        let id = EndpointId::parse(id).unwrap();
+        RemoteEndpointSettings::new(id, Hostname::parse(host).unwrap())
     }
 
     /// Issue #2663: a deck registered outside the app is a change; the same
@@ -323,7 +314,7 @@ mod tests {
 
         let mut with_socket = published.clone();
         with_socket[0].socket =
-            Some(RemoteSocketPath::parse("/run/user/1000/dot-agent-deck-attach.sock").unwrap());
+            Some(RemoteAttachAddress::parse("/run/user/1000/dot-agent-deck-attach.sock").unwrap());
         assert!(deck_rows_changed(&published, &with_socket));
     }
 

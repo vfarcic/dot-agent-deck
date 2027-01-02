@@ -32,9 +32,9 @@ use crate::daemon_protocol::{AttachResponse, RestartStopSet, RestartSuccessor};
 use crate::daemon_upgrade::{
     CLIENT_VERSION, DaemonPort, NotRestartedReason, PortError, RestartDecider, SshInstaller,
     UpgradeOffer, UpgradeOutcome, UpgradePlan, UpgradeProgress, UpgradeStage, upgrade_daemon,
-    upgrade_offer_against, upgrade_ssh_executor,
+    upgrade_offer_against,
 };
-use crate::remote::RemoteEntry;
+use crate::remote::{RemoteEntry, SystemSshExecutor};
 use crate::remote_daemon::SshDaemonPort;
 use crate::untrusted_text::{
     REMOTE_MESSAGE_MAX_BYTES, REMOTE_NAME_MAX_BYTES, display_line, display_message,
@@ -169,14 +169,23 @@ pub struct RemoteBatchDeck {
     /// Where the installer's step-by-step lines go: a terminal for the CLI,
     /// nowhere for a client that shows the stages itself.
     report: fn() -> Box<dyn Write>,
+    /// How each session to it is made:
+    /// [`crate::daemon_upgrade::upgrade_ssh_executor`], or the app's form of it.
+    ssh: fn() -> SystemSshExecutor,
 }
 
 impl RemoteBatchDeck {
-    pub fn new(entry: RemoteEntry, remotes_path: PathBuf, report: fn() -> Box<dyn Write>) -> Self {
+    pub fn new(
+        entry: RemoteEntry,
+        remotes_path: PathBuf,
+        ssh: fn() -> SystemSshExecutor,
+        report: fn() -> Box<dyn Write>,
+    ) -> Self {
         Self {
             entry,
             remotes_path,
             report,
+            ssh,
         }
     }
 
@@ -185,16 +194,22 @@ impl RemoteBatchDeck {
         &self.entry
     }
 
+    /// What runs this deck's commands.
+    pub fn ssh_executor(&self) -> SystemSshExecutor {
+        (self.ssh)()
+    }
+
     /// One deck per row of the deck list at `remotes_path`, in its order.
     pub fn from_deck_list(
         remotes_path: &std::path::Path,
+        ssh: fn() -> SystemSshExecutor,
         report: fn() -> Box<dyn Write>,
     ) -> Result<Vec<Self>, String> {
         let file = crate::remote::RemotesFile::load(remotes_path).map_err(|e| e.to_string())?;
         Ok(file
             .remotes
             .into_iter()
-            .map(|entry| Self::new(entry, remotes_path.to_path_buf(), report))
+            .map(|entry| Self::new(entry, remotes_path.to_path_buf(), ssh, report))
             .collect())
     }
 }
@@ -210,7 +225,7 @@ impl BatchDeck for RemoteBatchDeck {
     }
 
     fn check(&self) -> DeckCheck {
-        let port = SshDaemonPort::for_entry(upgrade_ssh_executor(), &self.entry);
+        let port = SshDaemonPort::for_entry(self.ssh_executor(), &self.entry);
         let probe = <SshDaemonPort<_> as DaemonPort>::probe(&port);
         check_from_probe(CLIENT_VERSION, probe, &|| {
             port.version().map_err(|failure| version_failure(&failure))
@@ -222,9 +237,13 @@ impl BatchDeck for RemoteBatchDeck {
         decider: &dyn RestartDecider,
         progress: &mut dyn FnMut(UpgradeProgress),
     ) -> UpgradeOutcome {
-        let installer =
-            SshInstaller::for_entry(&self.entry, self.remotes_path.clone(), (self.report)());
-        let port = SshDaemonPort::for_entry(upgrade_ssh_executor(), &self.entry);
+        let installer = SshInstaller::for_entry(
+            &self.entry,
+            self.remotes_path.clone(),
+            self.ssh_executor(),
+            (self.report)(),
+        );
+        let port = SshDaemonPort::for_entry(self.ssh_executor(), &self.entry);
         let plan = UpgradePlan {
             version: CLIENT_VERSION.to_string(),
             successor: RestartSuccessor::Installed,

@@ -44,6 +44,7 @@
 use std::io;
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -161,15 +162,32 @@ pub async fn connect(endpoint: &Path) -> Result<IpcStream, (u8, String)> {
 ///   half-close with no request; end of stdin after bytes were sent keeps the
 ///   connection open and keeps relaying the daemon's replies until it closes,
 ///   which it does after answering a request that asks for no follow-on. A
-///   pending reply is therefore delivered on both platforms.
+///   pending reply is therefore delivered on both platforms. It keeps relaying
+///   for at most [`DRAIN_WITHOUT_HALF_CLOSE`]: an event stream or a terminal
+///   attach never closes by itself, and a client that crashed would otherwise
+///   stay attached to the daemon for as long as the host runs (PRD #2829).
 /// - **A write to the daemon that fails** (it went away mid-request) is not
 ///   reported by itself: the read side then reaches the daemon's end and
 ///   decides. A failed read of stdin or write to stdout is an error.
-pub async fn relay<R, W, I, O>(
+pub async fn relay<R, W, I, O>(from_daemon: R, to_daemon: W, stdin: I, stdout: O) -> io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+    I: AsyncRead + Unpin,
+    O: AsyncWrite + Unpin,
+{
+    let drain = (!HALF_CLOSE).then_some(DRAIN_WITHOUT_HALF_CLOSE);
+    relay_draining(from_daemon, to_daemon, stdin, stdout, drain).await
+}
+
+/// [`relay`] for an endpoint that has a half-close (`drain` is `None`) or has
+/// none and is given `drain` to finish in.
+async fn relay_draining<R, W, I, O>(
     mut from_daemon: R,
     to_daemon: W,
     mut stdin: I,
     mut stdout: O,
+    drain: Option<Duration>,
 ) -> io::Result<()>
 where
     R: AsyncRead + Unpin,
@@ -221,13 +239,22 @@ where
         finished = &mut downstream => return finished,
         ended = &mut upstream => {
             let sent = ended?;
-            if !HALF_CLOSE && sent == 0 {
-                return Ok(());
+            if let Some(drain) = drain {
+                if sent == 0 {
+                    return Ok(());
+                }
+                return tokio::time::timeout(drain, downstream)
+                    .await
+                    .unwrap_or(Ok(()));
             }
         }
     }
     downstream.await
 }
+
+/// How long the daemon's bytes are still relayed after stdin ended, where the
+/// daemon cannot be told that it did. Longer than a client waits for a reply.
+const DRAIN_WITHOUT_HALF_CLOSE: Duration = Duration::from_secs(30);
 
 /// Whether dropping the write half closes only the direction toward the daemon.
 const HALF_CLOSE: bool = cfg!(unix);
@@ -256,6 +283,35 @@ mod tests {
         .expect("the relay ends when the daemon closes")
         .expect("no error");
         assert_eq!(out, b"reply");
+    }
+
+    /// PRD #2829: where the daemon cannot see that stdin ended, a stream it
+    /// never closes ends anyway once the drain runs out, and what the daemon
+    /// sent meanwhile is still delivered.
+    #[tokio::test(start_paused = true)]
+    async fn without_a_half_close_an_endless_stream_ends_after_the_drain() {
+        let (mut daemon_side, proxy_side) = tokio::io::duplex(1024);
+        let (from_daemon, to_daemon) = tokio::io::split(proxy_side);
+        let mut out = Vec::new();
+        let started = tokio::time::Instant::now();
+        let drain = Duration::from_secs(30);
+        let relayed = relay_draining(
+            from_daemon,
+            to_daemon,
+            &b"attach"[..],
+            &mut out,
+            Some(drain),
+        );
+        let daemon = async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            daemon_side.write_all(b"late output").await.unwrap();
+            // Still attached: the daemon closes nothing by itself.
+            daemon_side
+        };
+        let (relayed, _daemon_side) = tokio::join!(relayed, daemon);
+        relayed.expect("running out of drain is not an error");
+        assert_eq!(out, b"late output");
+        assert_eq!(started.elapsed(), drain);
     }
 
     /// A stdin read that fails is an error, not a clean end.

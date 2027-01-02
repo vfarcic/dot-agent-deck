@@ -17,7 +17,7 @@
  * `endpointValidationCases.json` lists values with the verdict each field owes
  * them, `endpoints.test.ts` asserts the predicate here agrees, and
  * `endpoint_field_parity.rs` asserts `Hostname`/`SshUser`/`KeyPath`/`HostAlias`/
- * `RemoteSocketPath`'s **deserializers** agree with the same rows. One file,
+ * `RemoteAttachAddress`'s **deserializers** agree with the same rows. One file,
  * two readers, in two languages; a drift on either side reddens a gate.
  *
  * That is stricter than the property M7 originally wrote down here, which was
@@ -41,9 +41,10 @@
  * halves of that are pinned by name in the two test files.
  */
 
-import type { EndpointSettingsDto, RemoteEndpointDto } from "./bridge";
-import { ALL_ENDPOINT_SELECTION, DEFAULT_SSH_PORT, LOCAL_ENDPOINT_SELECTION } from "./bridge";
+import type { EndpointSettingsDto, EndpointTestReportDto, RemoteEndpointDto } from "./bridge";
+import { ALL_ENDPOINT_SELECTION, DEFAULT_SSH_PORT, LOCAL_ENDPOINT_SELECTION, REMOTE_ADDRESS_FIELDS } from "./bridge";
 import { sanitizeText } from "./displayText";
+import { type KeyPlatform, keyPlatform } from "./terminalKeys";
 
 export { ALL_ENDPOINT_SELECTION, DEFAULT_SSH_PORT, LOCAL_ENDPOINT_SELECTION };
 
@@ -79,6 +80,12 @@ const MAX_JUMP_LENGTH = 253;
 
 /** `RemoteSocketPath`'s bound: what a Unix socket address can hold. */
 const MAX_SOCKET_LENGTH = 104;
+
+/** `RemoteAttachAddress`'s bound for a pipe: what Windows allows a pipe's whole name. */
+const MAX_PIPE_LENGTH = 256;
+
+/** What a Windows daemon's attach address starts with, in any letter case. */
+const PIPE_PREFIX = "\\\\.\\pipe\\";
 
 /**
  * Everything outside printable ASCII, as one range: `validate`'s five
@@ -214,11 +221,24 @@ export function userProblem(raw: string): FieldProblem {
  * real limitation and the deliberate side of the trade, since a space is the
  * first thing that goes wrong when a value is interpolated into a
  * `ProxyCommand`.
+ *
+ * On a Windows client a path may also start with a drive letter and hold `\`,
+ * as `KeyPath` allows there. The file is on this machine, so this machine's
+ * platform decides, never the deck's.
  */
-export function identityProblem(raw: string): FieldProblem {
+export function identityProblem(raw: string, client: KeyPlatform = keyPlatform()): FieldProblem {
   if (!raw) return undefined;
   const bounds = lengthAndDashProblem(raw, MAX_KEY_PATH_LENGTH, "A key path");
   if (bounds) return bounds;
+  if (client === "windows") {
+    const drive = /^[A-Za-z]:[\\/]./.test(raw);
+    const rest = drive ? raw.slice(2) : raw;
+    if (!/^[A-Za-z0-9._\-/~\\]+$/.test(rest)) {
+      return "A key path is letters, digits and “.”, “_”, “-”, “/”, “\\”, “~” — with no spaces.";
+    }
+    if (!drive && !raw.startsWith("/") && !raw.startsWith("~/")) return "A key path starts with a drive such as “C:\\”, or with “~/”.";
+    return undefined;
+  }
   if (universallyForbidden(raw) || !/^[A-Za-z0-9._\-/~]+$/.test(raw)) {
     return "A key path is letters, digits and “.”, “_”, “-”, “/”, “~” — with no spaces.";
   }
@@ -246,9 +266,25 @@ export function jumpProblem(raw: string): FieldProblem {
  * `RemoteSocketPath`. `:` is off the charset and that is load-bearing rather
  * than tidy: `-L` is parsed by splitting on `:`, so a colon here would silently
  * re-interpret the forward specification.
+ *
+ * Or, for a Windows daemon, a named pipe (`RemoteAttachAddress`): `\\.\pipe\`
+ * and a name of printable ASCII that every shell which may read it takes as
+ * written inside double quotes: `cmd.exe`, or a POSIX shell or PowerShell where
+ * the host is not the Windows one the pipe says.
  */
 export function socketProblem(raw: string): FieldProblem {
   if (!raw) return undefined;
+  if (raw.startsWith("\\\\")) {
+    if (raw.length > MAX_PIPE_LENGTH) return `A named pipe is at most ${MAX_PIPE_LENGTH} characters.`;
+    const name = raw.slice(PIPE_PREFIX.length);
+    if (raw.slice(0, PIPE_PREFIX.length).toLowerCase() !== PIPE_PREFIX || !name) {
+      return "A Windows daemon's socket is a named pipe such as \\\\.\\pipe\\dot-agent-deck.";
+    }
+    if (/[^\x20-\x7e]|["%!$`/\\]/.test(name)) {
+      return "A named pipe's name is printable ASCII without “\"”, “%”, “!”, “$”, “`”, “/” or a further “\\”.";
+    }
+    return undefined;
+  }
   const bounds = lengthAndDashProblem(raw, MAX_SOCKET_LENGTH, "A socket path");
   if (bounds) return bounds;
   if (universallyForbidden(raw) || !/^[A-Za-z0-9._\-/]+$/.test(raw)) {
@@ -362,6 +398,74 @@ export function endpointAddress(row: RemoteEndpointDto): string {
 export function describeEndpoint(row: RemoteEndpointDto): string {
   const name = row.name ? sanitizeText(row.name) : "";
   return name || endpointAddress(row);
+}
+
+/** Whether a platform the deck list records is Windows. */
+function isWindowsPlatform(platform: string | undefined): boolean {
+  return platform?.startsWith("windows-") ?? false;
+}
+
+/**
+ * Whether the row is a Windows host's. A named pipe says so by itself, for a
+ * row that records no platform (`RemoteEntry::host_platform`).
+ */
+function isWindowsRow(row: RemoteEndpointDto): boolean {
+  return row.platform ? isWindowsPlatform(row.platform) : row.socket?.startsWith("\\") ?? false;
+}
+
+/**
+ * `row` with what a Test connection learned about its host written in, or `row`
+ * itself when there is nothing new: the rule `remote test` records by
+ * (`apply_relearned`).
+ *
+ * A probe never overwrites a socket or a binary the row already has. The one
+ * thing it corrects is the platform, and a host that turned out to be the other
+ * kind takes the other kind's socket and Windows binary with it, since neither
+ * can be right there.
+ */
+export function rowWithLearned(row: RemoteEndpointDto, report: Pick<EndpointTestReportDto, "platform" | "windowsBinary" | "discoveredSocket">): RemoteEndpointDto {
+  let next = row;
+  if (report.platform && report.platform !== row.platform) {
+    next = { ...next, platform: report.platform };
+    if (isWindowsPlatform(report.platform) !== isWindowsRow(row)) next = { ...next, socket: undefined };
+    if (!isWindowsPlatform(report.platform)) next = { ...next, windows_binary: undefined };
+  }
+  if (report.windowsBinary && !next.windows_binary) next = { ...next, windows_binary: report.windowsBinary };
+  if (report.discoveredSocket && !next.socket) next = { ...next, socket: report.discoveredSocket };
+  return next;
+}
+
+/**
+ * Whether two versions of a row reach the same daemon in the same way, so that
+ * what a Test connection found for one holds for the other. The name does not
+ * count.
+ */
+export function sameConnection(left: RemoteEndpointDto, right: RemoteEndpointDto): boolean {
+  return REMOTE_ADDRESS_FIELDS.every((field) => (left[field] || undefined) === (right[field] || undefined));
+}
+
+/**
+ * `row` with the user's `change` in it, and without what was learned about its
+ * host when it now names another one: the rule the deck list saves by
+ * (`forget_install_if_moved`). A changed jump host can lead to another machine
+ * of the same name, so what a test can learn again goes there too.
+ *
+ * `test` is the last Test connection of this row. A socket it found goes with
+ * the host, while one the user typed stays, and where the edit leads back to
+ * what was tested, what the test learned is written in again.
+ */
+export function rowWithEdit(
+  row: RemoteEndpointDto,
+  change: Partial<RemoteEndpointDto>,
+  test?: { report: Pick<EndpointTestReportDto, "platform" | "windowsBinary" | "discoveredSocket">; holdsFor: RemoteEndpointDto[] },
+): RemoteEndpointDto {
+  let next = { ...row, ...change };
+  const moved = next.host.toLowerCase() !== row.host.toLowerCase() || (next.user || undefined) !== (row.user || undefined) || next.port !== row.port;
+  if (!moved && (next.jump || undefined) === (row.jump || undefined)) return next;
+  next = { ...next, platform: undefined, windows_binary: undefined };
+  if (moved) next = { ...next, binary: undefined };
+  if (test?.report.discoveredSocket && next.socket === test.report.discoveredSocket) next = { ...next, socket: undefined };
+  return test?.holdsFor.some((tested) => sameConnection(tested, next)) ? rowWithLearned(next, test.report) : next;
 }
 
 /** A blank row, ready for the user to fill in. */
@@ -522,6 +626,9 @@ function sameEndpointRow(left: RemoteEndpointDto, right: RemoteEndpointDto): boo
     && left.identity === right.identity
     && left.jump === right.jump
     && left.socket === right.socket
+    && left.platform === right.platform
+    && left.windows_binary === right.windows_binary
+    && left.binary === right.binary
     && (left.name ?? null) === (right.name ?? null);
 }
 
