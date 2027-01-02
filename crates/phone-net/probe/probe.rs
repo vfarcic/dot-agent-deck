@@ -6,7 +6,9 @@ use std::path::PathBuf;
 
 #[cfg(target_os = "macos")]
 use dot_agent_deck_phone_net::Check;
-use dot_agent_deck_phone_net::{FROM_DAEMON, Layers, Start, TO_DAEMON, command, prepare, spawn};
+use dot_agent_deck_phone_net::endpoint::Endpoint;
+use dot_agent_deck_phone_net::pipe::{Lockdown, Start};
+use dot_agent_deck_phone_net::{Confined, FROM_DAEMON, Layers, TO_DAEMON, command, prepare, spawn};
 
 use crate::{attempts, system};
 
@@ -57,12 +59,12 @@ fn phone_net() {
     }
     // SAFETY: the process was started for this. What ran before owns nothing.
     let prepared = unsafe { prepare() }.unwrap_or_else(|refusal| refusal.exit());
-    // As the real process will, so that its sockets are there to attack.
-    let runtime = (text("runtime") != "no").then(attempts::new_runtime);
-    // Found before the lockdown, which takes them away.
-    #[cfg(target_os = "macos")]
-    system::local_sockets();
     if text("mode") == "bare" {
+        // As the real process has, so that its sockets are there to attack.
+        let runtime = (text("runtime") != "no").then(|| {
+            let runtime = prepared.runtime_without_lockdown();
+            runtime.unwrap_or_else(|refusal| refusal.exit())
+        });
         attempts::run(&asked, runtime.as_ref());
         return finish();
     }
@@ -74,20 +76,52 @@ fn phone_net() {
         // SAFETY: the value is a local.
         assert_eq!(0, unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &none) });
     }
+    #[cfg(target_os = "macos")]
+    if let Some(which) = asked.get("give_back") {
+        system::give_back(which == "all");
+    }
     let state_dir = PathBuf::from(text("state_dir"));
-    let start = Start {
-        state_dir: &state_dir,
+    let wanted = Lockdown {
+        state_dir,
         relay_port: asked.get("relay_port").map(|p| p.parse().unwrap()),
     };
     let confined = match layers(&asked) {
-        Some(layers) => prepared.confine_in_part(&start, layers),
-        None => prepared.confine(&start),
+        Some(layers) => prepared.confine_in_part(&wanted, layers),
+        None => prepared.confine(&wanted),
     };
     let confined = confined.unwrap_or_else(|refusal| refusal.exit());
     let applied = confined.applied();
     say(&format!("ready {} {:?}", applied.landlock, applied.tcp));
-    attempts::run(&asked, runtime.as_ref());
+    // Kept: the attempts are made by a process that has it.
+    let _endpoint = asked.get("endpoint").map(|start| {
+        let start = serde_json::from_str(start).unwrap();
+        open_and_echo(&confined, &start, asked["echo"].parse().unwrap())
+    });
+    attempts::run(&asked, Some(confined.runtime()));
     finish();
+}
+
+/// Opens the iroh endpoint and sends back what comes, on so many connections.
+/// The real process does not carry streams yet.
+fn open_and_echo(confined: &Confined, start: &Start, connections: usize) -> Endpoint {
+    let endpoint = confined.runtime().block_on(Endpoint::open(confined, start));
+    let endpoint = endpoint.unwrap_or_else(|refusal| refusal.exit());
+    say("iroh");
+    for _ in 0..connections {
+        confined.runtime().block_on(echo(&endpoint));
+    }
+    endpoint
+}
+
+/// One connection with one stream, until the other side ends it.
+async fn echo(endpoint: &Endpoint) {
+    let incoming = endpoint.for_tests().accept().await.unwrap();
+    let connection = incoming.await.unwrap();
+    let (mut to, mut from) = connection.accept_bi().await.unwrap();
+    tokio::io::copy(&mut from, &mut to).await.unwrap();
+    to.finish().unwrap();
+    connection.closed().await;
+    say("echoed");
 }
 
 #[cfg(target_os = "linux")]

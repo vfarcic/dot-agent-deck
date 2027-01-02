@@ -1506,7 +1506,9 @@ jobs:
           sw_vers
           xcodebuild -version
           # As the deck will have it, without the test controls.
-          cargo build -p dot-agent-deck-phone-net --lib
+          cargo build -p dot-agent-deck-phone-net --lib --bin phone-net
+          mkdir -p target/without-controls
+          cp target/debug/phone-net target/without-controls/
           cargo build -p dot-agent-deck-phone-net --features test-controls
           built=$(otool -l target/debug/phone-net-probe | awk '/LC_BUILD_VERSION/ { found = 1 } found && $1 == "sdk" { print $2; exit }')
           echo "built with the macOS SDK $built"
@@ -1523,6 +1525,7 @@ jobs:
         env:
           # One test signals every process of the account.
           DOT_AGENT_DECK_DISPOSABLE_MACHINE: "1"
+          PHONE_NET_WITHOUT_CONTROLS: ${{ github.workspace }}/target/without-controls/phone-net
         run: |
           set -euo pipefail
           cargo test -p dot-agent-deck-phone-net --no-fail-fast -- --nocapture 2>&1 | tee "$RUNNER_TEMP/confinement.log"

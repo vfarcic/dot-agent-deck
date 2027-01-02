@@ -115,7 +115,10 @@ impl Run {
                 answers.insert("exec".to_owned(), Ok(()));
                 continue;
             }
-            let (name, answer) = line.rsplit_once(' ').unwrap();
+            // What the probe says beside the answers.
+            let Some((name, answer)) = line.rsplit_once(' ') else {
+                continue;
+            };
             let got = if answer == "ok" {
                 Ok(())
             } else {
@@ -234,6 +237,34 @@ fn echo(listeners: &[TcpListener], stopped: &PipeReader) {
             }
         }
     }
+}
+
+/// What the daemon sends for an iroh endpoint at 127.0.0.1, or for one with a
+/// relay at this port there.
+#[allow(dead_code, reason = "one of the tests that share this has its own")]
+pub fn start_frame(relay: Option<u16>) -> String {
+    use dot_agent_deck_phone_net::pipe::{Admit, Key, Network, Relay, Start};
+    let network = match relay {
+        Some(port) => Network::Relay {
+            relays: vec![Relay {
+                url: format!("http://127.0.0.1:{port}"),
+                addresses: vec![],
+            }],
+            local: vec![],
+        },
+        None => {
+            let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            Network::Direct {
+                listen: vec![free.local_addr().unwrap()],
+            }
+        }
+    };
+    let start = Start {
+        key: Key::new([7; 32]),
+        network,
+        admit: Admit::default(),
+    };
+    serde_json::to_string(&start).unwrap()
 }
 
 pub fn owned(names: &[&str]) -> Vec<String> {

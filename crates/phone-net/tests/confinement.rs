@@ -532,15 +532,23 @@ fn confine_005_a_32_bit_call_ends_the_process() {
 #[test]
 fn confine_006_it_starts_with_the_pipes_and_nothing_else() {
     let targets = Targets::new(false);
-    let request = targets.request(Lockdown::Full, &owned(&["descriptors"]));
+    const PIPES: &str = "descriptors 0=null 1=null 2=null 3=pipe 4=pipe";
+    let request = targets.request(Lockdown::Bare, &owned(&["descriptors"]));
     let request = format!("runtime=no\n{request}");
+    let lines = through_daemon("clean", &request);
+    assert_eq!(lines, ["environment ", PIPES, "done", "exit 0"]);
+
+    // Locked down it also has what tokio waits with, and tokio's three sockets
+    // for signals.
+    let request = targets.request(Lockdown::Full, &owned(&["descriptors"]));
+    let tokios = "5=wait 6=wait 7=wait 8=socket 9=socket 10=socket";
     let lines = through_daemon("clean", &request);
     assert_eq!(
         lines,
         [
             "environment ",
             &format!("ready {} Refused", kernel_level()),
-            "descriptors 0=null 1=null 2=null 3=pipe 4=pipe",
+            &format!("{PIPES} {tokios}"),
             "done",
             "exit 0",
         ]
@@ -549,17 +557,14 @@ fn confine_006_it_starts_with_the_pipes_and_nothing_else() {
     // The same with a relay, and when standard output is a connection too.
     let targets = Targets::new(true);
     let (other, _kept) = UnixStream::pair().unwrap();
-    let run = start_with(&targets, "runtime=no\n", &["descriptors"], move || {
+    let run = start_with(&targets, "", &["descriptors"], move || {
         for standard in 0..=2 {
             // SAFETY: numbers only.
             unsafe { libc::dup2(std::os::fd::AsRawFd::as_raw_fd(&other), standard) };
         }
         Ok(())
     });
-    assert_eq!(
-        run.lines[1],
-        "descriptors 0=null 1=null 2=null 3=pipe 4=pipe"
-    );
+    assert_eq!(run.lines[1], format!("{PIPES} {tokios}"));
 
     let as_started = "mode=as-started\nrun=descriptors\n\n";
     let lines = through_daemon("leaky", as_started);
@@ -803,7 +808,7 @@ fn confine_008_a_socket_in_the_place_of_a_pipe_is_refused() {
 fn confine_009_only_the_relay_port_is_reachable() {
     let works = owned(&["tcp_allowed", "udp", "runtime", "options"]);
     let mut all = [works.clone(), owned(OTHER_TCP)].concat();
-    all.push("other_option".into());
+    all.extend(owned(&["other_option", "next_option"]));
     let targets = Targets::new(true);
     let bare = targets.run(Lockdown::Bare, &all);
     for name in &all {
@@ -812,6 +817,7 @@ fn confine_009_only_the_relay_port_is_reachable() {
 
     let confined = targets.run(Lockdown::Full, &all).answers();
     assert_eq!(confined["other_option"], Err(EPERM));
+    assert_eq!(confined["next_option"], Err(EPERM));
     for name in &works {
         assert_eq!(confined[name], Ok(()), "{name}");
     }
@@ -940,4 +946,65 @@ fn confine_010_the_daemons_environment_is_not_in_its_memory() {
     assert_eq!(clean, ["environment ", "search absent", "done", "exit 0"]);
     let leaky = through_daemon("leaky", &request);
     assert_eq!(leaky[1..], ["search found", "done", "exit 0"]);
+}
+
+/// Scenario: The process opens its iroh endpoint after the lockdown, with a
+/// relay and without one. Everything that it was refused without the endpoint
+/// it is refused with it, by the same error. It has no descriptor beside
+/// tokio's and its network sockets, and runs two threads.
+#[test]
+fn with_iroh_running_the_same_is_refused() {
+    for relay in [false, true] {
+        let extra = |targets: &Targets| {
+            let relay = relay.then_some(targets.allowed.port);
+            format!("endpoint={}\necho=0\n", harness::start_frame(relay))
+        };
+        let run = |with_iroh: bool| {
+            let targets = Targets::new(relay);
+            let all = everything(&targets);
+            let extra = if with_iroh {
+                extra(&targets)
+            } else {
+                String::new()
+            };
+            let request = targets.request(Lockdown::Full, &all);
+            let (child, pipe) = spawn(Path::new(PROBE)).unwrap();
+            let mut run = Run::new(Process(child), pipe, &format!("{extra}{request}"));
+            run.lines.retain(|line| line != "iroh");
+            // The names hold the directory of these targets.
+            let here = targets.dir.path().display().to_string();
+            let answers = run.answers().into_iter();
+            answers
+                .map(|(name, got)| (name.replace(&here, ""), got))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let (without, with) = (run(false), run(true));
+        assert!(without.len() > 60, "only {} attempts", without.len());
+        assert_eq!(without, with);
+
+        let targets = Targets::new(relay);
+        let extra = extra(&targets);
+        let run = start_with(&targets, &extra, &["descriptors"], || Ok(()));
+        let listed = run.lines.last().unwrap();
+        let mut kinds = listed
+            .split(' ')
+            .skip(1)
+            .map(|one| one.split_once('=').unwrap().1);
+        for expected in [
+            "null", "null", "null", "pipe", "pipe", "wait", "wait", "wait",
+        ] {
+            assert_eq!(kinds.next(), Some(expected), "{listed}");
+        }
+        for _ in 0..3 {
+            assert_eq!(kinds.next(), Some("socket"), "{listed}");
+        }
+        let rest: Vec<_> = kinds.collect();
+        assert!(
+            !rest.is_empty() && rest.iter().all(|kind| *kind == "internet"),
+            "{listed}"
+        );
+        let status = format!("/proc/{}/status", run.process.0.id());
+        let status = std::fs::read_to_string(status).unwrap();
+        assert!(status.contains("\nThreads:\t2\n"), "{status}");
+    }
 }

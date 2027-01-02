@@ -15,11 +15,13 @@ use landlock::{
     ABI, Access, AccessFs, AccessNet, CompatLevel, Compatible, NetPort, Ruleset, RulesetAttr,
     RulesetCreatedAttr, RulesetError, RulesetStatus, Scope,
 };
+use tokio::runtime::Runtime;
 
 use super::inherited::{check_pipes, no_environment, not_root, standard_streams_to_null};
 use super::seccomp;
+use crate::pipe::Lockdown;
 use crate::selfcheck;
-use crate::{Applied, FROM_DAEMON, Refusal, Start, TO_DAEMON, Tcp};
+use crate::{Applied, FROM_DAEMON, Refusal, TO_DAEMON, Tcp, start_waiting_thread};
 
 const MAX_ADDRESS_SPACE: u64 = 1 << 30;
 const MAX_DESCRIPTORS: u64 = 256;
@@ -114,7 +116,10 @@ fn capabilities(call: libc::c_long, sets: &mut [u32; 6]) -> Result<(), Refusal> 
 unsafe fn close_descriptors() -> Result<(), Refusal> {
     // SAFETY: the caller's promise.
     unsafe {
-        if libc::close_range(TO_DAEMON as u32 + 1, u32::MAX, 0) != 0 {
+        // By its number: the C library of the release for arm64 is older than
+        // its function for this.
+        let first = TO_DAEMON as u32 + 1;
+        if libc::syscall(libc::SYS_close_range, first, u32::MAX, 0) != 0 {
             return Err(Refusal::Descriptors);
         }
         standard_streams_to_null()
@@ -138,7 +143,11 @@ unsafe fn empty_environment() -> Result<(), Refusal> {
     Ok(())
 }
 
-pub(crate) fn confine(start: &Start, layers: Layers) -> Result<Applied, Refusal> {
+pub(crate) fn confine(
+    start: &Lockdown,
+    layers: Layers,
+    runtime: &Runtime,
+) -> Result<Applied, Refusal> {
     one_thread()?;
     // While `/proc` can still be read. Nothing opens another one below.
     let local = local_sockets().map_err(|_| Refusal::Descriptors)?;
@@ -146,14 +155,27 @@ pub(crate) fn confine(start: &Start, layers: Layers) -> Result<Applied, Refusal>
     limits()?;
     let level = landlock_level(layers)?;
     if level > 0 {
-        selfcheck::target_exists(start.state_dir)?;
+        selfcheck::target_exists(&start.state_dir)?;
         match landlock(level, start.relay_port) {
             Ok(RulesetStatus::FullyEnforced) => {}
             _ => return Err(Refusal::Landlock),
         }
         // Now, because later seccomp answers in Landlock's place.
-        selfcheck::files_refused(start.state_dir, libc::EACCES)?;
+        selfcheck::files_refused(&start.state_dir, libc::EACCES)?;
     }
+    // Now: Landlock holds for the threads that a thread starts from here on,
+    // and not for those that are there. The filter below goes to all.
+    let state_dir = start.state_dir.clone();
+    start_waiting_thread(runtime, move || {
+        if level > 0 {
+            selfcheck::files_refused(&state_dir, libc::EACCES)?;
+        }
+        Ok(())
+    })?;
+    // No other, and no process, should the filter let one through. The kernel
+    // compares it with all of this user's, so nothing between 0 and "no limit"
+    // would hold on a busy computer.
+    limit(libc::RLIMIT_NPROC, 0)?;
     let tcp = match start.relay_port {
         None if layers.seccomp => Tcp::Refused,
         Some(_) if level >= 4 => Tcp::RelayPort,
@@ -223,29 +245,8 @@ fn limits() -> Result<(), Refusal> {
         (libc::RLIMIT_CORE, 0),
         (libc::RLIMIT_AS, MAX_ADDRESS_SPACE),
         (libc::RLIMIT_NOFILE, MAX_DESCRIPTORS),
-        // No thread and no process, should the filter let one through. The
-        // kernel compares it with all of this user's, so nothing between 0 and
-        // "no limit" would hold on a busy computer.
-        (libc::RLIMIT_NPROC, 0),
     ] {
-        let mut now = libc::rlimit {
-            rlim_cur: u64::MAX,
-            rlim_max: u64::MAX,
-        };
-        // SAFETY: the pointers are to a local.
-        let set = unsafe {
-            libc::getrlimit(what, &mut now) == 0 && {
-                let limit = now.rlim_max.min(most);
-                let new = libc::rlimit {
-                    rlim_cur: limit,
-                    rlim_max: limit,
-                };
-                libc::setrlimit(what, &new) == 0 && libc::getrlimit(what, &mut now) == 0
-            }
-        };
-        if !set || now.rlim_cur > most || now.rlim_max > most {
-            return Err(Refusal::Limits);
-        }
+        limit(what, most)?;
     }
     // SAFETY: these calls take numbers only.
     let set = unsafe {
@@ -255,6 +256,29 @@ fn limits() -> Result<(), Refusal> {
             && libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) == 0
     };
     if set { Ok(()) } else { Err(Refusal::Limits) }
+}
+
+fn limit(what: libc::__rlimit_resource_t, most: u64) -> Result<(), Refusal> {
+    let mut now = libc::rlimit {
+        rlim_cur: u64::MAX,
+        rlim_max: u64::MAX,
+    };
+    // SAFETY: the pointers are to a local.
+    let set = unsafe {
+        libc::getrlimit(what, &mut now) == 0 && {
+            let limit = now.rlim_max.min(most);
+            let new = libc::rlimit {
+                rlim_cur: limit,
+                rlim_max: limit,
+            };
+            libc::setrlimit(what, &new) == 0 && libc::getrlimit(what, &mut now) == 0
+        }
+    };
+    if set && now.rlim_cur <= most && now.rlim_max <= most {
+        Ok(())
+    } else {
+        Err(Refusal::Limits)
+    }
 }
 
 /// The level to use, or 0 when a test leaves Landlock out.

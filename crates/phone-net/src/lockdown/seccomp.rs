@@ -18,7 +18,9 @@ use seccompiler::{
 type Rules = BTreeMap<c_long, Vec<SeccompRule>>;
 
 /// The socket options that QUIC over UDP and the connection to a relay set, as
-/// read in noq-udp 1.7.0 and netwatch 0.20.3. Others reach the firewall.
+/// read in noq-udp 1.7.0 and netwatch 0.20.3 and seen with iroh at work.
+/// Others reach the firewall. iroh also asks for `SO_KEEPALIVE` and
+/// `TCP_USER_TIMEOUT` where it measures a relay, and does without them.
 const OPTIONS: &[(c_int, c_int)] = &[
     (libc::SOL_SOCKET, libc::SO_RCVBUF),
     (libc::SOL_SOCKET, libc::SO_SNDBUF),
@@ -29,6 +31,8 @@ const OPTIONS: &[(c_int, c_int)] = &[
     (libc::IPPROTO_IPV6, libc::IPV6_RECVTCLASS),
     (libc::IPPROTO_IPV6, libc::IPV6_RECVPKTINFO),
     (libc::IPPROTO_IPV6, libc::IPV6_MTU_DISCOVER),
+    // Without it iroh has no IPv6 socket.
+    (libc::IPPROTO_IPV6, libc::IPV6_DONTFRAG),
     (libc::IPPROTO_UDP, libc::UDP_GRO),
     (libc::IPPROTO_TCP, libc::TCP_NODELAY),
 ];

@@ -10,9 +10,10 @@ use std::path::Path;
 
 use libc::c_long;
 
+use crate::Refusal;
 #[cfg(target_os = "linux")]
 use crate::Tcp;
-use crate::{Refusal, Start};
+use crate::pipe::Lockdown;
 
 /// Before the lockdown: the file check needs something that can be opened.
 pub(crate) fn target_exists(state_dir: &Path) -> Result<(), Refusal> {
@@ -26,12 +27,12 @@ pub(crate) fn files_refused(state_dir: &Path, error: i32) -> Result<(), Refusal>
 /// After the whole lockdown. `EPERM` is the filter's answer.
 #[cfg(target_os = "linux")]
 pub(crate) fn all_refused(
-    start: &Start,
+    start: &Lockdown,
     parent: Parent,
     tcp: Tcp,
     local: &[RawFd],
 ) -> Result<(), Refusal> {
-    files_refused(start.state_dir, libc::EPERM)?;
+    files_refused(&start.state_dir, libc::EPERM)?;
     // SAFETY: each call takes numbers, or pointers to what lives through it.
     unsafe {
         refused(
@@ -81,7 +82,7 @@ pub(crate) type Part<'a> = (&'static str, Box<dyn Fn() -> Result<(), Refusal> + 
 /// nobody.
 #[cfg(target_os = "macos")]
 pub(crate) fn parts<'a>(
-    start: &'a Start,
+    start: &'a Lockdown,
     parent: Parent,
     listener: &'a libc::sockaddr_un,
 ) -> [Part<'a>; 7] {
@@ -91,7 +92,7 @@ pub(crate) fn parts<'a>(
         ("socket", Box::new(|| local_sockets_refused(listener))),
         (
             "file",
-            Box::new(|| files_refused(start.state_dir, libc::EPERM)),
+            Box::new(|| files_refused(&start.state_dir, libc::EPERM)),
         ),
         ("signal", Box::new(move || parent_refused(parent))),
         ("fork", Box::new(fork_refused)),

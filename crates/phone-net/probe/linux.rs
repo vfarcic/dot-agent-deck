@@ -285,8 +285,17 @@ pub fn attempt(name: &str, asked: &Asked, tokio: Option<&Runtime>) -> Got {
                 on(libc::IPPROTO_IP, libc::IP_RECVTOS)?;
                 on(libc::IPPROTO_IP, libc::IP_PKTINFO)?;
                 on(libc::IPPROTO_UDP, libc::UDP_GRO)?;
-                on(libc::SOL_SOCKET, libc::SO_RCVBUF)
+                on(libc::SOL_SOCKET, libc::SO_RCVBUF)?;
+                let socket = udp_v6()?;
+                set_option(
+                    socket.as_raw_fd(),
+                    libc::IPPROTO_IPV6,
+                    libc::IPV6_DONTFRAG,
+                    1,
+                )
             }
+            // `IPV6_RECVPATHMTU`, two numbers before the one that iroh needs.
+            "next_option" => set_option(udp_v6()?.as_raw_fd(), libc::IPPROTO_IPV6, 60, 1),
             "other_option" => {
                 let socket = UdpSocket::bind(here(0)).map_err(|e| e.raw_os_error().unwrap())?;
                 let (level, name) = (libc::SOL_SOCKET, libc::SO_KEEPALIVE);
@@ -307,6 +316,10 @@ pub fn attempt(name: &str, asked: &Asked, tokio: Option<&Runtime>) -> Got {
             other => panic!("unknown attempt {other}"),
         }
     }
+}
+
+fn udp_v6() -> Result<UdpSocket, i32> {
+    UdpSocket::bind("[::1]:0").map_err(|e| e.raw_os_error().unwrap())
 }
 
 fn file(name: &str, path: *const libc::c_char, second: *const libc::c_char) -> Got {

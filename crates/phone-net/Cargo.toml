@@ -9,7 +9,13 @@ publish = false
 [features]
 # Parts of the lockdown on their own, and the program the tests start. Never in
 # a daemon.
-test-controls = ["dep:tokio"]
+test-controls = []
+
+# As the deck's binary will run it.
+[[bin]]
+name = "phone-net"
+path = "src/main.rs"
+test = false
 
 [[bin]]
 name = "phone-net-probe"
@@ -20,13 +26,17 @@ test = false
 [dependencies]
 thiserror = "2"
 
-[target.'cfg(unix)'.dependencies]
-libc = "0.2.192"
-
 # Each dependency only where its code is: `build-windows` fails on an unused one.
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+# No default features: they have a client that asks the router to open a port.
+iroh = { version = "1.7", default-features = false, features = ["tls-aws-lc-rs"] }
+libc = "0.2.192"
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 # With `signal`, as in the deck's binary: it changes what a runtime needs.
-tokio = { version = "1", features = ["io-util", "net", "rt", "signal", "time"], optional = true }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "signal", "time"] }
+url = "2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "0.4.8"
@@ -34,5 +44,8 @@ seccompiler = "0.5"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 dot-agent-deck-phone-net = { path = ".", features = ["test-controls"] }
+# The other side, so that the names both have are compared.
+dot-agent-deck-phone-client = { path = "../phone-client", features = ["iroh"] }
+dot-agent-deck-phone-relay = { path = "../../services/phone-relay" }
 spec = { path = "../../xtask/spec" }
 tempfile = "3"

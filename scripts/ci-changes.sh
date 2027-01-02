@@ -61,7 +61,7 @@ case "$event" in
     fi
     while IFS= read -r f; do
       case "$f" in
-        src/* | crates/* | build.rs | build_version_resolve.rs | Cargo.toml | Cargo.lock | \
+        src/* | crates/* | services/* | build.rs | build_version_resolve.rs | Cargo.toml | Cargo.lock | \
           .cargo/* | scripts/link-gate.sh | scripts/build-gate.sh | scripts/rustc-gate.sh | \
           rust-toolchain | rust-toolchain.toml | vendor/* | xtask/cross-version/*)
           binary=true
@@ -93,7 +93,8 @@ if [ "$event" != pull_request ] || [ -z "$files" ]; then
 fi
 while IFS= read -r f; do
   case "$f" in
-    crates/phone-net/* | xtask/spec/* | Cargo.toml | Cargo.lock | .cargo/* | \
+    crates/phone-net/* | crates/phone-client/* | crates/phone-contract/* | \
+      services/phone-relay/* | vendor/* | xtask/spec/* | Cargo.toml | Cargo.lock | .cargo/* | \
       scripts/rustc-gate.sh)
       phone_net=true
       ;;

@@ -79,6 +79,7 @@ fn ci_changes_005_a_shared_crate_feeds_the_binary() {
     for path in [
         "crates/phone-contract/src/lib.rs",
         "crates/phone-net/src/lib.rs",
+        "services/phone-relay/src/lib.rs",
         "src/main.rs",
     ] {
         assert!(answers("pull_request", path, "binary"), "{path}");
@@ -95,6 +96,9 @@ fn ci_changes_006_the_macos_lockdown_is_tested_when_it_changes() {
     for path in [
         "crates/phone-net/src/lockdown/macos.rs",
         "crates/phone-net/tests/confinement_macos.rs",
+        "crates/phone-client/src/dial.rs",
+        "services/phone-relay/src/lib.rs",
+        "vendor/crossterm/Cargo.toml",
         "xtask/spec/src/lib.rs",
         "Cargo.toml",
         "Cargo.lock",
@@ -105,7 +109,7 @@ fn ci_changes_006_the_macos_lockdown_is_tested_when_it_changes() {
         let files = format!("README.md\n{path}");
         assert!(answers("pull_request", &files, "phone_net"), "{path}");
     }
-    let others = "src/main.rs\ncrates/phone-contract/src/lib.rs";
+    let others = "src/main.rs\ndesktop/src-tauri/src/lib.rs";
     assert!(!answers("pull_request", others, "phone_net"));
     assert!(
         answers("pull_request", "", "phone_net"),

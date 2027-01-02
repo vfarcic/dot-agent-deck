@@ -19,6 +19,8 @@ members = [
     "crates/phone-contract",
     # PRD #3113: the confined process that talks to the internet for phones.
     "crates/phone-net",
+    # PRD #3113: a relay on this computer, for its tests. Nothing ships it.
+    "services/phone-relay",
 ]
 # The patched crates below are path dependencies inside the workspace root,
 # which cargo would otherwise make members and lint as our own code.

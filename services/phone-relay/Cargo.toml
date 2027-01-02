@@ -1,0 +1,12 @@
+[package]
+name = "dot-agent-deck-phone-relay"
+version = "0.0.0"
+description = "A relay for DOT Deck's phones that runs on this computer only, for tests and by hand"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+
+# Where the process that it serves runs.
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+iroh-relay = { version = "1.7", default-features = false, features = ["server", "tls-aws-lc-rs"] }
+tokio = { version = "1", features = ["net", "rt-multi-thread", "sync"] }

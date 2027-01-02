@@ -37,10 +37,20 @@ pub enum Refusal {
     Privileged,
     #[error("the macOS sandbox could not be applied")]
     Seatbelt,
+    #[error("the runtime could not be made")]
+    Runtime,
+    #[error("the daemon did not say what this build understands")]
+    Start,
+    #[error("another program uses the port")]
+    PortInUse,
+    #[error("this computer does not have the address to listen at")]
+    NoAddress,
+    #[error("the network endpoint could not be opened")]
+    Endpoint,
 }
 
 impl Refusal {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 22] = [
         Self::UnsupportedOs,
         Self::Environment,
         Self::Pipe,
@@ -58,6 +68,11 @@ impl Refusal {
         Self::CheckTcp,
         Self::Privileged,
         Self::Seatbelt,
+        Self::Runtime,
+        Self::Start,
+        Self::PortInUse,
+        Self::NoAddress,
+        Self::Endpoint,
     ];
 
     pub fn exit_code(self) -> i32 {
@@ -74,6 +89,10 @@ impl Refusal {
             Self::UnsupportedOs => "unsupported_os",
             Self::NoLandlock => "kernel_too_old",
             Self::Privileged => "runs_as_root",
+            // The daemon and its child are of different builds.
+            Self::Start => "restart_deck",
+            Self::PortInUse => "port_in_use",
+            Self::NoAddress => "no_address",
             _ => "confinement_failed",
         }
     }

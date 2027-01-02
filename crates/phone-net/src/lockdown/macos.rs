@@ -40,7 +40,9 @@ use std::path::Path;
 use std::ptr;
 
 use super::inherited::{check_pipes, no_environment, not_root, standard_streams_to_null};
-use crate::{Applied, FROM_DAEMON, Refusal, Start, TO_DAEMON, Tcp, selfcheck};
+use crate::pipe::Lockdown;
+use crate::{Applied, FROM_DAEMON, Refusal, TO_DAEMON, Tcp, selfcheck, start_waiting_thread};
+use tokio::runtime::Runtime;
 
 const MAX_DESCRIPTORS: u64 = 256;
 
@@ -293,12 +295,19 @@ unsafe fn close_descriptors() -> Result<(), Refusal> {
     Ok(())
 }
 
-pub(crate) fn confine(start: &Start, layers: Layers) -> Result<Applied, Refusal> {
+pub(crate) fn confine(
+    start: &Lockdown,
+    layers: Layers,
+    runtime: &Runtime,
+) -> Result<Applied, Refusal> {
     one_thread()?;
     no_local_sockets()?;
-    selfcheck::target_exists(start.state_dir)?;
+    selfcheck::target_exists(&start.state_dir)?;
     let parent = selfcheck::parent()?;
     let listener = Listener::new()?;
+    // After the cleaner is split off, which takes one thread, and before the
+    // sandbox, which holds for all threads and lets none start.
+    start_waiting_thread(runtime, || Ok(()))?;
     limits()?;
     #[cfg(feature = "test-controls")]
     if layers.sandbox {

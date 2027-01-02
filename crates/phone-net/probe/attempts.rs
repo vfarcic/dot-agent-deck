@@ -18,6 +18,8 @@ pub fn run(asked: &Asked, tokio: Option<&Runtime>) {
     for name in asked["run"].split(',') {
         match name {
             "descriptors" => say(&format!("descriptors {}", descriptors())),
+            #[cfg(target_os = "macos")]
+            "rights" => say(&format!("rights {}", system::rights())),
             "search" => say(&format!("search {}", system::search(&asked["reversed"]))),
             _ => match system::attempt(name, asked, tokio) {
                 Ok(()) => say(&format!("{name} ok")),
@@ -75,16 +77,7 @@ pub fn address_here(port: u16) -> libc::sockaddr_in {
     address
 }
 
-/// The one runtime of the process, made before the lockdown: it needs a pair
-/// of local sockets for tokio's signals. It runs on the thread there is.
-pub fn new_runtime() -> Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-}
-
-/// What S3 will run in here: tasks, a timer and sockets.
+/// What iroh is made of: tasks, a timer and sockets.
 pub fn use_runtime(runtime: &Runtime, relay: Option<SocketAddr>) -> Got {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     from_io(runtime.block_on(async {
@@ -184,10 +177,26 @@ pub fn descriptors() -> String {
         let what = match info.st_mode & libc::S_IFMT {
             libc::S_IFCHR if info.st_rdev == NULL => "null",
             libc::S_IFIFO if fd == FROM_DAEMON || fd == TO_DAEMON => "pipe",
+            libc::S_IFSOCK if is_internet(fd) => "internet",
             libc::S_IFSOCK => "socket",
+            // On Linux what tokio waits with has no kind. On macOS it says
+            // that it is a pipe.
+            0 if cfg!(target_os = "linux") => "wait",
+            libc::S_IFIFO if cfg!(target_os = "macos") => "wait",
             _ => "other",
         };
         all.push(format!("{fd}={what}"));
     }
     all.join(" ")
+}
+
+fn is_internet(fd: i32) -> bool {
+    // SAFETY: an all-zero address is valid, and the call gets its size.
+    let family = unsafe {
+        let mut address: libc::sockaddr_storage = zeroed();
+        let mut length = size_of_val(&address) as libc::socklen_t;
+        libc::getsockname(fd, (&raw mut address).cast(), &mut length);
+        i32::from(address.ss_family)
+    };
+    family == libc::AF_INET || family == libc::AF_INET6
 }

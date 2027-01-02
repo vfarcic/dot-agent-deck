@@ -479,14 +479,27 @@ fn confine_003_the_systems_services_are_out_of_reach() {
 #[spec("phone/confine/003")]
 #[test]
 fn confine_003_other_programs_get_no_notification() {
-    assert!(!arrives_with_the_lockdown("program_notification"));
-    let arrives = arrives_with_the_lockdown("system_notification");
+    assert!(!arrives_with("program_notification", CONFINED));
+    let arrives = arrives_with("system_notification", CONFINED);
     println!("A SYSTEM NOTIFICATION ARRIVES WITH THE LOCKDOWN: {arrives}");
 }
 
-fn arrives_with_the_lockdown(way: &str) -> bool {
+/// Scenario: Before the lockdown the process gives back what it may send to
+/// other processes, with and without the look-up of services, and then posts a
+/// notification of the system. The test prints whether it arrives.
+#[test]
+fn what_giving_back_the_rights_to_send_changes() {
+    for which in ["some", "all"] {
+        let extra = format!("give_back={which}\n");
+        let arrives = arrives_with("system_notification", &extra);
+        println!("A SYSTEM NOTIFICATION ARRIVES AFTER GIVING BACK {which}: {arrives}");
+    }
+}
+
+fn arrives_with(way: &str, confined: &str) -> bool {
     let id = std::process::id();
-    let names = ["first", "confined", "last"].map(|n| format!("phone-net-{id}-{way}-{n}"));
+    let kind = confined.trim().replace('=', "-");
+    let names = ["first", "confined", "last"].map(|n| format!("phone-net-{id}-{way}-{kind}-{n}"));
     let observer = Command::new(PROBE)
         .arg("observer")
         .args(&names)
@@ -507,14 +520,18 @@ fn arrives_with_the_lockdown(way: &str) -> bool {
         if lockdown == BARE {
             run.assert_works(&asked);
         } else {
-            assert!(run.lines[0].starts_with("ready "), "{:?}", run.lines);
+            assert!(
+                run.lines.iter().any(|l| l.starts_with("ready ")),
+                "{:?}",
+                run.lines
+            );
         }
         // The system's library can end a process that it cannot serve.
         println!("{way} {lockdown:?}: {:?}, {}", run.lines.clone(), run.end());
     };
     post(BARE, &names[0]);
     assert_eq!(next(), "posted 0");
-    post(CONFINED, &names[1]);
+    post(confined, &names[1]);
     post(BARE, &names[2]);
     // Each can come more than once.
     let mut arrived = false;
@@ -800,19 +817,23 @@ fn operation_names() -> Vec<CString> {
 fn confine_006_it_starts_with_the_pipes_and_nothing_else() {
     for relay in [false, true] {
         let targets = Targets::new(relay);
-        let request = targets.request("runtime=no\n", &owned(&["descriptors"]));
+        const PIPES: &str = "descriptors 0=null 1=null 2=null 3=pipe 4=pipe";
+        let bare = targets.request("mode=bare\nruntime=no\n", &owned(&["descriptors"]));
+        let lines = through_daemon("clean", &bare);
+        assert_eq!(lines, ["environment ", PIPES, "done", "exit 0"]);
+
+        let request = targets.request("", &owned(&["descriptors"]));
         let lines = through_daemon("clean", &request);
+        println!("{lines:?}");
         let tcp = if relay { "RelayPort" } else { "Refused" };
-        assert_eq!(
-            lines,
-            [
-                "environment ",
-                &format!("ready 0 {tcp}"),
-                "descriptors 0=null 1=null 2=null 3=pipe 4=pipe",
-                "done",
-                "exit 0",
-            ]
-        );
+        assert_eq!(lines[..2], ["environment ", &format!("ready 0 {tcp}")]);
+        assert_eq!(lines[3..], ["done", "exit 0"]);
+        // Locked down it also has what tokio waits with, and nothing in the
+        // place of tokio's sockets for signals.
+        let more = lines[2].strip_prefix(PIPES).unwrap();
+        for one in more.split_whitespace() {
+            assert!(one.ends_with("=wait") || one.ends_with("=null"), "{one}");
+        }
     }
 
     let as_started = "mode=as-started\nrun=descriptors\n\n";
@@ -1270,4 +1291,112 @@ fn diagnose_what_each_attempt_gets() {
             println!("with {rules:?}: {lines} ({end})");
         }
     }
+}
+
+/// Opens the socket by which iroh watches the system's routes.
+const WITH_ROUTES: &str = "(allow system-socket (socket-domain AF_ROUTE))";
+
+/// Scenario: The process opens its iroh endpoint after the lockdown. iroh asks
+/// for a routing socket, is refused and gives up. With that one socket allowed
+/// it comes up, with a relay and without one.
+#[test]
+fn iroh_stops_at_the_routing_socket_and_at_nothing_else() {
+    for relay in [None, Some(OUTSIDE.1)] {
+        let mut targets = Targets::new(false);
+        targets.relay_port = relay;
+        let start = harness::start_frame(relay);
+        let endpoint = format!("endpoint={start}\necho=0\n");
+        let run = targets.run(&endpoint, &owned(&["udp"]));
+        println!("relay {relay:?}, as it is: {:?}", run.lines);
+        assert!(!run.lines.iter().any(|line| line == "iroh"));
+        assert_refused(run, Refusal::Endpoint, "no routing socket");
+
+        let run = targets.run(
+            &format!("rules={WITH_ROUTES}\n{endpoint}"),
+            &owned(&["descriptors", "udp"]),
+        );
+        println!("relay {relay:?}, with a routing socket: {:?}", run.lines);
+        assert_eq!(run.lines.get(1).map(String::as_str), Some("iroh"));
+        let threads = Command::new("/bin/ps")
+            .args(["-M", "-p", &run.process.0.id().to_string()])
+            .output()
+            .unwrap();
+        println!("threads:\n{}", String::from_utf8_lossy(&threads.stdout));
+        println!("it ended: {}", run.end());
+    }
+}
+
+/// Scenario: The process counts its Mach rights in a run without the lockdown,
+/// and in one with it, without iroh and with it. Under the lockdown a count is
+/// refused, so those two runs have the calls for it allowed. iroh adds none
+/// to send to another process.
+#[test]
+fn iroh_brings_no_mach_rights() {
+    let rights = |extra: &str| {
+        let run = Targets::new(false).run(extra, &owned(&["rights"]));
+        println!("{extra:?}: {:?}", run.lines);
+        let counted = run
+            .lines
+            .iter()
+            .find_map(|l| l.strip_prefix("rights send="));
+        let sends = counted.unwrap().split(' ').next().unwrap();
+        sends.parse::<u32>().unwrap()
+    };
+    rights("mode=bare\nruntime=no\n");
+    rights(BARE);
+    let hole = format!("rules={WITH_ROUTES} (allow syscall-mig)\n");
+    let without = rights(&hole);
+    let start = harness::start_frame(None);
+    let with = rights(&format!("{hole}endpoint={start}\necho=0\n"));
+    assert!(
+        with <= without,
+        "{with} rights to send, and {without} without iroh"
+    );
+}
+
+/// Scenario: A rule refuses datagrams to this computer. The test prints which
+/// of its addresses the rule covers, and that others stay within reach.
+#[test]
+fn what_a_rule_against_datagrams_to_this_computer_covers() {
+    let all = owned(&["udp_here", "udp_here_v6", "udp_network", "udp_outside"]);
+    Targets::with_services(false)
+        .run(BARE, &all)
+        .assert_works(&all);
+    for rules in ["", "(deny network-outbound (remote udp \"localhost:*\"))"] {
+        let run = Targets::with_services(false).run(&format!("rules={rules}\n"), &all);
+        println!("DATAGRAMS with {rules:?}: {:?}", run.lines);
+    }
+}
+
+/// Scenario: The process opens its iroh endpoint after the lockdown. Everything
+/// that it was refused without the endpoint it is refused with it, by the same
+/// error.
+#[test]
+fn with_iroh_running_the_same_is_refused() {
+    let mut wrong = Vec::new();
+    for group in [LOCAL, SIGNALS, PROCESSES, MACH, SERVICES] {
+        let answers = |with_iroh: bool| {
+            let mut extra = format!("rules={WITH_ROUTES}\n");
+            if with_iroh {
+                extra += &format!("endpoint={}\necho=0\n", harness::start_frame(None));
+            }
+            let all = owned(group);
+            let asked: Vec<_> = all
+                .into_iter()
+                .filter(|name| name != "route_socket")
+                .collect();
+            let run = Targets::new(false).run(&extra, &asked);
+            (run.lines.contains(&"iroh".to_owned()), run.answers())
+        };
+        let ((_, without), (is_up, with)) = (answers(false), answers(true));
+        for (name, got) in &without {
+            if with.get(name) != Some(got) {
+                wrong.push(format!("{name}: {got:?}, with iroh {:?}", with.get(name)));
+            }
+        }
+        if !is_up || without.is_empty() {
+            wrong.push(format!("up {is_up}, {} answers", without.len()));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

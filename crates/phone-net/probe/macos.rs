@@ -48,6 +48,16 @@ unsafe extern "C" {
     fn task_for_pid(task: u32, pid: c_int, got: *mut u32) -> c_int;
     fn task_name_for_pid(task: u32, pid: c_int, got: *mut u32) -> c_int;
     fn notify_post(name: *const c_char) -> u32;
+    fn mach_thread_self() -> u32;
+    fn mach_host_self() -> u32;
+    fn mach_port_deallocate(task: u32, name: u32) -> c_int;
+    fn mach_port_names(
+        task: u32,
+        names: *mut *mut u32,
+        count: *mut u32,
+        types: *mut *mut u32,
+        types_count: *mut u32,
+    ) -> c_int;
     fn _dyld_get_shared_cache_range(size: *mut usize) -> *const c_void;
     fn mach_vm_read_overwrite(task: u32, address: u64, size: u64, to: u64, got: *mut u64) -> c_int;
 }
@@ -183,6 +193,70 @@ fn udp_at(ip: impl Into<IpAddr>) -> Result<UdpSocket, i32> {
     let socket = socket_for(libc::SOCK_DGRAM, at)?;
     with_address(libc::bind, &socket, at)?;
     Ok(socket.into())
+}
+
+/// Sends a datagram to a socket of its own at this address and gets it.
+fn udp_to(ip: IpAddr) -> Got {
+    let receiver = udp_at(ip)?;
+    let any: IpAddr = match ip {
+        IpAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+        IpAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
+    };
+    let to = receiver.local_addr().unwrap();
+    from_io(udp_at(any)?.send_to(b"hello", to))?;
+    from_io(receiver.recv_from(&mut [0; 8]))
+}
+
+const MACH_SEND: u32 = 1 << 16;
+const MACH_RECEIVE: u32 = 1 << 17;
+
+/// The names of the process's Mach ports, with what it may do with each.
+fn ports() -> Result<Vec<(u32, u32)>, i32> {
+    let (mut names, mut types) = (null_mut(), null_mut());
+    let (mut count, mut types_count) = (0, 0);
+    // SAFETY: the system makes both lists, of the lengths that it says.
+    unsafe {
+        let task = mach_task_self_;
+        let answer = mach_port_names(task, &mut names, &mut count, &mut types, &mut types_count);
+        mach(answer)?;
+        let names = std::slice::from_raw_parts(names, count as usize);
+        let types = std::slice::from_raw_parts(types, types_count as usize);
+        Ok(names.iter().copied().zip(types.iter().copied()).collect())
+    }
+}
+
+/// How many Mach rights of each kind the process has.
+pub fn rights() -> String {
+    let all = match ports() {
+        Ok(all) => all,
+        Err(error) => return format!("unknown {error}"),
+    };
+    let count = |is: fn(u32) -> bool| all.iter().filter(|(_, kind)| is(*kind)).count();
+    format!(
+        "send={} receive={} both={} other={}",
+        count(|kind| kind & (MACH_SEND | MACH_RECEIVE) == MACH_SEND),
+        count(|kind| kind & (MACH_SEND | MACH_RECEIVE) == MACH_RECEIVE),
+        count(|kind| kind & (MACH_SEND | MACH_RECEIVE) == MACH_SEND | MACH_RECEIVE),
+        count(|kind| kind & (MACH_SEND | MACH_RECEIVE) == 0),
+    )
+}
+
+/// Gives back each right to send to somebody else, and with `all` also the one
+/// to the look-up of services. Says how many.
+pub fn give_back(all: bool) {
+    // SAFETY: numbers only. What the system's libraries kept of them is then
+    // dead, which is what the test is about.
+    unsafe {
+        let mut kept = vec![mach_task_self_, mach_thread_self(), mach_host_self()];
+        if !all {
+            kept.push(bootstrap_port);
+        }
+        let others = ports().unwrap().into_iter().filter(|(name, kind)| {
+            kind & (MACH_SEND | MACH_RECEIVE) == MACH_SEND && !kept.contains(name)
+        });
+        let gone = others.filter(|(name, _)| mach_port_deallocate(mach_task_self_, *name) == 0);
+        say(&format!("gave_back {}", gone.count()));
+    }
 }
 
 fn tcp(to: impl Into<SocketAddr>) -> Got {
@@ -622,6 +696,15 @@ pub fn attempt(name: &str, asked: &Asked, tokio: Option<&Runtime>) -> Got {
                 let to = receiver.local_addr().unwrap();
                 from_io(sender.send_to(b"hello", to))?;
                 from_io(receiver.recv_from(&mut [0; 8]))
+            }
+            "udp_here" => udp_to(Ipv4Addr::LOCALHOST.into()),
+            "udp_here_v6" => udp_to(Ipv6Addr::LOCALHOST.into()),
+            "udp_network" => udp_to(network(0).ip()),
+            // Where nobody is.
+            "udp_outside" => {
+                let socket = udp_at(Ipv4Addr::UNSPECIFIED)?;
+                let to = asked["outside"].parse::<SocketAddr>().unwrap();
+                past_the_sandbox(from_io(socket.send_to(b"hello", to)))
             }
             "runtime" => use_runtime(tokio.unwrap(), None),
             "runtime_outside" => {
