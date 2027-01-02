@@ -3918,8 +3918,6 @@ dependencies = [
 [[package]]
 name = "netwatch"
 version = "0.20.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3e277344dc7e07c1e91ed254bf5cbc944feb2ab523caa9a7067de21ac6a0c18"
 dependencies = [
  "atomic-waker",
  "bytes",

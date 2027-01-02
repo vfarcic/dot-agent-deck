@@ -8,5 +8,5 @@ publish = false
 
 # Where the process that it serves runs.
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-iroh-relay = { version = "1.7", default-features = false, features = ["server", "tls-aws-lc-rs"] }
+iroh-relay = { version = "=1.7.0", default-features = false, features = ["server", "tls-aws-lc-rs"] }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "sync"] }

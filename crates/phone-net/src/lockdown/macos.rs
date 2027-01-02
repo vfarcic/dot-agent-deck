@@ -26,9 +26,11 @@
 //!   refused. Not shown is that the lockdown keeps it from another process's
 //!   task port and memory, and from tracing one: where our tests run, the
 //!   system refuses these without the lockdown as well.
-//! - Perhaps post a notification of the system (`notify_post`), which carries
-//!   a name and no text. There is a rule against it, but the system still
-//!   answers that the post was accepted.
+//!
+//! Before the sandbox the process gives back its rights to send to other
+//! processes by Mach. Without that it could still post a notification of the
+//! system (`notify_post`): the rule against that does not stop a process that
+//! can already reach the service.
 
 use std::ffi::{CStr, CString, OsStr, c_char, c_int};
 use std::fmt::Write;
@@ -307,6 +309,7 @@ pub(crate) fn confine(
     let listener = Listener::new()?;
     // After the cleaner is split off, which takes one thread, and before the
     // sandbox, which holds for all threads and lets none start.
+    give_back_rights()?;
     start_waiting_thread(runtime, || Ok(()))?;
     limits()?;
     #[cfg(feature = "test-controls")]
@@ -497,6 +500,68 @@ fn no_local_sockets() -> Result<(), Refusal> {
     Ok(())
 }
 
+unsafe extern "C" {
+    static mach_task_self_: u32;
+    fn mach_thread_self() -> u32;
+    fn mach_host_self() -> u32;
+    fn mach_port_deallocate(task: u32, name: u32) -> c_int;
+    fn mach_port_names(
+        task: u32,
+        names: *mut *mut u32,
+        count: *mut u32,
+        types: *mut *mut u32,
+        types_count: *mut u32,
+    ) -> c_int;
+}
+
+/// Gives back every right to send by Mach but those to the kernel for this
+/// process, its one thread and the computer. Others lead to services that the
+/// system's libraries found before: the look-up of services itself and the one
+/// for notifications. What the libraries keep of them is dead then.
+fn give_back_rights() -> Result<(), Refusal> {
+    // SAFETY: numbers only.
+    let kept = unsafe { [mach_task_self_, mach_thread_self(), mach_host_self()] };
+    // A right can be held more than once, and one round gives back one of each.
+    for _ in 0..1000 {
+        let others = rights_to_send()?;
+        let mut others = others.iter().filter(|name| !kept.contains(name)).peekable();
+        if others.peek().is_none() {
+            return Ok(());
+        }
+        for name in others {
+            // SAFETY: numbers only, and there is one thread.
+            if unsafe { mach_port_deallocate(mach_task_self_, *name) } != 0 {
+                return Err(Refusal::Descriptors);
+            }
+        }
+    }
+    Err(Refusal::Descriptors)
+}
+
+/// The names of the ports where somebody else receives.
+fn rights_to_send() -> Result<Vec<u32>, Refusal> {
+    const SEND: u32 = 1 << 16;
+    const RECEIVE: u32 = 1 << 17;
+    let (mut names, mut kinds) = (ptr::null_mut(), ptr::null_mut());
+    let (mut count, mut kinds_count) = (0, 0);
+    // SAFETY: the system makes both lists, of the lengths that it says. They
+    // are never freed.
+    unsafe {
+        let task = mach_task_self_;
+        if mach_port_names(task, &mut names, &mut count, &mut kinds, &mut kinds_count) != 0
+            || count != kinds_count
+            || count == 0
+        {
+            return Err(Refusal::Descriptors);
+        }
+        let names = std::slice::from_raw_parts(names, count as usize);
+        let kinds = std::slice::from_raw_parts(kinds, count as usize);
+        let sends = names.iter().zip(kinds);
+        let sends = sends.filter(|(_, kind)| **kind & (SEND | RECEIVE) == SEND);
+        Ok(sends.map(|(name, _)| *name).collect())
+    }
+}
+
 fn limits() -> Result<(), Refusal> {
     // macOS does not enforce a limit on addresses. The daemon samples the
     // memory. RLIMIT_NPROC counts processes, not threads.
@@ -536,7 +601,7 @@ const OPEN_BY_DEFAULT: &[&str] = &[
     "asr-parser-enter",
     "coalition-info",
     "consume-extension",
-    // `notify_post`, for which the process can hold a port from its start.
+    // `notify_post`. See `give_back_rights`.
     "darwin-notification-post",
     "dynamic-code-generation",
     "exception-entitlement",
@@ -586,6 +651,8 @@ fn profile(relay_port: Option<u16>) -> String {
 (allow system-socket (socket-domain AF_INET) (socket-domain AF_INET6))
 (allow system-fcntl (fcntl-command F_GETFD F_SETFD F_GETFL F_SETFL F_DUPFD_CLOEXEC))
 (allow socket-option-get (socket-option-level SOL_SOCKET))
+; IPV6_V6ONLY, which iroh asks an IPv6 socket for and otherwise does without it.
+(allow socket-option-get (require-all (socket-option-level 41) (socket-option-name 27)))
 (allow network-bind network-inbound (local udp))
 (allow network-outbound (remote udp))
 ",
@@ -710,6 +777,7 @@ mod tests {
             "(allow system-socket (socket-domain AF_INET) (socket-domain AF_INET6))",
             "(allow system-fcntl (fcntl-command F_GETFD F_SETFD F_GETFL F_SETFL F_DUPFD_CLOEXEC))",
             "(allow socket-option-get (socket-option-level SOL_SOCKET))",
+            "(allow socket-option-get (require-all (socket-option-level 41) (socket-option-name 27)))",
             "(allow network-bind network-inbound (local udp))",
             "(allow network-outbound (remote udp))",
         ];

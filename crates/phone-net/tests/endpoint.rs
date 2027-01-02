@@ -74,7 +74,6 @@ impl PhoneNet {
         }
     }
 
-    #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
     fn ready(mut self, tcp: Tcp) -> Self {
         match pipe::read(&mut self.from_child) {
             Ok(FromChild::Ready(applied)) => assert_eq!(applied.tcp, tcp),
@@ -92,7 +91,6 @@ impl PhoneNet {
         assert_eq!(got, Some(refusal), "{what}: {status}");
     }
 
-    #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
     fn end(self) {
         let Self {
             mut process,
@@ -134,7 +132,6 @@ fn free_port() -> u16 {
     socket.local_addr().unwrap().port()
 }
 
-#[cfg_attr(not(target_os = "linux"), expect(dead_code))]
 /// The address with which this computer reaches others, if it has one.
 fn other_address() -> Option<IpAddr> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
@@ -200,7 +197,6 @@ fn block_on<T>(task: impl Future<Output = T>) -> T {
 /// address and port. It says that it is ready and has that port there and at no
 /// other address, for IPv4 and for IPv6. It ends when the daemon closes the
 /// pipe, and the port is free again.
-#[cfg(target_os = "linux")]
 #[test]
 fn without_a_relay_it_listens_at_the_chosen_address_alone() {
     let others = [Some(IpAddr::from([127, 0, 0, 2])), other_address()];
@@ -289,47 +285,50 @@ fn what_it_does_not_understand_ends_it() {
     }
 
     // Both frames come once.
-    #[cfg(target_os = "linux")]
-    {
-        let mut phone_net = PhoneNet::start(None, direct(&[at])).ready(Tcp::Refused);
-        phone_net.send(&phone_net.lockdown(None));
-        assert_eq!(
-            phone_net.process.wait().code(),
-            Some(Refusal::Pipe.exit_code())
-        );
-    }
+    let mut phone_net = PhoneNet::start(None, direct(&[at])).ready(Tcp::Refused);
+    phone_net.send(&phone_net.lockdown(None));
+    assert_eq!(
+        phone_net.process.wait().code(),
+        Some(Refusal::Pipe.exit_code())
+    );
+}
+
+/// A stranger is told no, and is not let in.
+fn assert_told_no(answer: Result<Connection, iroh::endpoint::ConnectError>) {
+    let text = answer.expect_err("it let a stranger in").to_string();
+    assert!(
+        text.contains("refused to accept a new connection"),
+        "{text}"
+    );
 }
 
 /// Scenario: A relay runs on this computer and `phone-net` connects to it. A
 /// stranger who can use the relay only asks for the deck, and `phone-net`
-/// answers with a refusal. Without a relay a stranger gets the same answer at
-/// the deck's address. Nobody is let in yet.
+/// answers with a refusal. Nobody is let in yet. Not on macOS, where the
+/// lockdown refuses a relay on this computer.
 #[cfg(target_os = "linux")]
 #[test]
-fn it_answers_through_the_relay_and_directly() {
+fn it_answers_through_the_relay() {
     let relay = LocalRelay::start().unwrap();
     let phone_net = PhoneNet::start(Some(relay.port()), through(&relay)).ready(Tcp::RelayPort);
-    let refused = |answer: Result<Connection, _>| {
-        let error: iroh::endpoint::ConnectError = answer.expect_err("it let a stranger in");
-        let text = error.to_string();
-        assert!(
-            text.contains("refused to accept a new connection"),
-            "{text}"
-        );
-    };
     block_on(async {
         let phone = dialer(Some(&relay)).await;
         let deck = deck().with_relay_url(relay.url().parse().unwrap());
-        refused(phone.connect(deck, ALPN).await);
+        assert_told_no(phone.connect(deck, ALPN).await);
         phone.close().await;
     });
     phone_net.end();
+}
 
+/// Scenario: `phone-net` runs without a relay, and a stranger connects to its
+/// address. It answers with a refusal. Nobody is let in yet.
+#[test]
+fn it_answers_directly() {
     let at = SocketAddr::from((HERE, free_port()));
     let phone_net = PhoneNet::start(None, direct(&[at])).ready(Tcp::Refused);
     block_on(async {
         let phone = dialer(None).await;
-        refused(phone.connect(deck().with_ip_addr(at), ALPN).await);
+        assert_told_no(phone.connect(deck().with_ip_addr(at), ALPN).await);
         phone.close().await;
     });
     phone_net.end();
@@ -394,24 +393,19 @@ impl Probe {
     }
 }
 
-/// Seatbelt refuses everything on this computer, so the relay and the phone
-/// that run here need these. The self-check finds the first one, and is left
-/// out where a test uses it.
+/// Seatbelt refuses TCP to this computer, so a relay that runs here needs this.
+/// The self-check finds it, and is left out.
 #[cfg(target_os = "macos")]
-const RELAY_HERE: &str = "check=no\nrules=(allow system-socket (socket-domain AF_ROUTE)) (allow network-outbound (remote tcp \"localhost:*\") (remote udp \"localhost:*\"))\n";
-#[cfg(target_os = "macos")]
-const PHONE_HERE: &str = "rules=(allow system-socket (socket-domain AF_ROUTE)) (allow network-outbound (remote udp \"localhost:*\"))\n";
+const RELAY_HERE: &str = "check=no\nrules=(allow network-outbound (remote tcp \"localhost:*\"))\n";
 #[cfg(target_os = "linux")]
 const RELAY_HERE: &str = "";
-#[cfg(target_os = "linux")]
-const PHONE_HERE: &str = "";
 
 const MEGABYTE: usize = 1 << 20;
 
 /// Scenario: A phone sends a megabyte to the locked-down process and gets it
 /// back, first through a relay on this computer and then, without one, at the
-/// process's own address, over IPv4 and IPv6. On macOS the lockdown has a rule
-/// for this computer's own addresses taken back, because all of it runs here.
+/// process's own address, over IPv4 and IPv6. On macOS the lockdown has one rule
+/// taken back, because the relay runs on this computer.
 #[test]
 fn iroh_carries_bytes_inside_the_lockdown() {
     let relay = LocalRelay::start().unwrap();
@@ -428,7 +422,7 @@ fn iroh_carries_bytes_inside_the_lockdown() {
 
     for here in [IpAddr::from(HERE), IpAddr::from([0, 0, 0, 0, 0, 0, 0, 1])] {
         let at = SocketAddr::new(here, free_port());
-        let mut probe = Probe::start(PHONE_HERE, None, direct(&[at]), 1, &["udp"]);
+        let mut probe = Probe::start("", None, direct(&[at]), 1, &["udp"]);
         block_on(async {
             let phone = dialer(None).await;
             let connection = phone.connect(deck().with_ip_addr(at), ALPN).await.unwrap();

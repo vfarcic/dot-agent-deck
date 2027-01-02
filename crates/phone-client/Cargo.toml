@@ -18,7 +18,7 @@ dot-agent-deck-phone-contract = { path = "../phone-contract" }
 aws-lc-rs = { version = "1.18", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"], optional = true }
 # `aws_lc_rs` has the post-quantum key exchange, and the daemon builds it
 # already. The code names it: rustls picks none when a build also has `ring`.
-iroh = { version = "1.7", default-features = false, features = ["tls-aws-lc-rs"], optional = true }
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-aws-lc-rs"], optional = true }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

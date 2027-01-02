@@ -48,9 +48,7 @@ unsafe extern "C" {
     fn task_for_pid(task: u32, pid: c_int, got: *mut u32) -> c_int;
     fn task_name_for_pid(task: u32, pid: c_int, got: *mut u32) -> c_int;
     fn notify_post(name: *const c_char) -> u32;
-    fn mach_thread_self() -> u32;
-    fn mach_host_self() -> u32;
-    fn mach_port_deallocate(task: u32, name: u32) -> c_int;
+    fn mach_port_kobject(task: u32, name: u32, kind: *mut u32, address: *mut u64) -> c_int;
     fn mach_port_names(
         task: u32,
         names: *mut *mut u32,
@@ -195,6 +193,21 @@ fn udp_at(ip: impl Into<IpAddr>) -> Result<UdpSocket, i32> {
     Ok(socket.into())
 }
 
+fn ask_option(socket: &UdpSocket, name: c_int) -> Got {
+    let (mut value, mut length) = (0, 4);
+    // SAFETY: both point to locals, of the size given.
+    got(unsafe {
+        let value = (&raw mut value as *mut c_int).cast();
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::IPPROTO_IPV6,
+            name,
+            value,
+            &mut length,
+        )
+    })
+}
+
 /// Sends a datagram to a socket of its own at this address and gets it.
 fn udp_to(ip: IpAddr) -> Got {
     let receiver = udp_at(ip)?;
@@ -225,6 +238,25 @@ fn ports() -> Result<Vec<(u32, u32)>, i32> {
     }
 }
 
+/// For each right to send, which kind of thing in the kernel it is for. 0 is
+/// none, so somebody else receives there.
+fn kernel_objects(all: &[(u32, u32)]) -> String {
+    let sends = all
+        .iter()
+        .filter(|(_, kind)| kind & (MACH_SEND | MACH_RECEIVE) == MACH_SEND);
+    let kinds: Vec<String> = sends
+        .map(|(name, _)| {
+            let (mut kind, mut address) = (0, 0);
+            // SAFETY: both point to locals.
+            match unsafe { mach_port_kobject(mach_task_self_, *name, &mut kind, &mut address) } {
+                0 => kind.to_string(),
+                error => format!("error-{error}"),
+            }
+        })
+        .collect();
+    format!(" for={}", kinds.join("+"))
+}
+
 /// How many Mach rights of each kind the process has.
 pub fn rights() -> String {
     let all = match ports() {
@@ -238,25 +270,7 @@ pub fn rights() -> String {
         count(|kind| kind & (MACH_SEND | MACH_RECEIVE) == MACH_RECEIVE),
         count(|kind| kind & (MACH_SEND | MACH_RECEIVE) == MACH_SEND | MACH_RECEIVE),
         count(|kind| kind & (MACH_SEND | MACH_RECEIVE) == 0),
-    )
-}
-
-/// Gives back each right to send to somebody else, and with `all` also the one
-/// to the look-up of services. Says how many.
-pub fn give_back(all: bool) {
-    // SAFETY: numbers only. What the system's libraries kept of them is then
-    // dead, which is what the test is about.
-    unsafe {
-        let mut kept = vec![mach_task_self_, mach_thread_self(), mach_host_self()];
-        if !all {
-            kept.push(bootstrap_port);
-        }
-        let others = ports().unwrap().into_iter().filter(|(name, kind)| {
-            kind & (MACH_SEND | MACH_RECEIVE) == MACH_SEND && !kept.contains(name)
-        });
-        let gone = others.filter(|(name, _)| mach_port_deallocate(mach_task_self_, *name) == 0);
-        say(&format!("gave_back {}", gone.count()));
-    }
+    ) + &kernel_objects(&all)
 }
 
 fn tcp(to: impl Into<SocketAddr>) -> Got {
@@ -700,6 +714,17 @@ pub fn attempt(name: &str, asked: &Asked, tokio: Option<&Runtime>) -> Got {
             "udp_here" => udp_to(Ipv4Addr::LOCALHOST.into()),
             "udp_here_v6" => udp_to(Ipv6Addr::LOCALHOST.into()),
             "udp_network" => udp_to(network(0).ip()),
+            "udp_connected" => {
+                let (receiver, sender) =
+                    (udp_at(Ipv4Addr::LOCALHOST)?, udp_at(Ipv4Addr::LOCALHOST)?);
+                with_address(
+                    libc::connect,
+                    &sender.into(),
+                    receiver.local_addr().unwrap(),
+                )
+            }
+            "ask_v6only" => ask_option(&udp_at(Ipv6Addr::LOCALHOST)?, libc::IPV6_V6ONLY),
+            "ask_hops" => ask_option(&udp_at(Ipv6Addr::LOCALHOST)?, libc::IPV6_UNICAST_HOPS),
             // Where nobody is.
             "udp_outside" => {
                 let socket = udp_at(Ipv4Addr::UNSPECIFIED)?;
@@ -835,13 +860,21 @@ fn ask(name: &str, path: &str) -> Got {
     }
 }
 
-/// The numbers that were local sockets, which are tokio's, when this was first
-/// called. The lockdown replaces what is behind them.
+/// The numbers that are local sockets, which are tokio's, or were: the lockdown
+/// puts `/dev/null` in their place.
 pub fn local_sockets() -> Vec<i32> {
     static FIRST: OnceLock<Vec<i32>> = OnceLock::new();
     let is_local = |fd: &i32| {
-        // SAFETY: an all-zero address is valid, and the call gets its size.
+        // SAFETY: an all-zero value is valid of both, and the calls get the size.
         unsafe {
+            // `/dev/null` beyond the three standard streams.
+            let mut about: libc::stat = zeroed();
+            if *fd > 2
+                && libc::fstat(*fd, &mut about) == 0
+                && about.st_mode & libc::S_IFMT == libc::S_IFCHR
+            {
+                return true;
+            }
             let mut address: libc::sockaddr_storage = zeroed();
             let mut length = size_of_val(&address) as libc::socklen_t;
             libc::getsockname(*fd, (&raw mut address).cast(), &mut length) == 0

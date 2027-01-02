@@ -6,7 +6,7 @@
 //! makes cargo resolve the registry crate with only a warning, and what the
 //! patch fixed is broken again: for crossterm, keys typed after a resize strand;
 //! portable-pty's lacks a method the Windows build calls, so only that build
-//! fails. The lock file records which one cargo chose, so this reads it.
+//! fails; with netwatch's, `phone-net` does not start on macOS. The lock file records which one cargo chose, so this reads it.
 
 use std::path::Path;
 
@@ -60,6 +60,11 @@ fn the_lock_resolves_to_the_vendored_copy_alone(name: &str) {
 #[test]
 fn the_lock_resolves_crossterm_to_the_vendored_copy_alone() {
     the_lock_resolves_to_the_vendored_copy_alone("crossterm");
+}
+
+#[test]
+fn the_lock_resolves_netwatch_to_the_vendored_copy_alone() {
+    the_lock_resolves_to_the_vendored_copy_alone("netwatch");
 }
 
 #[test]

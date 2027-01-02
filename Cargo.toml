@@ -24,7 +24,7 @@ members = [
 ]
 # The patched crates below are path dependencies inside the workspace root,
 # which cargo would otherwise make members and lint as our own code.
-exclude = ["vendor/crossterm", "vendor/portable-pty"]
+exclude = ["vendor/crossterm", "vendor/netwatch", "vendor/portable-pty"]
 
 # Issue #451 — the minimum supported Rust toolchain, inherited by every member
 # through `rust-version.workspace = true`. Without it, a build on an older
@@ -434,6 +434,10 @@ opt-level = 3
 # (`tests/vendored_crates.rs`, `scripts/audit-vendored-upstream.sh`).
 [patch.crates-io]
 crossterm = { path = "vendor/crossterm" }
+# netwatch 0.20.3, which iroh starts with, tolerating that macOS refuses its
+# routing socket inside the sandbox of `crates/phone-net` (PRD #3113).
+# vendor/netwatch/VENDORED.md has the change and when to drop it.
+netwatch = { path = "vendor/netwatch" }
 # portable-pty 0.8.1 with an option to start a Windows pane's program inside a
 # job (PRD #2828): put in the job after it started, a program could have left a
 # helper outside it, which then outlived the agent.

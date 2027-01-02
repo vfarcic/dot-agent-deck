@@ -76,10 +76,6 @@ fn phone_net() {
         // SAFETY: the value is a local.
         assert_eq!(0, unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &none) });
     }
-    #[cfg(target_os = "macos")]
-    if let Some(which) = asked.get("give_back") {
-        system::give_back(which == "all");
-    }
     let state_dir = PathBuf::from(text("state_dir"));
     let wanted = Lockdown {
         state_dir,

@@ -28,8 +28,10 @@ thiserror = "2"
 
 # Each dependency only where its code is: `build-windows` fails on an unused one.
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+# Exact: the lockdown allows what this version was seen to need, and
+# `vendor/netwatch` is a patched copy of the netwatch that it uses.
 # No default features: they have a client that asks the router to open a port.
-iroh = { version = "1.7", default-features = false, features = ["tls-aws-lc-rs"] }
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-aws-lc-rs"] }
 libc = "0.2.192"
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
 serde = { version = "1", features = ["derive"] }
