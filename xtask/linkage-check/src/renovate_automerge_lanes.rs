@@ -260,6 +260,8 @@ const WORKFLOW: &str = ".github/workflows/ci.yml";
 const FIND_TARGETS: &str = ".claude/skills/code-cleanup/find-targets.sh";
 const BOOTSTRAP: &str = "scripts/box/bootstrap.sh";
 const DESKTOP: &str = "desktop/package.json";
+/// The devbox shell's Rust toolchain (issue #3123).
+const RUST_FLAKE: &str = "rust-official/flake.nix";
 
 /// Each update, with the outcome `renovate.json` must give it and why. Kept
 /// one case per line, so the table reads as a table.
@@ -288,7 +290,7 @@ fn cases() -> Vec<(&'static str, Update<'static>, Outcome)> {
         ("cargo-nextest in devbox", update("devbox", "cargo-nextest", None, "devbox.json", "patch", "0.9.151"), Held),
         ("the Rust toolchain in the workflows", update("custom.regex", "rustc", None, WORKFLOW, "patch", "1.99.1"), Held),
         ("the Rust toolchain's rust-version", update("custom.regex", "rustc", None, "Cargo.toml", "minor", "1.99.1"), Held),
-        ("the Rust toolchain in devbox", update("devbox", "rustc", None, "devbox.json", "minor", "1.99.1"), Held),
+        ("the Rust toolchain in devbox", update("custom.regex", "rustc", None, RUST_FLAKE, "minor", "1.99.1"), Held),
         ("tauri-driver's minor", update("custom.regex", "tauri-driver", None, WORKFLOW, "minor", "2.2.0"), MergedOnEveryCheck),
         ("pnpm in the workflows", update("custom.regex", "pnpm", None, WORKFLOW, "patch", "12.9.0"), Held),
         ("pnpm in devbox", update("devbox", "pnpm", None, "devbox.json", "minor", "12.9.0"), Held),
@@ -432,8 +434,8 @@ fn each_unsafe_arrangement_is_caught() {
     }
 }
 
-/// The toolchain pins duplicated between devbox.json and the workflows (and,
-/// for the Rust toolchain, Cargo.toml's `rust-version`): for each, the halves
+/// The toolchain pins duplicated between the devbox shell and the workflows
+/// (and, for the Rust toolchain, Cargo.toml's `rust-version`): for each, the halves
 /// that must land in one PR, as updates of one type.
 #[rustfmt::skip]
 fn toolchain_halves(update_type: &'static str) -> Vec<(&'static str, Vec<Update<'static>>)> {
@@ -445,10 +447,7 @@ fn toolchain_halves(update_type: &'static str) -> Vec<(&'static str, Vec<Update<
         ("the Rust toolchain", vec![
             update("custom.regex", "rustc", None, WORKFLOW, update_type, "1.99.1"),
             update("custom.regex", "rustc", None, "Cargo.toml", update_type, "1.99.1"),
-            update("devbox", "rustc", None, "devbox.json", update_type, "1.99.1"),
-            update("devbox", "cargo", None, "devbox.json", update_type, "1.99.1"),
-            update("devbox", "clippy", None, "devbox.json", update_type, "1.99.1"),
-            update("devbox", "rustfmt", None, "devbox.json", update_type, "1.99.1"),
+            update("custom.regex", "rustc", None, RUST_FLAKE, update_type, "1.99.1"),
         ]),
         ("cargo-nextest", vec![
             update("custom.regex", "cargo-nextest", None, WORKFLOW, update_type, "0.9.151"),
@@ -488,7 +487,7 @@ fn split_toolchains(config: &Value) -> Vec<String> {
 }
 
 /// Scenario: Replaying the real renovate.json's packageRules, every half of
-/// each toolchain pin duplicated between devbox.json and the workflows (pnpm,
+/// each toolchain pin duplicated between the devbox shell and the workflows (pnpm,
 /// the Rust toolchain, cargo-nextest) resolves to one named group and to no
 /// versioning but devbox's, so one PR moves them all and the lockstep check
 /// passes it; without the cargo-nextest group rule, or with a rule giving one

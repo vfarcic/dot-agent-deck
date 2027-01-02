@@ -53,10 +53,10 @@ const queries = [
   { name: "focus", query: `${E}[?1004h`, reply: `${E}[O` },
 ];
 
-function mountTerminal(options: { transcript?: string; backlog?: string } = {}) {
+function mountTerminal(options: { transcript?: string; backlog?: string; replayEnd?: number } = {}) {
   const sent: string[] = [];
   const encoder = new TextEncoder();
-  let buffer: TerminalBuffer | undefined = options.backlog === undefined ? undefined : { data: encoder.encode(options.backlog), baseOffset: 0, generation: 1 };
+  let buffer: TerminalBuffer | undefined = options.backlog === undefined ? undefined : { data: encoder.encode(options.backlog), baseOffset: 0, generation: 1, replayEnd: options.replayEnd };
   const listeners = new Set<(buffer: TerminalBuffer) => void>();
   const feed: TerminalFeed = {
     get: () => buffer,
@@ -84,10 +84,17 @@ function mountTerminal(options: { transcript?: string; backlog?: string } = {}) 
     };
     for (const listener of listeners) listener(buffer);
   };
+  const publish = (next: TerminalBuffer) => {
+    buffer = next;
+    for (const listener of listeners) listener(next);
+  };
   const textarea = view.container.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea");
   if (!textarea) throw new Error("xterm did not mount its input");
-  return { terminal, sent, emit, parsed, view, props, textarea };
+  return { terminal, sent, emit, publish, parsed, view, props, textarea };
 }
+
+/** What the feed hands over when the daemon announced a replay of `replay` characters and has sent `sent` so far. */
+const announced = (sent: string, replay: number): TerminalBuffer => ({ data: new TextEncoder().encode(sent), baseOffset: 0, generation: 1, replayEnd: replay });
 
 describe("inbox/probe/038: desktop history never answers an old terminal query", () => {
   /** Scenario: open a pane whose backlog contains an old query. Its real xterm renders the following text but sends no historical answer into the agent's input. */
@@ -96,6 +103,48 @@ describe("inbox/probe/038: desktop history never answers an old terminal query",
     await parsed();
     expect(terminal.buffer.active.getLine(1)?.translateToString(true)).toBe("after-query");
     expect(sent).toEqual([]);
+  });
+
+  /** Scenario (PRD #2829): the daemon's replay, with an old query in it, arrives after the attach that announced it and in two chunks, the second with a live query behind the history. Only the live one is answered, and all the text is shown. */
+  it.each(queries)("inbox/probe/038: a replay that comes late does not answer $name", async ({ query, reply }) => {
+    const replay = `${READY}${query}after-query`;
+    const { sent, publish, parsed, terminal } = mountTerminal();
+    publish(announced("", replay.length));
+    publish(announced(replay.slice(0, 4), replay.length));
+    publish(announced(replay, replay.length));
+    await parsed();
+    expect(sent).toEqual([]);
+    publish(announced(`${replay}\r\n`, replay.length));
+    await parsed();
+    expect(terminal.buffer.active.getLine(1)?.translateToString(true)).toBe("after-query");
+    publish(announced(`${replay}\r\n${E}[1;1H${READY}${query}`, replay.length));
+    await parsed();
+    expect(sent).toHaveLength(1);
+    if (typeof reply === "string") expect(sent[0]).toBe(reply);
+    else expect(sent[0]).toMatch(reply);
+  });
+
+  /** Scenario (PRD #2829): the agent asks right after the attach, before the pane has been given anything, so the first chunk holds the question and an announced replay of nothing. It is answered once, and not again when the pane is closed and opened. */
+  it.each(queries)("inbox/probe/038: a live $name in the first chunk is answered", async ({ query, reply }) => {
+    const { sent, publish, parsed, view } = mountTerminal();
+    publish(announced(READY + query, 0));
+    await parsed();
+    expect(sent).toHaveLength(1);
+    if (typeof reply === "string") expect(sent[0]).toBe(reply);
+    else expect(sent[0]).toMatch(reply);
+    view.unmount();
+    const reopened = mountTerminal({ backlog: READY + query, replayEnd: 0 });
+    await reopened.parsed();
+    expect(reopened.sent).toEqual([]);
+  });
+
+  /** Scenario (PRD #2829): the pane reconnects, and the chunk that replaces its content holds history with an old query, then a live one. Only the live one is answered, also where the front of the history was cut off to fit. */
+  it.each([0, 4])("inbox/probe/038: a reconnect answers only what follows its history (%i characters cut)", async (cut) => {
+    const { sent, publish, parsed, terminal } = mountTerminal({ backlog: READY });
+    const history = `old\r\n${E}[5n${READY}`;
+    publish({ ...announced(`${history}${E}[6n`.slice(cut), history.length), baseOffset: cut, generation: 2 });
+    await parsed();
+    expect(sent).toEqual([`${E}[${terminal.buffer.active.cursorY + 1};1R`]);
   });
 
   /** Scenario: after the pane finishes replaying, the agent sends the same query live. Xterm sends its normal answer back exactly once. */

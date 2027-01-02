@@ -1,6 +1,6 @@
 # portable-pty 0.8.1, patched
 
-This directory is portable-pty 0.8.1 as published on crates.io (upstream commit `4afedd626dadd15d9c2929bab0e2063b54f61393` of `wez/wezterm`, directory `pty`), with two changes on Windows: one option added, and the cause of a failed start kept in its error. The root `Cargo.toml` puts it in place of the registry crate with `[patch.crates-io]`. It is excluded from the workspace, so the workspace's fmt and clippy gates do not run on it. Unix builds compile the same code as before.
+This directory is portable-pty 0.8.1 as published on crates.io (upstream commit `4afedd626dadd15d9c2929bab0e2063b54f61393` of `wez/wezterm`, directory `pty`), with three changes on Windows: one option added, the cause of a failed start kept in its error, and a `conpty.dll` taken from the program's own folder alone. The root `Cargo.toml` puts it in place of the registry crate with `[patch.crates-io]`. It is excluded from the workspace, so the workspace's fmt and clippy gates do not run on it. Unix builds compile the same code as before.
 
 ## What the patch adds
 
@@ -11,6 +11,8 @@ The deck ends an agent by ending its job. Upstream's `spawn_command` makes the `
 The job list was taken over `CREATE_SUSPENDED`, assigning and resuming, because it needs no second step: a daemon that dies in the middle leaves no suspended program behind. Windows refuses the whole call when it cannot use the job, so no program runs outside it unnoticed; what the deck does then is in `AgentProcessGroup::start` (`src/platform/proc/windows.rs`).
 
 The error of a failed `CreateProcessW` also carries the `std::io::Error` behind it, with the same text as before. The deck reads its code there: a missing program is not started a second time outside the job.
+
+A `conpty.dll` beside the program is loaded by its full path, and only when the `OpenConsole.exe` it starts is there too. Upstream loads it by its bare name, which Windows also looks for in the working directory and on `PATH`: a daemon started in a cloned repository ran that repository's `conpty.dll` (PRD #2829). `tests/windows_dll_search.rs` covers it.
 
 ## Checking it
 

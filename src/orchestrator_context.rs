@@ -13,6 +13,7 @@
 //! implementation — which is the whole point: two implementations of "start a
 //! line of work" is what produced the gap.
 
+use crate::platform::paths::for_agent_shells;
 use crate::project_config::OrchestrationConfig;
 
 /// Whether a human is attending the pane this context is composed for
@@ -134,7 +135,7 @@ pub fn build_orchestrator_context(config: &OrchestrationConfig) -> String {
     // so all three branches (file / short plain inline / say you cannot) are now
     // stated outright rather than left to inference.
     content.push_str("\n## Delegation protocol\n\n");
-    content.push_str(&format!(
+    content.push_str(&for_agent_shells(format!(
         "To delegate work to an agent, use `delegate` with one command per agent. \
          Pass the task as a **file** — `--task-file` is the default, not an escape hatch:\n\n\
          ```bash\n\
@@ -212,7 +213,7 @@ pub fn build_orchestrator_context(config: &OrchestrationConfig) -> String {
          `--task-file`.\n",
         max_updates = crate::report_recovery::MAX_REPORT_UPDATES,
         first_flagged = crate::report_recovery::USUAL_REPORT_UPDATES + 1
-    ));
+    )));
 
     // Issue #929: an on-demand orchestration's instances keep their agents,
     // so the guidance about workers that start fresh for every task does not
@@ -303,7 +304,7 @@ const ONE_TASK_PER_INSTANCE: &str = "Never send a new task to an instance that i
 /// orchestration, where a worker marked [`FRESH_FOR_EVERY_TASK`] loses its
 /// agent on every delegate.
 fn ordinary_follow_up_paragraph(bin: &str) -> String {
-    format!(
+    for_agent_shells(format!(
         "To add information to a task a worker is still working on, use \
          `{bin} delegate --to <role> --addendum --task-file '.dot-agent-deck/<addendum-slug>.md'` \
          (or `--task` for one plain line). The addendum reaches the agent that is working on \
@@ -319,13 +320,13 @@ fn ordinary_follow_up_paragraph(bin: &str) -> String {
          orchestration started, and every delegate reads it again. A follow-up after a \
          work-done is a new task, not an addendum, so restate everything a worker that starts \
          fresh for every task needs: the files, the branch, and what its last report said.\n\n"
-    )
+    ))
 }
 
 /// Issue #929: the same guidance for an on-demand orchestration, whose
 /// instances keep their agents until the orchestrator closes them.
 fn on_demand_follow_up_paragraph(bin: &str) -> String {
-    format!(
+    for_agent_shells(format!(
         "To add information to a task an instance is still working on, use \
          `{bin} delegate --to <role>-N --addendum --task-file '.dot-agent-deck/<addendum-slug>.md'` \
          (or `--task` for one plain line), naming the instance: the role's name alone reaches \
@@ -338,7 +339,7 @@ fn on_demand_follow_up_paragraph(bin: &str) -> String {
          conversation, so it need not restate what that instance already knows; a task sent to \
          the role's name starts a new instance that knows nothing, so restate everything it \
          needs.\n\n"
-    )
+    ))
 }
 
 /// Issue #929: what the orchestrator of an on-demand orchestration needs to
@@ -346,7 +347,7 @@ fn on_demand_follow_up_paragraph(bin: &str) -> String {
 /// close them, that closing is its call alone, that they can work at the same
 /// time, and when sharing the orchestration's worktree is safe.
 fn on_demand_instances_section(bin: &str) -> String {
-    format!(
+    for_agent_shells(format!(
         "\n## Instances\n\n\
          This orchestration starts its workers on demand. Each `{bin} delegate --to <role>` \
          that names a role from the list above starts a new instance of that role: a fresh \
@@ -385,7 +386,7 @@ fn on_demand_instances_section(bin: &str) -> String {
          combining the results. Say in each task which worktree that instance works in; the \
          deck does not create worktrees for instances. Instances that only read can share a \
          worktree while nobody is editing it.\n"
-    )
+    ))
 }
 
 /// The heading of the unattended notice.
@@ -6094,10 +6095,22 @@ mod tests {
         let mut config = config();
         config.roles[1].clear = true;
         let bin = crate::platform::paths::binary_name();
-        insta::assert_snapshot!(
-            "orchestrator_context_without_on_demand",
-            build_orchestrator_context(&config).replace(&bin, "dot-agent-deck")
-        );
+        let context = build_orchestrator_context(&config).replace(&bin, "dot-agent-deck");
+        if cfg!(windows) {
+            // The same text in the spelling of an agent's shells there
+            // (PRD #2829), which has tests of its own that run on every host.
+            let pinned = include_str!(
+                "snapshots/dot_agent_deck__orchestrator_context__tests__orchestrator_context_without_on_demand.snap"
+            )
+            .replace("\r\n", "\n");
+            let (_, pinned) = pinned[4..].split_once("---\n").expect("a header");
+            assert_eq!(
+                context.trim_end(),
+                crate::platform::paths::for_agent_shells_on(pinned.to_string(), true).trim_end()
+            );
+            return;
+        }
+        insta::assert_snapshot!("orchestrator_context_without_on_demand", context);
     }
 
     /// Issue #2864: an on-demand orchestrator is told that instances of one

@@ -1009,6 +1009,41 @@ fn own_home_entry(command: &str, index: usize, hash: &str) -> Value {
     )
 }
 
+/// Scenario (PRD #2829): The user's `hooks.json` is a link to a file kept elsewhere with the deck's hook in it, and Codex has recorded trust for that hook. `dot-agent-deck hooks uninstall --agent codex` fails and names the link, and the link, the file and the trust record all stay as they were.
+#[test]
+fn uninstall_leaves_linked_codex_hooks_and_their_trust_alone() {
+    let fixture = test_temp::tempdir().expect("create CLI fixture");
+    let home = test_temp::tempdir().expect("create Codex home");
+    write_fake_codex(fixture.path());
+    let command = expected_hook_command("/opt/deck/dot-agent-deck");
+    let kept = fixture.path().join("kept-hooks.json");
+    let hooks = serde_json::json!({
+        "hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": command}]}]}
+    })
+    .to_string();
+    std::fs::write(&kept, &hooks).unwrap();
+    std::os::unix::fs::symlink(&kept, hooks_path(home.path())).unwrap();
+    let trust = format!(
+        "[hooks.state.\"{}:pre_tool_use:0:0\"]\ntrusted_hash = \"sha256:deck\"\n",
+        hooks_path(home.path()).display()
+    );
+    let config = home.path().join("config.toml");
+    std::fs::write(&config, &trust).unwrap();
+
+    let output = run_cli_uninstall(
+        home.path(),
+        &fixture_path(fixture.path()),
+        &hook_list_response(vec![own_home_entry(&command, 0, "sha256:deck")]),
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("is a symlink (left unchanged)"), "{stderr}");
+    assert!(hooks_path(home.path()).is_symlink());
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), hooks);
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), trust);
+}
+
 /// Scenario: Run Codex hook installation against a scratch CODEX_HOME and a separate scratch HOME with a seeded durable deck and deterministic app-server. SessionStart, UserPromptSubmit and Stop must each install one synchronous inbox-capable hook in CODEX_HOME, pin the seeded deck and leave HOME/.codex absent.
 #[spec("codex/hooks/004")]
 #[test]

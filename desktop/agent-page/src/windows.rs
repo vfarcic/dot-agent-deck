@@ -123,6 +123,9 @@ impl View {
         let webview = crate::shape(base, core, page)
             .with_https_scheme(true)
             .with_additional_browser_args(arguments)
+            // As in the app's own window: no reload, print or find by a key. The app's
+            // keys still come to `watch_keys`, and copy and paste to the page.
+            .with_browser_accelerator_keys(false)
             .with_bounds(rect(page.bounds))
             .with_visible(false)
             .build_as_child(&host)

@@ -20,6 +20,8 @@ use std::time::Duration;
 pub const WAIT: Duration = Duration::from_secs(10);
 const MODE: &str = "DAD_LIVE_SEGMENTS_BASE";
 const PANE: &str = "live-segments";
+/// The width the fixture starts its agent's pane at.
+pub const FIXTURE_COLS: usize = 140;
 
 fn quote(path: &Path) -> String {
     format!("'{}'", path.to_str().unwrap().replace('\'', "'\\''"))
@@ -874,7 +876,7 @@ impl Fixture {
         };
         let mut request = json!({
         "op":"start-agent", "command":command, "cwd":self.daemon.home,
-            "rows":40,"cols":140,"display_name":"segment-fixture",
+            "rows":40,"cols":FIXTURE_COLS,"display_name":"segment-fixture",
             "agent_type":if self.kind == "codex" {"codex"} else {"claude_code"},
             "env":env,
         });
@@ -1016,6 +1018,17 @@ impl Fixture {
             "F2 screen must be visible before any probe assertion: {}",
             self.screen()
         );
+    }
+
+    /// The width of the last whole frame the Claude Code stand-in drew, as the
+    /// daemon has it: the length of the rule below its input box. `None` until
+    /// there is such a frame; a resize takes the earlier ones away.
+    pub fn composer_width(&self) -> Option<usize> {
+        let raw = common::pane_snapshot_on(&self.daemon.attach_socket, &self.agent);
+        let raw = String::from_utf8_lossy(&raw);
+        let (drawn, _) = raw.rsplit_once("? for shortcuts")?;
+        let (_, rule) = drawn.rsplit_once("\x1b[27;1H")?;
+        Some(rule.chars().take_while(|c| *c == '─').count())
     }
 
     pub fn path(&self, suffix: &str) -> PathBuf {

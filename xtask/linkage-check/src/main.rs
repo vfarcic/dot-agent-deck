@@ -156,6 +156,10 @@ mod desktop_settings_secrets;
 /// through `scripts/devbox-smoke.sh`.
 #[cfg(all(test, target_os = "linux"))]
 mod devbox_gtk_origin;
+/// Issue #3123: `scripts/devbox-check-rust.sh` rejects a Rust toolchain that is
+/// not the one `rust-official/flake.nix` gives now.
+#[cfg(all(test, target_os = "linux"))]
+mod devbox_rust_origin;
 /// Issue #1638: every project-local skill that runs `dot-agent-deck dispatch`
 /// links to the one base step `dispatch-base` defines, and no other skill
 /// carries its own copy of the fast-forward. Tests only — the rule is prose in

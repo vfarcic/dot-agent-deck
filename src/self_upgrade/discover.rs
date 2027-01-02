@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 
 use super::detect::{self, CopyKind, Installation, Platform, app_bundle_of};
 use super::{
-    CLI_BINARY, DEB_BUNDLED_CLI, DESKTOP_APP_BUNDLE, DESKTOP_DEB_PACKAGE, Host, reported_version,
+    CLI_BINARY, DEB_BUNDLED_CLI, DESKTOP_APP_BUNDLE, DESKTOP_DEB_PACKAGE, Host, WINDOWS_APP_EXE,
+    WINDOWS_CLI_EXE, reported_version,
 };
 
 /// What looking for the other copy found.
@@ -90,6 +91,13 @@ pub fn find_desktop(host: &dyn Host, platform: Option<Platform>) -> OtherCopy {
         apps.into_iter()
             .map(|app| app.join("Contents/MacOS").join(CLI_BINARY))
             .collect()
+    } else if platform.is_windows() {
+        // The bundled CLI answers for the app, which has no `--version`.
+        detect::registered_windows_app_dir(host)
+            .filter(|dir| host.exists(&dir.join(WINDOWS_APP_EXE)))
+            .map(|dir| dir.join(WINDOWS_CLI_EXE))
+            .into_iter()
+            .collect()
     } else if deb_installed(host) {
         vec![system_path(DEB_BUNDLED_CLI)]
     } else {
@@ -120,9 +128,14 @@ fn deb_installed(host: &dyn Host) -> bool {
 }
 
 /// The CLI, from the desktop app's side: `PATH`, then the well-known install
-/// directories. The CLI bundled inside the running app (or any app bundle, or
-/// the `.deb`) upgrades with the app and is skipped.
+/// directories. The CLI bundled inside the running app (or any app bundle, the
+/// `.deb`, or the folder of a Windows app) upgrades with the app and is skipped.
 pub fn find_cli(host: &dyn Host, running: &Installation, path: Option<&OsStr>) -> OtherCopy {
+    let cli = if running.platform.is_some_and(Platform::is_windows) {
+        WINDOWS_CLI_EXE
+    } else {
+        CLI_BINARY
+    };
     let home = host.home();
     let mut dirs: Vec<PathBuf> = match path {
         Some(path) => std::env::split_paths(path).collect(),
@@ -145,7 +158,7 @@ pub fn find_cli(host: &dyn Host, running: &Installation, path: Option<&OsStr>) -
     let running_app = app_bundle_of(&running.executable);
     let mut seen = Vec::new();
     for dir in dirs.into_iter().filter(|dir| dir.is_absolute()) {
-        let candidate = dir.join(CLI_BINARY);
+        let candidate = dir.join(cli);
         if !host.is_executable(&candidate) {
             continue;
         }
@@ -154,6 +167,7 @@ pub fn find_cli(host: &dyn Host, running: &Installation, path: Option<&OsStr>) -
         };
         let bundled = canonical == running.executable
             || app_bundle_of(&canonical).is_some()
+            || detect::windows_app_dir(host, &canonical, running.platform).is_some()
             || running_app
                 .as_ref()
                 .is_some_and(|app| canonical.starts_with(app));
@@ -187,9 +201,8 @@ fn answering_copy(
     ))
 }
 
-// Every test here models a Unix install layout, joined with this host's
-// separator. No release has a desktop app for Windows (#2829), so there is no
-// other copy to find there: `find_desktop` answers `NotOffered`.
+// Every test here spells its folders as Unix does, because a `C:\` path is not
+// absolute to `Path` on Unix. The app on Windows is in `windows_app_tests.rs`.
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

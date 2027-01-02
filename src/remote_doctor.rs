@@ -828,7 +828,7 @@ pub fn classify(inputs: &DoctorInputs) -> Vec<CheckResult> {
 
     // --- the deck's own install ------------------------------------------
     let reinstall = if inputs.windows_host {
-        "Install the deck on that machine with Scoop, or run `dot-agent-deck remote add` again so it records where the deck is."
+        "Install the deck on that machine, with the desktop app's installer or with Scoop, or run `dot-agent-deck remote add` again so it records where the deck is."
     } else {
         "Run `dot-agent-deck remote upgrade <name>` to (re)install it."
     };

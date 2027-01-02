@@ -495,11 +495,12 @@ fn settle_refusal(pane_id: &str, verb: &str, refusal: PostRefusal) -> Attempt {
 /// The deck's own words ahead of an offered job, outside its body: what the
 /// taker is to do with it.
 fn offer_preface(id: &MessageId, pool: &str) -> String {
+    let bin = crate::platform::paths::binary_name();
     format!(
         "Your orchestrator offered this job to the workers that take jobs from pool \"{pool}\", \
          and it was handed to you: it is yours alone now. Do the work it describes. When it is \
-         done, run `dot-agent-deck inbox complete {id}`. If you cannot do it, run \
-         `dot-agent-deck inbox release {id}` so another worker can take it."
+         done, run `{bin} inbox complete {id}`. If you cannot do it, run \
+         `{bin} inbox release {id}` so another worker can take it."
     )
 }
 

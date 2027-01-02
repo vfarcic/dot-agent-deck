@@ -878,6 +878,150 @@ pub fn executable_of(_pid: u32) -> Option<std::path::PathBuf> {
     None
 }
 
+/// A process's environment: each variable's name and value.
+pub type Environment = Vec<(std::ffi::OsString, std::ffi::OsString)>;
+
+/// The environment process `pid` was started with, or `None` when the process
+/// is gone, belongs to another user, or this platform cannot say. Linux reads
+/// `/proc/<pid>/environ`; macOS asks `sysctl(KERN_PROCARGS2)`, which leaves the
+/// environment out for a process signed as restricted (Apple's own programs,
+/// not an app with the hardened runtime). That reads as `None` too, as does an
+/// environment with nothing in it.
+#[cfg(target_os = "linux")]
+pub fn environment_of(pid: u32) -> Option<Environment> {
+    parse_environment(&std::fs::read(format!("/proc/{pid}/environ")).ok()?)
+}
+
+/// See the Linux variant.
+#[cfg(target_os = "macos")]
+pub fn environment_of(pid: u32) -> Option<Environment> {
+    let mut mib = [
+        libc::CTL_KERN,
+        libc::KERN_PROCARGS2,
+        libc::c_int::try_from(pid).ok()?,
+    ];
+    let mut ask = |buf: *mut libc::c_void, len: &mut libc::size_t| {
+        // SAFETY: `mib` holds exactly the 3 names passed, `buf` is null (asking
+        // for the size) or a live buffer of `*len` bytes, and nothing is set.
+        unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                mib.len() as libc::c_uint,
+                buf,
+                len,
+                std::ptr::null_mut(),
+                0,
+            ) == 0
+        }
+    };
+    let mut len: libc::size_t = 0;
+    if !ask(std::ptr::null_mut(), &mut len) {
+        return None;
+    }
+    let mut buf = vec![0u8; len];
+    if !ask(buf.as_mut_ptr().cast(), &mut len) {
+        return None;
+    }
+    parse_procargs2(buf.get(..len)?)
+}
+
+/// See the Linux variant.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn environment_of(_pid: u32) -> Option<Environment> {
+    None
+}
+
+/// The environment in a `KERN_PROCARGS2` answer: the argument count, the
+/// executable's path and its NUL padding, that many arguments, then the
+/// variables up to an empty string.
+#[cfg(any(target_os = "macos", test))]
+fn parse_procargs2(answer: &[u8]) -> Option<Environment> {
+    let (argc, rest) = answer.split_first_chunk::<4>()?;
+    let argc = usize::try_from(i32::from_ne_bytes(*argc)).ok()?;
+    let path_end = rest.iter().position(|b| *b == 0)?;
+    let args = path_end + rest[path_end..].iter().position(|b| *b != 0)?;
+    let mut rest = &rest[args..];
+    for _ in 0..argc {
+        rest = &rest[rest.iter().position(|b| *b == 0)? + 1..];
+    }
+    parse_environment(rest)
+}
+
+/// NUL-terminated `NAME=value` strings, up to an empty one.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn parse_environment(strings: &[u8]) -> Option<Environment> {
+    use std::os::unix::ffi::OsStrExt;
+    let os = |b: &[u8]| std::ffi::OsStr::from_bytes(b).to_os_string();
+    let env: Environment = strings
+        .split(|b| *b == 0)
+        .take_while(|entry| !entry.is_empty())
+        .filter_map(|entry| {
+            let equals = entry.iter().position(|b| *b == b'=')?;
+            Some((os(&entry[..equals]), os(&entry[equals + 1..])))
+        })
+        .collect();
+    (!env.is_empty()).then_some(env)
+}
+
+#[cfg(test)]
+mod environment_tests {
+    use super::*;
+
+    #[test]
+    fn a_procargs2_answer_yields_the_variables_after_the_arguments() {
+        let answer = |argc: i32, tail: &[u8]| [&argc.to_ne_bytes()[..], tail].concat();
+        let env = parse_procargs2(&answer(
+            3,
+            b"/Apps/deck\0\0\0\0deck\0\0A=not-a-variable\0HOME=/Users/u\0X=a=b\0\0ptr_munge=\0",
+        ));
+        assert_eq!(
+            env,
+            Some(vec![
+                ("HOME".into(), "/Users/u".into()),
+                ("X".into(), "a=b".into())
+            ])
+        );
+        // What macOS answers for a process whose environment it withholds.
+        assert_eq!(parse_procargs2(&answer(1, b"/bin/x\0\0x\0")), None);
+        assert_eq!(parse_procargs2(b"\x01"), None);
+    }
+
+    /// Runs this test binary again as the process to read.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn another_processs_environment_is_read() {
+        use std::process::{Command, Stdio};
+        const MARK: &str = "DOT_AGENT_DECK_TEST_ENVIRONMENT_OF";
+        if std::env::var_os(MARK).is_some() {
+            // The process being read: say it runs, then stay until the reader
+            // closes stdin.
+            eprintln!("{MARK}");
+            let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+            return;
+        }
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "--nocapture",
+                "platform::proc::unix::environment_tests::another_processs_environment_is_read",
+            ])
+            .env(MARK, "a value = with signs")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // `spawn` can return before the new program's environment is in place.
+        let mut said = [0];
+        std::io::Read::read_exact(child.stderr.as_mut().unwrap(), &mut said).unwrap();
+        let env = environment_of(child.id());
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        let env = env.expect("the environment of this user's own process");
+        assert!(env.contains(&(MARK.into(), "a value = with signs".into())));
+    }
+}
+
 /// PRD #1666 part 3 (Q35-04): the processes as the composer probe's
 /// classifier (`composer_probe::classifier`) reads them, from `/proc`.
 /// Nothing in the daemon uses it yet.

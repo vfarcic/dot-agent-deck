@@ -307,7 +307,7 @@ fn existing_plugin_artifacts() -> Vec<PathBuf> {
 /// file at its pin, so it writes its own template. Only a daemon built with
 /// this check keeps from downgrading: one built before it writes its own
 /// template as it always did.
-const PLUGIN_TEMPLATE_REVISION: u32 = 16;
+const PLUGIN_TEMPLATE_REVISION: u32 = 17;
 
 /// Render the plugin JavaScript with `BINARY_PATH` pinned to `binary_path`.
 ///
@@ -3801,22 +3801,32 @@ fn configured_pins_in(roots: &[PathBuf]) -> Option<Vec<crate::hook_binary::HookP
 
 /// Remove one plugin artifact — a flat file or an obsolete nested dir — and print
 /// a line naming what was removed. A missing path is reported, not an error.
-fn uninstall_impl(path: &PathBuf) -> std::io::Result<()> {
+fn uninstall_impl(path: &Path) -> std::io::Result<()> {
+    uninstall_if(path, || true).map(drop)
+}
+
+/// Remove the plugin at `path` if `ours` says so directly before the removal.
+/// Returns whether it was removed.
+fn uninstall_if(path: &Path, ours: impl Fn() -> bool) -> std::io::Result<bool> {
     // PRD #1487: a removal is a write too, and is refused the same way.
     crate::config_write_guard::ensure_config_write_allowed(path)?;
     if !path.exists() {
         println!("No OpenCode plugin found to remove.");
-        return Ok(());
+        return Ok(false);
     }
 
-    if path.is_dir() {
+    let is_dir = path.is_dir();
+    if !ours() {
+        return Ok(false);
+    }
+    if is_dir {
         std::fs::remove_dir_all(path)?;
     } else {
         std::fs::remove_file(path)?;
     }
 
     println!("Removed OpenCode plugin: {}", path.display());
-    Ok(())
+    Ok(true)
 }
 
 /// Fan-out core for auto-install: for every candidate root that exists, refresh the
@@ -4393,8 +4403,21 @@ fn auto_install_tui(root: &Path, binary_path: &str, failed: &mut Vec<String>) {
 /// plugin may be listed in it, stops here with nothing deleted, so OpenCode
 /// is never left listing a plugin file that is gone.
 fn uninstall_tui_half(root: &Path, say: &mut dyn FnMut(String)) -> std::io::Result<()> {
+    uninstall_tui_half_if(root, |_| true, say).map(drop)
+}
+
+/// [`uninstall_tui_half`] if `ours` accepts the TUI file under the lock an
+/// installer writes it under. Returns whether it did.
+fn uninstall_tui_half_if(
+    root: &Path,
+    ours: impl Fn(&Path) -> bool,
+    say: &mut dyn FnMut(String),
+) -> std::io::Result<bool> {
     let file = tui_plugin_file(root);
     let _lock = lock_tui_configs(root)?;
+    if !ours(&file) {
+        return Ok(false);
+    }
     let file_exists = std::fs::symlink_metadata(&file).is_ok();
     let mut edits = Vec::new();
     for name in TUI_CONFIG_FILES {
@@ -4453,7 +4476,7 @@ fn uninstall_tui_half(root: &Path, say: &mut dyn FnMut(String)) -> std::io::Resu
         crate::agent_hook_config::note_config_change();
         say(format!("Removed OpenCode TUI plugin: {}", file.display()));
     }
-    Ok(())
+    Ok(true)
 }
 
 fn left_unchanged(
@@ -5191,9 +5214,57 @@ pub fn uninstall() -> std::io::Result<()> {
     Ok(())
 }
 
+/// Remove the plugin files that run the deck at `binary_path`, with their
+/// entries in OpenCode's TUI configs, and leave another copy's (PRD #2829,
+/// `hooks uninstall --only-this-program`). Returns whether there were any.
+pub fn uninstall_program(binary_path: &str) -> Result<bool, String> {
+    let cli = cli_roots(&xdg_default_root(), &v2_global_root());
+    uninstall_program_in(&candidate_roots(), &cli, binary_path).map_err(|e| e.to_string())
+}
+
+fn uninstall_program_in(
+    roots: &[PathBuf],
+    cli_roots: &[PathBuf],
+    binary_path: &str,
+) -> std::io::Result<bool> {
+    let runs = |file: &Path| {
+        bounded_module_text(file)
+            .and_then(|js| binary_path_literal(&js))
+            .is_some_and(|exe| crate::agent_hook_config::executables_match(&exe, binary_path))
+    };
+    uninstall_owned_in(roots, cli_roots, runs)
+}
+
+/// Remove the plugins in `roots` whose file `runs` accepts. It is asked again
+/// directly before each removal, because another copy of the deck may have
+/// installed its own there since the first answer.
+fn uninstall_owned_in(
+    roots: &[PathBuf],
+    cli_roots: &[PathBuf],
+    runs: impl Fn(&Path) -> bool,
+) -> std::io::Result<bool> {
+    let mut removed = false;
+    for root in roots {
+        // The TUI half first, as in [`uninstall`].
+        if runs(&tui_plugin_file(root)) {
+            remove_cli_entries_printing(cli_roots)?;
+            removed |= uninstall_tui_half_if(root, &runs, &mut |line| println!("{line}"))?;
+        }
+        let v2 = tui_v2_file(root);
+        if runs(&v2) {
+            removed |= uninstall_if(&tui_v2_dir(root), || runs(&v2))?;
+        }
+        let server = plugin_file(root);
+        if runs(&server) {
+            removed |= uninstall_if(&server, || runs(&server))?;
+        }
+    }
+    Ok(removed)
+}
+
 // --- Testable versions that accept a custom path ---
 
-pub fn uninstall_from(path: &PathBuf) -> std::io::Result<()> {
+pub fn uninstall_from(path: &Path) -> std::io::Result<()> {
     uninstall_impl(path)
 }
 
@@ -5204,6 +5275,79 @@ mod injected_turn_tests;
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Scenario (PRD #2829): One OpenCode root's plugins run the copy of the
+    /// deck that is being uninstalled, another root's run another copy.
+    /// Removing the first copy's takes its three files and its entry in
+    /// `tui.json`, and leaves the other root as it was.
+    #[test]
+    fn uninstalling_one_program_leaves_another_copys_plugins() {
+        let fixture = crate::test_temp::tempdir().unwrap();
+        let roots = vec![fixture.path().join("xdg"), fixture.path().join("legacy")];
+        let gone = crate::test_paths::abs("/opt/DOT Deck/dot-agent-deck");
+        let other = crate::test_paths::abs("/opt/scoop/dot-agent-deck");
+        let files = |root: &Path| [plugin_file(root), tui_plugin_file(root), tui_v2_file(root)];
+        for (root, binary) in roots.iter().zip([&gone, &other]) {
+            let texts = [
+                plugin_template(binary),
+                tui_plugin_template(binary),
+                tui_v2_template(binary),
+            ];
+            for (file, text) in files(root).iter().zip(texts) {
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, text).unwrap();
+            }
+            std::fs::write(
+                root.join("tui.json"),
+                fresh_tui_config(&tui_plugin_file(root)),
+            )
+            .unwrap();
+        }
+
+        assert!(uninstall_program_in(&roots, &[], &gone).unwrap());
+        for file in files(&roots[0]) {
+            assert!(!file.exists(), "{}", file.display());
+        }
+        assert!(!roots[0].join("tui.json").exists());
+        for file in files(&roots[1]) {
+            assert!(file.exists(), "{}", file.display());
+        }
+        assert!(roots[1].join("tui.json").exists());
+        assert!(!uninstall_program_in(&roots, &[], &gone).unwrap());
+    }
+
+    /// Scenario (PRD #2829): While one copy of the deck removes its OpenCode
+    /// plugins, another copy installs its own in the same place, right after
+    /// the first look at each file. The other copy's three files and its entry
+    /// in `tui.json` stay.
+    #[test]
+    fn uninstalling_one_program_keeps_what_another_copy_just_installed() {
+        let fixture = crate::test_temp::tempdir().unwrap();
+        let root = fixture.path().join("xdg");
+        let config = root.join("tui.json");
+        let files = [
+            tui_plugin_file(&root),
+            tui_v2_file(&root),
+            plugin_file(&root),
+        ];
+        for file in &files {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "gone").unwrap();
+        }
+        std::fs::write(&config, fresh_tui_config(&files[0])).unwrap();
+        let runs = |file: &Path| {
+            let text = std::fs::read_to_string(file).unwrap();
+            std::fs::write(file, "other").unwrap();
+            text == "gone"
+        };
+
+        assert!(!uninstall_owned_in(std::slice::from_ref(&root), &[], runs).unwrap());
+        for file in &files {
+            let left = std::fs::read_to_string(file).ok();
+            assert_eq!(left.as_deref(), Some("other"), "{}", file.display());
+        }
+        assert!(config.exists());
+    }
 
     /// Scenario (issue #1637): the daemon's pin refresh reads back the
     /// `BINARY_PATH` each root's plugin pins, one pin per binary. No root at
@@ -10848,8 +10992,8 @@ await wait(1500);
     fn the_template_revision_is_bumped_with_the_template() {
         use sha2::Digest;
         const RECORDED: (u32, &str) = (
-            16,
-            "00716d7af8862be7d0f7d6f6f4f816be8837a90ee387f09af42e3ddfbbfac28e",
+            17,
+            "b2a38fa0654a2024ea75dca7edb1b2578dd2cf5f10ca40b4a5198339cc25cb33",
         );
         let digest = sha2::Sha256::digest(plugin_template("/opt/dot-agent-deck").as_bytes());
         let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();

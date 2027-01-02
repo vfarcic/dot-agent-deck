@@ -6,16 +6,16 @@ Read this page to run `ci.yml` on GitHub's runners for a pushed branch, to find 
 
 ## Which sweep to run (issue #2090)
 
-Opening the pull request runs the Linux jobs and `build-windows` by itself, so a full sweep pays for those twice. Sweep only what you are missing:
+Opening the pull request runs the Linux jobs, `build-windows` and `desktop-web-windows` by itself, so a full sweep pays for those twice. Sweep only what you are missing:
 
 | your situation | command |
 | --- | --- |
 | you need `build-macos` before the merge | `gh workflow run ci.yml --ref <branch> -f linux_jobs=false -f build_windows=false` |
-| you need the Windows jobs, e.g. for a Windows-only failure or a change to the Windows release build | `gh workflow run ci.yml --ref <branch> -f linux_jobs=false -f build_macos=false` |
-| you want the Linux jobs and `build-windows` before the pull request, and your gates ran `cargo test-fast` on macOS | `gh workflow run ci.yml --ref <branch> -f build_macos=false` |
+| you need the Windows jobs, e.g. for a Windows-only failure or a change to the Windows release build or the desktop app's Windows installer | `gh workflow run ci.yml --ref <branch> -f linux_jobs=false -f build_macos=false` |
+| you want the Linux and Windows jobs before the pull request, and your gates ran `cargo test-fast` on macOS | `gh workflow run ci.yml --ref <branch> -f build_macos=false` |
 | you want everything before the pull request | `gh workflow run ci.yml --ref <branch>` |
 
-Not sweeping is an option too. A sweep gives the answer earlier. The jobs it adds to those of a pull request are `build-macos`, which `main` runs after the merge, and `build-windows-release`, which only a dispatch runs. `cross-version` runs on each dispatch that keeps the Linux jobs; on a pull request it runs only when the change feeds the binary.
+Not sweeping is an option too. A sweep gives the answer earlier. The jobs it adds to those of a pull request are `build-macos`, which `main` runs after the merge, and `build-windows-release` and `build-windows-desktop`, which only a dispatch runs. `cross-version` runs on each dispatch that keeps the Linux jobs; on a pull request it runs only when the change feeds the binary.
 
 It is worth it when the change is likely to behave differently on macOS or Windows, or when the box is loaded and you would otherwise start a second broad local pass.
 
@@ -28,7 +28,7 @@ All three default to `true`, so a dispatch without `-f` runs every job.
 | input set to `false` | skips |
 | --- | --- |
 | `build_macos` | `build-macos`, the only macOS job |
-| `build_windows` | `build-windows` and `build-windows-release`. `windows-cross-check` is a Linux job |
+| `build_windows` | the four Windows jobs: `build-windows`, `desktop-web-windows`, `build-windows-release` and `build-windows-desktop`. `windows-cross-check` is a Linux job |
 | `linux_jobs` | every Linux job except `changes`, so `cross-version` and `windows-cross-check` too |
 
 ## Dispatching and reading a run
@@ -77,13 +77,19 @@ gh run list --workflow ci.yml --branch <branch> --event workflow_dispatch --limi
 
 ### Where `build-windows` runs
 
-On pull requests, on `main` and on a dispatch, for x86_64. From a Linux host, [`windows-cross-check.md`](windows-cross-check.md) type-checks the workspace for Windows in minutes, but links nothing and runs no test.
+On pull requests, on `main` and on a dispatch, for x86_64. It builds, lints and tests the whole workspace, the desktop crate included. `desktop-web-windows` runs beside it on the same events, with the desktop app's frontend tests and build; it needs no Rust. From a Linux host, [`windows-cross-check.md`](windows-cross-check.md) type-checks the workspace for Windows in minutes, but links nothing and runs no test.
 
 ### Where `build-windows-release` runs
 
 **On a dispatch only.** It makes the release build of the Windows binaries through `.github/actions/windows-release-build`, and it is the one job that builds ARM64 Windows. No release publishes those binaries yet ([Native Windows](windows.md)), so on `main` a failure would hold back the Linux and macOS release for a file nobody can download. The cost is that a dependency that stops building there is found at the next dispatch. So dispatch it before you merge a change to that action or to a dependency with native code, and before a person goes through the Windows desktop checklist. When a release gets its Windows legs, the job goes back on pushes to `main`.
 
 **It keeps each `.exe` for 7 days**, so a person can try a branch without a Rust toolchain: `gh run download <run-id> -n dot-agent-deck-x86_64-pc-windows-msvc-attempt-<n>` (or `aarch64`), where `<n>` is the run attempt that built it: 1, or higher if the job was rerun. It is unsigned, and `--version` prints `0.0.0-windows-release-check.<run-id>`.
+
+### Where `build-windows-desktop` runs
+
+**On a dispatch only**, for the reasons `build-windows-release` has: it makes release builds of two programs, and no release publishes the result yet. Dispatch it before you merge a change to `.github/actions/windows-desktop-build`, to `desktop/src-tauri/tauri.windows.conf.json`, to the installer's hooks in `desktop/src-tauri/windows/`, to the updater's Windows part (`run_installer` in `src/self_upgrade/execute.rs`), or to the Tauri version. It builds the installer, then installs it, starts a daemon through the installed app, installs over the running copy and uninstalls it. Then it builds an older version and has it update itself to the first one ([what it checks](desktop-gui-packaging.md#what-ci-checks)). The job takes 30 to 45 minutes, 10 to 15 of them for the second build and about one for the update checks.
+
+**It keeps the installer for 7 days**, also when those checks fail: `gh run download <run-id> -n ci-windows-desktop-installer-attempt-<n>`, where `<n>` is the run attempt. It is unsigned, and the app reports `0.0.0-windows-desktop-check.<run-id>`. A second artifact, `ci-windows-desktop-update-test-attempt-<n>`, holds what [trying an update by hand](desktop-gui-packaging.md#trying-an-update-by-hand) needs.
 
 ## Why `build-macos` is one job
 

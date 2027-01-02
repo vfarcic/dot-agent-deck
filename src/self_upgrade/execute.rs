@@ -21,7 +21,7 @@ use super::replace_running;
 use super::verify::{self, Provenance, ProvenanceCheck};
 use super::{
     CLI_BINARY, DESKTOP_APP_BUNDLE, Host, INSTALL_TIMEOUT, UpgradeError, VERIFY_TIMEOUT,
-    run_checked,
+    WINDOWS_APP_EXE, WINDOWS_CLI_EXE, WINDOWS_UNINSTALL_KEY, run_checked,
 };
 use crate::version::ReleaseChannel;
 
@@ -677,6 +677,20 @@ pub async fn execute(
                 mount_left,
             })
         }
+        PlanAction::RunInstaller { dir, asset } => {
+            let staging = Staging::create(staging_root, version)?;
+            let downloaded =
+                download_verified(host, source, version, asset, provenance, staging.dir()).await?;
+            let setup = staging.dir().join(asset);
+            write_new_file(&setup, &downloaded.bytes, 0o755)?;
+            run_installer(host, &setup, &downloaded.sha256, dir, version)?;
+            Ok(Outcome::AppReplaced {
+                app: dir.clone(),
+                version: version.to_string(),
+                provenance: downloaded.provenance,
+                mount_left: None,
+            })
+        }
     }
 }
 
@@ -982,8 +996,14 @@ impl Staging {
 
 impl Drop for Staging {
     fn drop(&mut self) {
-        if !self.keep {
-            let _ = std::fs::remove_dir_all(&self.dir);
+        // Windows deletes a program's file only some time after it ended, or once
+        // a virus scanner let go of it.
+        let attempts = if cfg!(windows) { 20 } else { 1 };
+        for attempt in 1..=attempts {
+            if self.keep || std::fs::remove_dir_all(&self.dir).is_ok() || attempt == attempts {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
     }
 }
@@ -1468,6 +1488,165 @@ fn swap_from_mount(
     }
     let _ = std::fs::remove_dir_all(&outgoing);
     Ok(())
+}
+
+/// The exit codes DOT Deck's installer ends with when it did not install: NSIS's
+/// two for a cancelled and an aborted one, and the one
+/// `desktop/src-tauri/windows/installer-hooks.nsh` sets for a file it could not
+/// replace.
+const SETUP_CANCELLED: i32 = 1;
+const SETUP_ABORTED: i32 = 2;
+const SETUP_FILE_IN_USE: i32 = 3;
+
+/// Run the verified Windows installer at `setup` (hashing to `sha256`) over the
+/// app in `dir`, and confirm that it installed `version`.
+///
+/// `/S` shows no window and `/UPDATE` leaves the user's shortcuts as they are.
+/// The installer renames the programs it replaces, which Windows allows while
+/// they run, so neither the app nor the daemon ends
+/// (`desktop/src-tauri/windows/installer-hooks.nsh`).
+///
+/// A cancellation seen before the installer starts stops the upgrade; one that
+/// arrives later does not end it half way ([`Host::run_to_the_end`]). The
+/// installer puts the previous programs, and the version in Windows' list of
+/// installed apps, back when it fails. One that was ended from outside cannot, so
+/// they are put back here too, unless it may still be running.
+pub fn run_installer(
+    host: &dyn Host,
+    setup: &Path,
+    sha256: &str,
+    dir: &Path,
+    version: &str,
+) -> Result<(), UpgradeError> {
+    // `Ok(None)` is a file that was not there. One that could not be read was.
+    let with_hash = |name: &str| {
+        let path = dir.join(name);
+        let previous = match verify::file_sha256(&path) {
+            Ok(hash) => Ok(Some(hash)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        };
+        (path, previous)
+    };
+    let programs = [WINDOWS_APP_EXE, WINDOWS_CLI_EXE].map(with_hash);
+    let console = [replace_running::CONPTY_DLL, replace_running::CONSOLE_EXE].map(with_hash);
+    let listed = listed_windows_version(host);
+    verify::rehash(setup, sha256)?;
+    if host.cancelled() {
+        return Err(UpgradeError::Cancelled);
+    }
+    let result = host.run_to_the_end(
+        setup,
+        &[OsStr::new("/S"), OsStr::new("/UPDATE")],
+        INSTALL_TIMEOUT,
+    );
+    let detail = match &result {
+        Ok(output) if output.success => {
+            let actual = installed_windows_version(host, dir);
+            return if actual.as_deref() == Some(version) {
+                Ok(())
+            } else {
+                Err(UpgradeError::InstallerMismatch {
+                    dir: dir.display().to_string(),
+                    actual: actual
+                        .map_or_else(|| "no complete version".to_string(), |v| format!("v{v}")),
+                    version: version.to_string(),
+                })
+            };
+        }
+        Ok(output) => match output.code {
+            Some(SETUP_CANCELLED) => "it was cancelled".to_string(),
+            Some(SETUP_ABORTED) => "it stopped before it finished".to_string(),
+            Some(SETUP_FILE_IN_USE) => format!(
+                "it could not replace a file in {}, which another program may have open",
+                dir.display()
+            ),
+            _ => super::failure_detail(output),
+        },
+        Err(error) => match super::unfinished(error) {
+            // Refused by the client, which the user had already cancelled.
+            Some(_) if host.cancelled() && super::was_cancelled(error) => {
+                return Err(UpgradeError::Cancelled);
+            }
+            Some(unfinished) if !unfinished.stopped => {
+                return Err(UpgradeError::InstallerFailed {
+                    version: version.to_string(),
+                    detail: error.to_string(),
+                    left: super::InstallerLeft::MayStillBeRunning,
+                });
+            }
+            Some(_) => error.to_string(),
+            None => format!("Windows did not start it ({error})"),
+        },
+    };
+    let mut problems = Vec::new();
+    // A console file the previous version did not have is taken away again: the
+    // deck would use the two, one of them possibly half written.
+    for (path, _) in console.iter().filter(|(_, was)| matches!(was, Ok(None))) {
+        if let Err(error) = std::fs::remove_file(path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            problems.push(format!(
+                "{} is new and could not be removed: {error}",
+                path.display()
+            ));
+        }
+    }
+    for (path, previous) in programs.iter().chain(&console) {
+        match previous {
+            Ok(Some(hash)) => problems.extend(replace_running::put_back(path, hash).err()),
+            Ok(None) => {}
+            Err(error) => problems.push(format!(
+                "{} could not be read before the update, so it may be another version's: {error}",
+                path.display()
+            )),
+        }
+    }
+    let now_listed = listed_windows_version(host);
+    if now_listed != listed
+        && let Err(error) =
+            host.set_registry_string(WINDOWS_UNINSTALL_KEY, LISTED_VERSION, listed.as_deref())
+    {
+        problems.push(match (listed, now_listed) {
+            (None, Some(now)) => format!(
+                "Windows' list of installed apps says v{now} now, and gave no version before: \
+                 {error}"
+            ),
+            (listed, _) => format!(
+                "Windows' list of installed apps does not say v{} any more: {error}",
+                listed.unwrap_or_default()
+            ),
+        });
+    }
+    Err(UpgradeError::InstallerFailed {
+        version: version.to_string(),
+        detail,
+        left: if problems.is_empty() {
+            super::InstallerLeft::Previous
+        } else {
+            super::InstallerLeft::Damaged(problems.join("; "))
+        },
+    })
+}
+
+/// The version installed in `dir`, when the bundled CLI and the entry in Windows'
+/// list of installed apps, which the installer writes once the files are in place,
+/// both say the same one. Asked with [`Host::run_cleanup`], so that an upgrade the
+/// user cancelled too late is still reported as what it is.
+fn installed_windows_version(host: &dyn Host, dir: &Path) -> Option<String> {
+    let cli = dir.join(WINDOWS_CLI_EXE);
+    let reported =
+        super::reported_version_from(host.run_cleanup(&cli, &[OsStr::new("--version")]))?;
+    let registered = listed_windows_version(host)?;
+    (registered == reported).then_some(reported)
+}
+
+/// The value of [`WINDOWS_UNINSTALL_KEY`] with the version that Windows' list of
+/// installed apps shows.
+const LISTED_VERSION: &str = "DisplayVersion";
+
+fn listed_windows_version(host: &dyn Host) -> Option<String> {
+    host.registry_string(WINDOWS_UNINSTALL_KEY, LISTED_VERSION)
 }
 
 #[cfg(test)]

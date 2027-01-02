@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject, type RefObject } from "react";
+import { commandsOnDeck } from "../lib/cliProgram";
 import { History, X } from "lucide-react";
 import { OVERLAY_LAYER, useInertBackground } from "../hooks/useInertBackground";
 import type { InterruptedDeck, InterruptedWorkRuntime } from "../hooks/useInterruptedWork";
@@ -194,6 +195,8 @@ function usePresented(key: string | undefined, question: RefObject<HTMLElement |
  * closed meanwhile (reviewer 2).
  */
 export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, controlsRef }: { deckLabel: string; deck: InterruptedDeck; target: InterruptedTarget; runtime: InterruptedWorkRuntime; controlsRef?: MutableRefObject<InterruptedDialogControls | undefined> }) {
+  const unsupported = commandsOnDeck(UNSUPPORTED, target.deckId);
+  const restoreUnsupported = commandsOnDeck(RESTORE_UNSUPPORTED, target.deckId);
   const ordered = useMemo(() => orderedItems(deck.list), [deck.list]);
   const [selectedId, setSelectedId] = useState<string | undefined>(() => ordered[0]?.id);
   const lastIndex = useRef(0);
@@ -253,9 +256,9 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
     return runtime.reclaim(target, chosen.id, true).then((reply) => {
       if (!settle()) return undefined;
       if (reply.outcome === "unsupported") {
-        setMessage(UNSUPPORTED);
+        setMessage(unsupported);
         setView(LIST);
-        return UNSUPPORTED;
+        return unsupported;
       }
       setView((open) => (open.kind === "reclaim" && open.id === chosen.id ? { ...open, dry: reply.answer } : open));
       return reclaimMessage(reply.answer);
@@ -292,13 +295,13 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
     if (view.kind !== "reclaim" || !view.dry || !wouldRemove(view.dry) || busy) return "There is no reclaim to confirm.";
     const id = view.id;
     const leave = () => setView((open) => (open.kind === "reclaim" && open.id === id ? LIST : open));
-    void mutation(runtime.reclaim(target, id, false), (reply) => (reply.outcome === "answered" ? reclaimMessage(reply.answer) : UNSUPPORTED), leave);
+    void mutation(runtime.reclaim(target, id, false), (reply) => (reply.outcome === "answered" ? reclaimMessage(reply.answer) : unsupported), leave);
     return undefined;
   };
 
   const sendDismiss = (ids: string[]): Promise<string | undefined> => {
     setMessage(undefined);
-    return mutation(runtime.dismiss(target, ids), (reply) => (reply.outcome === "answered" ? dismissMessage(reply.answer) : UNSUPPORTED), () => undefined);
+    return mutation(runtime.dismiss(target, ids), (reply) => (reply.outcome === "answered" ? dismissMessage(reply.answer) : unsupported), () => undefined);
   };
 
   const dismiss = (): string | Promise<string | undefined> => {
@@ -347,8 +350,8 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
      */
     if (!offersRestore(chosen)) return NO_AGENT_TO_RESTORE;
     if (deck.restoreUnsupported) {
-      setMessage(RESTORE_UNSUPPORTED);
-      return RESTORE_UNSUPPORTED;
+      setMessage(restoreUnsupported);
+      return restoreUnsupported;
     }
     /* Issue #3029: started again already, and waiting for the person: there is nothing to choose. */
     const agent = restoreAgent(chosen);
@@ -383,13 +386,13 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
     setMessage(undefined);
     if (mode === undefined) {
       void mutation(runtime.startOver(target, id, attempt), (reply) => {
-        if (reply.outcome === "unsupported") return RESTORE_UNSUPPORTED;
+        if (reply.outcome === "unsupported") return restoreUnsupported;
         clean = restoredCleanly(reply.answer.started ? [reply.answer.started] : [], Boolean(reply.answer.refused));
         return startOverMessage(reply.answer);
       }, leave);
     } else {
       void mutation(runtime.restore(target, id, attempt, mode), (reply) => {
-        if (reply.outcome === "unsupported") return RESTORE_UNSUPPORTED;
+        if (reply.outcome === "unsupported") return restoreUnsupported;
         clean = restoredCleanly(reply.answer.restored, reply.answer.refused.length > 0);
         return restoreMessage(reply.answer, asked);
       }, leave);
@@ -412,7 +415,7 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
       ops.current.show = undefined;
       setView((open) => {
         if (open.kind !== "details" || open.id !== id) return open;
-        if (reply.outcome === "unsupported") return { ...open, failed: UNSUPPORTED, asked: open.show !== undefined };
+        if (reply.outcome === "unsupported") return { ...open, failed: unsupported, asked: open.show !== undefined };
         return { ...open, show: reply.answer, trail, failed: undefined };
       });
     }, (error: unknown) => {
@@ -641,7 +644,7 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
           <button type="button" className="icon-button" aria-label="Close" title="Close (Escape)" data-testid="interrupted-close" onClick={() => controls.close()}><X size={15} /></button>
         </header>
         {message && <p className="interrupted-message" role="status" data-testid="interrupted-message">{message}</p>}
-        {view.kind === "list" && <ListView deck={deck} ordered={ordered} selected={selected} busy={busy} controls={controls} listRef={listRef} />}
+        {view.kind === "list" && <ListView unsupported={unsupported} deck={deck} ordered={ordered} selected={selected} busy={busy} controls={controls} listRef={listRef} />}
         {view.kind === "details" && <DetailsView view={view} item={detailsItem(view.show?.item, item(view.id))} outcomes={deck.list?.auto_restore?.process === deck.instance ? deck.list?.auto_restore?.outcomes : undefined} busy={busy} controls={controls} />}
         {view.kind === "restore" && <RestoreView view={view} item={item(view.id)} busy={busy} controls={controls} question={restoreAsk} presented={restorePresented} />}
         {view.kind === "reclaim" && <ReclaimView view={view} item={item(view.id)} busy={busy} controls={controls} question={question} presented={presented} />}
@@ -660,9 +663,9 @@ export function InterruptedWorkDialog({ deckLabel, deck, target, runtime, contro
 }
 
 
-function ListView({ deck, ordered, selected, busy, controls, listRef }: { deck: InterruptedDeck; ordered: InterruptedItem[]; selected?: InterruptedItem; busy: boolean; controls: InterruptedDialogControls; listRef: RefObject<HTMLUListElement | null> }) {
+function ListView({ unsupported, deck, ordered, selected, busy, controls, listRef }: { unsupported: string; deck: InterruptedDeck; ordered: InterruptedItem[]; selected?: InterruptedItem; busy: boolean; controls: InterruptedDialogControls; listRef: RefObject<HTMLUListElement | null> }) {
   /* Reviewer 7, auditor 4: the daemon's error text is escaped like every other failure. */
-  if (!deck.list) return <p className="interrupted-note" data-testid="interrupted-unavailable">{deck.failed !== undefined ? failure(new Error(deck.failed)) : UNSUPPORTED}</p>;
+  if (!deck.list) return <p className="interrupted-note" data-testid="interrupted-unavailable">{deck.failed !== undefined ? failure(new Error(deck.failed)) : unsupported}</p>;
   const firstAgent = ordered.findIndex((candidate) => candidate.kind === "agent");
   return (
     <>

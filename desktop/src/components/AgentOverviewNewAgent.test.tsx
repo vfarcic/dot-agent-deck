@@ -101,6 +101,17 @@ describe("the overview's New agent entry points (PRD #1223 M4)", () => {
     expect(dialog()).toBeNull();
   });
 
+  /** Scenario (PRD #2829): hover New agent on the Dashboard. The tooltip names the key of the system the app runs on, and no other system's. */
+  it.each([["MacIntel", "New agent (⌘N)"], ["Win32", "New agent (Ctrl+N)"], ["Linux x86_64", "New agent (Ctrl+N)"]])("names the New agent key of %s", (platform, title) => {
+    const reported = vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    try {
+      render(<AgentOverview runtime={runtime()} onNavigate={vi.fn()} />);
+      expect(screen.getByTestId("overview-new-agent").title).toBe(title);
+    } finally {
+      reported.mockRestore();
+    }
+  });
+
   /**
    * Scenario: each connected deck's group header carries its own New agent;
    * the unreachable and pending decks' do not. The remote deck's opens the

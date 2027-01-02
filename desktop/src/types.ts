@@ -618,6 +618,8 @@ export type DeckDirectoryListing =
     displayPath: string;
     /** The parent as the DECK computed it, which is what "up" sends. Absent at the root. */
     parent?: string;
+    /** The other drives of a Windows deck, listed at the top of one: the way from `C:\\` to `D:\\`. Absent anywhere else. */
+    drives?: readonly string[];
     entries: DeckDirectoryEntry[];
     /** The deck's entry cap or time budget cut the listing short. */
     truncated: boolean;
@@ -1566,6 +1568,8 @@ export interface TerminalChunk {
   data: Uint8Array;
   stream: "output" | "end" | "error";
   operation: "append" | "replace";
+  /** PRD #2829 — how many bytes of the stream this chunk starts are the daemon's replay; not all of them need to be in it. With `replace` only. */
+  replayBytes?: number;
   generation?: number;
   message?: string;
 }
@@ -1574,6 +1578,12 @@ export interface TerminalBuffer {
   data: Uint8Array;
   baseOffset: number;
   generation?: number;
+  /**
+   * PRD #2829 — where in the stream, counted as `baseOffset` is, the daemon's
+   * replay ends and what the agent writes now begins. Absent when the daemon
+   * did not say.
+   */
+  replayEnd?: number;
 }
 
 /**
@@ -1811,6 +1821,8 @@ export interface DeckRuntimeState {
    * which is the correct answer when nothing is disagreeing with it.
    */
   appliedGeometry?: Record<string, { rows: number; cols: number }>;
+  /** PRD #2829 — the shown terminals whose own connection ended, by `boundAgentKey`. */
+  terminalCuts?: Record<string, import("./lib/terminalInput").TerminalCut>;
   /**
    * States the whole set of agents whose terminal is on screen (PRD #745 M7).
    * A screen that mounts terminals calls this once per render commit with every
@@ -1974,6 +1986,8 @@ export interface DeckRuntimeState {
    * no webview to scale.
    */
   setZoom: (level: number) => Promise<number>;
+  /** PRD #2829 — draw the window's title bar in the appearance the user chose. Absent from a runtime that owns no window. */
+  setWindowTheme?: (mode: import("./lib/bridge").AppearanceMode) => Promise<void>;
 }
 
 /**

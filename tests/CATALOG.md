@@ -3489,7 +3489,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### dashboard/pane/006 — Card row shows `Dir:` (working directory basename), `Last:` (elapsed since last activity), `Tools:` (tool count), `Prmt:` (latest user prompts).
 - **Layer:** L1 (ratatui `TestBackend` + `insta`).
 - **Agent:** none.
-- **Asserts:** an over-long working-directory basename renders with all four fields retained; `Dir:` owns the full inner content width and truncates with an ellipsis immediately before the right border, while `Last:` / `Tools:` live in the bottom border. A second 14-column render proves a newline in `abc\ndef` costs no terminal cell, so all six visible prompt cells render as `abcdef` without an ellipsis.
+- **Asserts:** an over-long working-directory basename renders with all four fields retained; `Dir:` owns the full inner content width and truncates with an ellipsis immediately before the right border, while `Last:` / `Tools:` live in the bottom border. A second 15-column render proves a newline in `abc\ndef` is drawn and measured as one space (issue #3116), so all seven visible prompt cells render as `abc def` without an ellipsis.
 - **Does not assert:** the card-stats degradation thresholds (covered by `dashboard/card-stats/002` and `/004`); elapsed-time rollovers beyond the fixture's stable one-hour display.
 - **Platform coverage:** mac+linux+windows.
 
@@ -3592,6 +3592,13 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Agent:** none (synthetic Claude Code session).
 - **Asserts:** a card whose `last_user_prompt` is a `<task-notification>` turn, as a snapshot from an older daemon can carry, and which has no prompt event of its own, renders no part of the notification on its `Prmt:` line.
 - **Does not assert:** the desktop's Last prompt column for that card, which shows the older daemon's value as it is.
+- **Platform coverage:** mac+linux+windows.
+
+##### dashboard/prompt/004 — A prompt of several lines keeps its words apart on the card (issue #3116).
+- **Layer:** L1 (`AppState::apply_event` + ratatui `TestBackend`).
+- **Agent:** none (synthetic Claude Code prompt event).
+- **Asserts:** a prompt of three pasted lines, with a CRLF, a blank line and a tab among them, reads as one line with one space between the lines on the card's `Prmt:` line, at Normal and Spacious density.
+- **Does not assert:** a card restored from a daemon's listing (`daemon_client`'s `sanitize_record_keeps_the_lines_of_a_prompt_apart`) or the desktop's Assignment line (`dto`'s `agent_mapping_keeps_the_lines_of_a_pasted_prompt_apart`).
 - **Platform coverage:** mac+linux+windows.
 
 #### dashboard/stats
@@ -7197,6 +7204,20 @@ Issue #2051: the deck's OpenCode plugin under the real, pinned OpenCode binaries
 - **Agent:** none.
 - **Asserts:** the dashboard appears; the stand-in service is still running; the old daemon exited with `SUPERVISED_RESTART_EXIT`; the daemon listening at the endpoint is the new one the service started, and it reports this build.
 - **Does not assert:** the consented restart with live agents; a service whose build is another version, which the TUI stops as before; real systemd (verified by hand as for 010).
+- **Platform coverage:** linux+mac.
+
+##### lifecycle/wire-restart/012 — A remote upgrade moves a daemon started from another copy of the deck onto the build it installed (issue #3150).
+- **Layer:** L2 (lane 1, a real headless daemon started from one path; the shared `upgrade_daemon` with the production `SshDaemonPort`, whose ssh is a local shell running the real plumbing commands of a build at another path).
+- **Agent:** three synthetic `cat` stand-ins, including two orchestration roles.
+- **Asserts:** with the daemon's own copy reporting an older version and the new build behind a Homebrew link, and again with its own copy gone and the new build in a plain folder, the upgrade asks once naming the live set, reports `Restarted` with that set, the original daemon exits cleanly, and a different process answers at the same endpoint with the original daemon's state directory and hook socket rather than the ssh session's.
+- **Does not assert:** the desktop app or a real app bundle; real ssh or a real `brew upgrade`; a daemon of an older release (`restart_installed` unit tests replay 0.52.4's replies); macOS Keychain access.
+- **Platform coverage:** linux+mac.
+
+##### lifecycle/wire-restart/013 — A remote upgrade leaves a service that runs another copy alone and says what to do (issue #3150).
+- **Layer:** L2 (lane 1, a real headless daemon under the same stand-in service as 010; the upgrade runs as in 012).
+- **Agent:** none.
+- **Asserts:** the upgrade fails without the daemon having stopped; its summary names the service's copy, the installed build, and the update to make before running the upgrade again; the same process still serves the endpoint and the service still runs.
+- **Does not assert:** real systemd or launchd.
 - **Platform coverage:** linux+mac.
 
 #### lifecycle/wire-stop
@@ -10878,6 +10899,13 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Does not assert:** a host that falls silent after the handshake (unit-tested as ssh options), or the exact time taken.
 - **Platform coverage:** mac+linux.
 
+##### remote/setup/011 — A Windows host with only the desktop app is registered with the deck the app brought.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_windows_host.rs`).
+- **Agent:** none; the `ssh-windows-host` stand-in (`tests/support/windows_host.rs`), whose `where dot-agent-deck.exe` finds nothing and whose `reg query` answers with the folder the app's installer recorded, one with spaces.
+- **Asserts:** `remote add` exits 0 after `where`, runs `--version` and `hooks install` with the deck in that folder and records it as `windows_binary`; `remote test` of a row without a binary runs `daemon proxy-stdio` with the same deck, prints `Reachable` and records it.
+- **Does not assert:** what a real installer writes to the registry (the VM pass and `windows-desktop-smoke.ps1` cover the installer).
+- **Platform coverage:** mac+linux (needs Python 3).
+
 #### remote/test
 
 ##### remote/test/001 — Testing a reachable remote saves its discovered socket.
@@ -10918,7 +10946,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### remote/test/006 — A Windows host is reached over proxy-stdio, not an ssh tunnel.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
 - **Agent:** none; the `ssh-windows-host` stand-in plays a cmd.exe host whose `daemon proxy-stdio` execs this build's binary against a sandbox daemon.
-- **Asserts:** for a row with `platform = "windows-amd64"`, `remote test` runs `daemon proxy-stdio` on the host and never passes `-L`, reports Reachable, exits 0, names `dot-agent-deck connect sandbox` and says the desktop app cannot reach a Windows deck yet (#2829), does not promise the Dashboard, records no socket and keeps `platform`, and reaps the stand-in.
+- **Asserts:** for a row with `platform = "windows-amd64"`, `remote test` runs `daemon proxy-stdio` on the host and never passes `-L`, reports Reachable, exits 0, names `dot-agent-deck connect sandbox`, offers the deck on the desktop app's Dashboard without saying the app cannot reach Windows decks, records no socket and keeps `platform`, and reaps the stand-in.
 - **Does not assert:** a real Windows sshd's hand-off to cmd.exe, the Windows named-pipe relay, or the command line's cmd.exe quoting (PRD #164 item 4).
 - **Platform coverage:** mac+linux (needs Python 3).
 
@@ -10939,7 +10967,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### remote/test/009 — A legacy row on a Windows host is retried over proxy-stdio and its platform recorded.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
 - **Agent:** none; the `ssh-windows-host` stand-in fails socket discovery and `uname` as cmd.exe does and answers the `%OS%` probe with `Windows_NT:AMD64:$PSEdition:`.
-- **Asserts:** for a row with no `platform` and no socket, `remote test` runs the Windows probe before `daemon proxy-stdio`, never passes `-L`, reports Reachable with the connect-only success line, exits 0, writes `platform = "windows-amd64"` into the row while keeping its other keys and the comment above it, records no socket, and reaps the stand-in.
+- **Asserts:** for a row with no `platform` and no socket, `remote test` runs the Windows probe before `daemon proxy-stdio`, never passes `-L`, reports Reachable with the Dashboard success line, exits 0, writes `platform = "windows-amd64"` into the row while keeping its other keys and the comment above it, records no socket, and reaps the stand-in.
 - **Does not assert:** a PowerShell host or an ARM64 answer (PRD #164 item 4 and unit tests), or `remote upgrade` recording `platform`.
 - **Platform coverage:** mac+linux (needs Python 3).
 
@@ -10953,7 +10981,7 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 ##### remote/test/011 — A stale Unix tag on a Windows host is re-learned.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
 - **Agent:** none; the `ssh-windows-host` stand-in fails socket discovery and `uname` as cmd.exe does, answers the `%OS%` probe with `Windows_NT:AMD64:$PSEdition:`, and relays `daemon proxy-stdio` to a sandbox daemon.
-- **Asserts:** for a row with `platform = "linux-amd64"`, a key this build does not know and a comment above it, `remote test` runs the Windows probe before `daemon proxy-stdio`, never passes `-L`, reports Reachable with the connect-only success line and `Recorded that sandbox is a Windows host.`, exits 0, rewrites `platform` to `windows-amd64` while keeping every other key and the comment, records no socket, and reaps the stand-in.
+- **Asserts:** for a row with `platform = "linux-amd64"`, a key this build does not know and a comment above it, `remote test` runs the Windows probe before `daemon proxy-stdio`, never passes `-L`, reports Reachable with the Dashboard success line and `Recorded that sandbox is a Windows host.`, exits 0, rewrites `platform` to `windows-amd64` while keeping every other key and the comment, records no socket, and reaps the stand-in.
 - **Does not assert:** a PowerShell host behind a Unix tag, or `windows_binary` being learned (`remote/connect/006` pins that).
 - **Platform coverage:** mac+linux (needs Python 3).
 
@@ -11011,6 +11039,20 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Agent:** none; the Python ssh stand-in forwards to a socket whose connections are never read.
 - **Asserts:** `remote test` reports DeckNotAnswering, says the daemon did not answer within 15 seconds and not that nothing is listening, exits 1, leaves the deck list byte for byte, and reaps the stand-in.
 - **Does not assert:** the `daemon proxy-stdio` route, or the desktop app's report (a unit test in `desktop/src-tauri/src/endpoint_test.rs`).
+- **Platform coverage:** mac+linux (needs Python 3).
+
+##### remote/test/020 — A named pipe in a row that records no platform is what gets tested (PRD #2829).
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
+- **Agent:** none; the `ssh-windows-host` stand-in with `attach_pipe` set, as in `remote/test/012`.
+- **Asserts:** for a row with `socket = '\\.\pipe\dad-custom-attach'` and no `platform`, `remote test` exits 0, reports Reachable over `daemon proxy-stdio` (never `-L`), leaves the deck list unchanged and reaps the stand-in.
+- **Does not assert:** a real Windows named pipe, or the desktop app's Test connection, which reads the row by the same rule (`a_pipe_typed_before_the_platform_is_known_is_a_windows_hosts`).
+- **Platform coverage:** mac+linux (needs Python 3).
+
+##### remote/test/021 — Nothing in a pipe's name is run on a host that is not Windows (PRD #2829).
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
+- **Agent:** none; an ssh stand-in that hands the `daemon proxy-stdio` line to a real `/bin/sh`, as a Linux host's sshd does, and answers `uname -s -m`.
+- **Asserts:** for a row with a named pipe and no `platform`, a pipe whose name holds `$(…)` or backticks is refused with the character named, before any ssh, and the deck list stays as it was; a pipe holding `&`, `;`, `|`, `(`, `)` and `'` reaches the shell, and the test fails after learning that the host is `linux-amd64`. A command in the name never runs, and each case exits non-zero.
+- **Does not assert:** PowerShell, which no host here runs (`an_attach_address_is_a_socket_path_or_a_named_pipe` pins the refused characters).
 - **Platform coverage:** mac+linux (needs Python 3).
 
 #### remote/proxy-stdio
@@ -11356,6 +11398,13 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 - **Agent:** none.
 - **Asserts:** every line of the core's plan is on screen at 120×40, and reached by scrolling at `MIN_COLUMNS`×12, the notice and what to do instead included; it names no release file and no Scoop command; `> Close` and no Cancel, Upgrade or question; `y` and choosing Upgrade do nothing, and Enter and Escape close (PRD #164).
 - **Does not assert:** that a copy on Windows gets this plan (`self_upgrade::detect` unit test `inspect_006`), or the plan's wording when it is up to date (`plan_037`).
+- **Platform coverage:** mac+linux+windows.
+
+##### upgrade/upgrade-dialog/018 — On Windows, the installed desktop app is offered before a downloaded CLI.
+- **Layer:** L1 (dialog state machine + `TestBackend` at 120×40, insta snapshot).
+- **Agent:** none.
+- **Asserts:** with both copies behind, every line of both plans is on screen, the app's saying that its installer is downloaded and run; the app is asked about first with Cancel selected, and choosing Upgrade starts the app's plan (PRD #2829).
+- **Does not assert:** that the two copies are found on a real Windows machine (`self_upgrade::windows_app_tests`), or that the installer runs (`.github/scripts/windows-desktop-update.ps1`).
 - **Platform coverage:** mac+linux+windows.
 
 #### upgrade/upgrade-all-dialog
@@ -12602,6 +12651,31 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 - **Asserts:** with the verified project directory renamed away and nothing at its path, `pane restart --force` is refused with an error saying the directory "is not a directory" (not the prepared-directory-changed one) and leaves the original worker in the pane; after a different directory with its own copy of the config is put at that path, `pane restart --force` of the worker is refused with an error, leaves the original worker in the pane, and leaves no marker in the replacement; once the verified directory is back at its path, the same restart succeeds and its marker lands there (the control).
 - **Does not assert:** the re-create leg, where the pane has no record left (`a_prepared_pane_is_not_re_created_in_a_replaced_directory` in `src/agent_pty.rs` covers it and is what pins the spawn-time check rather than the pre-check); a replacement made after the check, which on Linux the held descriptor makes harmless and elsewhere the trampoline refuses (#1396 item 1, `spawn_in_never_runs_the_agent_in_a_directory_swapped_in_after_its_check` in `src/agent_pty.rs`); the CLI/socket layer.
 - **Platform coverage:** mac+linux (unix-only).
+
+#### pane/windows-console
+
+A shell's screen in a pane after the pane's size changed, on the console the desktop app ships and on the one in Windows (PRD #2829). `build-windows` sets `DAD_SHIPPED_CONSOLE` to a folder with the shipped one; without it `/001` and `/002` print `SKIP:`, and fail on GitHub Actions.
+
+##### pane/windows-console/001 — `cmd` on the shipped console keeps its screen for a window that attaches after a size change.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_shipped_console.rs`, Windows only): the real daemon with `conpty.dll` and `OpenConsole.exe` beside its program, a real `cmd.exe`, and two viewers that answer where their cursor is, as a terminal does.
+- **Agent:** none (no agent executable or credential).
+- **Asserts:** after the size change the console writes the banner to the viewer that is attached no second time, so what a later viewer shows is the deck's doing; that viewer shows the banner and the prompt within 5 s, and a command typed into it is answered below them, with the banner there once.
+- **Does not assert:** colours, a program that redraws its own screen, or the desktop app's window, which `.github/scripts/windows-desktop-smoke.ps1` opens.
+- **Platform coverage:** windows.
+
+##### pane/windows-console/002 — Windows PowerShell on the shipped console keeps its first lines.
+- **Layer:** as `/001`, with a real `powershell.exe`, whose line editor asks the terminal where its cursor is and goes on from there.
+- **Agent:** none (no agent executable or credential).
+- **Asserts:** as `/001`.
+- **Does not assert:** as `/001`; PowerShell 7.
+- **Platform coverage:** windows.
+
+##### pane/windows-console/003 — On Windows' own console, which draws its screen again after a size change, nothing shows twice.
+- **Layer:** as `/001`, with nothing beside the daemon's program.
+- **Agent:** none (no agent executable or credential).
+- **Asserts:** for `cmd` and for Windows PowerShell, a viewer attached after the size change shows the banner once and the prompt, and a typed command is answered below them. What the console wrote after the change is printed into the log of a passing run.
+- **Does not assert:** that this Windows' console does draw again.
+- **Platform coverage:** windows.
 
 #### pane/spawn
 
@@ -14233,6 +14307,13 @@ Since PRD #1666 S5 the deck types nothing into the orchestrator: its idle, waiti
 - **Asserts:** the `Endpoint::Remote` arm end to end — `EndpointConnection::open` spawns a real `ssh` child, the child binds a forwarded Unix socket **inside the test's own `XDG_RUNTIME_DIR`** (so `reap_orphaned_tunnels`' sweep cannot reach the operator's), and `DaemonClient::for_connection` completes the handshake and lists that daemon's own agent over it, at a path that is not the daemon's own inode; the connection reports `EndpointPresence::Elsewhere`, so nothing may read a `stat` of the forwarded socket as the daemon's health; the **fourth local-only gate** — `Endpoint::as_local()` returns `None` for a remote deck, which is what stops `daemon_bridge::establish` running `verify_endpoint_trusted` against the forwarded socket, and the same predicate run by hand on that inode *passes*, because every fact it checks is a fact about our own `ssh` client and none is a fact about the far end; the tunnelled deck and a local deck mint different `wire_id()`s, carry one agent each and share none, while the two registries mint the same first agent id; and dropping the connection kills and reaps the `ssh` child and removes the socket it bound, leaving the local deck answering unchanged.
 - **Does not assert:** that a client which resolves paths locally would be caught — loopback shares one filesystem, so both sides agree on every path whichever resolved it; that is `project/resolve/002`'s job. Nor anything about a **hostile** far end: the host key is one the test generated, so the forced `StrictHostKeyChecking=yes` runs and passes, and a check that passes tests nothing it would refuse (that it really runs was verified by pointing `known_hosts` at a decoy key and watching the preflight refuse the login). Nor `EndpointTunnels`' map and per-deck gate, which are `pub(crate)` to `dot-agent-deck-desktop` and cannot be reached from this tier. Nor the inherited-config disclosure, reconnect/backoff, or a jump host. **Nor that CI ran it at all:** `e2e-deterministic` runs on `ubuntu-latest` without `DOT_AGENT_DECK_REQUIRE_REAL_E2E`, so this test's CI coverage depends on the runner image providing an `sshd` at one of `SSHD_CANDIDATES`, and where one is missing it skips rather than fails — green, with nothing asserted. GitHub's ubuntu images ship `openssh-server` so it almost certainly runs today, but that is an inherited property of someone else's image rather than something this repository asserts. Setting the flag on the job is **not** the remedy: it would promote every legitimate skip in the whole tier to a failure.
 - **Platform coverage:** linux+mac (the file is `unix`-gated; a host with no `sshd`, no `ssh` at a `SSH_PROGRAM_CANDIDATES` path, or a temp root too deep for `sun_path` prints `SKIP: [e2e]` and returns, which `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1` turns into a failure).
+
+##### fleet/observe/003 — Twelve proxied streams, short requests and a reconnect fit a default `sshd`.
+- **Layer:** L2 lane 1 (a private `sshd` with default `MaxStartups` and `MaxSessions`, plus one headless `daemon serve`).
+- **Agent:** none (one `sh -c 'sleep 600'` stand-in). No credential: the keys are the test's own.
+- **Asserts:** the desktop app's transport for a deck with Windows at either end, `ProxyConnector`, over real ssh: twelve streams asked for at once all open, twenty short requests succeed beside them, dropping and reopening all twelve succeeds, `sshd` logs no refused connection, and closing the connector leaves no ssh child while the daemon keeps its agent. It prints the times, which are recorded in `docs/develop/desktop-gui-remote-decks.md`.
+- **Does not assert:** any time, because the box is shared. Nor a Windows `sshd` or a named pipe: the far end is a Unix daemon, as it is for a Windows app reaching a Linux deck.
+- **Platform coverage:** linux+mac, skipping on the same hosts as `fleet/observe/002`.
 
 ### Desktop new-agent flow (PRD #1223)
 
@@ -16135,6 +16216,13 @@ S-21 re-oracles the attached draft/no-cap and empty-navigation functions in `tes
 - **Agent:** none (a stand-in; no agent executable or credential).
 - **Asserts:** once a person answered the question with Enter, the deck types nothing for a posted message, the card holds with `cannot_type` and no detail, and a prompt typed in the pane hands the message over once, from the turn-end hook, and a second turn brings nothing more.
 - **Does not assert:** the real Codex's trust question.
+- **Platform coverage:** windows.
+
+##### inbox/windows-doorbell/019 — On the console the desktop app ships, Codex gets the notice too.
+- **Layer:** fast synthetic real-binary-subprocess integration (`tests/windows_doorbell.rs`, Windows only): as `/017`, with `conpty.dll` and `OpenConsole.exe` beside the daemon's program (`DAD_SHIPPED_CONSOLE`; without it the test prints `SKIP:`, and fails on GitHub Actions). That console leaves Codex's two questions to the terminal.
+- **Agent:** none (a stand-in; no agent executable or credential).
+- **Asserts:** both questions are answered within the 250 ms Codex 0.179 waits, with no viewer attached, and the notice then arrives as in `/013`. How long the answers took is printed into the log of a passing run.
+- **Does not assert:** the real Codex, or a start on a machine so busy that the answers take longer.
 - **Platform coverage:** windows.
 
 #### inbox/probe
@@ -19428,7 +19516,7 @@ Per Decision 27, documented user-facing behaviors that are deliberately not cata
 ##### inbox/opencode/022 — Real unarmed OpenCode is held without typing.
 - **Layer:** L2 PTY-attached real agent, lane 2 (`tests/e2e_inbox_opencode_live.rs`).
 - **Agent:** interactive OpenCode 1.x or 2.x (`DOT_AGENT_DECK_OPENCODE_TEST_BIN`), Haiku from `opencode_test_model()`, scratch HOME/XDG and cwd outside the repository; real delegate CLI and branch-installed plugins.
-- **Asserts:** with no deck TUI watcher (the pane is started without a declared agent type, as a wrapper starts OpenCode, because a declared OpenCode spawn reinstalls the TUI half this test removes), an explicitly cancellable shell wait (visible as its `sleep 30` heading before OpenCode 2.3, and as 2.3's running-command row and ctrl+b hint from 2.3 on, beside the transcript's running `sleep 30` call), which asks for the wait in the foreground (OpenCode 2's shell tool can background it, which ends the turn at once; a backgrounded priming call fails the precondition by name), is interrupted to reach a genuine Idle with an empty composer, and a sentinel task is delegated; the card holds it as `cannot_type` within 60 seconds, then over ten seconds no `doorbell attempt` or `doorbell rang` is logged, the task stays queued with no delivery, and no sentinel is written.
+- **Asserts:** with no deck TUI watcher (the pane is started without a declared agent type, as a wrapper starts OpenCode, because a declared OpenCode spawn reinstalls the TUI half this test removes), an explicitly cancellable shell wait (visible as its `sleep 30` heading before OpenCode 2.3, and as 2.3's running-command row and ctrl+b hint from 2.3 on, beside the transcript's running `sleep 30` call), which asks for the wait in the foreground (OpenCode 2's shell tool can background it, which ends the turn at once; a backgrounded priming call fails the precondition by name), is interrupted to reach a genuine Idle with an empty composer, and a sentinel task is delegated; the card holds it as `cannot_type` within 120 seconds (the interrupted turn holds the agent's messages for the first 60, issue #2944), then over ten seconds no `doorbell attempt` or `doorbell rang` is logged, the task stays queued with no delivery, and no sentinel is written.
 - **Does not assert:** what delivers the task once the user sends OpenCode a prompt, remote attach or non-TUI OpenCode commands.
 - **Cost:** cheap real-agent turns, sequential locally with strict preflight.
 - **Found and fixed (OpenCode 2.2.7 and 2.3.2, 2026-11-21, issue #2445):** red on 2.2.7 in all four runs (three for the issue, one reproduction), quarantined, with the coder's card on Waiting with `Background: 1 command`: the count was the pane's own private server. An undeclared wrapper's spawn does not ask OpenCode its version, and a hook revealing OpenCode later did not either, so the daemon's watch never knew the client's version and never named its server. The watch now asks the `opencode` the pane's PATH resolves to once a hook reveals OpenCode for such a pane (`an_undeclared_wrappers_owed_probe_names_its_private_server`, `a_hook_revealed_opencode_wrapper_is_watched_with_its_probe_owed`). On 2.3.2 the precondition failed as well: 2.3's default transcript verbosity draws no `$ sleep 30` heading for a running foreground shell, only a `⠇ Running command…` row over `Press ctrl+b to move running work to the background`, which the precondition now reads on 2.3 and later (`running_foreground_command_needs_its_spinner_row_and_whole_hint`), while 2.2.7 still needs the exact heading. Red before the fix on 2.2.7 and passing after it on 2.2.7 and 2.3.2, run locally.
@@ -20443,12 +20531,31 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 
 ##### desktop/fleet/001 — All Decks shows two real daemons apart, and one stopping is that deck's problem alone.
 
-- **Test:** `desktop/driver/fleet.test.ts`, `fleet_001`.
+- **Test:** `desktop/driver/fleet.test.ts`, `fleet_001`, `fleet_001_windows_terminal_lifecycle`, and `fleet_001_windows_reconnect`.
 - **Layer:** native Tauri/WebKitGTK driver (`tauri-driver` and `WebKitWebDriver` under Xvfb) against two real `daemon serve` processes. The second is reached as a remote deck through the app's own `ssh -N -L` tunnel to a loopback `sshd` the harness runs; the window runs under `nss_wrapper` so the app's strict host-key check reads the sandbox's `known_hosts`.
-- **Agent:** none; one `bash --noprofile --norc` per daemon, started over its attach socket. No credential.
+- **Agent:** shell stand-ins (`bash --noprofile --norc`, interactive in the Windows terminal cases), started over the sandbox daemons' attach sockets. No agent credential.
 - **Asserts:** both daemons give their agent the same id (required, not assumed); with All Decks selected the window shows two connected sections, each holding only its own deck's row, with both lamps connected and the deck counter at `2/2`; after the far daemon is stopped, its section stays, reads disconnected with a disconnected lamp and lists no agents, while the local deck keeps exactly its own row and its connected lamp, and the counter reads `1/2`.
-- **Does not assert:** three or more decks, a deck waiting to report, an unconfigured deck-list row, a deck coming back, New agent or a pane on the far deck, or a far deck on another machine; the far deck shares this machine's filesystem, so it says nothing about a window rendering a far host's paths.
+- **Windows host variant:** the same private sshd runs `tests/support/windows_host.py`, shared with the CLI cases, as its remote shell and refuses Unix socket forwarding. Its cmd.exe commands relay through this build's `daemon proxy-stdio` to the far sandbox daemon; the recorded deck has `platform = "windows-amd64"` and its Windows binary. The Windows variants assert a connected lamp and agent row, a terminal that returns computed typed answers, pane close/reopen preserving the shell's variable, removal without SSH clients left running while the remote daemon and agent remain alive, and SSH loss followed by a disconnected lamp and Reconnect restoring the same agent and terminal. The Unix control requires a live `-N -L` client and checks both live clients and the server's command-session log for an unwanted proxy-stdio invocation.
+- **Does not assert:** three or more decks, a real Windows OpenSSH server or named-pipe relay, Windows WebView2, New agent on the far deck, or the real agent CLIs. The far daemon shares this machine's filesystem, so these cases do not prove far-host path display.
 - **Platform coverage:** Linux WebKitGTK only. Needs a system `sshd` (`DAD_DRIVER_SSHD`) and `libnss_wrapper.so` (`DAD_DRIVER_NSS_WRAPPER`); the scenario fails naming whichever is missing.
+
+##### desktop/remote-windows/001 — Test connection in the real window succeeds for a Windows deck.
+
+- **Test:** `desktop/driver/fleet.test.ts`, `remote_windows_001`.
+- **Layer:** native Tauri/WebKitGTK driver against a real sandbox daemon through the shared cmd.exe host fixture and a private loopback sshd, as in `desktop/fleet/001`'s Windows variants. A browser mock would not exercise the desktop's native Test connection transport selection.
+- **Agent:** none; no agent credential.
+- **Asserts:** choosing the Windows deck in Daemons settings and pressing Test connection reports `reachable` and does not say the desktop app cannot use that deck.
+- **Does not assert:** the Windows app, a Windows named pipe or real cmd.exe; the CLI's success wording is covered by `remote/test/006`.
+- **Platform coverage:** Linux WebKitGTK only; the same sshd and nss_wrapper prerequisites as `desktop/fleet/001`.
+
+##### desktop/remote-windows/002 — A real Haiku answers a typed prompt in the terminal of a Windows deck.
+
+- **Test:** `desktop/driver/remote-agent.live.test.ts`, `remote_windows_002`.
+- **Layer:** native Tauri/WebKitGTK driver, lane 2, never in CI: opt in with `DAD_DRIVER_REAL_CLAUDE=1`, or `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`, which also makes a missing prerequisite fail. The deck is reached through the shared cmd.exe host fixture and a private loopback sshd, as in `desktop/fleet/001`'s Windows variants.
+- **Agent:** REAL interactive Claude Haiku (`claude-haiku-4-5-20251001`) in the far sandbox deck, on the developer's own login.
+- **Asserts:** the agent is on the dashboard under the Windows deck; its Terminal attaches while a live `daemon proxy-stdio` ssh client and no socket tunnel is open; a prompt typed in the terminal reaches Claude once and whole; the pane shows `working`; the terminal then shows `TOTAL=` with the sum of two random numbers that only a script on that deck prints, so neither the prompt nor the script's output contains it; and the pane shows `idle` again.
+- **Does not assert:** a real Windows host, OpenSSH server or named pipe, Windows WebView2, New agent on the far deck, or another agent CLI.
+- **Platform coverage:** Linux WebKitGTK only, with the prerequisites of `desktop/fleet/001`.
 
 ##### desktop/notification/001 — Clicking a question's system notification brings the window forward on the agent that asked.
 
@@ -21890,6 +21997,14 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 - **Agent:** none; the native side's `window.ipc` is a stand-in.
 - **Asserts:** the form beside a diagram draws its Mermaid steps and asks the deck to send exactly the typed answer and its decision; with a diagram that cannot be read, or a library that is not there, the form still sends; the Mermaid, Chart.js and D3 examples each draw with the version in `desktop/package.json`; the printed example view sends several answers as one text and nothing when none is chosen; after a section update with the same scripts each drawing shows the new content and each form still sends; after an update that replaces the drawing's own element each library draws in the new one; the colour and the quoted label the catalog tells agents to write draw; no example logs an error. `the_script_catalog_prints_its_examples_whole` in `src/fleet_view.rs` checks that the catalog prints these files and has one for each bundled library.
 - **Does not assert:** the native view, or that a model copies the examples (`desktop/agent-page/028`).
+- **Platform coverage:** Chromium and WebKit.
+
+##### desktop/agent-page/034 — A terminal taller than its box does not move the Brief.
+
+- **Layer:** desktop browser (`desktop/e2e/agent-pane-overlay.spec.ts`, "a terminal taller than its box (issue #3136) › leaves the pane's other rows as they are").
+- **Agent:** none; the fixture deck.
+- **Asserts:** in the app's smallest window, with the terminal held at 900 px, as a grid the daemon has not yet changed after the window shrank is too tall for the pane, the pane's header, assignment, instruments, tab row, panels and footer keep their places and heights (issue #3136).
+- **Does not assert:** the daemon's resize, or the native view.
 - **Platform coverage:** Chromium and WebKit.
 
 ## Test Case Catalog — Failed tool calls (issue #1835)

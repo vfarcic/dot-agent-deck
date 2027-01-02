@@ -13,7 +13,7 @@
 import { useEffect, useRef } from "react";
 import type { DesktopSettingsDto } from "../lib/bridge";
 import { questionNotifyAfterMinutes } from "../lib/bridge";
-import { sanitizeText } from "../lib/displayText";
+import { onOneLine, sanitizeText } from "../lib/displayText";
 import { onNotificationClick, postOsNotification } from "../lib/osNotification";
 import { dueQuestionNotifications, type NotifiedAgent, type QuestionNotifyLedger, type WaitingQuestion } from "../lib/questionNotifier";
 import type { DeckFleet } from "../types";
@@ -38,7 +38,7 @@ export function waitingQuestionsOf(fleet: DeckFleet): WaitingQuestion[] {
         questionId: question.id,
         raisedAtMs: question.raisedAtMs,
         agentName: sanitizeText(agent.displayName),
-        prompt: sanitizeText(question.questions[0]?.prompt ?? ""),
+        prompt: onOneLine(question.questions[0]?.prompt ?? ""),
       }];
     }),
   );

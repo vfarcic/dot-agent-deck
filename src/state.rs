@@ -3254,8 +3254,16 @@ pub(crate) fn assert_inline_allowlist_agrees_with_explanation(text: &str, surfac
 /// name the task, and the footer says a report without it completes nothing.
 /// The id is a deck-minted message id, so it is safe on a command line.
 fn work_done_footer(role: &str, task_id: Option<&str>) -> String {
+    crate::platform::paths::for_agent_shells(work_done_footer_naming(
+        role,
+        task_id,
+        &crate::platform::paths::binary_name(),
+    ))
+}
+
+/// [`work_done_footer`] in Bash's spelling, naming the deck as `bin`.
+fn work_done_footer_naming(role: &str, task_id: Option<&str>, bin: &str) -> String {
     let slug = role_path_slug(role);
-    let bin = crate::platform::paths::binary_name();
     let (task_arg, task_sentence) = match task_id {
         Some(id) => (
             format!(" --task-id {id}"),
@@ -4368,10 +4376,11 @@ pub(crate) enum ReportPost {
 pub(crate) fn instance_stays_open_notice(instance: &str) -> String {
     let shown = crate::untrusted_text::escape_control_and_bidi(instance);
     let word = crate::platform::paths::shell_quote_if_needed(&shown);
+    let bin = crate::platform::paths::binary_name();
     format!(
         " Instance {shown} stays open until closed (dot-agent-deck daemon report): send it \
-         a follow-up with `dot-agent-deck delegate --to {word}`, or close it with \
-         `dot-agent-deck instance close {word}` once you no longer need it."
+         a follow-up with `{bin} delegate --to {word}`, or close it with \
+         `{bin} instance close {word}` once you no longer need it."
     )
 }
 
@@ -19528,10 +19537,13 @@ mod tests {
         // the default, the short inline one as the explicit exception. Substring
         // presence cannot tell them apart (`--task` is a prefix of
         // `--task-file`), so pin each form to a character the other cannot have:
-        // the `-file` suffix plus a single-quoted path, and the opening double
+        // the `-file` suffix plus a quoted path, and the opening double
         // quote of the inline argument.
+        let quote = if cfg!(windows) { '"' } else { '\'' };
         let file_form = content
-            .find(&format!("{bin} work-done --task-file '.dot-agent-deck/"))
+            .find(&format!(
+                "{bin} work-done --task-file {quote}.dot-agent-deck/"
+            ))
             .expect("footer must offer the shell-safe --task-file form with a quoted path");
         let inline_form = content
             .find(&format!("{bin} work-done --task \""))
@@ -19575,10 +19587,10 @@ mod tests {
         // `work-done-*` namespace the daemon overwrites, and must carry the role
         // so two workers sharing one cwd cannot clobber each other's report.
         let suggested_path = content
-            .split("work-done --task-file '")
+            .split(&format!("work-done --task-file {quote}"))
             .nth(1)
-            .and_then(|rest| rest.split('\'').next())
-            .expect("footer's --task-file example must single-quote its path");
+            .and_then(|rest| rest.split(quote).next())
+            .expect("footer's --task-file example must quote its path");
         let file_name = suggested_path
             .strip_prefix(".dot-agent-deck/")
             .unwrap_or_else(|| {
@@ -19764,12 +19776,43 @@ mod tests {
 
     /// Extract the single-quoted `--task-file` path out of a generated footer.
     fn footer_suggested_path(role: &str) -> String {
-        work_done_footer(role, None)
+        work_done_footer_naming(role, None, "deck")
             .split("work-done --task-file '")
             .nth(1)
             .and_then(|rest| rest.split('\'').next())
             .expect("footer must single-quote the suggested path")
             .to_string()
+    }
+
+    /// PRD #2829: on Windows the report command names the deck as every shell an
+    /// agent has there runs it, and holds no single quote, which `cmd.exe` takes
+    /// for part of the path. The text does not call it a Bash command. Elsewhere
+    /// nothing changes.
+    #[test]
+    fn work_done_footer_on_windows_is_a_command_for_each_of_its_shells() {
+        let bin = r#"C:/"Users/Jo Doe/DOT Deck/dot-agent-deck.exe""#;
+        let written = work_done_footer_naming("coder", Some("m-1"), bin);
+        let footer = crate::platform::paths::for_agent_shells_on(written.clone(), true);
+        let commands: Vec<&str> = footer
+            .lines()
+            .filter(|line| line.starts_with(bin))
+            .collect();
+        assert_eq!(commands.len(), 2, "{footer}");
+        assert!(
+            commands[0].contains("work-done --task-id m-1 --task-file \".dot-agent-deck/report-"),
+            "{footer}"
+        );
+        assert!(commands.iter().all(|c| !c.contains('\'')), "{footer}");
+        assert!(
+            !footer.contains("```bash")
+                && !footer.contains("via Bash")
+                && !footer.contains("single-quoted"),
+            "{footer}"
+        );
+        assert_eq!(
+            crate::platform::paths::for_agent_shells_on(written.clone(), false),
+            written
+        );
     }
 
     /// Reviewer finding 1: the footer interpolates the role into a single-quoted
@@ -29671,6 +29714,36 @@ mod tests {
             subagent_id.to_string(),
         );
         event
+    }
+
+    /// PRD #2829: a question is cleared by the stop of the subagent that asked
+    /// it, also where that subagent's id holds a character that text shown on
+    /// one line turns into a space.
+    #[test]
+    fn a_subagents_stop_clears_its_question_whatever_its_id_holds() {
+        for id in ["child-1", "child\u{2028}one", "child\u{2029}one"] {
+            let mut state = AppState::default();
+            state.register_pane("pane-q".to_string());
+            state.apply_event(quota_event(EventType::Thinking, 1));
+            let question = serde_json::from_value(serde_json::json!({
+                "id": "q-1", "kind": "permission", "raised_at_ms": 2,
+                "channel": "unsupported", "subagent_id": id,
+                "questions": [{
+                    "prompt": "Run it?", "multi_select": false,
+                    "options": [{ "index": 1, "label": "Yes", "role": "allow_once" }],
+                }],
+            }))
+            .expect("a question");
+            let mut asks = subagent_event(EventType::PermissionRequest, id, 2);
+            asks.set_question(&question);
+            state.apply_event(asks);
+            assert!(
+                state.sessions["gen-q"].pending_question.is_some(),
+                "{id:?}: the question is not there"
+            );
+            state.apply_event(subagent_event(EventType::SubagentStop, id, 3));
+            assert_eq!(state.sessions["gen-q"].pending_question, None, "{id:?}");
+        }
     }
 
     /// Issue #697 (Qodo on #1559): more subagents waiting at once than a

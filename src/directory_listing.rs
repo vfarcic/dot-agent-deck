@@ -183,6 +183,12 @@ pub struct DirectoryListing {
     /// falls back to `No mode`, the default that cannot fail at launch.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_git_repo: bool,
+    /// PRD #2829: at the root of a Windows drive or share, the roots of the
+    /// machine's other drives (`D:\`), which [`Self::parent`] cannot lead to
+    /// ([`crate::platform::paths::other_drives`]). Omitted when empty, so
+    /// everywhere else, and an older daemon never sends it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drives: Vec<String>,
 }
 
 /// One subdirectory in a [`DirectoryListing`].
@@ -319,7 +325,9 @@ fn list_canonical_dir_between(
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        if name.starts_with('.') && !options.include_hidden {
+        if !options.include_hidden
+            && (name.starts_with('.') || crate::platform::paths::is_marked_hidden(&entry))
+        {
             continue;
         }
         // Issue #1240: the filter is applied here, before the cap, so a name
@@ -462,6 +470,7 @@ fn list_canonical_dir_between(
         truncated,
         options_applied: false,
         in_git_repo: in_git_work_tree(dir),
+        drives: crate::platform::paths::other_drives(dir),
     })
 }
 
@@ -821,6 +830,63 @@ mod tests {
         );
     }
 
+    /// PRD #2829: what Windows marks hidden is listed only with hidden folders
+    /// asked for, as a dot folder is.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_windows_hides_is_listed_only_when_hidden_ones_are() {
+        let (_guard, root) = scratch();
+        for name in ["AppData", "work"] {
+            std::fs::create_dir(root.join(name)).unwrap();
+        }
+        let marked = std::process::Command::new("attrib")
+            .arg("+h")
+            .arg(
+                root.join("AppData")
+                    .to_str()
+                    .unwrap()
+                    .trim_start_matches(r"\\?\"),
+            )
+            .status()
+            .expect("run attrib");
+        assert!(marked.success());
+        let list = |include_hidden| {
+            let options = DirectoryListingOptions {
+                include_hidden,
+                ..plain()
+            };
+            names(&list_canonical_dir(&root, &options, 10, far_deadline()).unwrap())
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(list(false), ["work"]);
+        assert_eq!(list(true), ["AppData", "work"]);
+    }
+
+    /// PRD #2829: the root of a Windows drive has no parent, and leads to the
+    /// machine's other drives instead; a folder below it leads up only.
+    #[cfg(windows)]
+    #[test]
+    fn the_root_of_a_drive_names_the_other_drives() {
+        let (_guard, root) = scratch();
+        let below = list_canonical_dir(&root, &plain(), 10, far_deadline()).unwrap();
+        assert!(below.parent.is_some());
+        assert!(below.drives.is_empty(), "{:?}", below.drives);
+        let top = root.ancestors().last().unwrap();
+        let top = list_canonical_dir(top, &plain(), 10, far_deadline()).unwrap();
+        assert_eq!(top.parent, None);
+        assert_eq!(
+            top.drives,
+            crate::platform::paths::other_drives(Path::new(r"C:\"))
+        );
+        assert!(
+            !top.drives.contains(&r"C:\".to_string()),
+            "{:?}",
+            top.drives
+        );
+    }
+
     #[test]
     fn an_exhausted_budget_returns_a_partial_listing_marked_truncated() {
         let (_guard, root) = scratch();
@@ -876,6 +942,7 @@ mod tests {
             truncated: false,
             options_applied: false,
             in_git_repo: false,
+            drives: Vec::new(),
         };
         let json = serde_json::to_value(&listing).unwrap();
         assert_eq!(
@@ -899,6 +966,7 @@ mod tests {
             truncated: false,
             options_applied: true,
             in_git_repo: false,
+            drives: Vec::new(),
         };
         assert!(
             serde_json::to_value(&root).unwrap().get("parent").is_none(),

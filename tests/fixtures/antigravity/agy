@@ -310,12 +310,14 @@ def submitted(value):
             }))
 
 
+size_changed = False
+
+
 def resized(_signal, _frame):
-    # A resize makes real agy 1.5.21 clear the screen and redraw its header
-    # from the top, on row 1 (measured 2026-12-02, issue #2642).
-    global inline_top
-    inline_top = None
-    redraw()
+    # Only noted here: a signal can land inside a redraw, and Python does not
+    # let a handler write to stdout in the middle of another write to it.
+    global size_changed
+    size_changed = True
 
 
 signal.signal(signal.SIGWINCH, resized)
@@ -324,6 +326,12 @@ if launcher_line:
 redraw()
 step = 0
 while True:
+    if size_changed:
+        # A resize makes real agy 1.5.21 clear the screen and redraw its header
+        # from the top, on row 1 (measured 2026-12-02, issue #2642).
+        size_changed = False
+        inline_top = None
+        redraw()
     if select.select([0], [], [], 0.01)[0]:
         chunk = os.read(0, 4096)
         if not chunk:

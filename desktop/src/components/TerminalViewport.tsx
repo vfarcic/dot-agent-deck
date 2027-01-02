@@ -4,12 +4,15 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal, type IDisposable } from "@xterm/xterm";
 import type { SendResult, TerminalBuffer, TerminalFeed } from "../types";
 import { readClipboardText, writeClipboardText } from "../lib/clipboard";
+import { keepsMenu } from "../lib/browserDefaults";
 import { osc52CopyText } from "../lib/osc52";
 import { anchorComposition } from "../lib/terminalComposition";
 import { isSelectionCtrlC, isTerminalCopyChord } from "../lib/terminalCopy";
 import { agentKeySequence, keyPlatform, leavesPasteToWebview } from "../lib/terminalKeys";
 import { registerRefit, registerTerminal, unregisterRefit, unregisterTerminal } from "../lib/terminalRegistry";
 import { keepSelectionAcrossResize } from "../lib/terminalSelection";
+import { openTerminalMenu } from "../lib/terminalMenu";
+import { withholdRightButton } from "../lib/terminalMouse";
 import { createPasteQueue, PASTE_READ_TIMEOUT_MS } from "../lib/terminalPaste";
 import { TERMINAL_FONT_SIZE } from "../lib/typeScale";
 
@@ -490,9 +493,40 @@ export function TerminalViewport({
     // focused something — so without this the chord after a drag would land
     // on whatever held focus before, never on this pane. The wrapper takes it
     // instead, which is all the chord needs.
-    const onPress = () => {
+    const onPress = (event: MouseEvent) => {
       if (readOnlyRef.current) wrapper?.focus({ preventScroll: true });
+      // PRD #2829 — a right click offers the editing menu (Copy, Paste),
+      // because xterm puts its text field under the pointer. It does so when
+      // the menu opens, which is too late for WebView2: that chose the menu of
+      // the canvas, "Save image as". So on Windows the field is there from the
+      // press on; xterm's own handler then puts the selection in it. A class
+      // holds it there: xterm moves the field back to the cursor whenever the
+      // agent writes, which is often before the button is up.
+      const field = terminal.textarea;
+      const screenBox = field?.closest(".xterm-screen")?.getBoundingClientRect();
+      if (platform !== "windows" || event.button !== 2 || !field || !screenBox) return;
+      host.style.setProperty("--menu-x", `${event.clientX - screenBox.left - 10}px`);
+      host.style.setProperty("--menu-y", `${event.clientY - screenBox.top - 10}px`);
+      host.classList.add("holds-menu-field");
     };
+    // The menu has been chosen by the time this has run, or no menu came.
+    const onMenuDone = () => { window.setTimeout(() => host.classList.remove("holds-menu-field")); };
+    // Issue #3115 — on Windows the menu of a very short click was seen not to
+    // open, which fits it being asked for on the canvas although the press
+    // moved the field. The webview's menu there is a picture's, so the app
+    // opens Copy and Paste itself, whichever of the two came first.
+    const onMenu = (event: MouseEvent) => {
+      onMenuDone();
+      if (platform !== "windows" || !window.__TAURI_INTERNALS__ || keepsMenu(event.target, platform)) return;
+      event.preventDefault();
+      const selection = terminal.getSelection();
+      void openTerminalMenu(event, {
+        ...(selection ? { copy: () => copyInOrder(selection) } : {}),
+        ...(readOnlyRef.current ? {} : { paste: () => pasteQueue.paste() }),
+      }).catch((cause: unknown) => console.warn("the terminal could not open its menu", cause));
+    };
+    const onComposeStart = () => { host.classList.remove("holds-menu-field"); };
+
     // Issue #1964 — on macOS, inside the app, a paste reads the operating
     // system's clipboard itself rather than the text WKWebView's paste event
     // carries. There the event was seen carrying OLDER text after a copy made
@@ -524,6 +558,12 @@ export function TerminalViewport({
     };
     wrapper?.addEventListener("keydown", onCopyKey, true);
     wrapper?.addEventListener("mousedown", onPress, true);
+    wrapper?.addEventListener("contextmenu", onMenu);
+    const reportRightButton = withholdRightButton();
+    window.addEventListener("blur", onMenuDone);
+    // Text an input method composes is placed through the field's own style,
+    // which the class overrides: no press may still hold the field then.
+    terminal.textarea?.addEventListener("compositionstart", onComposeStart);
     if (readsPasteItself) wrapper?.addEventListener("paste", onPaste, true);
     // Issue #1422 — the keys xterm would encode differently from the TUI
     // (Ctrl+Enter and Shift+Enter above all: xterm sends the submitting CR for
@@ -625,6 +665,10 @@ export function TerminalViewport({
       pasteQueue.dispose();
       wrapper?.removeEventListener("keydown", onCopyKey, true);
       wrapper?.removeEventListener("mousedown", onPress, true);
+      wrapper?.removeEventListener("contextmenu", onMenu);
+      reportRightButton();
+      window.removeEventListener("blur", onMenuDone);
+      terminal.textarea?.removeEventListener("compositionstart", onComposeStart);
       wrapper?.removeEventListener("paste", onPaste, true);
       unregisterRefit(deckId, agentId, fit, incarnation);
       unregisterTerminal(deckId, agentId, terminal, incarnation);
@@ -721,16 +765,32 @@ export function TerminalViewport({
   // never through React state, so output volume cannot cause re-renders.
   useEffect(() => {
     if (!terminalFeed) return;
-    const apply = (buffer: TerminalBuffer) => {
+    const apply = (buffer: TerminalBuffer, remount = false) => {
       const terminal = terminalRef.current;
       const replay = replayRef.current;
       if (!terminal || !replay) return;
       const previous = lastStreamRef.current;
       // Issue #1705 — every write here is `replay` (history: no OSC 52 copy is
-      // honoured) except the contiguous suffix, which is the only output the
-      // agent produced while this pane was watching.
+      // honoured) except what follows the daemon's replay in bytes this pane is
+      // given as they arrive, which is the only output the agent produced while
+      // the pane was watching.
+      //
+      // PRD #2829: `from` is the absolute offset of the first byte to write.
+      // The daemon's replay can arrive after the attach that announced it, in
+      // chunks of its own, and live output can arrive in the chunk that
+      // replaces the buffer. The announced end tells them apart in both.
+      const write = (from: number, replayEnd: number) => {
+        const unseen = buffer.data.subarray(from - buffer.baseOffset);
+        const history = unseen.subarray(0, Math.max(0, replayEnd - from));
+        const live = unseen.subarray(history.byteLength);
+        if (history.byteLength) replay(history);
+        if (live.byteLength) terminal.write(live);
+      };
+      // A remount draws again what was already here, and a daemon that
+      // announces no end leaves nothing to tell by: all of it is history.
+      const writeReplacement = () => write(buffer.baseOffset, remount ? Infinity : buffer.replayEnd ?? Infinity);
       if (!previous) {
-        if (buffer.data.byteLength) replay(buffer.data);
+        writeReplacement();
       } else if (buffer !== previous && buffer.generation === previous.generation) {
         // Compare absolute stream offsets, not array lengths: when the rolling
         // buffer trims its head, baseOffset advances while the tail stays
@@ -740,8 +800,7 @@ export function TerminalViewport({
         const previousEnd = previous.baseOffset + previous.data.byteLength;
         const nextEnd = buffer.baseOffset + buffer.data.byteLength;
         if (nextEnd >= previousEnd && buffer.baseOffset <= previousEnd) {
-          const unseen = nextEnd - previousEnd;
-          if (unseen > 0) terminal.write(buffer.data.subarray(buffer.data.byteLength - unseen));
+          write(previousEnd, buffer.replayEnd ?? 0);
         } else {
           // Non-contiguous jump (daemon restart, missed chunks): rebuild.
           terminal.reset();
@@ -752,13 +811,13 @@ export function TerminalViewport({
         // Generation changed: the PTY was respawned — a rebuild is correct.
         terminal.reset();
         replay(transcriptRef.current);
-        if (buffer.data.byteLength) replay(buffer.data);
+        writeReplacement();
       }
       lastStreamRef.current = buffer;
     };
     const backlog = terminalFeed.get(deckId, agentId, incarnation);
-    if (backlog) apply(backlog);
-    return terminalFeed.subscribe(deckId, agentId, incarnation, apply);
+    if (backlog) apply(backlog, true);
+    return terminalFeed.subscribe(deckId, agentId, incarnation, (buffer) => apply(buffer));
   }, [agentId, deckId, incarnation, terminalFeed]);
 
   return (

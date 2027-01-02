@@ -352,7 +352,7 @@ describe("TauriDeckBridge", () => {
     const attachCalls = invoke.mock.calls.filter(([command]) => command === "desktop_terminal_attach");
     const secondChannel = attachCalls[1][1].onOutput as MockChannel<ArrayBuffer>;
     secondChannel.onmessage?.(new TextEncoder().encode("old\r\nnew\r\n").buffer);
-    resolveSecondAttach({ sessionId: "session-8", agentId: "agent-1", generation: 8, reused: false });
+    resolveSecondAttach({ sessionId: "session-8", agentId: "agent-1", generation: 8, reused: false, replayBytes: 10 });
     await Promise.all([reconnecting, reattaching]);
 
     const callsBeforeStaleEvents = output.mock.calls.length;
@@ -372,7 +372,7 @@ describe("TauriDeckBridge", () => {
       .map(([event]) => event)
       .filter((event) => event.generation === 8);
     expect(generationEight).toHaveLength(1);
-    expect(generationEight[0]).toMatchObject({ operation: "replace", generation: 8 });
+    expect(generationEight[0]).toMatchObject({ operation: "replace", generation: 8, replayBytes: 10 });
     expect(Array.from(generationEight[0].data)).toEqual(Array.from(new TextEncoder().encode("old\r\nnew\r\n")));
 
     secondChannel.onmessage?.(new TextEncoder().encode("live\r\n").buffer);

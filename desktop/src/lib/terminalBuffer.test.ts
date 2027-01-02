@@ -56,4 +56,14 @@ describe("applyTerminalChunk", () => {
     expect(cleared.data).toHaveLength(0);
     expect(cleared.generation).toBe(4);
   });
+
+  /** Scenario (PRD #2829): an attach announces a replay that arrives after it. The buffer knows where the replay ends however much was appended or trimmed since, until the next attach says otherwise. */
+  it("keeps where the daemon's replay ends", () => {
+    const chunk = { agentId: "agent-1", stream: "output" as const, generation: 4 };
+    let buffer = applyTerminalChunk(undefined, { ...chunk, data: new Uint8Array(), operation: "replace", replayBytes: 6 });
+    expect(buffer.replayEnd).toBe(6);
+    buffer = applyTerminalChunk(buffer, { ...chunk, data: bytes("replay and live"), operation: "append" }, 4);
+    expect([buffer.replayEnd, buffer.baseOffset, text(buffer.data)]).toEqual([6, 11, "live"]);
+    expect(applyTerminalChunk(buffer, { ...chunk, data: bytes("new"), operation: "replace" }).replayEnd).toBeUndefined();
+  });
 });

@@ -148,6 +148,7 @@ export function useBriefTab({ runtime, briefs, view, deck, agent, shown }: {
           : undefined;
     if (shown === undefined || controls === undefined || deckId === undefined) return noPage ?? null;
     const tabControls: FleetDeckControls = {
+      deckId,
       ...controls,
       askedForPage: outcome?.asked === true,
       pageOutOfReach: !connected || paneId === undefined || failure !== undefined || outcome?.refused === true || row?.stale !== undefined,

@@ -10,11 +10,10 @@
 //!   (`tauri-utils/src/resources.rs`), so a file staged without the suffix does
 //!   not satisfy `externalBin` even once the source is found.
 //!
-//! Neither was reachable by any gate: nothing in `.github/workflows/` runs
-//! `tauri build`, and no Windows bundle has ever been cut. The fix therefore
-//! shipped ahead of the artifact it unblocks (#740 defers Windows bundling
-//! behind #741), which makes these tests the only thing standing between the
-//! two-line rule and a silent regression.
+//! Neither was reachable by any gate when it was fixed, because no Windows
+//! bundle had been cut. `ci.yml`'s `build-windows-desktop` cuts one since PRD
+//! #2829, on manual runs only, so on a pull request these tests are what
+//! catches a regression.
 //!
 //! Every case drives the **real** script under a stubbed `cargo` inside a
 //! `tempfile::tempdir()`, so nothing is asserted about a paraphrase of the

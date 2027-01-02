@@ -293,7 +293,7 @@ exclude = ["vendor/crossterm", "vendor/portable-pty"]
 # overlay users into.
 #
 # THIS IS THE TOOLCHAIN THIS PROJECT ACTUALLY TESTS, and that is the whole
-# reason it is this number. It equals the pin in `devbox.json` and in every
+# reason it is this number. It equals the pin in `rust-official/flake.nix` and in every
 # `.github/workflows/` job, so `the_declared_msrv_matches_the_pinned_toolchain`
 # in `xtask/linkage-check/src/pin_lockstep.rs` fails the build when the two
 # drift apart — move this line and the pins together, or that test says so.
@@ -537,6 +537,11 @@ windows-sys = { version = "0.101", features = [
     # PR #1735 review: `CreateToolhelp32Snapshot`/`Process32*W`, the parent
     # lookup behind the inbox's process-tree check (`platform::proc`).
     "Win32_System_Diagnostics_ToolHelp",
+    # PRD #2829: `RegGetValueW`, what the desktop app's installer recorded
+    # (`platform::registry`).
+    "Win32_System_Registry",
+    # PRD #2829: `SetDefaultDllDirectories` (`platform::dll_search`).
+    "Win32_System_LibraryLoader",
     # PRD #164: `GetSystemDirectoryW`, where `schtasks.exe` is started from.
     "Win32_System_SystemInformation",
     # Issue #2956: `SHGetKnownFolderPath` and the `CoTaskMemFree` it needs,
