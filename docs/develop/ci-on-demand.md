@@ -6,7 +6,7 @@ Read this page to run `ci.yml` on GitHub's runners for a pushed branch, to find 
 
 ## Which sweep to run (issue #2090)
 
-Opening the pull request runs the Linux jobs, `build-windows` and `desktop-web-windows` by itself, so a full sweep pays for those twice. Sweep only what you are missing:
+Opening the pull request runs the Linux jobs, `build-windows`, `page-view-windows` and `desktop-web-windows` by itself, so a full sweep pays for those twice. Sweep only what you are missing:
 
 | your situation | command |
 | --- | --- |
@@ -28,7 +28,7 @@ All three default to `true`, so a dispatch without `-f` runs every job.
 | input set to `false` | skips |
 | --- | --- |
 | `build_macos` | `build-macos`, the only macOS job |
-| `build_windows` | the four Windows jobs: `build-windows`, `desktop-web-windows`, `build-windows-release` and `build-windows-desktop`. `windows-cross-check` is a Linux job |
+| `build_windows` | the five Windows jobs: `build-windows`, `page-view-windows`, `desktop-web-windows`, `build-windows-release` and `build-windows-desktop`. `windows-cross-check` is a Linux job |
 | `linux_jobs` | every Linux job except `changes`, so `cross-version` and `windows-cross-check` too |
 
 ## Dispatching and reading a run
@@ -78,6 +78,10 @@ gh run list --workflow ci.yml --branch <branch> --event workflow_dispatch --limi
 ### Where `build-windows` runs
 
 On pull requests, on `main` and on a dispatch, for x86_64. It builds, lints and tests the whole workspace, the desktop crate included. `desktop-web-windows` runs beside it on the same events, with the desktop app's frontend tests and build; it needs no Rust. From a Linux host, [`windows-cross-check.md`](windows-cross-check.md) type-checks the workspace for Windows in minutes, but links nothing and runs no test.
+
+### Where `page-view-windows` runs
+
+On the same events as `build-windows`. It runs the [page view's tests](agent-page.md#the-tests) on WebView2 and does not block: a test that fails there leaves the job green, so read its log after a change to `desktop/agent-page`.
 
 ### Where `build-windows-release` runs
 

@@ -75,7 +75,7 @@ on:
         type: boolean
         default: true
       build_windows:
-        description: Run the Windows jobs (build-windows, desktop-web-windows, build-windows-release and build-windows-desktop). false skips them.
+        description: Run the Windows jobs (build-windows, page-view-windows, desktop-web-windows, build-windows-release and build-windows-desktop). false skips them.
         type: boolean
         default: true
       linux_jobs:
@@ -143,7 +143,7 @@ env:
 # `.git/config` for the life of the job, readable by anything the job runs.
 # `e2e-deterministic` is the sharp case and has its own note below — it executes
 # the PTY e2e tier, which is contributor-authored code — but the flag is on all
-# nineteen checkouts rather than that one, because no job here needs the credential
+# twenty-two checkouts rather than that one, because no job here needs the credential
 # after the fetch:
 #
 #   * none of them pushes, and the `permissions:` block above grants no write
@@ -163,8 +163,9 @@ env:
 #     split of `build` and `e2e-deterministic` into parallel jobs seventeen; it
 #     read that while there were twenty, before `build-windows-release`, and
 #     "twenty-one" while there were twenty, before issue #2897 removed
-#     `notify-main-red` and left nineteen — so recount with
-#     `grep -cE '^ +- uses: actions/checkout@' .github/workflows/ci.yml` rather
+#     `notify-main-red` and left nineteen, before `desktop-web-windows`,
+#     `build-windows-desktop` and `page-view-windows` — so
+#     recount with `grep -cE '^ +- uses: actions/checkout@' .github/workflows/ci.yml` rather
 #     than trusting the number. The pattern is anchored to a step line on
 #     purpose: an unanchored one matches this comment too and reports more.
 #
@@ -199,9 +200,9 @@ jobs:
   # the mirror-image reason: no Rust job installs its toolchain through Nix
   # either, so a lock refresh cannot move what they compile. The `nix` job is the
   # one check that can see it, so that one keeps running while the Rust matrix
-  # sits out. This is not hypothetical traffic: renovate.json turns
-  # lockFileMaintenance on globally, and Renovate's `nix` manager refreshes
-  # `flake.lock` on that schedule, so it is a weekly PR.
+  # sits out. No such PR comes today: Renovate's `nix` manager is off by default
+  # and renovate.json does not turn it on, so `flake.lock` moves by hand, with the
+  # full matrix. The case is here for when somebody turns it on.
   #
   # Scoped to Renovate on purpose. A HUMAN PR touching only devbox files still
   # gets the full matrix — the cost is trivial at that frequency, and the author
@@ -1079,11 +1080,11 @@ jobs:
       # a hole blocks the merge, and because the step above has compiled it: same
       # `--workspace` selection, same profile. Not through nextest, whose JUnit file
       # the upload below would then hold this step's results in place of the tier's.
-      # `-noreset`: the X server otherwise starts over whenever its last window
-      # closes, which is between any two of these.
+      # It runs two at once on these four processors, each on an X server it starts
+      # itself, so there is no `xvfb-run` here.
       - name: The page view keeps a page in (WebKitGTK)
         timeout-minutes: 30
-        run: xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo test --workspace --test engine
+        run: cargo test --workspace --test engine
         env:
           DAD_PAGE_ENGINE_TESTS: "1"
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -1846,16 +1847,6 @@ jobs:
       - uses: ./.github/actions/windows-console
         with:
           into: ${{ runner.temp }}/shipped-console
-      # PRD #3038: as the Linux `test` job's step of this name. Not blocking while
-      # no release publishes a Windows build: its result is a record. The crate
-      # still has to compile, for the test step below.
-      - name: The page view keeps a page in (WebView2, not blocking)
-        continue-on-error: true
-        timeout-minutes: 30
-        run: cargo test --workspace --test engine
-        env:
-          DAD_PAGE_ENGINE_TESTS: "1"
-          CARGO_BUILD_WARNINGS: deny  # as below, so nothing is compiled twice
       # test-fast tier only (CLAUDE.md #5): protocol/state + L1 render tests.
       # No `e2e` feature (needs real agents + LLM APIs) and no linkage-check /
       # `cargo xtask docs` steps — those stay on the Linux job.
@@ -1888,6 +1879,43 @@ jobs:
           name: nextest-windows-attempt-${{ github.run_attempt }}
           path: target/nextest/default/junit.xml
           if-no-files-found: warn
+
+  # PRD #3038: as the Linux `test` job's step of this name, on WebView2. Not
+  # blocking while no release publishes a Windows build: its result is a record.
+  # A job of its own because these tests share the clipboard, the keyboard and the
+  # screen on Windows, so they run one at a time and take over six minutes, and
+  # `build-windows`, which a merge waits for, is the longest job of most runs.
+  # That job still compiles them, with warnings denied.
+  page-view-windows:
+    needs: changes
+    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && (github.event_name != 'workflow_dispatch' || inputs.build_windows)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      # Issue #2669: see `build-windows`.
+      RUSTC_WRAPPER: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # No Rust cache: no merge waits for this job, and an entry of its own would
+      # take from the repository's 10 GB.
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.100.1
+          targets: x86_64-pc-windows-msvc
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 12.9.0
+      - run: pnpm install --frozen-lockfile --prod --ignore-scripts
+        working-directory: desktop
+      - name: The page view keeps a page in (WebView2, not blocking)
+        continue-on-error: true
+        timeout-minutes: 30
+        # `--workspace`, so that Wry has the features the app builds it with.
+        run: cargo test --workspace --test engine
+        env:
+          DAD_PAGE_ENGINE_TESTS: "1"
 
   # PRD #164 — the release build of the Windows binaries, which nothing
   # publishes yet (docs/develop/windows.md): release profile, static C runtime,
@@ -2354,22 +2382,23 @@ jobs:
   # would fail here unreproducibly.
   #
   # Every job now pins its Rust toolchain and cargo-nextest explicitly, to the
-  # same versions devbox.json pins, under the standing rule that versions are
+  # versions the devbox shell has: `rustVersion` in rust-official/flake.nix (issue
+  # #3123) and devbox.json's cargo-nextest. The standing rule is that versions are
   # specific — never `@stable` / `@latest` / `@nextest`. The literal versions are
   # deliberately NOT repeated in this comment: renovate.json's customManagers
   # match on `toolchain:` and `tool: cargo-nextest@` anywhere under
   # .github/workflows, so a version quoted in prose would be extracted as a
   # dependency of its own and drift into its own upgrade PR. Read the values off
   # the steps. The values are DUPLICATED across jobs rather than read from
-  # devbox.json: build-windows
+  # those two files: build-windows
   # could not consume devbox anyway (Nix has no native Windows support, and that
   # job exists to exercise the MSVC toolchain), and routing the others through it
   # would split the mechanism across platforms for no gain.
   #
   # Duplication is kept honest by Renovate rather than by discipline: the
   # `customManagers` entries in renovate.json track both pinned values (Rust from
-  # the devbox datasource, grouped into one PR with devbox.json's Rust packages
-  # and Cargo.toml's `rust-version` since issue #1478; nextest from the devbox
+  # the devbox datasource, grouped into one PR with rust-official/flake.nix's
+  # `rustVersion` and Cargo.toml's `rust-version` since issue #1478; nextest from the devbox
   # datasource too, grouped with devbox.json's cargo-nextest since issue #2800)
   # and open the same upgrade PRs the devbox pins get. The upstream-breakage signal that the
   # old floating refs provided now arrives as those PRs — visible and gated on
@@ -2424,13 +2453,22 @@ jobs:
       # devbox-only PRs the required jobs skip, Renovate's own automerge waits
       # on the whole branch status rather than on the required subset, so a red
       # `devbox` job stops the lane that produced #648 from merging itself.
-      - name: Toolchain pins in devbox.json and the workflows agree
+      - name: Toolchain pins in the devbox shell and the workflows agree
         run: scripts/check-pin-lockstep.sh
       - uses: jetify-com/devbox-install-action@05e954310554b6122a26b4880d69937f61b1eb2e # v0.16.0
         with:
-          # Caches the whole Nix store keyed on devbox.json. Worth it: the
+          # Caches the whole Nix store. Worth it: the
           # `path:gcloud#google-cloud-sdk` flake pulls nixpkgs-unstable and
           # builds the SDK, which dominates a cold run.
+          #
+          # The key is devbox.lock's hash and the Nix version, and the action
+          # has no input to add to it. devbox.lock does not change with the local
+          # flakes, rust-official/, gcloud/ and tauri-deps/. So after a change there
+          # a run still gets what the flake says now, because Nix looks a build up
+          # by its inputs, but it fetches or builds the difference each time until
+          # devbox.lock changes. For a new Rust that is about 130 MB of archives.
+          # docs-publish.yml and docs-preview.yml share this cache entry, so a key
+          # of our own belongs in all three or in none.
           enable-cache: true
       # A FILE, not an inline `bash -c '…'`: devbox flattens its trailing args
       # into one string and re-parses them through a shell, so a quoted
