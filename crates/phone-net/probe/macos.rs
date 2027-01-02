@@ -238,8 +238,8 @@ fn ports() -> Result<Vec<(u32, u32)>, i32> {
     }
 }
 
-/// For each right to send, which kind of thing in the kernel it is for. 0 is
-/// none, so somebody else receives there.
+/// For each right to send, which kind of thing in the kernel it is for. 0 and
+/// the highest number are none, so somebody else receives there.
 fn kernel_objects(all: &[(u32, u32)]) -> String {
     let sends = all
         .iter()

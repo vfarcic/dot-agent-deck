@@ -1344,7 +1344,7 @@ fn no_mach_right_leads_to_another_process() {
         let counted = run.lines.iter().find_map(|l| l.split_once(" for="));
         let kinds = counted.expect("it counted").1.split('+');
         kinds
-            .filter(|kind| !(kind.parse::<u32>().is_ok_and(|k| k > 0)))
+            .filter(|kind| !(kind.parse().is_ok_and(|k| (1..u32::MAX).contains(&k))))
             .count()
     };
     assert!(others(BARE) > 0);
@@ -1357,31 +1357,23 @@ fn no_mach_right_leads_to_another_process() {
     assert_eq!((without, with), (0, 0));
 }
 
-/// Scenario: A rule refuses datagrams to this computer, or all. The test prints
-/// which of them it stops, so that a macOS where one does is seen.
+/// Scenario: The process sends datagrams to this computer, at three of its
+/// addresses, and to another. With the lockdown all are sent. With one more
+/// rule, which the lockdown does not have, the other address alone is reached.
 #[test]
-fn what_a_rule_against_datagrams_to_this_computer_covers() {
-    let all = owned(&[
-        "udp_here",
-        "udp_here_v6",
-        "udp_network",
-        "udp_connected",
-        "udp_outside",
-    ]);
-    Targets::with_services(false)
-        .run(BARE, &all)
-        .assert_works(&all);
-    for rules in [
-        "",
-        "(deny network-outbound (remote udp \"localhost:*\"))",
-        "(deny network-outbound (remote ip \"localhost:*\"))",
-        "(deny network-outbound (remote udp))",
-        "(deny network-outbound)",
-        "(deny network*)",
-    ] {
-        let run = Targets::with_services(false).run(&format!("rules={rules}\n"), &all);
-        println!("DATAGRAMS with {rules:?}: {:?}", run.lines);
+fn a_rule_could_refuse_datagrams_to_this_computer() {
+    let here = ["udp_here", "udp_here_v6", "udp_network", "udp_connected"];
+    let all = owned(&[&here[..], &["udp_outside"]].concat());
+    for lockdown in [BARE, CONFINED] {
+        let run = Targets::with_services(false).run(lockdown, &all);
+        run.assert_works(&all);
     }
+    let rule = "rules=(deny network-outbound (remote ip \"localhost:*\"))\n";
+    let answers = Targets::with_services(false).run(rule, &all).answers();
+    for name in here {
+        assert_eq!(answers[name], Err(EPERM), "{name}");
+    }
+    assert_eq!(answers["udp_outside"], Ok(()));
 }
 
 /// Scenario: The process opens its iroh endpoint after the lockdown. Everything

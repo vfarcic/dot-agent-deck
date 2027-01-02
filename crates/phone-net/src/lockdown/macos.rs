@@ -11,7 +11,10 @@
 //! easily overlooked:
 //!
 //! - Send UDP to any address and receive it at any address and port of this
-//!   computer, services on this computer included, and ping.
+//!   computer, services on this computer included, and ping. One more rule
+//!   would refuse what goes to this computer
+//!   (`a_rule_could_refuse_datagrams_to_this_computer`). Without a relay,
+//!   nothing on this computer would then get an answer either.
 //! - Connect by TCP to the relay's port at any address but this computer's.
 //! - Make a TCP or a local socket. Neither can be connected or bound, apart
 //!   from the connection to the relay's port.
