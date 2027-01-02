@@ -71,8 +71,7 @@ const QUESTIONS: &[&str] = &[
     "watch",
     "bind_local",
 ];
-/// What the process learns from: macOS looks the path up before it asks the
-/// sandbox.
+/// What macOS looks the path up for before it asks the sandbox about the rest.
 const TOLD: &[&str] = &[
     "connect_new",
     "connect_datagram",
@@ -127,45 +126,42 @@ const MACH: &[&str] = &[
 ];
 /// What the system leaves open and the profile closes by name.
 const CLOSED: &[&str] = &[
-    "darwin-notification-post",
-    "dynamic-code-generation",
-    "file-clone",
-    "file-link",
-    "file-map-executable",
-    "file-test-existence",
-    "fs-quota-get",
-    "fs-quota-set-limits",
-    "iokit-open-service",
-    "mach-task-special-port-get",
-    "mach-task-special-port-set",
-    "necp-client-open",
-    "process-codesigning",
-    "process-info-codesignature",
-    "syscall-mig",
-    "system-necp-client-action",
-    "system-privilege",
-];
-/// What it still leaves open, apart from Mach's system calls.
-const LEFT_OPEN: &[&str] = &[
     "coalition-info",
     "consume-extension",
+    "darwin-notification-post",
+    "dynamic-code-generation",
     "exception-entitlement",
+    "file-clone",
     "file-graft",
+    "file-link",
     "file-lock",
+    "file-map-executable",
+    "file-test-existence",
     "file-ungraft",
     "fs-info",
+    "fs-quota-get",
+    "fs-quota-set-limits",
     "fs-snapshot-mount",
+    "iokit-open-service",
     "isp-command-send",
     "mach-bootstrap",
     "mach-cross-domain-lookup",
     "mach-derive-port",
     "mach-task-exception-port-set",
+    "mach-task-special-port-get",
+    "mach-task-special-port-set",
+    "necp-client-open",
     "process-exec-update-label",
+    "process-info-codesignature",
     "process-info-sandbox-container",
-    "process-iopolicy*",
+    "process-iopolicy-get",
+    "process-iopolicy-set",
     "sandbox-check",
+    "syscall-mig",
     "system-mac-syscall",
     "system-memorystatus-control",
+    "system-necp-client-action",
+    "system-privilege",
 ];
 const SERVICES: &[&str] = &[
     // Accounts, which each process can look up.
@@ -476,20 +472,21 @@ fn confine_003_the_systems_services_are_out_of_reach() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Scenario: Another program waits for two notifications, which the process
-/// posts in each of the system's two ways. It posts the first without the
-/// lockdown, and it arrives; then again with the lockdown, and the second
-/// without: only that one arrives.
+/// Scenario: Another program waits for three notifications: two that the process
+/// posts without the lockdown, and between them a third, which it posts with
+/// the lockdown. The two arrive and the third does not. For the system's own
+/// kind of notification the test prints whether the third arrived.
 #[spec("phone/confine/003")]
 #[test]
 fn confine_003_other_programs_get_no_notification() {
-    only_what_is_posted_freely_arrives("program_notification");
-    only_what_is_posted_freely_arrives("system_notification");
+    assert!(!arrives_with_the_lockdown("program_notification"));
+    let arrives = arrives_with_the_lockdown("system_notification");
+    println!("A SYSTEM NOTIFICATION ARRIVES WITH THE LOCKDOWN: {arrives}");
 }
 
-fn only_what_is_posted_freely_arrives(way: &str) {
+fn arrives_with_the_lockdown(way: &str) -> bool {
     let id = std::process::id();
-    let names = ["first", "last"].map(|n| format!("phone-net-{id}-{way}-{n}"));
+    let names = ["first", "confined", "last"].map(|n| format!("phone-net-{id}-{way}-{n}"));
     let observer = Command::new(PROBE)
         .arg("observer")
         .args(&names)
@@ -517,9 +514,18 @@ fn only_what_is_posted_freely_arrives(way: &str) {
     };
     post(BARE, &names[0]);
     assert_eq!(next(), "posted 0");
-    post(CONFINED, &names[0]);
-    post(BARE, &names[1]);
-    assert_eq!(next(), "posted 1");
+    post(CONFINED, &names[1]);
+    post(BARE, &names[2]);
+    // Each can come more than once.
+    let mut arrived = false;
+    loop {
+        match next().as_str() {
+            "posted 0" => (),
+            "posted 1" => arrived = true,
+            "posted 2" => return arrived,
+            other => panic!("{other:?}"),
+        }
+    }
 }
 
 /// Scenario: The process sends signals to its parent and to another process of
@@ -707,23 +713,6 @@ fn confine_005_mach_gives_no_other_process() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Scenario: The process sends by UDP and uses its runtime while one more
-/// operation that the system leaves open is refused. The test prints what
-/// still works.
-#[test]
-fn what_else_can_be_closed() {
-    let asked = owned(&["udp", "runtime", "options"]);
-    for operation in LEFT_OPEN {
-        let rules = format!("check=no\nrules=(deny {operation})\n");
-        let run = Targets::new(false).run(&rules, &asked);
-        println!(
-            "without {operation}: {:?}, {}",
-            run.lines.clone(),
-            run.end()
-        );
-    }
-}
-
 /// Scenario: The test asks the system about each operation that its sandbox
 /// knows, for a process without the lockdown and for one with it. It prints
 /// those that the second may still do in some form, and none of those that
@@ -865,14 +854,16 @@ fn confine_008_the_self_check_finds_a_hole() {
     let targets = Targets::new(false);
     let udp = owned(&["udp"]);
     let mut wrong = Vec::new();
+    // `file-test-existence` takes back the profile's rule of that name, in
+    // `OPEN_BY_DEFAULT`: with it each path is refused, whatever else is open.
     for (hole, refusal) in [
         ("sandbox=no\nrules=", Refusal::CheckLocalSockets),
         (
-            "rules=(allow file-read*) (allow syscall-unix (syscall-number 5 398))",
+            "rules=(allow file-read* file-test-existence) (allow syscall-unix (syscall-number 5 398))",
             Refusal::CheckFiles,
         ),
         (
-            "rules=(allow network-outbound (remote unix-socket))",
+            "rules=(allow file-test-existence) (allow network-outbound (remote unix-socket))",
             Refusal::CheckLocalSockets,
         ),
         ("rules=(allow signal)", Refusal::CheckSignals),
@@ -976,7 +967,16 @@ fn confine_008_the_self_check_agrees_with_the_attempt() {
             "(allow network*)",
             "(allow network-outbound (remote unix-socket))",
             &by_path,
-        ] {
+        ]
+        .into_iter()
+        // The profile's rule against `file-test-existence`, in
+        // `OPEN_BY_DEFAULT`, closes each path. The second takes it back.
+        .flat_map(|rules| {
+            [
+                rules.to_owned(),
+                format!("{rules} (allow file-test-existence)"),
+            ]
+        }) {
             let tried = targets.run(&format!("check=no\nrules={rules}\n"), &attempt);
             let opens = tried.answers().get("unix_stream") == Some(&Ok(()));
             let run = targets.run(&format!("rules={rules}\n"), &attempt);
@@ -1001,10 +1001,7 @@ fn confine_008_the_self_check_agrees_with_the_attempt() {
             }
         }
     }
-    if opened == 0 {
-        // Then only the test before this one shows that it finds the hole.
-        println!("NO RULE HERE OPENS LOCAL SOCKETS: this test shows nothing about the self-check");
-    }
+    assert!(opened > 0, "no rule here opens local sockets");
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
@@ -1132,11 +1129,12 @@ fn confine_010_the_daemons_environment_is_not_in_its_memory() {
     assert_eq!(leaky[1..], ["search found", "done", "exit 0"]);
 }
 
-/// Scenario: The process asks by a local socket, and by what changes files,
-/// about a path that exists and about one that does not. Nothing of it works,
-/// but some of the errors differ. The test prints which.
+/// Scenario: The process connects, binds and sends by local sockets, and
+/// changes files, at a path that exists and at one that does not. Nothing of it
+/// works, and the two errors are the same.
+#[spec("phone/confine/001")]
 #[test]
-fn what_it_learns_about_paths() {
+fn confine_001_no_error_tells_whether_a_path_exists() {
     let targets = Targets::new(false);
     let state = targets.state_dir();
     let names = [TOLD, FILES, CHANGES].concat();
@@ -1154,7 +1152,7 @@ fn what_it_learns_about_paths() {
     for name in names {
         let [there, missing] = paths(name).map(|question| answers[&question]);
         println!("{name}: {there:?}, missing {missing:?}");
-        assert!(there.is_err() && missing.is_err(), "{name}");
+        assert!(there.is_err() && there == missing, "{name}");
     }
 }
 

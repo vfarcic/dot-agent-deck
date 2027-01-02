@@ -15,19 +15,20 @@
 //! - Connect by TCP to the relay's port at any address but this computer's.
 //! - Make a TCP or a local socket. Neither can be connected or bound, apart
 //!   from the connection to the relay's port.
-//! - Learn about a path that it guesses: a local socket that is connected,
-//!   bound or sent to a path, `link` and `clonefile` are refused, but the error
-//!   tells whether something is there, and can tell a local socket from
-//!   another file. It learns no contents and gets no listing.
+//! - On a version of macOS whose sandbox does not know `file-test-existence`,
+//!   learn from the error of a local socket, `link` or `clonefile` whether
+//!   something is at a path that it guesses. macOS 27 knows it.
 //! - Make some system calls that are not on the list below. The system applies
 //!   the list to most calls and not to all, `kill` among these, so it is a
 //!   second layer: what has to be refused needs a rule of its own.
 //! - Use Mach's system calls, for its own memory and ports. Those of Mach's
 //!   calls that are messages to the kernel, for threads among others, are
-//!   refused. That another process's task port is too is not shown: where our
-//!   tests run, the system refuses it without the lockdown as well.
-//! - Some smaller things that the system leaves open and that no rule here
-//!   closes. `LEFT_OPEN` in `tests/confinement_macos.rs` names them.
+//!   refused. Not shown is that the lockdown keeps it from another process's
+//!   task port and memory, and from tracing one: where our tests run, the
+//!   system refuses these without the lockdown as well.
+//! - Perhaps post a notification of the system (`notify_post`), which carries
+//!   a name and no text. There is a rule against it, but the system still
+//!   answers that the post was accepted.
 
 use std::ffi::{CStr, CString, OsStr, c_char, c_int};
 use std::fmt::Write;
@@ -524,19 +525,39 @@ fn limits() -> Result<(), Refusal> {
 /// version knows these.
 const OPEN_BY_DEFAULT: &[&str] = &[
     "asr-parser-enter",
+    "coalition-info",
+    "consume-extension",
     // `notify_post`, for which the process can hold a port from its start.
     "darwin-notification-post",
     "dynamic-code-generation",
+    "exception-entitlement",
     "file-clone",
+    "file-graft",
     "file-link",
+    "file-lock",
     "file-map-executable",
+    // Without this one the error for a path tells whether something is there.
     "file-test-existence",
+    "file-ungraft",
+    "fs-info",
     "fs-quota*",
+    "fs-snapshot-mount",
     "iokit-open-service",
+    "isp-command-send",
+    "mach-bootstrap",
+    "mach-cross-domain-lookup",
+    "mach-derive-port",
+    "mach-task-exception-port-set",
     "mach-task-special-port*",
     "necp-client-open",
     "process-codesigning*",
+    "process-exec-update-label",
     "process-info-codesignature",
+    "process-info-sandbox-container",
+    "process-iopolicy*",
+    "sandbox-check",
+    "system-mac-syscall",
+    "system-memorystatus-control",
     "system-necp-client-action",
     "system-privilege",
 ];

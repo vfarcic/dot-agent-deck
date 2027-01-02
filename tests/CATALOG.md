@@ -22172,7 +22172,7 @@ The types and byte formats that the daemon and the phone app share, and both end
 - **Agent:** none.
 - **Asserts:** thirteen ways to read, write, create, link, rename and delete in a home and a state directory work without the lockdown and answer `EPERM` with it, and the files are unchanged; thirteen ways to ask about a file (`stat`, `access`, `readlink`, opening it, naming it to a local socket that tokio holds, and others) answer the same for one that exists and one that does not.
 - **Does not assert:** files that iroh may need later (step S3).
-- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS, connecting, binding or sending a local socket to a path tells whether something is there; a test without an entry here prints how.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS, also what connects, binds or sends by a local socket and what changes files answers the same for a path that exists and one that does not.
 
 ##### phone/confine/002 — The confined process changes no file.
 
@@ -22188,7 +22188,7 @@ The types and byte formats that the daemon and the phone app share, and both end
 - **Agent:** none.
 - **Asserts:** connecting to a stream socket file, a datagram socket file and an abstract socket, making a socket pair or a netlink socket, and giving the local sockets that tokio holds an abstract name, copying them or passing them on, work without the lockdown and answer `EPERM` with it.
 - **Does not assert:** the deck's own socket, for which a listening socket stands in.
-- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS there are no abstract and netlink sockets; kernel, route and virtual machine sockets, shared memory and semaphores are tried in their place, and the lookup of the services for the keychain, the pasteboard, preferences, opening programs and notifications, a property of the hardware, the variables of the firmware, opening a driver and posting a notification to another program.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS there are no abstract and netlink sockets; kernel, route and virtual machine sockets, shared memory and semaphores are tried in their place, and the lookup of the services for the keychain, the pasteboard, preferences, opening programs and notifications, a property of the hardware, the variables of the firmware, opening a driver and posting a notification to another program. Whether a notification of the system (`notify_post`) arrives is printed and not asserted.
 
 ##### phone/confine/004 — The confined process signals no other process.
 
@@ -22204,7 +22204,7 @@ The types and byte formats that the daemon and the phone app share, and both end
 - **Agent:** none.
 - **Asserts:** a thread, fork by `clone` and `clone3`, `posix_spawn`, `execve` and `execveat`, tracing another process and reading its memory, environment and descriptors, and `unshare`, `memfd_create`, `add_key`, `personality` and `prctl`, work without the lockdown and are refused with it; a system call in the 32-bit convention ends the process. Calls that some systems switch off themselves, such as `io_uring` and `bpf`, are checked to be missing from the filter's list.
 - **Does not assert:** attacks on the kernel through the calls that are open.
-- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS the calls that only Linux has are left out, and three harmless calls show that the profile's list of system calls is applied. Another process's task port, its memory through that and tracing it are refused; where the system refuses these without the lockdown too, the test says that it did not show what refused them. So are a thread made with Mach's own call and a read of memory through Mach, which both work without the lockdown.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS the calls that only Linux has are left out, and three harmless calls show that the profile's list of system calls is applied. A thread made with Mach's own call and a read of its own memory through Mach work without the lockdown and are refused with it. Not shown: that the lockdown keeps it from another process's task port and memory, and from tracing one. They are refused, but in that job the system refuses them without the lockdown too, and the test prints `UNVERIFIED`.
 
 ##### phone/confine/006 — The process starts with an empty environment and holds only its two pipes.
 
