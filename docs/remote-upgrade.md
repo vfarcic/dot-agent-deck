@@ -81,7 +81,7 @@ Each remote is **Upgraded**, **Kept running** (installed, old daemon still runni
 - **`… the daemon restarts only onto the copy it was started from. …`** The daemon was started from another copy of DOT Deck than the one just upgraded and cannot be moved off it, usually because it runs as a service that starts that copy. Nothing was stopped. On the host, update the copy the message names (for one inside the desktop app, update the app), then run the upgrade again.
 - **`… and it is still the daemon that was asked to restart`** Run `remote upgrade` again, or `dot-agent-deck daemon restart` on the host.
 - **`… another restart of it is already in progress.`** Wait for the other restart to finish.
-- **`… the remote command did not finish within 45s, so it was stopped`** (100s while restarting). While restarting, the daemon may have restarted anyway: run `dot-agent-deck connect my-vm` and `dot-agent-deck remote doctor my-vm`.
+- **`… the remote command did not finish within 45s, so it was stopped`** (153s while restarting). While restarting, the daemon may have restarted anyway: run `dot-agent-deck connect my-vm` and `dot-agent-deck remote doctor my-vm`.
 - **`Installed 0.40.0 on 'my-vm'. The daemon was not restarted, because 0.40.0 is too old to restart it from here; …`** You moved to an older release. It is installed and the daemon keeps running; `dot-agent-deck connect my-vm` restarts it onto that release.
 
 ## The upgrade offer on connect

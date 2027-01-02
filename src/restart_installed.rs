@@ -26,19 +26,26 @@ use crate::daemon_protocol::{RestartDaemonReply, RestartRefusalReason, RestartSu
 /// How long the daemon that agreed to stop may take to leave its endpoint.
 pub const RELEASE_TIMEOUT: Duration = Duration::from_secs(15);
 const RELEASE_POLL: Duration = Duration::from_millis(100);
-/// Bound on one check of whether the endpoint was left, and on reaching the
-/// running daemon to look at it ([`RunningDaemon::at`]).
+/// Bound on one check of whether the endpoint was left, and on connecting to the
+/// running daemon to look at it ([`RunningDaemon::at`]). What is read from its
+/// process after that has no bound of its own.
 pub(crate) const RELEASE_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// The sum of the limits of [`restart_installed`]'s steps when this build takes
-/// over: the request the daemon refuses, the look at the running daemon, the
-/// second request, and the wait for the daemon to leave. A caller that ends
+/// What a takeover is allowed for its steps without a limit of their own: reading
+/// the running daemon's process, starting this build once that daemon has left,
+/// and printing the answer.
+pub(crate) const LAUNCH_ALLOWANCE: Duration = Duration::from_secs(10);
+
+/// What [`restart_installed`] may take when this build takes over: the request
+/// the daemon refuses, the look at the running daemon, the second request, the
+/// wait for the daemon to leave, and [`LAUNCH_ALLOWANCE`]. A caller that ends
 /// this process must allow all of it: between the daemon agreeing to stop and
 /// this build starting, the machine has no daemon (issue #3164).
 pub const RESTART_INSTALLED_LIMIT: Duration = crate::daemon_client::RESTART_REQUEST_TIMEOUT
     .saturating_mul(2)
     .saturating_add(RELEASE_PROBE_TIMEOUT)
-    .saturating_add(RELEASE_TIMEOUT);
+    .saturating_add(RELEASE_TIMEOUT)
+    .saturating_add(LAUNCH_ALLOWANCE);
 
 /// Whether a daemon that refused to restart onto its own copy gave a reason for
 /// this build to take over. [`RunningDaemon::is_replaceable`] says whether it can.
@@ -468,8 +475,8 @@ mod tests {
         let allowed = crate::remote_daemon::REMOTE_RESTART_DEADLINE
             - crate::remote_daemon::REMOTE_PROBE_DEADLINE;
         assert!(
-            took <= allowed,
-            "the replacement started after {took:?}, and ssh is ended after {allowed:?}"
+            took + LAUNCH_ALLOWANCE <= allowed,
+            "the replacement is started after {took:?}, and ssh is ended after {allowed:?}"
         );
     }
 }

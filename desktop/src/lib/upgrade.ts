@@ -247,7 +247,7 @@ export function outcomeView(outcome: UpgradeOutcome, deck: string, kind: Upgrade
           return {
             tone: "neutral",
             title: "Daemon kept running",
-            body: [`${installed}${keeps}, as you chose, so these keep running:`, local ? `Press ${button} again when they have finished.` : "It switches to the new version the next time it restarts. Press Upgrade again when they have finished."],
+            body: [`${installed}${keeps}, as you chose, so these keep running:`, local ? `Press ${button} again when they have finished.` : "Press Upgrade again when they have finished."],
             list: stopSetLines(reason.atStake),
           };
         case "no-one-to-ask":
