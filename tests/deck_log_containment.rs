@@ -16,6 +16,7 @@
 //! Fast tier, and does NOT link `tests/common/lib.rs`: like
 //! `tests/codex_hooks_safety.rs`, it spawns cargo's build of the binary with a
 //! cleared environment and needs nothing else from the harness.
+#[allow(clippy::duplicate_mod)] // once per file of a `fast_*` target
 #[path = "../src/test_temp.rs"]
 mod test_temp;
 

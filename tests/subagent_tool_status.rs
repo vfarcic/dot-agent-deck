@@ -24,6 +24,7 @@
 //! `tests/codex_hook_ingestion.rs`. The rendered-grid half of this lives in
 //! `tests/e2e_hook_delivery.rs` (`hooks/delivery/008`).
 
+#[allow(clippy::duplicate_mod)] // once per file of a `fast_*` target
 #[path = "../src/test_temp.rs"]
 mod test_temp;
 

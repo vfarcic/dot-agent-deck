@@ -15,6 +15,7 @@ use spec::spec;
 #[path = "support/codex_editor_evidence.rs"]
 mod evidence;
 
+#[allow(clippy::duplicate_mod)] // once per file of a `fast_*` target
 #[path = "../src/test_temp.rs"]
 mod test_temp;
 

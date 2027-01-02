@@ -25,6 +25,7 @@ use dot_agent_deck::doorbell_activation::KeymapSource;
 use dot_agent_deck::doorbell_screen::{Grid, codex_status_line};
 use spec::spec;
 
+#[allow(clippy::duplicate_mod)] // once per file of a `fast_*` target
 #[path = "../src/test_temp.rs"]
 mod test_temp;
 

@@ -14,6 +14,7 @@
 mod process_identity;
 // Issue #322: fast-tier and does not link `tests/common/lib.rs`, so the
 // crate's temp-root resolver is `#[path]`-included instead.
+#[allow(clippy::duplicate_mod)] // once per file of a `fast_*` target
 #[path = "../src/test_temp.rs"]
 mod test_temp;
 

@@ -13,6 +13,7 @@
 // directories holding a LISTENing socket. `#[path]`-including the ~40-line
 // crate-internal resolver costs one module and two extra test executions,
 // rather than the harness's ~530. See `docs/develop/e2e-temp-dirs.md`.
+#[allow(clippy::duplicate_mod)] // once per file of a `fast_*` target
 #[path = "../src/test_temp.rs"]
 mod test_temp;
 

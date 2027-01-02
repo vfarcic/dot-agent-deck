@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 use dot_agent_deck::hooks_manage::{install_to, uninstall_from};
 use serde_json::{Value, json};
 
+#[allow(clippy::duplicate_mod)] // once per file of a `fast_*` target
 #[path = "../src/test_temp.rs"]
 mod test_temp;
 

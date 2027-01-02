@@ -38,6 +38,7 @@
 // Issue #322 / linkage-check check 8: `tests/` may not call a bare `tempfile`
 // constructor. This crate does not link the PTY harness, so it uses the
 // self-contained resolver the same way `tests/features.rs` does.
+#[allow(clippy::duplicate_mod)] // once per file of a `fast_*` target
 #[path = "../src/test_temp.rs"]
 mod test_temp;
 

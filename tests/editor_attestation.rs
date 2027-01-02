@@ -32,6 +32,7 @@ use dot_agent_deck::composer_probe::record::{
 use dot_agent_deck::event::ExportRead;
 use spec::spec;
 
+#[allow(clippy::duplicate_mod)] // once per file of a `fast_*` target
 #[path = "../src/test_temp.rs"]
 mod test_temp;
 

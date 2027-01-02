@@ -3,6 +3,7 @@
 //! watcher no stderr and name the log, is in
 //! `pi-extension/test/inbox-receiver.test.ts`.
 
+#[allow(clippy::duplicate_mod)] // once per file of a `fast_*` target
 #[path = "../src/test_temp.rs"]
 mod test_temp;
 
