@@ -1,0 +1,855 @@
+diff --git a/.claude/skills/code-cleanup/find-targets.sh b/.claude/skills/code-cleanup/find-targets.sh
+index 00f98941f..78020f67e 100755
+--- a/.claude/skills/code-cleanup/find-targets.sh
++++ b/.claude/skills/code-cleanup/find-targets.sh
+@@ -163,6 +163,9 @@ case "$cmd" in
+     mkdir -p "$out" || die "cannot create $out"
+     args=(--in-place --test-tool nextest --no-shuffle -f "$file" -o "$out")
+     [ -n "$re" ] && args+=(-F "$re")
++    # A mutant runs the tests of its own package alone, and those that cover a
++    # file of core (`src/Cargo.toml`) can be the root package's.
++    case "$file" in src/*) args+=(--test-package "dot-agent-deck,dot-agent-deck-core") ;; esac
+     cargo mutants "${args[@]}" -- "$@" >"$tmp/mutants.log" 2>&1
+     status=$?
+     git diff --quiet HEAD -- "$file" \
+diff --git a/.claude/skills/verify-pr/SKILL.md b/.claude/skills/verify-pr/SKILL.md
+index 9f4f47e71..ef5b0218a 100644
+--- a/.claude/skills/verify-pr/SKILL.md
++++ b/.claude/skills/verify-pr/SKILL.md
+@@ -116,7 +116,7 @@ gh run view <run-id> --log-failed         # what actually failed
+ Pass `--e2e` only when CI's run is missing, or for one test under `--filter`. First tell the user that it spawns real binaries and PTYs and takes tens of minutes. When you do run it, the **`e2e-real-coverage`** row matters more than the `e2e` row: a test that cannot run prints `SKIP: <reason>` and counts as **passed**. The skips are in `e2e-skips.txt`. If one covers the surface this PR changes, rerun it with skips turned into failures, and if it still cannot run, that surface is **UNVERIFIED**:
+ 
+ ```bash
+-cd <worktree> && DOT_AGENT_DECK_REQUIRE_REAL_E2E=1 cargo nextest run --features e2e <test-filter>
++cd <worktree> && DOT_AGENT_DECK_REQUIRE_REAL_E2E=1 cargo nextest run --workspace --features e2e <test-filter>
+ # add `,e2e-live` to the feature list only if the filter names a lane-2 test AND you have your own agent credentials
+ ```
+ 
+diff --git a/.claude/skills/verify-pr/scan.sh b/.claude/skills/verify-pr/scan.sh
+index bf28f72ec..e856fa23d 100755
+--- a/.claude/skills/verify-pr/scan.sh
++++ b/.claude/skills/verify-pr/scan.sh
+@@ -130,7 +130,7 @@ classify() {
+     src/orchestrator_ext.rs | src/mode_manager.rs | src/spawn.rs) echo PROTOCOL ;;
+     src/agent_pty.rs | src/agent_registry.rs | src/wrap.rs) echo PROTOCOL ;;
+     src/*hooks_manage.rs | src/app/schedule_cli.rs | src/event.rs) echo PROTOCOL ;;
+-    src/app/ui.rs | src/pane*.rs | src/tab*.rs | src/app/terminal_widget.rs) echo UI ;;
++    src/app/ui.rs | src/pane*.rs | src/app/pane*.rs | src/app/tab*.rs | src/app/terminal_widget.rs) echo UI ;;
+     src/embedded_pane.rs | src/app/keybindings.rs | src/app/palette.rs) echo UI ;;
+     src/features.rs | src/hyperlink.rs) echo UI ;;
+     tests/snapshots/*) echo UI_SNAPSHOT ;;
+diff --git a/.github/actions/windows-desktop-build/action.yml b/.github/actions/windows-desktop-build/action.yml
+index 51e0e837b..78dc8c8e7 100644
+--- a/.github/actions/windows-desktop-build/action.yml
++++ b/.github/actions/windows-desktop-build/action.yml
+@@ -119,11 +119,14 @@ runs:
+         features=()
+         if [ "$TEST_INPUTS" = true ]; then
+           features=(--features dot-agent-deck/e2e)
+-          # `src/lib.rs` compiles the `e2e` feature only with debug assertions.
++          # Both library crates (`src/app/lib.rs`, `src/lib.rs`) compile the
++          # `e2e` feature only with debug assertions.
+           # The rest takes minutes off compiling programs that need not be fast.
+           {
+-            printf '\n[profile.release.package.%s]\n' dot-agent-deck
+-            printf '%s\n' 'debug-assertions = true' 'opt-level = 1' 'codegen-units = 256'
++            for package in dot-agent-deck dot-agent-deck-core; do
++              printf '\n[profile.release.package.%s]\n' "$package"
++              printf '%s\n' 'debug-assertions = true' 'opt-level = 1' 'codegen-units = 256'
++            done
+             printf '\n[profile.release.package.%s]\n' dot-agent-deck-desktop
+             printf '%s\n' 'opt-level = 1' 'codegen-units = 256'
+           } >> "$(cygpath -u "${CARGO_HOME:-$USERPROFILE/.cargo}")/config.toml"
+diff --git a/.github/workflows/aarch64-crossbuild-check.yml b/.github/workflows/aarch64-crossbuild-check.yml
+index db6612347..f7b885872 100644
+--- a/.github/workflows/aarch64-crossbuild-check.yml
++++ b/.github/workflows/aarch64-crossbuild-check.yml
+@@ -76,6 +76,8 @@ on:
+       - ".github/scripts/verify-baked-version.sh"
+       - "build.rs"
+       - "build_version_resolve.rs"
++      - "build_version_emit.rs"
++      - "src/build.rs"
+       - ".github/workflows/aarch64-crossbuild-check.yml"
+ 
+ permissions:
+diff --git a/CONTRIBUTING.md b/CONTRIBUTING.md
+index 647f28bf5..25efc513c 100644
+--- a/CONTRIBUTING.md
++++ b/CONTRIBUTING.md
+@@ -107,6 +107,7 @@ Two light asks of a fork, open to a different mechanism if one works better:
+ ## Developer docs
+ 
+ - [Agent messaging](docs/develop/agent-messaging.md) — per-agent inbox states and limits, native wake and acknowledgement signals, doorbell guards, framing and developer environment tunings.
++- [The two library crates](docs/develop/crate-layout.md) — which package a module belongs to, and what differs in core.
+ - [Doorbell admission](docs/develop/doorbell-admission.md) — what the deck reads before it types the doorbell line, and the work budgets of the parsers that read it.
+ 
+ Maintainer-facing references that are intentionally **not** published live under [`docs/develop/`](docs/develop/). They render as plain Markdown here on GitHub.
+diff --git a/docs/develop/crate-layout.md b/docs/develop/crate-layout.md
+new file mode 100644
+index 000000000..f078a6f5f
+--- /dev/null
++++ b/docs/develop/crate-layout.md
+@@ -0,0 +1,9 @@
++# The two library crates
++
++The library is two packages in one tree. Core, `dot-agent-deck-core` (`src/Cargo.toml`, `src/lib.rs`), holds the daemon, its protocol, its state and everything else the daemon runs. The root package's library (`src/app/lib.rs`) sits above it and holds the TUI and most of the command-line verbs. An edit under `src/app/` recompiles that crate and not core.
++
++- **A path does not say which crate it is in.** The upper crate re-exports core, so `crate::state` there and `dot_agent_deck::state` in a test or in `desktop/` read as they did when there was one crate. Both libraries are named `dot_agent_deck`, which keeps log targets, `RUST_LOG` filters and the exported `deck.log.target` the same for a module on either side.
++- **Core must not name anything under `src/app/`.** Cargo refuses the cycle. What both sides need goes in core.
++- **An item in core that the TUI uses is `pub`**, not `pub(crate)`.
++- **Core's manifest directory is `src/`.** To reach a file of the repository at compile time, use `env!("DAD_REPO_ROOT")`, not `CARGO_MANIFEST_DIR`.
++- **Core is built without `cfg(test)` for the upper crate's unit tests.** Test code they use from core is under `cfg(any(test, feature = "test-support"))`. The binary the integration tests run is built with that feature too, so it may add an item and must not change what existing code does. Code that behaves differently in a unit test asks `crate::unit_test_process::is_unit_test()`. An item under `any(test, debug_assertions)` needs the feature as well, or the release-profile tests of the upper crate do not compile.
+diff --git a/docs/develop/cross-version-harness.md b/docs/develop/cross-version-harness.md
+index 6fdf8de6d..8aacf2085 100644
+--- a/docs/develop/cross-version-harness.md
++++ b/docs/develop/cross-version-harness.md
+@@ -427,7 +427,7 @@ Before `cargo build` runs, the harness decides whether the branch supplies build
+ - **by name, anywhere in the tree**: any `build.rs`, `Cargo.toml` or `Cargo.lock` (a new or changed registry crate brings its own build script and proc macros), `rust-toolchain` and `rust-toolchain.toml` (they select the compiler), and anything under a `.cargo/` directory (a wrapper, a linker, a source replacement);
+ - **derived at the merge-base**, from mainline's own tree: `git archive` extracts it into a fresh owner-only scratch directory beside the runs, `git ls-tree` proves the extraction is exactly that tree — no file dropped by an `export-ignore`, none added — and only then does `cargo metadata --no-deps` run there, in a [build namespace](#the-build-namespace) with the extraction bound read-only as its working directory. Walking the local dependency graph from the package that owns the `dot-agent-deck` bin — over normal and build edges, never dev ones, because `cargo build` builds no dev-dependency — finds each reached package's build script and every reached package that executes at build time (Cargo's "host" artifacts: a proc macro, a build-dependency, or anything those depend on), whose whole directory counts. Each build script's module closure counts — the files it pulls in with `mod`, `#[path]`, `include!`, `include_str!` or `include_bytes!` and a literal path. So does every repository path a string in `.cargo/config.toml` names, with each sibling script its text names, recursively, and every `[patch]` or `[replace]` path in the root `Cargo.toml`.
+ 
+-At the time of writing the derived set is `build.rs`, `build_version_resolve.rs` (which `build.rs` `mod`s), `scripts/link-gate.sh` (the `linker`), `scripts/build-gate.sh` (which the linker script execs) and `scripts/rustc-gate.sh` (the `rustc-wrapper`). The workspace's one proc macro, `xtask/spec`, is a dev-dependency, so a `cargo build` never compiles it; `desktop/src-tauri/build.rs` is outside this build's graph and counts by name only. The evidence file lists the set a run compared against.
++At the time of writing the derived set is `build.rs` and `src/build.rs`, `build_version_resolve.rs` and `build_version_emit.rs` (which both `mod`), the two files of `src/` that `build.rs` takes by `#[path]`, `scripts/link-gate.sh` (the `linker`), `scripts/build-gate.sh` (which the linker script execs) and `scripts/rustc-gate.sh` (the `rustc-wrapper`). The workspace's one proc macro, `xtask/spec`, is a dev-dependency, so a `cargo build` never compiles it; `desktop/src-tauri/build.rs` is outside this build's graph and counts by name only. The evidence file lists the set a run compared against.
+ 
+ The closure rests on one argument and has a stated edge. The argument: a changed file can make the build execute a *new* file only by naming it, and a file that names one in the ways the scan follows is itself counted, so the change shows up as a change to a counted file. The edge: the scan follows `mod`, `#[path]` and `include*!` with a literal path in a build script's module tree, and sibling file names in a script the cargo configuration names — nothing else. A file that a counted build script runs through `Command`, that a counted script runs by a non-sibling path, or that any of them reaches by a computed name, is not in the set, so an **existing** reference of that kind would leave a branch free to change the file it names. None exists at the time of writing — `build.rs` runs only `git`, and the linker script execs no repository file but its sibling `build-gate.sh` — and the evidence file lists the derived set every run compared against, which is where a new one would first show as missing.
+ 
+diff --git a/docs/develop/execution-accounting.md b/docs/develop/execution-accounting.md
+index 1182727da..47e5bc627 100644
+--- a/docs/develop/execution-accounting.md
++++ b/docs/develop/execution-accounting.md
+@@ -278,7 +278,7 @@ So an incremental reader polled every two seconds (the interval `src/codex_rollo
+ **Reproducing it.** The harness behind the table was throwaway; its timing and agreement half is committed as the test `overhead_over_a_directory_of_rollouts` in `src/telemetry/accounting.rs`. It is not a `#[spec]` test, and it returns at once unless `DAD_ACCOUNTING_BENCH_DIR` names a directory: then it reads every `.jsonl` under it three times with one fresh reader each (no poll budget), runs the `serde_json::Value` baseline, checks each rollout's per-model sums against its own running total, replays the 20 largest one line at a time into scratch files under the crate's disk-backed test temp root, and times 100 idle polls on each. It prints aggregates only (counts, bytes, times and the load average), never a path, a file name or a line. It reads the user's own rollouts, so run it on the machine that holds them, never in a remote sandbox, and in a release build:
+ 
+ ```sh
+-DAD_ACCOUNTING_BENCH_DIR=~/.codex/sessions cargo test --release --lib telemetry::accounting::tests::overhead_over_a_directory_of_rollouts -- --exact --nocapture
++DAD_ACCOUNTING_BENCH_DIR=~/.codex/sessions cargo test --release -p dot-agent-deck-core --lib telemetry::accounting::tests::overhead_over_a_directory_of_rollouts -- --exact --nocapture
+ ```
+ 
+ It does not reproduce the allocation figures, which came from a counting global allocator in the throwaway harness: a lib test binary shares one allocator across all its tests, so the committed driver has none. It was last run on 2026-10-23 in a debug build over the 211 rollouts then on the machine, after the inconsistent and lower running-total rules above were added: per-model sums equalled the running total in 211 of 211, with 0 malformed lines, 0 skipped running totals and 0 totals lower than the one before, so those rules change no result on this machine's data. Its debug-build times are not comparable with the table's.
+diff --git a/docs/develop/release-lib-tier.md b/docs/develop/release-lib-tier.md
+index 67011b257..53e5ba313 100644
+--- a/docs/develop/release-lib-tier.md
++++ b/docs/develop/release-lib-tier.md
+@@ -1,6 +1,6 @@
+ # The release-profile lib tier
+ 
+-Issue #2134. Until this tier, CI built no test in the release profile: its test jobs build the dev profile, where `debug_assertions` is on. A shipped deck is a release build, with `debug_assertions` off, overflow checks off and the optimizer on, so a code path that behaves differently there was tested by nothing. This tier runs the deck's own unit tests (the root package's `--lib` target, the same tests `cargo test-fast` runs in-crate) in the release profile.
++Issue #2134. Until this tier, CI built no test in the release profile: its test jobs build the dev profile, where `debug_assertions` is on. A shipped deck is a release build, with `debug_assertions` off, overflow checks off and the optimizer on, so a code path that behaves differently there was tested by nothing. This tier runs the deck's own unit tests (the `--lib` targets of the root package and of `dot-agent-deck-core`, the same tests `cargo test-fast` runs in-crate) in the release profile.
+ 
+ ## Running it
+ 
+@@ -8,7 +8,7 @@ Issue #2134. Until this tier, CI built no test in the release profile: its test
+ scripts/test-release-lib.sh            # any extra arguments go to nextest
+ ```
+ 
+-The script runs `cargo nextest run --release --lib --test inbox_adapter_floor` with `OTEL_SDK_DISABLED=true` as the `test-fast` alias sets it. A release build is the heaviest compile in the repository.
++The script runs `cargo nextest run --release -p dot-agent-deck -p dot-agent-deck-core --lib --test inbox_adapter_floor` with `OTEL_SDK_DISABLED=true` as the `test-fast` alias sets it. A release build is the heaviest compile in the repository.
+ 
+ **The integration test is there for the bin.** Cargo builds a package's bins for any of its integration tests, and `inbox_adapter_floor` is a single test, of the bin itself. A separate `cargo build --release --bin dot-agent-deck` in front gives the same bin for much more work: dev-dependencies add tokio's `test-util` feature, so a build without them compiles the deck's library, and the dependencies above tokio, a second time (issue #3075).
+ 
+diff --git a/docs/develop/reported-version.md b/docs/develop/reported-version.md
+index eb5c0e7aa..cce1ab895 100644
+--- a/docs/develop/reported-version.md
++++ b/docs/develop/reported-version.md
+@@ -35,4 +35,4 @@ If you edit the validation in `prepare` or `tag-release.yml`, keep two propertie
+ 
+ ## Where the code is
+ 
+-The resolution is in `build_version_resolve.rs` at the repository root, as pure functions that both `build.rs` and `tests/build_version.rs` compile, because `cargo test` cannot reach code inside a build script. Keep it a module and not an `include!`: rustfmt does not follow `include!`, so the file would escape the format check. `lifecycle/version/001` (`tests/e2e_version_injection.rs`) rebuilds the binary with the variables set.
++The resolution is in `build_version_resolve.rs` at the repository root, as pure functions that both `build.rs` and `tests/build_version.rs` compile, because `cargo test` cannot reach code inside a build script. The git commands and the `cargo:` lines are in `build_version_emit.rs`, which `build.rs` and core's `src/build.rs` share, so that both library crates carry the same values. Keep it a module and not an `include!`: rustfmt does not follow `include!`, so the file would escape the format check. `lifecycle/version/001` (`tests/e2e_version_injection.rs`) rebuilds the binary with the variables set.
+diff --git a/docs/develop/telemetry.md b/docs/develop/telemetry.md
+index 4214d17d0..1ce95d516 100644
+--- a/docs/develop/telemetry.md
++++ b/docs/develop/telemetry.md
+@@ -183,7 +183,7 @@ Measured on 2026-10-26 on the development machine (16 cores) with an optimised b
+ PRD #633's measurement of the Codex reader, which the generic reader keeps unchanged, was a median of 14 µs per poll and 7.5 µs idle ([Overhead](execution-accounting.md#overhead)). These are one reader's own costs, timed per poll after each appended line. The driver is `overhead_over_a_directory_of_claude_transcripts` in `src/telemetry/accounting.rs`, which prints aggregates only and does nothing unless its variable names a directory. `cargo test --release --lib` does not build on this branch (a test in `src/lock_rank.rs` uses a debug-only static), so it runs under an optimised profile that keeps debug assertions:
+ 
+ ```sh
+-DAD_ACCOUNTING_BENCH_CLAUDE_DIR=~/.claude/projects cargo test --config 'profile.accbench.inherits="release"' --config 'profile.accbench.debug-assertions=true' --profile accbench --lib telemetry::accounting::tests::overhead_over_a_directory_of_claude_transcripts -- --exact --nocapture
++DAD_ACCOUNTING_BENCH_CLAUDE_DIR=~/.claude/projects cargo test --config 'profile.accbench.inherits="release"' --config 'profile.accbench.debug-assertions=true' --profile accbench -p dot-agent-deck-core --lib telemetry::accounting::tests::overhead_over_a_directory_of_claude_transcripts -- --exact --nocapture
+ ```
+ 
+ #### A busy deck
+@@ -215,7 +215,7 @@ One way to bring the backlog polls into microseconds was considered and not take
+ The driver is `overhead_of_polling_a_busy_deck` in `src/telemetry/accounting/run_usage.rs`, which writes its records into a scratch directory under the test temp root, prints aggregates only and does nothing unless its variable is set:
+ 
+ ```sh
+-DAD_ACCOUNTING_BENCH_BUSY_DECK=1 cargo test --config 'profile.accbench.inherits="release"' --config 'profile.accbench.debug-assertions=true' --profile accbench --lib telemetry::accounting::run_usage::tests::busy_deck::overhead_of_polling_a_busy_deck -- --exact --nocapture
++DAD_ACCOUNTING_BENCH_BUSY_DECK=1 cargo test --config 'profile.accbench.inherits="release"' --config 'profile.accbench.debug-assertions=true' --profile accbench -p dot-agent-deck-core --lib telemetry::accounting::run_usage::tests::busy_deck::overhead_of_polling_a_busy_deck -- --exact --nocapture
+ ```
+ 
+ The deterministic half — an idle poll reads and parses nothing, an appended line is read once — is the unit test `an_idle_poll_reads_nothing_and_an_append_is_read_once`.
+diff --git a/flake.nix b/flake.nix
+index b821195f3..98f7c36a5 100644
+--- a/flake.nix
++++ b/flake.nix
+@@ -89,8 +89,8 @@
+       # rebuild:
+       #   * `Cargo.toml`, `Cargo.lock` and `.cargo/` are the workspace, its
+       #     dependency graph and its aliases;
+-      #   * `build.rs` plus `build_version_resolve.rs`, which build.rs declares
+-      #     as an out-of-line `mod` (build.rs:11);
++      #   * `build.rs` plus `build_version_resolve.rs` and `build_version_emit.rs`,
++      #     which build.rs and `src/build.rs` declare as out-of-line `mod`s;
+       #   * `src/`, and with it `assets/` and `pi-extension/src/`, which `src/`
+       #     pulls in at compile time via `include_str!` (src/config_gen.rs:7,
+       #     src/config_gen.rs:11, src/orchestrator_ext.rs:52-55);
+@@ -145,6 +145,7 @@
+           ./.cargo
+           ./build.rs
+           ./build_version_resolve.rs
++          ./build_version_emit.rs
+           ./whats-new.toml
+           ./startup-notice.md
+           ./src
+diff --git a/renovate.json b/renovate.json
+index 06d12eb48..745659399 100644
+--- a/renovate.json
++++ b/renovate.json
+@@ -143,7 +143,7 @@
+     {
+       "matchManagers": ["cargo"],
+       "matchPackageNames": ["toml"],
+-      "matchFileNames": ["desktop/**", "xtask/**"],
++      "matchFileNames": ["desktop/**", "src/**", "xtask/**"],
+       "matchUpdateTypes": ["patch", "minor"],
+       "enabled": false,
+       "description": "Issue #2948: `toml` patches and minors are proposed from the root Cargo.toml alone, for the reason the rule above gives. Nothing is lost while every declaration is a 1.x range: such an update is in range, so it moves the shared Cargo.lock and no Cargo.toml. Majors are untouched, since they edit each Cargo.toml. The files are listed rather than written as `!Cargo.toml`, because Renovate also tries `matchFileNames` against the lock file: `Cargo.lock` satisfies the negation, which disabled the root declaration too (measured in a Renovate 45.47.2 dry run)."
+diff --git a/scripts/ci-changes.sh b/scripts/ci-changes.sh
+index 7cffb42b7..a7731e5e4 100755
+--- a/scripts/ci-changes.sh
++++ b/scripts/ci-changes.sh
+@@ -52,7 +52,7 @@ case "$event" in
+     fi
+     while IFS= read -r f; do
+       case "$f" in
+-        src/* | build.rs | build_version_resolve.rs | Cargo.toml | Cargo.lock | \
++        src/* | build.rs | build_version_resolve.rs | build_version_emit.rs | Cargo.toml | Cargo.lock | \
+           .cargo/* | scripts/link-gate.sh | scripts/build-gate.sh | scripts/rustc-gate.sh | \
+           rust-toolchain | rust-toolchain.toml | vendor/* | xtask/cross-version/*)
+           binary=true
+diff --git a/scripts/e2e-shard.sh b/scripts/e2e-shard.sh
+index e638b3ebf..d9d25d54f 100755
+--- a/scripts/e2e-shard.sh
++++ b/scripts/e2e-shard.sh
+@@ -45,7 +45,7 @@ shard=$1
+ shift
+ 
+ version='test(=version_001_injected_build_env_reaches_the_binary)'
+-lane1='binary(/^e2e_/) | (package(dot-agent-deck) & test(/(^|::)e2e_only[a-z0-9_]*::/))'
++lane1='binary(/^e2e_/) | ((package(dot-agent-deck) | package(dot-agent-deck-core)) & test(/(^|::)e2e_only[a-z0-9_]*::/))'
+ 
+ case "$shard" in
+   version)
+diff --git a/scripts/test-release-lib.sh b/scripts/test-release-lib.sh
+index f4e1ff09c..f94d98415 100755
+--- a/scripts/test-release-lib.sh
++++ b/scripts/test-release-lib.sh
+@@ -6,6 +6,9 @@
+ # `release-lib` job (ci.yml); docs/develop/release-lib-tier.md has why it exists,
+ # why it is advisory and which tests it leaves to the debug tiers.
+ #
++# Both packages are named: without `-p` cargo runs the root package's tests alone,
++# and most of the library's are in core (`src/Cargo.toml`).
++#
+ # Usage: scripts/test-release-lib.sh [extra nextest args…]
+ #
+ # `--test inbox_adapter_floor` is there for the bin. `--lib` alone does not build
+@@ -23,4 +26,4 @@
+ # `OTEL_SDK_DISABLED` as the `test-fast` alias sets it (.cargo/config.toml).
+ set -euo pipefail
+ 
+-exec cargo nextest run --release --lib --test inbox_adapter_floor --config "env.OTEL_SDK_DISABLED='true'" "$@"
++exec cargo nextest run --release -p dot-agent-deck -p dot-agent-deck-core --lib --test inbox_adapter_floor --config "env.OTEL_SDK_DISABLED='true'" "$@"
+diff --git a/src/agent_pty.rs b/src/agent_pty.rs
+index 050f39f0b..9b49c64bc 100644
+--- a/src/agent_pty.rs
++++ b/src/agent_pty.rs
+@@ -17558,8 +17558,10 @@ impl AgentPtyRegistry {
+     /// developer's real agent configs.
+     fn repair_hooks_before_spawn(&self, agent: crate::event::AgentType) {
+         #[cfg(test)]
+-        self.hook_repairs.lock().unwrap().push(agent);
+-        #[cfg(not(test))]
++        self.hook_repairs.lock().unwrap().push(agent.clone());
++        if crate::unit_test_process::is_unit_test() {
++            return;
++        }
+         crate::inbox_hub::off_the_executor(move || {
+             crate::hooks_refresh::repair_before_spawn(&agent);
+         });
+@@ -26884,24 +26886,33 @@ mod spawn_tests {
+         ));
+         assert!(spawn_dirs(None, None).is_empty());
+ 
+-        // `src` exists relative to the test's working directory, the crate root.
++        // `platform` exists relative to the test's working directory, the crate
++        // root, which is the repository's `src/`.
+         let registry = Arc::new(AgentPtyRegistry::new());
+         let id = registry
+             .spawn_agent(SpawnOptions {
+                 command: Some("sleep 30"),
+-                cwd: Some("src"),
++                cwd: Some("platform"),
+                 ..SpawnOptions::default()
+             })
+             .expect("spawn in a relative directory");
+-        assert!(registry.dir_in_use(&here.join("src")));
+-        assert!(registry.hold_dir_for_removal(&here.join("src")).is_none());
++        assert!(registry.dir_in_use(&here.join("platform")));
++        assert!(
++            registry
++                .hold_dir_for_removal(&here.join("platform"))
++                .is_none()
++        );
+ 
+         // A relative cwd learned after the spawn is resolved the same way.
+         registry
+-            .set_agent_label(&id, None, Some("tests".to_string()))
++            .set_agent_label(&id, None, Some("telemetry".to_string()))
+             .unwrap();
+-        assert!(registry.dir_in_use(&here.join("tests")));
+-        assert!(registry.hold_dir_for_removal(&here.join("tests")).is_none());
++        assert!(registry.dir_in_use(&here.join("telemetry")));
++        assert!(
++            registry
++                .hold_dir_for_removal(&here.join("telemetry"))
++                .is_none()
++        );
+         registry.close_agent_confirmed(&id).unwrap();
+         registry.shutdown_all();
+     }
+diff --git a/src/agent_registry.rs b/src/agent_registry.rs
+index e74c36d9b..87c5b30ed 100644
+--- a/src/agent_registry.rs
++++ b/src/agent_registry.rs
+@@ -3311,7 +3311,7 @@ pub fn installed_here(agent_type: &AgentType) -> bool {
+ /// variant — including the neutral [`AgentType::None`] — maps to an entry, so
+ /// callers never have to special-case the placeholder.
+ pub fn spec(agent_type: &AgentType) -> &'static AgentSpec {
+-    #[cfg(any(test, debug_assertions))]
++    #[cfg(any(test, debug_assertions, feature = "test-support"))]
+     if let Some(spec) = without_resume_for_test::spec(agent_type) {
+         return spec;
+     }
+@@ -3336,7 +3336,9 @@ fn shipped_spec(agent_type: &AgentType) -> &'static AgentSpec {
+ /// over, holds a task it was sent, and says why. Tests of that name an agent
+ /// here, for the calling thread with [`stand_in`](without_resume_for_test::stand_in)
+ /// or for a process they start with [`ENV`](without_resume_for_test::ENV).
+-#[cfg(any(test, debug_assertions))]
++/// `test-support` is for the upper crate's unit tests in a release build, where
++/// this crate has neither of the other two.
++#[cfg(any(test, debug_assertions, feature = "test-support"))]
+ #[doc(hidden)]
+ pub mod without_resume_for_test {
+     use super::{ALL, AgentSpec, AgentType};
+diff --git a/src/app/lib.rs b/src/app/lib.rs
+index a268ff302..108db3a2c 100644
+--- a/src/app/lib.rs
++++ b/src/app/lib.rs
+@@ -85,7 +85,9 @@ pub mod whats_new_cli;
+ pub mod wide_glyph_backend;
+ 
+ // Compiled into both crates: its constructor detaches this test process.
++// Its `write_script` has callers here on Unix alone.
+ #[cfg(test)]
++#[cfg_attr(not(unix), allow(dead_code))]
+ #[path = "../test_isolation.rs"]
+ mod test_isolation;
+ 
+@@ -97,3 +99,17 @@ ctor::declarative::ctor! {
+         dot_agent_deck_core::unit_test_process::mark();
+     }
+ }
++
++#[cfg(test)]
++mod core_in_unit_tests {
++    /// Core's guards that keep a unit test away from the machine's own files ask
++    /// this. Without the constructor above they would all be off, silently.
++    #[test]
++    fn core_answers_as_in_a_unit_test() {
++        assert!(dot_agent_deck_core::unit_test_process::is_unit_test());
++        assert_eq!(
++            dot_agent_deck_core::composer_probe::ring_keys::system_dir(|_| None),
++            std::path::Path::new("/nonexistent/dot-agent-deck/etc-codex"),
++        );
++    }
++}
+diff --git a/src/app/ui.rs b/src/app/ui.rs
+index 4734077fa..e394f2569 100644
+--- a/src/app/ui.rs
++++ b/src/app/ui.rs
+@@ -1,5 +1,4 @@
+ use std::collections::{HashMap, HashSet};
+-use std::fmt;
+ use std::path::{Path, PathBuf};
+ use std::sync::Arc;
+ 
+diff --git a/src/app/upgrade_dialog.rs b/src/app/upgrade_dialog.rs
+index 080c8ca2d..935cafba8 100644
+--- a/src/app/upgrade_dialog.rs
++++ b/src/app/upgrade_dialog.rs
+@@ -31,8 +31,8 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+ 
+ pub use crate::self_upgrade::check::{RunResult, UpgradeCheck, is_this_tui};
+ use crate::self_upgrade::{
+-    CopyKind, Outcome, PlanAction, PlanLine, PlanOptions, ReleaseSource, SystemHost, UpgradeError,
+-    UpgradePlan, detect, discover, plan,
++    CopyKind, PlanLine, PlanOptions, ReleaseSource, SystemHost, UpgradeError, UpgradePlan, detect,
++    discover, plan,
+ };
+ use crate::state::SharedState;
+ 
+@@ -1085,7 +1085,9 @@ mod tests {
+     #[test]
+     fn a_brew_upgrade_that_did_not_move_is_not_installed() {
+         use crate::self_upgrade::detect::{InstallMethod, Installation, Platform, Tools};
+-        use crate::self_upgrade::{CopyKind, HomebrewFormula, PlanOptions, ProvenanceCheck};
++        use crate::self_upgrade::{
++            CopyKind, HomebrewFormula, Outcome, PlanOptions, ProvenanceCheck,
++        };
+         let installation = Installation {
+             copy: CopyKind::Cli,
+             executable: "/opt/homebrew/Cellar/dot-agent-deck/0.46.0/bin/dot-agent-deck".into(),
+diff --git a/src/auto_restore.rs b/src/auto_restore.rs
+index 9731a0f08..97e6247fa 100644
+--- a/src/auto_restore.rs
++++ b/src/auto_restore.rs
+@@ -3362,7 +3362,7 @@ fn would_be_raised(record: &LaunchRecord, elevated: Option<bool>) -> bool {
+ /// run as this one does. Unit tests plan from records that name no deck, and
+ /// run elevated on the build machines.
+ fn this_deck_is_elevated() -> Option<bool> {
+-    if cfg!(test) {
++    if crate::unit_test_process::is_unit_test() {
+         return None;
+     }
+     crate::launch_records::deck_is_elevated()
+diff --git a/src/composer_probe/ring_keys.rs b/src/composer_probe/ring_keys.rs
+index 779b3deaa..922e3a024 100644
+--- a/src/composer_probe/ring_keys.rs
++++ b/src/composer_probe/ring_keys.rs
+@@ -375,9 +375,11 @@ pub const SYSTEM_DIR_VAR: &str = "DOT_AGENT_DECK_E2E_CODEX_SYSTEM_DIR";
+ /// The directory Codex keeps its system files in, for a spawn whose variables
+ /// `env` gives. A build with debug assertions or the `e2e` feature, as the
+ /// tests run, takes [`SYSTEM_DIR_VAR`]'s, or one that isn't there: its answers
+-/// don't depend on the machine's own.
++/// don't depend on the machine's own. So does a unit test in a release build.
+ pub fn system_dir(env: impl Fn(&str) -> Option<OsString>) -> PathBuf {
+-    if cfg!(any(test, feature = "e2e", debug_assertions)) {
++    if cfg!(any(test, feature = "e2e", debug_assertions))
++        || crate::unit_test_process::is_unit_test()
++    {
+         return env(SYSTEM_DIR_VAR).map_or_else(
+             || "/nonexistent/dot-agent-deck/etc-codex".into(),
+             Into::into,
+diff --git a/src/config_write_guard.rs b/src/config_write_guard.rs
+index ee2174b04..890be1b8f 100644
+--- a/src/config_write_guard.rs
++++ b/src/config_write_guard.rs
+@@ -253,14 +253,14 @@ fn owned_roots(candidates: &[PathBuf]) -> Vec<PathBuf> {
+         .collect()
+ }
+ 
+-/// Whether this process is a test: the lib's own unit-test binary, or a
++/// Whether this process is a test: a unit-test binary of either crate, or a
+ /// process `cargo nextest` started (directly or as an ancestor whose
+ /// environment was inherited). nextest sets `NEXTEST` and `NEXTEST_RUN_ID` for
+ /// every test it runs, and nextest is what every test alias in
+ /// `.cargo/config.toml` runs. Both are required (review S4): `NEXTEST` alone is
+ /// a generic-looking name a user's shell can carry for unrelated reasons.
+ fn running_under_test_runner() -> bool {
+-    cfg!(test) || nextest_armed(|name| std::env::var_os(name))
++    crate::unit_test_process::is_unit_test() || nextest_armed(|name| std::env::var_os(name))
+ }
+ 
+ /// The nextest half of [`running_under_test_runner`], over an environment
+diff --git a/src/daemon_client.rs b/src/daemon_client.rs
+index 3bc74c933..867634055 100644
+--- a/src/daemon_client.rs
++++ b/src/daemon_client.rs
+@@ -6294,6 +6294,15 @@ pub(crate) async fn shutdown_over<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+     }
+ }
+ 
++/// Mirror the harness lock from `tests/daemon_protocol.rs`: `bind_socket`
++/// flips the process-global umask while binding, and a tempdir created
++/// inside that window inherits 0o600, breaking later binds. Hold this
++/// across tempdir+bind for any in-process attach server.
++#[cfg(all(any(test, feature = "test-support"), unix))]
++static BIND_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
++
++// The scripted daemons below are offered to the upper crate's tests too.
++#[allow(clippy::items_after_test_module)]
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -6483,13 +6492,6 @@ mod tests {
+     #[cfg(unix)]
+     use tokio::sync::broadcast;
+ 
+-    /// Mirror the harness lock from `tests/daemon_protocol.rs`: `bind_socket`
+-    /// flips the process-global umask while binding, and a tempdir created
+-    /// inside that window inherits 0o600, breaking later binds. Hold this
+-    /// across tempdir+bind for any in-process attach server.
+-    #[cfg(unix)]
+-    pub(super) static BIND_LOCK: Mutex<()> = Mutex::new(());
+-
+     #[cfg(unix)]
+     async fn spawn_test_server() -> (TempDir, PathBuf, Arc<AgentPtyRegistry>) {
+         let registry = Arc::new(AgentPtyRegistry::new());
+@@ -11669,9 +11671,7 @@ pub mod gate_fixture {
+         /// `pane_id_env` of `pane` so a lookup by pane finds an agent.
+         pub fn spawn(plan: impl Fn(usize) -> GateHello + Send + Sync + 'static) -> Self {
+             let (dir, path, listener) = {
+-                let _g = super::tests::BIND_LOCK
+-                    .lock()
+-                    .unwrap_or_else(|p| p.into_inner());
++                let _g = super::BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+                 let dir = tempfile::tempdir().unwrap();
+                 let path = dir.path().join("gate.sock");
+                 let listener = bind_attach_listener(&path).expect("bind the scripted daemon");
+@@ -12326,9 +12326,7 @@ pub mod restart_fixture {
+         /// tokio runtime.
+         pub fn spawn(first: &'static str) -> Self {
+             let (dir, path, listener) = {
+-                let _g = super::tests::BIND_LOCK
+-                    .lock()
+-                    .unwrap_or_else(|p| p.into_inner());
++                let _g = super::BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+                 let dir = tempfile::tempdir().unwrap();
+                 let path = dir.path().join("restart.sock");
+                 let listener = bind_attach_listener(&path).expect("bind the scripted daemon");
+diff --git a/src/doorbell_switch.rs b/src/doorbell_switch.rs
+index 1484480a1..011e2ca35 100644
+--- a/src/doorbell_switch.rs
++++ b/src/doorbell_switch.rs
+@@ -117,17 +117,15 @@ pub fn parse_state(value: &str) -> Option<bool> {
+ /// environment's overrides. A file that is there but cannot be used holds
+ /// every agent off ([`DoorbellSwitch::from_load`]); its warning is in the daemon's
+ /// log.
+-#[cfg(not(test))]
+-pub fn at_spawn() -> DoorbellSwitch {
+-    let load = crate::config::DashboardConfig::load_bounded_status();
+-    DoorbellSwitch::from_load(&load, |name| std::env::var(name).ok())
+-}
+-
++///
+ /// Unit tests read neither the developer's `config.toml` nor their
+ /// environment: a test that needs the switch off sets it on the generation.
+-#[cfg(test)]
+ pub fn at_spawn() -> DoorbellSwitch {
+-    DoorbellSwitch::default()
++    if crate::unit_test_process::is_unit_test() {
++        return DoorbellSwitch::default();
++    }
++    let load = crate::config::DashboardConfig::load_bounded_status();
++    DoorbellSwitch::from_load(&load, |name| std::env::var(name).ok())
+ }
+ 
+ #[cfg(test)]
+diff --git a/src/hook_binary.rs b/src/hook_binary.rs
+index 53c1f97bd..e3a9ce59a 100644
+--- a/src/hook_binary.rs
++++ b/src/hook_binary.rs
+@@ -911,31 +911,23 @@ impl Takeover {
+         if let Some(pinned) = TAKEOVER_OVERRIDE.with(|o| o.borrow().clone()) {
+             return pinned;
+         }
+-        #[cfg(test)]
+-        {
+-            Self::ineligible()
++        if crate::unit_test_process::is_unit_test() {
++            return Self::ineligible();
+         }
+-        #[cfg(not(test))]
+-        {
+-            static PROCESS: OnceLock<Takeover> = OnceLock::new();
+-            PROCESS
+-                .get_or_init(|| {
+-                    let running = crate::platform::paths::running_binary_target();
+-                    match (process_resolution(), running) {
+-                        (Ok(resolved), Some(running))
+-                            if takeover_eligible(
+-                                resolved.arm,
+-                                Path::new(&resolved.path),
+-                                &running,
+-                            ) =>
+-                        {
+-                            Self::eligible(env!("DAD_VERSION"))
+-                        }
+-                        _ => Self::ineligible(),
++        static PROCESS: OnceLock<Takeover> = OnceLock::new();
++        PROCESS
++            .get_or_init(|| {
++                let running = crate::platform::paths::running_binary_target();
++                match (process_resolution(), running) {
++                    (Ok(resolved), Some(running))
++                        if takeover_eligible(resolved.arm, Path::new(&resolved.path), &running) =>
++                    {
++                        Self::eligible(env!("DAD_VERSION"))
+                     }
+-                })
+-                .clone()
+-        }
++                    _ => Self::ineligible(),
++                }
++            })
++            .clone()
+     }
+ 
+     /// Whether an automatic install by this copy replaces a deck entry pinned
+diff --git a/src/platform/fsperm/unix.rs b/src/platform/fsperm/unix.rs
+index cf038575a..7317d358a 100644
+--- a/src/platform/fsperm/unix.rs
++++ b/src/platform/fsperm/unix.rs
+@@ -425,8 +425,10 @@ pub(crate) fn with_socket_umask<T>(f: impl FnOnce() -> T) -> T {
+     }
+ 
+     let _guard = UMASK_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+-    #[cfg(all(test, target_os = "linux"))]
+-    confine_umask_to_this_thread();
++    #[cfg(all(any(test, feature = "test-support"), target_os = "linux"))]
++    if crate::unit_test_process::is_unit_test() {
++        confine_umask_to_this_thread();
++    }
+     // SAFETY: `umask(2)` is a thread-safe libc call that simply swaps a
+     // per-process value. `Restore` puts the previous mask back as soon as `f`
+     // is done, so other code (file creation elsewhere) is unaffected.
+@@ -434,8 +436,8 @@ pub(crate) fn with_socket_umask<T>(f: impl FnOnce() -> T) -> T {
+     f()
+ }
+ 
+-/// Test builds only: give the calling thread a umask of its own, so a
+-/// [`with_socket_umask`] flip on it is invisible to every other thread.
++/// Unit tests of either crate only: give the calling thread a umask of its own,
++/// so a [`with_socket_umask`] flip on it is invisible to every other thread.
+ ///
+ /// Plain `cargo test` runs a crate's tests as threads of ONE process, and the
+ /// `0o177` the flip sets is process-wide: any sibling test that created a
+@@ -460,7 +462,7 @@ pub(crate) fn with_socket_umask<T>(f: impl FnOnce() -> T) -> T {
+ /// is one process per daemon and has no sibling test to protect; other Unix
+ /// targets have no per-thread umask, so a plain `cargo test` there keeps the
+ /// window this closes on Linux.
+-#[cfg(all(test, target_os = "linux"))]
++#[cfg(all(any(test, feature = "test-support"), target_os = "linux"))]
+ pub(crate) fn confine_umask_to_this_thread() {
+     // SAFETY: `unshare(2)` with `CLONE_FS` only detaches this thread's
+     // filesystem attributes into a private copy; it takes no pointer and is
+diff --git a/src/project_trust.rs b/src/project_trust.rs
+index fcb579190..a99cbda64 100644
+--- a/src/project_trust.rs
++++ b/src/project_trust.rs
+@@ -755,14 +755,11 @@ impl TrustStore {
+         if let Some(dir) = PROCESS_STATE_DIR.get() {
+             return TrustStore::at(dir.clone());
+         }
+-        #[cfg(test)]
+-        {
+-            TrustStore::at(test_state_dir())
+-        }
+-        #[cfg(not(test))]
+-        {
+-            TrustStore::at(crate::config::state_dir())
++        #[cfg(any(test, feature = "test-support"))]
++        if crate::unit_test_process::is_unit_test() {
++            return TrustStore::at(test_state_dir());
+         }
++        TrustStore::at(crate::config::state_dir())
+     }
+ 
+     /// Point [`Self::default_location`] — and [`crate::schedule_outcome`]'s
+@@ -917,7 +914,7 @@ pub(crate) fn lock_named(dir: &TrustedDir, name: &str) -> io::Result<std::fs::Fi
+     Ok(file)
+ }
+ 
+-#[cfg(test)]
++#[cfg(any(test, feature = "test-support"))]
+ pub(crate) fn test_state_dir() -> PathBuf {
+     static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+     DIR.get_or_init(|| crate::test_temp::tempdir().expect("a private trust-store directory"))
+diff --git a/tests/CATALOG.md b/tests/CATALOG.md
+index 0eebab4cb..4ebe8a229 100644
+--- a/tests/CATALOG.md
++++ b/tests/CATALOG.md
+@@ -16869,7 +16869,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
+ 
+ - **S-20e exit-before-scan:** the immediate direct-editor row holds the observer before the trigger and requires its acknowledgement of `passes_held && !pass_running`, so no pass can start during the editor's lifetime. It witnesses editor exit and composer return, verifies the hold still acknowledged and the finished-pass counter unchanged, then resumes the observer. The epoch assertions require exactly one native input plus one unmatched foreign ExternalEdit movement without an empty observation; this row does not simulate a lost report connection from an installed helper.
+ 
+-- **Hand mutants of the pair oracle (Q35-20f, the Q35-20bfix3 audit's U3-4), rerunnable.** Each is one edit, run with `cargo nextest run -p dot-agent-deck --lib -E 'test(/probe_048/)'` , then reverted; last rerun 2026-11-01 at `5130fb95`, all three caught. (1) **Pre-`aa452443` `explain`:** in `Live::explain` (`src/composer_probe/epoch.rs`), test the `unexplained` repayment before the `forgotten` watermark (swap the first two branches). Fails `probe_048_staggered_births_past_the_cap_lend_nothing_to_a_later_pair` and `probe_048_interleaved_sessions_and_backlogs_keep_every_foreign_pair`, first at seed 3 on the debt-inclusion check ("a debt for a pair that ended at … after the watermark … is not remembered"). (2) **Move check only:** (1), with the generated oracle's `included(&bounded, &reference, base)` call in `run` (`src/agent_pty_release_oracle_tests.rs`) removed. The same two tests fail, the generated one first at seed 11 with "the reference moved the epoch and production did not". (3) **Wall-clock drain stamp:** in `GenerationInput::with_records_live`, `let now = Instant::now();` for `let now = self.step_now();`. Fails `probe_048_an_own_pair_inside_the_grace_after_a_wait_moves_nothing` and the generated oracle, first at seed 12 on the credit-stamp check ("a credit … that the reference does not bank, in that order with that stamp"); the move check alone would not catch it, since an early expiry only adds moves.
++- **Hand mutants of the pair oracle (Q35-20f, the Q35-20bfix3 audit's U3-4), rerunnable.** Each is one edit, run with `cargo nextest run -p dot-agent-deck-core --lib -E 'test(/probe_048/)'` , then reverted; last rerun 2026-11-01 at `5130fb95`, all three caught. (1) **Pre-`aa452443` `explain`:** in `Live::explain` (`src/composer_probe/epoch.rs`), test the `unexplained` repayment before the `forgotten` watermark (swap the first two branches). Fails `probe_048_staggered_births_past_the_cap_lend_nothing_to_a_later_pair` and `probe_048_interleaved_sessions_and_backlogs_keep_every_foreign_pair`, first at seed 3 on the debt-inclusion check ("a debt for a pair that ended at … after the watermark … is not remembered"). (2) **Move check only:** (1), with the generated oracle's `included(&bounded, &reference, base)` call in `run` (`src/agent_pty_release_oracle_tests.rs`) removed. The same two tests fail, the generated one first at seed 11 with "the reference moved the epoch and production did not". (3) **Wall-clock drain stamp:** in `GenerationInput::with_records_live`, `let now = Instant::now();` for `let now = self.step_now();`. Fails `probe_048_an_own_pair_inside_the_grace_after_a_wait_moves_nothing` and the generated oracle, first at seed 12 on the credit-stamp check ("a credit … that the reference does not bank, in that order with that stamp"); the move check alone would not catch it, since an early expiry only adds moves.
+ 
+ - **Layer:** L2 synthetic, lane 1 (`tests/e2e_live_segments.rs`, `tests/support/live_segments.rs`).
+ - **Agent:** native test executable with the reviewed F2 Python composer and real installed helper/editor; no real agent or credential.
+diff --git a/xtask/linkage-check/src/affected_checks.rs b/xtask/linkage-check/src/affected_checks.rs
+index d0bf73e6c..560c863bd 100644
+--- a/xtask/linkage-check/src/affected_checks.rs
++++ b/xtask/linkage-check/src/affected_checks.rs
+@@ -88,6 +88,8 @@ pub(crate) const XTASK_TESTS: &[&str] = &[
+     "--exclude",
+     "dot-agent-deck-test-harness",
+     "--exclude",
++    "dot-agent-deck-core",
++    "--exclude",
+     "agent-page",
+ ];
+ 
+@@ -1029,7 +1031,7 @@ mod tests {
+         assert_eq!(
+             xtask(),
+             "cargo nextest run --workspace --exclude dot-agent-deck --exclude dot-agent-deck-desktop \
+-             --exclude dot-agent-deck-test-harness --exclude agent-page"
++             --exclude dot-agent-deck-test-harness --exclude dot-agent-deck-core --exclude agent-page"
+         );
+     }
+ 
+@@ -1097,8 +1099,12 @@ mod tests {
+     /// (manifest dir, package name). The test harness crate (issue #2083)
+     /// sits there, and it resolves every checkout path from the checkout root
+     /// (`checkout_root()`), not from its own manifest dir, so its literals are
+-    /// read against the root exactly as the root package's are.
+-    const ROOT_SCANNED_CRATES: &[(&str, &str)] = &[("tests/common", "dot-agent-deck-test-harness")];
++    /// read against the root exactly as the root package's are. Core (issue
++    /// #3123) sits in `src/` and reads the checkout through `DAD_REPO_ROOT`.
++    const ROOT_SCANNED_CRATES: &[(&str, &str)] = &[
++        ("tests/common", "dot-agent-deck-test-harness"),
++        ("src", "dot-agent-deck-core"),
++    ];
+ 
+     /// A literal in a scanned crate that names a narrowed path but is not a
+     /// read of THIS checkout, with the reason. Each entry must still match
+@@ -1165,6 +1171,8 @@ mod tests {
+             .strip_prefix("src/")
+             .and_then(|f| f.strip_suffix(".rs"))
+             .map(|m| m.strip_suffix("/mod").unwrap_or(m))
++            // The upper crate's root is `src/app`, so that is no part of its paths.
++            .map(|m| m.strip_prefix("app/").unwrap_or(m))
+             .filter(|m| *m != "lib" && *m != "main")
+         {
+             return Reader::RootLib(module.replace('/', "::"));
+@@ -1188,6 +1196,8 @@ mod tests {
+     fn reaches_the_checkout(source: &str) -> bool {
+         [
+             "CARGO_MANIFEST_DIR",
++            // Issue #3123: what core reads instead; its manifest dir is `src`.
++            "DAD_REPO_ROOT",
+             // Issue #2083: the test harness crate's manifest dir is
+             // `tests/common`, so its sources reach the checkout through this
+             // helper, which resolves the checkout root, instead.
+@@ -1525,7 +1535,7 @@ mod tests {
+         for class in TEXT_CLASSES {
+             for module in class.root_lib_modules {
+                 let rel = module.replace("::", "/");
+-                let source = [format!("src/{rel}.rs"), format!("src/{rel}/mod.rs")]
++                let source = [format!("src/app/{rel}.rs"), format!("src/app/{rel}/mod.rs")]
+                     .iter()
+                     .find_map(|f| std::fs::read_to_string(root.join(f)).ok())
+                     .unwrap_or_else(|| {
+diff --git a/xtask/linkage-check/src/e2e_shard_selection.rs b/xtask/linkage-check/src/e2e_shard_selection.rs
+index 1feabc524..b568a9330 100644
+--- a/xtask/linkage-check/src/e2e_shard_selection.rs
++++ b/xtask/linkage-check/src/e2e_shard_selection.rs
+@@ -10,8 +10,8 @@
+ //! `test` job/task), so the shards select only
+ //!
+ //! - the `tests/e2e_*.rs` binaries, by binary name, and
+-//! - tests elsewhere in the root package whose path has a module named
+-//!   `e2e_only…`, by package and test name.
++//! - tests elsewhere in the root package and in core (`src/Cargo.toml`) whose
++//!   path has a module named `e2e_only…`, by package and test name.
+ //!
+ //! The second half is the one a filter cannot derive: a `#[test]` under
+ //! `#[cfg(feature = "e2e")]` in `src/` compiles only into the e2e archive, so
+@@ -23,7 +23,7 @@
+ //! ## What it reads
+ //!
+ //! Every `.rs` file reachable through `mod` declarations from a crate root of
+-//! the root package — `src/lib.rs`, `src/main.rs` and each `tests/*.rs` other
++//! those two packages — `src/lib.rs`, `src/app/lib.rs`, `src/main.rs` and each `tests/*.rs` other
+ //! than `tests/e2e_*.rs` — with the `cfg` and module names accumulated along
+ //! the way, `#[path]` included. A file reached only from `tests/e2e_*.rs` roots
+ //! is not read: the binary-name half of the filter already selects all of it.
+@@ -43,8 +43,7 @@
+ //!   it runs once, in the fast tier, against the plain build. The e2e arms are
+ //!   test seams for the `tests/e2e_*.rs` binaries, which do run;
+ //! - tests generated by a macro other than a `test` attribute on a `fn`;
+-//! - crates other than the root package: only the root package has an `e2e`
+-//!   feature.
++//! - crates other than those two.
+ 
+ use std::collections::{BTreeMap, BTreeSet};
+ use std::path::{Path, PathBuf};
+@@ -327,9 +326,9 @@ fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>, errors: &mut Vec<String>) {
+     }
+ }
+ 
+-/// The root package's crate roots that do not build a `tests/e2e_*.rs` binary.
++/// The two packages' crate roots that do not build a `tests/e2e_*.rs` binary.
+ fn crate_roots(root: &Path) -> Vec<PathBuf> {
+-    let mut roots: Vec<PathBuf> = ["src/lib.rs", "src/main.rs"]
++    let mut roots: Vec<PathBuf> = ["src/lib.rs", "src/app/lib.rs", "src/main.rs"]
+         .iter()
+         .map(|r| root.join(r))
+         .filter(|p| p.is_file())
+@@ -372,7 +371,9 @@ fn shard_filter_findings(script: &str) -> Vec<String> {
+         )];
+     };
+     let mut out = Vec::new();
+-    let module = format!("(package(dot-agent-deck) & test(/(^|::){MODULE_PREFIX}[a-z0-9_]*::/))");
++    let module = format!(
++        "((package(dot-agent-deck) | package(dot-agent-deck-core)) & test(/(^|::){MODULE_PREFIX}[a-z0-9_]*::/))"
++    );
+     for needle in [module.as_str(), "binary(/^e2e_/)"] {
+         if !lane1.contains(needle) {
+             out.push(format!(
+@@ -437,7 +438,10 @@ pub fn run(root: &Path) -> Vec<String> {
+     }
+     let roots = crate_roots(root);
+     if roots.is_empty() {
+-        out.push("no crate root (`src/lib.rs`, `src/main.rs`, `tests/*.rs`) found".into());
++        out.push(
++            "no crate root (`src/lib.rs`, `src/app/lib.rs`, `src/main.rs`, `tests/*.rs`) found"
++                .into(),
++        );
+         return out;
+     }
+     let mut findings = BTreeSet::new();
+@@ -491,7 +495,7 @@ mod tests {
+         dir
+     }
+ 
+-    const SCRIPT: &str = "lane1='binary(/^e2e_/) | (package(dot-agent-deck) & test(/(^|::)e2e_only[a-z0-9_]*::/))'\n\
++    const SCRIPT: &str = "lane1='binary(/^e2e_/) | ((package(dot-agent-deck) | package(dot-agent-deck-core)) & test(/(^|::)e2e_only[a-z0-9_]*::/))'\n\
+         exec \"$@\" -E \"($lane1) & not $version\"\n";
+ 
+     fn findings(files: &[(&str, &str)]) -> Vec<String> {
+@@ -632,7 +636,7 @@ mod tests {
+     #[test]
+     fn a_selector_left_only_in_a_comment_is_reported() {
+         let script = "# binary(/^e2e_/) used to be here\n\
+-            lane1='(package(dot-agent-deck) & test(/(^|::)e2e_only[a-z0-9_]*::/))'\n\
++            lane1='((package(dot-agent-deck) | package(dot-agent-deck-core)) & test(/(^|::)e2e_only[a-z0-9_]*::/))'\n\
+             exec \"$@\" -E \"($lane1)\"\n";
+         let found = shard_filter_findings(script);
+         assert_eq!(found.len(), 1, "{found:?}");
+@@ -641,7 +645,7 @@ mod tests {
+ 
+     #[test]
+     fn a_lane1_filter_nextest_is_not_given_is_reported() {
+-        let script = "lane1='binary(/^e2e_/) | (package(dot-agent-deck) & test(/(^|::)e2e_only[a-z0-9_]*::/))'\n\
++        let script = "lane1='binary(/^e2e_/) | ((package(dot-agent-deck) | package(dot-agent-deck-core)) & test(/(^|::)e2e_only[a-z0-9_]*::/))'\n\
+             exec \"$@\" -E 'all()'\n";
+         let found = shard_filter_findings(script);
+         assert_eq!(found.len(), 1, "{found:?}");
+diff --git a/xtask/linkage-check/src/release_workflow_wiring.rs b/xtask/linkage-check/src/release_workflow_wiring.rs
+index d426619f2..548709d22 100644
+--- a/xtask/linkage-check/src/release_workflow_wiring.rs
++++ b/xtask/linkage-check/src/release_workflow_wiring.rs
+@@ -3518,6 +3518,8 @@ fn the_crossbuild_check_and_the_release_share_the_cross_build_step() {
+         VERIFY_BAKED_VERSION,
+         "build.rs",
+         "build_version_resolve.rs",
++        "build_version_emit.rs",
++        "src/build.rs",
+     ] {
+         assert!(
+             code(&check).contains(&format!("- \"{path}\"")),

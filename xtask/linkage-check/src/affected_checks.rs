@@ -88,6 +88,8 @@ pub(crate) const XTASK_TESTS: &[&str] = &[
     "--exclude",
     "dot-agent-deck-test-harness",
     "--exclude",
+    "dot-agent-deck-core",
+    "--exclude",
     "agent-page",
 ];
 
@@ -129,7 +131,7 @@ pub(crate) struct TextClass {
     pub(crate) read_by: &'static str,
     pub(crate) patterns: &'static [Pattern],
     pub(crate) root_tests: &'static [RootTest],
-    /// Root-package lib modules (`embedded_docs` for `src/embedded_docs.rs`)
+    /// Root-package lib modules (`embedded_docs` for `src/app/embedded_docs.rs`)
     /// whose unit tests read these paths.
     pub(crate) root_lib_modules: &'static [&'static str],
 }
@@ -143,7 +145,7 @@ pub(crate) const TEXT_CLASSES: &[TextClass] = &[
     TextClass {
         name: "docs",
         read_by: "embedded into the binary by build.rs; read by the xtask/site tests, \
-                  src/embedded_docs.rs's unit tests, tests/embedded_docs_boundary.rs and \
+                  src/app/embedded_docs.rs's unit tests, tests/embedded_docs_boundary.rs and \
                   tests/e2e_cli_docs.rs",
         patterns: &[Pattern::Under("docs/")],
         root_tests: &[
@@ -853,7 +855,7 @@ mod tests {
 
     #[test]
     fn a_rust_change_runs_the_full_gates() {
-        assert_eq!(commands(&paths(&["src/ui.rs"])), full());
+        assert_eq!(commands(&paths(&["src/app/ui.rs"])), full());
         assert_eq!(
             commands(&paths(&["xtask/linkage-check/src/main.rs"])),
             full()
@@ -1029,7 +1031,7 @@ mod tests {
         assert_eq!(
             xtask(),
             "cargo nextest run --workspace --exclude dot-agent-deck --exclude dot-agent-deck-desktop \
-             --exclude dot-agent-deck-test-harness --exclude agent-page"
+             --exclude dot-agent-deck-test-harness --exclude dot-agent-deck-core --exclude agent-page"
         );
     }
 
@@ -1097,8 +1099,12 @@ mod tests {
     /// (manifest dir, package name). The test harness crate (issue #2083)
     /// sits there, and it resolves every checkout path from the checkout root
     /// (`checkout_root()`), not from its own manifest dir, so its literals are
-    /// read against the root exactly as the root package's are.
-    const ROOT_SCANNED_CRATES: &[(&str, &str)] = &[("tests/common", "dot-agent-deck-test-harness")];
+    /// read against the root exactly as the root package's are. Core (issue
+    /// #3123) sits in `src/` and reads the checkout through `DAD_REPO_ROOT`.
+    const ROOT_SCANNED_CRATES: &[(&str, &str)] = &[
+        ("tests/common", "dot-agent-deck-test-harness"),
+        ("src", "dot-agent-deck-core"),
+    ];
 
     /// A literal in a scanned crate that names a narrowed path but is not a
     /// read of THIS checkout, with the reason. Each entry must still match
@@ -1165,6 +1171,8 @@ mod tests {
             .strip_prefix("src/")
             .and_then(|f| f.strip_suffix(".rs"))
             .map(|m| m.strip_suffix("/mod").unwrap_or(m))
+            // The upper crate's root is `src/app`, so that is no part of its paths.
+            .map(|m| m.strip_prefix("app/").unwrap_or(m))
             .filter(|m| *m != "lib" && *m != "main")
         {
             return Reader::RootLib(module.replace('/', "::"));
@@ -1188,6 +1196,8 @@ mod tests {
     fn reaches_the_checkout(source: &str) -> bool {
         [
             "CARGO_MANIFEST_DIR",
+            // Issue #3123: what core reads instead; its manifest dir is `src`.
+            "DAD_REPO_ROOT",
             // Issue #2083: the test harness crate's manifest dir is
             // `tests/common`, so its sources reach the checkout through this
             // helper, which resolves the checkout root, instead.
@@ -1461,7 +1471,7 @@ mod tests {
                 r#"fn f() { std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR")).join("docs"); }"#,
             ),
             (
-                "src/embedded_docs.rs",
+                "src/app/embedded_docs.rs",
                 r#"fn f() { concat!(env!("CARGO_MANIFEST_DIR"), "/docs/published.toml"); }"#,
             ),
             // Separators, not paths.
@@ -1525,7 +1535,7 @@ mod tests {
         for class in TEXT_CLASSES {
             for module in class.root_lib_modules {
                 let rel = module.replace("::", "/");
-                let source = [format!("src/{rel}.rs"), format!("src/{rel}/mod.rs")]
+                let source = [format!("src/app/{rel}.rs"), format!("src/app/{rel}/mod.rs")]
                     .iter()
                     .find_map(|f| std::fs::read_to_string(root.join(f)).ok())
                     .unwrap_or_else(|| {
@@ -1582,7 +1592,7 @@ mod tests {
         let kind = |list: &[&str]| run_info(&paths(list), 0).plan;
         assert_eq!(kind(&[]), "none");
         assert_eq!(kind(&["docs/telemetry.md"]), "text");
-        assert_eq!(kind(&["docs/telemetry.md", "src/ui.rs"]), "full");
+        assert_eq!(kind(&["docs/telemetry.md", "src/app/ui.rs"]), "full");
     }
 
     /// Issue #1850: `execute` records one span per command it runs, with the
@@ -1592,7 +1602,7 @@ mod tests {
     fn execute_records_a_span_per_command_it_runs() {
         let mut trace = gate_telemetry::RunTrace::start(
             gate_telemetry::Began::now(),
-            run_info(&paths(&["src/ui.rs"]), 3),
+            run_info(&paths(&["src/app/ui.rs"]), 3),
         );
         let plan = vec![argv(&["true"]), argv(&["false"]), argv(&["true"])];
         let root = std::env::temp_dir();
@@ -1719,7 +1729,7 @@ mod tests {
     /// step is recognised.
     #[test]
     fn the_full_plan_formats_before_it_checks_formatting() {
-        let planned = plan(&paths(&["src/ui.rs"]));
+        let planned = plan(&paths(&["src/app/ui.rs"]));
         assert!(is_fmt_write(&planned[0]));
         assert_eq!(shell_line(&planned[1]), "cargo fmt --check");
         assert_eq!(
@@ -1794,11 +1804,11 @@ mod tests {
             fmt_report(&[]),
             "affected-checks: `cargo fmt` reformatted no file\n"
         );
-        let report = fmt_report(&paths(&["src/ui.rs", "src/a\nb.rs"]));
+        let report = fmt_report(&paths(&["src/app/ui.rs", "src/a\nb.rs"]));
         assert_eq!(
             report,
             "affected-checks: `cargo fmt` reformatted 2 file(s); stage them before you commit:\n\
-             affected-checks:   src/ui.rs\n\
+             affected-checks:   src/app/ui.rs\n\
              affected-checks:   src/a\\nb.rs\n"
         );
     }

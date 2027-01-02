@@ -225,12 +225,12 @@ impl Drop for NudgeEntry {
 /// this function, so "the width the client parses at" and "the width the child
 /// was given" are the same number by construction:
 ///
-/// 1. `FrameLayout::pane_target_dims` (`src/ui.rs`) — the layout-derived target
+/// 1. `FrameLayout::pane_target_dims` (`src/app/ui.rs`) — the layout-derived target
 ///    `resize_panes_to_layout` drives every pane from.
 /// 2. `EmbeddedPaneController::resize_pane_pty` (`src/embedded_pane.rs`) — the
 ///    local vt100 parser, and the `(rows, cols)` put on the pane's resize watch
 ///    channel and forwarded to the daemon as `AttachRequest::Resize`.
-/// 3. `TerminalWidget::render` (`src/terminal_widget.rs`) — the PRD #84
+/// 3. `TerminalWidget::render` (`src/app/terminal_widget.rs`) — the PRD #84
 ///    invariant-3 guard, which compares the parser against the *capped* inner
 ///    area so an over-cap pane is not reported as a contract violation.
 /// 4. [`AgentPtyRegistry::resize`] below — still the enforcing boundary, since
@@ -772,7 +772,7 @@ pub fn is_windows_absolute_path(value: &str) -> bool {
 /// [`OrchestrationSurface::context_path`] ([`validate_orchestration_surface`],
 /// against the surface's own `cwd`) and a hydrated
 /// [`AgentRecord::orchestrator_context_path`] (`partition_hydrated_panes` in
-/// `src/ui.rs`, against the bucket's orchestration cwd). Audit round 2: shape
+/// `src/app/ui.rs`, against the bucket's orchestration cwd). Audit round 2: shape
 /// alone was not enough — a surface for project A naming project B's context
 /// file was adopted, and A's re-arm then republished B's task to A's
 /// coordinator.
@@ -5018,7 +5018,7 @@ pub struct RunningAgent {
     pub pane_retired: Arc<AtomicBool>,
     /// PRD #1666 part 3 (Q35-15): [`Self::writer`]'s fence gate, retired with
     /// the generation by the same synchronous paths as [`Self::pane_retired`].
-    pub(crate) gate: Arc<PaneGate>,
+    pub gate: Arc<PaneGate>,
     pub bus: Arc<AgentBus>,
     /// PRD #1666 part 3, round 5-wake: what the deck started in the pane.
     pub child_role: ChildRole,
@@ -6044,7 +6044,7 @@ impl PaneInputHold {
 ///
 /// **The keypress behind the byte: test builds only.** Whether a byte outside
 /// a paste submits the box is fixed by the deck's own forwarding contract,
-/// asked of [`crate::ui::user_byte_submits_input_box`] beside the encoder
+/// asked of [`user_byte_submits_input_box`] beside the encoder
 /// that produced it: `Ctrl+J` is forwarded as exactly an LF and `Alt+Enter`
 /// as exactly `ESC` `CR`, NEWLINE keys the user pressed to keep typing.
 /// Since PRD #1666 part 3 (Q35-21) nothing in the daemon reads that decision
@@ -6083,7 +6083,7 @@ struct PaneInputStream {
     is_start: bool,
     in_paste: bool,
     /// Test builds only: the byte before the one being fed, which is all
-    /// [`crate::ui::user_byte_submits_input_box`] needs to tell a plain `Enter`
+    /// [`user_byte_submits_input_box`] needs to tell a plain `Enter`
     /// from the ESC-prefixed `Alt+Enter`. `None` only at the very start of the
     /// stream, where no prefix can have been sent.
     #[cfg(test)]
@@ -6122,8 +6122,7 @@ impl PaneInputStream {
             let preceding = self.preceding.replace(byte);
             let keypress = self.frame_byte(byte);
             #[cfg(test)]
-            if keypress && !self.in_paste && crate::ui::user_byte_submits_input_box(preceding, byte)
-            {
+            if keypress && !self.in_paste && user_byte_submits_input_box(preceding, byte) {
                 self.submits += 1;
             }
             #[cfg(not(test))]
@@ -6400,7 +6399,7 @@ impl PaneInputState {
 /// person's bytes, the ticket the frame was admitted under, and where to tell
 /// its connection that it was refused after being accepted. Made once per
 /// frame by the attach loop, which [`PaneWriter::accept`] hands it to.
-pub(crate) struct UserFrame {
+pub struct UserFrame {
     bytes: Vec<u8>,
     ticket: Option<crate::ingress_ledger::TicketGuard>,
     notice: Option<tokio::sync::mpsc::Sender<Vec<u8>>>,
@@ -6417,7 +6416,7 @@ pub(crate) struct UserFrame {
 }
 
 impl UserFrame {
-    pub(crate) fn new(
+    pub fn new(
         bytes: Vec<u8>,
         ticket: Option<crate::ingress_ledger::TicketGuard>,
         notice: Option<tokio::sync::mpsc::Sender<Vec<u8>>>,
@@ -6467,7 +6466,7 @@ impl UserFrame {
         )
     }
 
-    pub(crate) fn bytes(&self) -> &[u8] {
+    pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
 
@@ -6503,10 +6502,10 @@ impl UserFrame {
 }
 
 /// A full frame's place in its fence's queue ([`PaneWriter::accept`]).
-pub(crate) type FrameWaiter = crate::composer_probe::gate::Waiter<UserFrame>;
+pub type FrameWaiter = crate::composer_probe::gate::Waiter<UserFrame>;
 
 /// What [`PaneWriter::accept`] did with a frame.
-pub(crate) enum Accepted<W = std::io::Result<()>> {
+pub enum Accepted<W = std::io::Result<()>> {
     /// Written now, as before the fence existed: the PTY's outcome.
     Written(W),
     /// The fence holds it, or it carried no byte and settled.
@@ -6614,7 +6613,7 @@ const MAX_PANE_DISCARDS: usize = 64;
 /// closes, reads or releases one, so those halves are compiled into that
 /// build and the tests alone; a production build has the gate's acceptance
 /// and its retirement, which find it open.
-pub(crate) struct PaneGate {
+pub struct PaneGate {
     gate: Arc<crate::composer_probe::gate::Gate<UserFrame>>,
     in_flight: Arc<PtyInFlight>,
     #[cfg(any(test, feature = "e2e"))]
@@ -6640,7 +6639,7 @@ impl PaneGate {
     }
 
     #[cfg(any(test, feature = "e2e"))]
-    pub(crate) fn status(&self) -> crate::composer_probe::gate::Status {
+    pub fn status(&self) -> crate::composer_probe::gate::Status {
         self.gate.status()
     }
 
@@ -6802,7 +6801,7 @@ impl PaneWriter {
     /// place before offering it again. The epoch moves at acceptance: for a
     /// frame written now at its enqueue, for a held one as it is held, and
     /// for a passing reply not at all (it is exempt).
-    pub(crate) async fn accept(&self, frame: UserFrame, waiter: Option<FrameWaiter>) -> Accepted {
+    pub async fn accept(&self, frame: UserFrame, waiter: Option<FrameWaiter>) -> Accepted {
         match self.accept_at_gate(frame, waiter) {
             Accepted::Written((frame, acceptance, _)) => Accepted::Written(
                 self.write_user_accepted(&frame.bytes, frame.ticket, acceptance)
@@ -7343,7 +7342,7 @@ impl DeckJob {
     /// PRD #1666 part 3 (Q35-16, I-8): the writer came to the job and its
     /// start condition refused it, for this reason: none of it was written,
     /// and the writer left the in-flight count.
-    pub(crate) fn refused(&mut self) -> Option<DeckLineRefusal> {
+    pub fn refused(&mut self) -> Option<DeckLineRefusal> {
         if self.claim.state() != crate::doorbell_txn::ClaimState::Refused {
             return None;
         }
@@ -7709,7 +7708,7 @@ fn start_check<R: Send + 'static>(
 /// failed write once, by whichever of its sub-ops or its rest comes first
 /// ([`Self::tell_once`]).
 #[derive(Debug)]
-pub(crate) struct SubOps {
+pub struct SubOps {
     /// The whole op's length.
     len: usize,
     /// Shared with the last sub-op's job ticket, which reads it when that
@@ -7825,7 +7824,7 @@ impl SubOps {
 /// PRD #1666 part 3 (Q35-16, I-8): why the writer refused to start one of the
 /// deck's own lines: core's reason type for [`start_check`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DeckLineRefusal {
+pub enum DeckLineRefusal {
     /// The bytes the PTY took so far leave the pane's input inside an escape
     /// sequence, a string or a paste: a deck line starts only in ground or
     /// after a lone ESC (core §4.8, [`crate::composer_probe::planner::Boundary`]).
@@ -7927,7 +7926,7 @@ impl PtyOp {
 
 /// Issue #525: jobs handed to the thread and not yet finished or withdrawn.
 #[derive(Default)]
-pub(crate) struct PtyInFlight {
+pub struct PtyInFlight {
     count: std::sync::atomic::AtomicUsize,
     idle: Notify,
 }
@@ -9649,6 +9648,53 @@ pub struct AgentPtyRegistry {
     /// PRD #1666 part 3, round 5: see [`Self::inject_fault_for_test`].
     #[cfg(test)]
     named_faults: Mutex<HashMap<String, TestFault>>,
+}
+
+/// Issue #424 S1: does this user-input byte SUBMIT the agent's input box, given
+/// the byte that immediately preceded it in the same stream?
+///
+/// **Test builds only** since PRD #1666 part 3 (Q35-21): no daemon code
+/// reads the answer any more (it fed the draft tracker the switch deleted),
+/// and the issue #544 tests keep it pinned against the encoder so the
+/// contract below stays written down. The doorbell's suspension recovery
+/// counts the user's submits over Q35-01's tokenizer instead
+/// (`composer_probe::recovery`). That tokenizer reads `ESC` `CR` as no submit
+/// too, as this does; the two differ on a `CR` inside an escape sequence,
+/// which this counts (`ESC [ CR`) and the tokenizer reads as inside the
+/// sequence. Pi submits on `ESC` `CR` (the table below), which recovery does
+/// not count, so a Pi user's `Alt+Enter` does not lift a suspension.
+///
+/// This lives beside [`keyevent_to_bytes`] because it is that function read
+/// backwards. The daemon's input stream
+/// (`PaneInputState::note_user_bytes`) never sees a `KeyEvent` — it sees only
+/// the bytes this encoder produced — so it has to recover which keypress made
+/// them. It used to answer "any CR or LF", which contradicts the encoder
+/// directly above it and the acceptance matrix that shaped it
+/// (`https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/227-modifier-aware-pane-key-forwarding.md#L36-L43`: real agents,
+/// tmux-rendered screens, submit vs. newline distinguished by whether the draft
+/// stayed in one input box):
+///
+/// | frame | what produces it, above | pi | claude |
+/// |---|---|---|---|
+/// | `ESC[13;{m}u` | `Enter` + SHIFT/CONTROL (`:5153`) | newline | newline |
+/// | `LF` | `Ctrl+J`, via [`ctrl_c0_byte`] (`:5109`) | newline | newline |
+/// | `ESC` `CR` | `Enter` + ALT, kept in its historical form on purpose (`:5143`, `:5206`) | submit | **newline** |
+/// | `CR` | plain `Enter` (`:5169`) — and `Ctrl+M`, the same byte by the caret rule | submit | submit |
+///
+/// Exactly one row submits on every supported agent, and it is the only one
+/// this returns `true` for. `ESC` `CR` is a genuine AMBIGUITY rather than an
+/// oversight, and it resolves toward reading no submit, the direction that
+/// never takes a box holding a draft for an empty one. `ESC[13;{m}u` needs
+/// no arm at all: it carries neither byte.
+///
+/// `keyevent_submit_classification_matches_prd_227_matrix` (in `agent_pty`)
+/// pins every row against the real encoder and the test-only stream scanner.
+#[cfg(test)]
+pub fn user_byte_submits_input_box(preceding: Option<u8>, byte: u8) -> bool {
+    /// The ESC the ALT prefix adds at `:5207`.
+    const ESC: u8 = 0x1b;
+
+    byte == b'\r' && preceding != Some(ESC)
 }
 
 /// PRD #1666 part 3, round 5 (C4b): each destructor that reaches a ranked lock,
@@ -17512,8 +17558,10 @@ impl AgentPtyRegistry {
     /// developer's real agent configs.
     fn repair_hooks_before_spawn(&self, agent: crate::event::AgentType) {
         #[cfg(test)]
-        self.hook_repairs.lock().unwrap().push(agent);
-        #[cfg(not(test))]
+        self.hook_repairs.lock().unwrap().push(agent.clone());
+        if crate::unit_test_process::is_unit_test() {
+            return;
+        }
         crate::inbox_hub::off_the_executor(move || {
             crate::hooks_refresh::repair_before_spawn(&agent);
         });
@@ -18092,7 +18140,7 @@ impl AgentPtyRegistry {
     /// the worker agent and spawn a fresh one before the next task
     /// lands so the new task starts with empty context." Pre-PRD-#76
     /// this was implemented TUI-side via close-then-create on the
-    /// pane controller (see `git show 2fc39c3:src/ui.rs::dispatch_delegate_events`).
+    /// pane controller (see `git show 2fc39c3:src/app/ui.rs::dispatch_delegate_events`).
     /// Post-PRD-#93 the daemon owns the PTYs, so the equivalent has
     /// to happen daemon-side — this method.
     ///
@@ -24515,7 +24563,7 @@ mod tests {
         ];
 
         for (key, expected, why) in matrix {
-            let frame = crate::ui::keyevent_to_bytes_for_test(&key)
+            let frame = crate::key_bytes::keyevent_to_bytes(&key)
                 .unwrap_or_else(|| panic!("production encoding for {key:?}"));
             // A fresh stream per row, then the same row again split at every
             // byte boundary: a client is free to deliver `ESC` and `CR` in two
@@ -26838,24 +26886,33 @@ mod spawn_tests {
         ));
         assert!(spawn_dirs(None, None).is_empty());
 
-        // `src` exists relative to the test's working directory, the crate root.
+        // `platform` exists relative to the test's working directory, the crate
+        // root, which is the repository's `src/`.
         let registry = Arc::new(AgentPtyRegistry::new());
         let id = registry
             .spawn_agent(SpawnOptions {
                 command: Some("sleep 30"),
-                cwd: Some("src"),
+                cwd: Some("platform"),
                 ..SpawnOptions::default()
             })
             .expect("spawn in a relative directory");
-        assert!(registry.dir_in_use(&here.join("src")));
-        assert!(registry.hold_dir_for_removal(&here.join("src")).is_none());
+        assert!(registry.dir_in_use(&here.join("platform")));
+        assert!(
+            registry
+                .hold_dir_for_removal(&here.join("platform"))
+                .is_none()
+        );
 
         // A relative cwd learned after the spawn is resolved the same way.
         registry
-            .set_agent_label(&id, None, Some("tests".to_string()))
+            .set_agent_label(&id, None, Some("telemetry".to_string()))
             .unwrap();
-        assert!(registry.dir_in_use(&here.join("tests")));
-        assert!(registry.hold_dir_for_removal(&here.join("tests")).is_none());
+        assert!(registry.dir_in_use(&here.join("telemetry")));
+        assert!(
+            registry
+                .hold_dir_for_removal(&here.join("telemetry"))
+                .is_none()
+        );
         registry.close_agent_confirmed(&id).unwrap();
         registry.shutdown_all();
     }
@@ -31499,7 +31556,7 @@ mod spawn_tests {
     #[spec("inbox/doorbell/055")]
     #[test]
     fn doorbell_055_recorded_launches_latch_at_any_split() {
-        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let base = std::path::Path::new(env!("DAD_REPO_ROOT")).join("tests/fixtures");
         for stem in [
             "codex-inbox/r5wake/codex-0.164.0-deck-tester-fresh-46x130",
             "codex-inbox/r5wake/codex-0.160.0-deck-tester-respawn-46x130",
@@ -32760,7 +32817,7 @@ mod spawn_tests {
         stem: &str,
         point: &str,
     ) -> (String, std::path::PathBuf, tempfile::TempDir) {
-        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let base = std::path::Path::new(env!("DAD_REPO_ROOT")).join("tests/fixtures");
         let bytes = std::fs::read(base.join(format!("{stem}.bin"))).unwrap();
         let index: serde_json::Value =
             serde_json::from_slice(&std::fs::read(base.join(format!("{stem}.json"))).unwrap())
@@ -32977,7 +33034,7 @@ mod spawn_tests {
         }
         assert!(typed_bytes().is_empty(), "typed into the hooks browser");
 
-        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let base = std::path::Path::new(env!("DAD_REPO_ROOT")).join("tests/fixtures");
         let bytes = std::fs::read(base.join(format!("{STEM}.bin"))).unwrap();
         let index: serde_json::Value =
             serde_json::from_slice(&std::fs::read(base.join(format!("{STEM}.json"))).unwrap())
@@ -33061,7 +33118,7 @@ mod spawn_tests {
         const STEM: &str = "codex-inbox/r5wake/codex-0.178.0-hooks-list-50x200";
         registry.set_doorbell_settle_for_test(Some(Duration::ZERO));
         let (id, typed, dir) = recorded_pane(registry, pane, AgentType::Codex, STEM, "list-again");
-        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let base = std::path::Path::new(env!("DAD_REPO_ROOT")).join("tests/fixtures");
         let bytes = std::fs::read(base.join(format!("{STEM}.bin"))).unwrap();
         let index: serde_json::Value =
             serde_json::from_slice(&std::fs::read(base.join(format!("{STEM}.json"))).unwrap())
@@ -33203,7 +33260,7 @@ mod spawn_tests {
         let registry = Arc::new(AgentPtyRegistry::new());
         let (id, typed, _dir) = codex_empty_composer(&registry, "pane-codex-rest-browser");
         let bus = Arc::clone(&registry.inner.lock().agents[&id].bus);
-        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let base = std::path::Path::new(env!("DAD_REPO_ROOT")).join("tests/fixtures");
         let browser =
             std::fs::read(base.join("codex-inbox/r5wake/codex-0.164.0-hooks-50x200.bin")).unwrap();
         let opened = Arc::new(AtomicBool::new(false));

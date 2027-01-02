@@ -4,7 +4,7 @@
  *
  * The TUI's card and this app's tile show the same badge, `QUESTION <age>`
  * (CLAUDE.md rule 22), so the age is written exactly as the TUI writes its
- * card's elapsed times: `format_elapsed` in `src/ui.rs`. Below a minute it is
+ * card's elapsed times: `format_elapsed` in `src/app/ui.rs`. Below a minute it is
  * seconds (`0s`, `3s`), below an hour minutes with any leftover seconds
  * (`1m`, `1m 30s`), and from an hour on hours with any leftover minutes
  * (`1h`, `1h 5m`, `26h 3m`) — there is no day unit. A start ahead of now
@@ -16,7 +16,7 @@ import type { PendingQuestionDto } from "./pendingQuestion";
 /** The badge's word, as the TUI card spells it. */
 const QUESTION_BADGE_WORD = "QUESTION";
 
-/** `format_elapsed` from `src/ui.rs`, for a span of whole seconds. */
+/** `format_elapsed` from `src/app/ui.rs`, for a span of whole seconds. */
 export function formatElapsedSeconds(totalSeconds: number): string {
   const total = Number.isFinite(totalSeconds) ? Math.max(0, Math.floor(totalSeconds)) : 0;
   if (total < 60) return `${total}s`;

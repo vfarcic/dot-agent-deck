@@ -375,9 +375,11 @@ pub const SYSTEM_DIR_VAR: &str = "DOT_AGENT_DECK_E2E_CODEX_SYSTEM_DIR";
 /// The directory Codex keeps its system files in, for a spawn whose variables
 /// `env` gives. A build with debug assertions or the `e2e` feature, as the
 /// tests run, takes [`SYSTEM_DIR_VAR`]'s, or one that isn't there: its answers
-/// don't depend on the machine's own.
+/// don't depend on the machine's own. So does a unit test in a release build.
 pub fn system_dir(env: impl Fn(&str) -> Option<OsString>) -> PathBuf {
-    if cfg!(any(test, feature = "e2e", debug_assertions)) {
+    if cfg!(any(test, feature = "e2e", debug_assertions))
+        || crate::unit_test_process::is_unit_test()
+    {
         return env(SYSTEM_DIR_VAR).map_or_else(
             || "/nonexistent/dot-agent-deck/etc-codex".into(),
             Into::into,
@@ -1255,15 +1257,15 @@ fn windows_launch(args: &[String], folder: &Path, variables: &[(OsString, OsStri
 /// One process of a Windows snapshot.
 #[cfg(any(test, windows))]
 #[derive(Debug, Clone)]
-pub(crate) struct Listed {
+pub struct Listed {
     pub(crate) pid: u32,
     /// The recorded parent, which may have ended since.
     pub(crate) parent: u32,
     /// The file name of its program, which the snapshot holds also for a
     /// process this user may not look into.
-    pub(crate) program: String,
+    pub program: String,
     /// When it started; `None` where Windows doesn't say.
-    pub(crate) started: Option<u64>,
+    pub started: Option<u64>,
 }
 
 /// The processes at or below `child` that run Codex on Windows, by the name of

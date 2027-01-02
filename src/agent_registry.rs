@@ -2,8 +2,8 @@
 //!
 //! Before this module, everything the deck knew about a specific agent lived in
 //! scattered `match AgentType` arms: detection in [`crate::event::AgentType::from_command`],
-//! the human label in the `Display` impl (`src/ui.rs`), the default authoring
-//! command as a lone `const` (`src/ui.rs`), and the install/materialize dispatch
+//! the human label in the `Display` impl (`src/app/ui.rs`), the default authoring
+//! command as a lone `const` (`src/app/ui.rs`), and the install/materialize dispatch
 //! spread across `main.rs` and `agent_pty.rs`. Adding an agent meant touching
 //! every one of those sites.
 //!
@@ -192,7 +192,7 @@ pub struct AgentSpec {
     /// Per-agent badge colour. Populated now as the single source of truth even
     /// though rendering coloured badges on cards is a later PRD #20 milestone.
     /// A named ANSI colour only (no absolute `Color::Rgb`), matching the
-    /// palette policy (`src/palette.rs`) so terminal themes can remap it.
+    /// palette policy (`src/app/palette.rs`) so terminal themes can remap it.
     pub badge_color: Color,
     /// PRD #20 finding #15: this agent's OWN integration handlers, so strategy
     /// dispatch resolves from the SPEC rather than a hardcoded incumbent module
@@ -3311,7 +3311,7 @@ pub fn installed_here(agent_type: &AgentType) -> bool {
 /// variant — including the neutral [`AgentType::None`] — maps to an entry, so
 /// callers never have to special-case the placeholder.
 pub fn spec(agent_type: &AgentType) -> &'static AgentSpec {
-    #[cfg(any(test, debug_assertions))]
+    #[cfg(any(test, debug_assertions, feature = "test-support"))]
     if let Some(spec) = without_resume_for_test::spec(agent_type) {
         return spec;
     }
@@ -3336,7 +3336,9 @@ fn shipped_spec(agent_type: &AgentType) -> &'static AgentSpec {
 /// over, holds a task it was sent, and says why. Tests of that name an agent
 /// here, for the calling thread with [`stand_in`](without_resume_for_test::stand_in)
 /// or for a process they start with [`ENV`](without_resume_for_test::ENV).
-#[cfg(any(test, debug_assertions))]
+/// `test-support` is for the upper crate's unit tests in a release build, where
+/// this crate has neither of the other two.
+#[cfg(any(test, debug_assertions, feature = "test-support"))]
 #[doc(hidden)]
 pub mod without_resume_for_test {
     use super::{ALL, AgentSpec, AgentType};
@@ -3446,7 +3448,7 @@ pub fn declarable_agent_names() -> Vec<&'static str> {
 /// type, matching case-insensitively against either the agent's human [`label`]
 /// (e.g. `type:codex`, `type:ClaudeCode`) or any of its detection basenames
 /// (e.g. `type:claude`). Returns `None` for an unrecognized or empty alias so
-/// the `/` filter (`src/ui.rs`) can treat `type:bogus` as "matches nothing".
+/// the `/` filter (`src/app/ui.rs`) can treat `type:bogus` as "matches nothing".
 ///
 /// Driven by [`ALL`] so every shipped agent is filterable and a future agent
 /// needs no new filter code — the neutral [`NONE`] placeholder is excluded (it
@@ -4502,7 +4504,7 @@ mod tests {
         assert_eq!(spec(&AgentType::Pi).label, "Pi");
         assert_eq!(spec(&AgentType::None).label, "No agent");
 
-        // And the `Display` impl (src/ui.rs) now reads through the registry, so
+        // And the `Display` impl (src/app/ui.rs) now reads through the registry, so
         // formatting an AgentType yields the same label.
         assert_eq!(format!("{}", AgentType::ClaudeCode), "ClaudeCode");
         assert_eq!(format!("{}", AgentType::OpenCode), "OpenCode");

@@ -333,7 +333,7 @@ fn command_for(program: &Path, args: &[OsString], line: &[u16]) -> io::Result<Co
 /// search path `path`. `None` also when Node is missing, for `cmd.exe` to say
 /// so. `wrap` asks the same, so npm's launcher is started the same way by both
 /// (PRD #2828).
-pub(crate) fn npm_starts(batch: &Path, path: Option<&OsStr>) -> Option<(PathBuf, Option<PathBuf>)> {
+pub fn npm_starts(batch: &Path, path: Option<&OsStr>) -> Option<(PathBuf, Option<PathBuf>)> {
     match npm_launcher(batch, path)? {
         NpmLauncher::Starts(program, script) => Some((program, script)),
         NpmLauncher::NoNode => None,
@@ -341,7 +341,7 @@ pub(crate) fn npm_starts(batch: &Path, path: Option<&OsStr>) -> Option<(PathBuf,
 }
 
 /// What a launcher npm wrote starts.
-pub(crate) enum NpmLauncher {
+pub enum NpmLauncher {
     /// A program, or Node with the script.
     Starts(PathBuf, Option<PathBuf>),
     /// Node, which is neither beside the launcher nor on the search path.
@@ -349,7 +349,7 @@ pub(crate) enum NpmLauncher {
 }
 
 /// Why npm's launcher at `batch` is not started ([`NpmLauncher::NoNode`]).
-pub(crate) fn no_node(batch: &Path) -> String {
+pub fn no_node(batch: &Path) -> String {
     format!(
         "{} needs Node.js, and no `node` is on the agent's PATH",
         crate::platform::shell::shown_folder(batch)
@@ -359,7 +359,7 @@ pub(crate) fn no_node(batch: &Path) -> String {
 /// Read the launcher npm wrote at `batch`, looking for Node beside it and then
 /// on `path`, the search path of what is started. `None` when it is no such
 /// launcher or its target is not there.
-pub(crate) fn npm_launcher(batch: &Path, path: Option<&OsStr>) -> Option<NpmLauncher> {
+pub fn npm_launcher(batch: &Path, path: Option<&OsStr>) -> Option<NpmLauncher> {
     const MOST: u64 = 4 * 1024;
     let text = super::read_up_to(batch, MOST)?;
     let target = npms_target(std::str::from_utf8(&text).ok()?)?;

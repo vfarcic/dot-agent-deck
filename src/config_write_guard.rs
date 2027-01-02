@@ -253,14 +253,14 @@ fn owned_roots(candidates: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Whether this process is a test: the lib's own unit-test binary, or a
+/// Whether this process is a test: a unit-test binary of either crate, or a
 /// process `cargo nextest` started (directly or as an ancestor whose
 /// environment was inherited). nextest sets `NEXTEST` and `NEXTEST_RUN_ID` for
 /// every test it runs, and nextest is what every test alias in
 /// `.cargo/config.toml` runs. Both are required (review S4): `NEXTEST` alone is
 /// a generic-looking name a user's shell can carry for unrelated reasons.
 fn running_under_test_runner() -> bool {
-    cfg!(test) || nextest_armed(|name| std::env::var_os(name))
+    crate::unit_test_process::is_unit_test() || nextest_armed(|name| std::env::var_os(name))
 }
 
 /// The nextest half of [`running_under_test_runner`], over an environment

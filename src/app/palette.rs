@@ -210,7 +210,7 @@ pub const SELECTED: Color = Color::Reset;
 
 /// Resolve a session status to its centralized border/badge role color. This
 /// is the single source of truth shared by the deck-card render path
-/// (`src/ui.rs`) and the embedded-pane render path (`src/terminal_widget.rs`),
+/// (`src/app/ui.rs`) and the embedded-pane render path (`src/app/terminal_widget.rs`),
 /// so a given state shows the same border color in both contexts.
 pub fn status_color(status: &SessionStatus) -> Color {
     match status {

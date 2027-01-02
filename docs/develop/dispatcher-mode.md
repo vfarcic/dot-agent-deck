@@ -63,7 +63,7 @@ What happens to the unit's task goes nowhere near the caller. The unit's inbox r
 
 **What this leaves open.** A task the unit never takes is invisible to the caller: it waits in the unit's inbox with the state on the unit's own card, the unit never reports, and the dispatcher waits for a completion that will not come. The fix that fits this design is a push, not a wait — route an undelivered task to the retained caller through `DispatchReturns` the way completion is routed. That is a separate change to the return edge, with its own fencing and wording questions.
 
-**Where the contract is stated**, each pinned against the value the daemon formats its message from so a reword cannot drift silently: `dispatch --help` (`dispatch_help_says_what_its_exit_status_asserts` in `src/main.rs`), the dispatcher seed (`dispatcher_seed_says_the_exit_status_is_not_the_outcome` in `src/ui.rs`), and the user page's *What "dispatched" actually tells you*.
+**Where the contract is stated**, each pinned against the value the daemon formats its message from so a reword cannot drift silently: `dispatch --help` (`dispatch_help_says_what_its_exit_status_asserts` in `src/main.rs`), the dispatcher seed (`dispatcher_seed_says_the_exit_status_is_not_the_outcome` in `src/app/ui.rs`), and the user page's *What "dispatched" actually tells you*.
 
 ## What the unit actually gets
 
@@ -88,7 +88,7 @@ Cleanup is keyed to the dispatched unit's own tab. Three defects lived here, eac
 2. The daemon **awaited worktree cleanup before answering** the close. On a worktree an agent has worked in, `git status --porcelain` is seconds, which blew the TUI's 5s `CTRL_W_STOP_TIMEOUT`. Cleanup now runs detached, after the response.
 3. A pane can carry **more than one session** — a placeholder plus the agent's own — and the close removed only the one its card was built from, leaving a ghost card badged `No agent`. Only reproduces when the command is **not inferable** as an agent (a `devbox run agent-<role>` launcher), because such a command is not wrapped and the agent's hooks arrive under an identity the reuse guard does not match. Fixed by `AppState::remove_sessions_for_pane`.
 
-The close dialog's "uncommitted changes, kept at <dir>" warning is a **forecast**: the unit is still running while the user reads it and can commit between the dialog and the close. So the status line reports the daemon's own post-cleanup verdict, measured with the agent reaped and delivered as `BroadcastMsg::WorktreeKept`, never the dialog's preview (issue #717; `Action::ConfirmCloseSelected` in `src/ui.rs`). Moved here from the user guide, which now states only what the user sees.
+The close dialog's "uncommitted changes, kept at <dir>" warning is a **forecast**: the unit is still running while the user reads it and can commit between the dialog and the close. So the status line reports the daemon's own post-cleanup verdict, measured with the agent reaped and delivered as `BroadcastMsg::WorktreeKept`, never the dialog's preview (issue #717; `Action::ConfirmCloseSelected` in `src/app/ui.rs`). Moved here from the user guide, which now states only what the user sees.
 
 Closing removes a recorded worktree keep-if-dirty, which is why a dirty worktree survives: this sibling's name was chosen by an LLM, so closing must not destroy uncommitted work. The close registry carries no removal policy since issue #222 removed scheduled issue dispatch, the one creator that recorded `Force`; `RemovalPolicy::Force` remains only for a failed dispatch's rollback and `worktree reclaim`.
 

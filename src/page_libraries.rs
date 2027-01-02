@@ -62,7 +62,9 @@ mod tests {
 
     #[test]
     fn every_version_is_exact_and_the_one_the_lockfile_installs() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = std::path::Path::new(
+            option_env!("DAD_REPO_ROOT").unwrap_or(env!("CARGO_MANIFEST_DIR")),
+        );
         // The other package that compiles this file is in `desktop/`.
         let lock = root.join("desktop/pnpm-lock.yaml");
         let lock = std::fs::read_to_string(lock).expect("the desktop app's lockfile");

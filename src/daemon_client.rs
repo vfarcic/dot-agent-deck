@@ -99,10 +99,7 @@ mod start_refusal_tests {
     /// refused start reads alike in both (CLAUDE.md rule 22).
     #[test]
     fn the_desktop_strips_the_same_labels() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/desktop/src/lib/startRefusal.ts"
-        );
+        let path = concat!(env!("DAD_REPO_ROOT"), "/desktop/src/lib/startRefusal.ts");
         let source = std::fs::read_to_string(path).expect("the desktop's copy");
         let list = source
             .split_once("const START_REFUSAL_LABELS = [")
@@ -1157,7 +1154,7 @@ pub enum RunNowOutcome {
 }
 
 /// The token of a run that started nothing. Its reply says why in `error`.
-pub(crate) const RUN_NOW_REFUSED: &str = "refused";
+pub const RUN_NOW_REFUSED: &str = "refused";
 
 /// What a successful `RunNow` reply says of the run.
 pub fn run_now_outcome(reply: &AttachResponse) -> RunNowOutcome {
@@ -6297,6 +6294,15 @@ pub(crate) async fn shutdown_over<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     }
 }
 
+/// Mirror the harness lock from `tests/daemon_protocol.rs`: `bind_socket`
+/// flips the process-global umask while binding, and a tempdir created
+/// inside that window inherits 0o600, breaking later binds. Hold this
+/// across tempdir+bind for any in-process attach server.
+#[cfg(all(any(test, feature = "test-support"), unix))]
+static BIND_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+// The scripted daemons below are offered to the upper crate's tests too.
+#[allow(clippy::items_after_test_module)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6485,13 +6491,6 @@ mod tests {
     use crate::daemon_protocol::{bind_attach_listener, serve_attach};
     #[cfg(unix)]
     use tokio::sync::broadcast;
-
-    /// Mirror the harness lock from `tests/daemon_protocol.rs`: `bind_socket`
-    /// flips the process-global umask while binding, and a tempdir created
-    /// inside that window inherits 0o600, breaking later binds. Hold this
-    /// across tempdir+bind for any in-process attach server.
-    #[cfg(unix)]
-    pub(super) static BIND_LOCK: Mutex<()> = Mutex::new(());
 
     #[cfg(unix)]
     async fn spawn_test_server() -> (TempDir, PathBuf, Arc<AgentPtyRegistry>) {
@@ -11622,8 +11621,8 @@ start = true
 /// connection is answered by the [`GateHello`] its index maps to, and every
 /// request that is not a `Hello` is recorded as `"<connection>:<op>"` — the
 /// pins' evidence of what reached which daemon.
-#[cfg(all(test, unix))]
-pub(crate) mod gate_fixture {
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub mod gate_fixture {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -11635,7 +11634,7 @@ pub(crate) mod gate_fixture {
 
     /// How one connection answers a `Hello`.
     #[derive(Clone, Copy, Debug)]
-    pub(crate) enum GateHello {
+    pub enum GateHello {
         /// An `ok` reply naming this protocol, advertising every capability
         /// (the follow-on included), and serving the follow-on — a daemon
         /// running this binary's protocol.
@@ -11657,12 +11656,12 @@ pub(crate) mod gate_fixture {
 
     /// The daemon process every [`GateDaemon`] `Hello` names — what a card
     /// learned from one carries (PRD #1666 part 2, G-fix6).
-    pub(crate) const GATE_FIXTURE_PROCESS: &str = "gate-fixture";
+    pub const GATE_FIXTURE_PROCESS: &str = "gate-fixture";
 
-    pub(crate) struct GateDaemon {
+    pub struct GateDaemon {
         _dir: tempfile::TempDir,
-        pub(crate) path: PathBuf,
-        pub(crate) recorded: Arc<Mutex<Vec<String>>>,
+        pub path: PathBuf,
+        pub recorded: Arc<Mutex<Vec<String>>>,
         unchecked: Arc<AtomicUsize>,
         server: tokio::task::JoinHandle<()>,
     }
@@ -11670,11 +11669,9 @@ pub(crate) mod gate_fixture {
     impl GateDaemon {
         /// Serve `plan(i)` on the `i`th connection (from 0). Records carry a
         /// `pane_id_env` of `pane` so a lookup by pane finds an agent.
-        pub(crate) fn spawn(plan: impl Fn(usize) -> GateHello + Send + Sync + 'static) -> Self {
+        pub fn spawn(plan: impl Fn(usize) -> GateHello + Send + Sync + 'static) -> Self {
             let (dir, path, listener) = {
-                let _g = super::tests::BIND_LOCK
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
+                let _g = super::BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
                 let dir = tempfile::tempdir().unwrap();
                 let path = dir.path().join("gate.sock");
                 let listener = bind_attach_listener(&path).expect("bind the scripted daemon");
@@ -11786,11 +11783,11 @@ pub(crate) mod gate_fixture {
             }
         }
 
-        pub(crate) fn recorded(&self) -> Vec<String> {
+        pub fn recorded(&self) -> Vec<String> {
             self.recorded.lock().unwrap().clone()
         }
 
-        pub(crate) fn unchecked_requests(&self) -> usize {
+        pub fn unchecked_requests(&self) -> usize {
             self.unchecked.load(Ordering::SeqCst)
         }
     }
@@ -12230,8 +12227,8 @@ mod protocol_gate_tests {
 /// when it was accepted, and every request that is not a `Hello` is recorded as
 /// `"<process>:<op>"`. Both processes answer for the agent `"1"` in pane
 /// `"pane-1"` with viewer `"v1"`, as two daemons counting from 1 would.
-#[cfg(all(test, unix))]
-pub(crate) mod restart_fixture {
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub mod restart_fixture {
     use std::collections::HashMap;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
@@ -12257,9 +12254,9 @@ pub(crate) mod restart_fixture {
         extra_agents: Vec<serde_json::Value>,
     }
 
-    pub(crate) struct RestartingDaemon {
+    pub struct RestartingDaemon {
         _dir: tempfile::TempDir,
-        pub(crate) path: PathBuf,
+        pub path: PathBuf,
         recorded: Arc<Mutex<Vec<String>>>,
         /// Every request but `hello`, as `(process, request)`.
         requests: Arc<Mutex<Vec<(&'static str, serde_json::Value)>>>,
@@ -12321,17 +12318,15 @@ pub(crate) mod restart_fixture {
     impl RestartingDaemon {
         /// List `records` too, beside `pane-1`, in every listing and
         /// snapshot from here on, so a test can attach more than one pane.
-        pub(crate) fn list_also(&self, records: Vec<serde_json::Value>) {
+        pub fn list_also(&self, records: Vec<serde_json::Value>) {
             self.script.lock().unwrap().extra_agents.extend(records);
         }
 
         /// Serve as the process `first` until told to restart. Call inside a
         /// tokio runtime.
-        pub(crate) fn spawn(first: &'static str) -> Self {
+        pub fn spawn(first: &'static str) -> Self {
             let (dir, path, listener) = {
-                let _g = super::tests::BIND_LOCK
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
+                let _g = super::BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
                 let dir = tempfile::tempdir().unwrap();
                 let path = dir.path().join("restart.sock");
                 let listener = bind_attach_listener(&path).expect("bind the scripted daemon");
@@ -12441,42 +12436,42 @@ pub(crate) mod restart_fixture {
         /// Connections accepted from now on wait, unanswered, until
         /// [`Self::release`]. This fixture answers one request per
         /// connection, so that is every answer asked for meanwhile.
-        pub(crate) fn hold(&self) {
+        pub fn hold(&self) {
             self.gate.send_replace(false);
         }
 
         /// Answer the connections [`Self::hold`] kept waiting, and every one
         /// after them.
-        pub(crate) fn release(&self) {
+        pub fn release(&self) {
             self.gate.send_replace(true);
         }
 
         /// The daemon restarts now: every connection accepted from here on is
         /// served by the process `next`.
-        pub(crate) fn restart_as(&self, next: &'static str) {
+        pub fn restart_as(&self, next: &'static str) {
             self.script.lock().unwrap().current = next;
         }
 
         /// The daemon restarts as `next` right after the current process
         /// serves `op`.
-        pub(crate) fn restart_after(&self, op: &'static str, next: &'static str) {
+        pub fn restart_after(&self, op: &'static str, next: &'static str) {
             self.script.lock().unwrap().restart_after = Some((op, next));
         }
 
         /// Every process leaves `capability` out of its `Hello` from now on,
         /// as a daemon from before it would.
-        pub(crate) fn withhold(&self, capability: &'static str) {
+        pub fn withhold(&self, capability: &'static str) {
             self.script.lock().unwrap().withheld.push(capability);
         }
 
-        pub(crate) fn config_generation(&self, reply: Option<AttachResponse>, silent: bool) {
+        pub fn config_generation(&self, reply: Option<AttachResponse>, silent: bool) {
             let mut script = self.script.lock().unwrap();
             script.generate_reply = reply;
             script.silent_generate = silent;
         }
 
         /// The ops `process` received, in order.
-        pub(crate) fn received_by(&self, process: &str) -> Vec<String> {
+        pub fn received_by(&self, process: &str) -> Vec<String> {
             let prefix = format!("{process}:");
             self.recorded
                 .lock()
@@ -12487,7 +12482,7 @@ pub(crate) mod restart_fixture {
         }
 
         /// The `op` requests `process` received, in order, whole.
-        pub(crate) fn requests_to(&self, process: &str, op: &str) -> Vec<serde_json::Value> {
+        pub fn requests_to(&self, process: &str, op: &str) -> Vec<serde_json::Value> {
             self.requests
                 .lock()
                 .unwrap()
@@ -12498,7 +12493,7 @@ pub(crate) mod restart_fixture {
         }
 
         /// How many `Hello`s `process` answered.
-        pub(crate) fn hellos(&self, process: &str) -> usize {
+        pub fn hellos(&self, process: &str) -> usize {
             self.script
                 .lock()
                 .unwrap()

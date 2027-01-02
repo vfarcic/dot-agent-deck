@@ -19,7 +19,7 @@
 //! M1-M3's handler-level suites.
 //!
 //! The bug, precisely: `surface_one_orchestration`'s idempotency guard
-//! (`src/ui.rs`) only checks whether the pane ids IN THIS SURFACE already
+//! (`src/app/ui.rs`) only checks whether the pane ids IN THIS SURFACE already
 //! belong to some tab. A `pane spawn` broadcast carries only the ONE
 //! newly-spawned role's (novel) pane id, so the guard is always `false` for
 //! it, and without `TabManager::orchestration_tab_index_for`'s growth check
@@ -229,7 +229,7 @@ fn spawn_005_pane_spawn_joins_the_already_open_orchestration_tab() {
 
     // Precondition: exactly Dashboard + this ONE orchestration tab. Tab
     // labels are joined by a bare `│` divider with no other occurrence on the
-    // one-row tab-bar strip (`render_tab_strip`, `src/ui.rs`), so counting
+    // one-row tab-bar strip (`render_tab_strip`, `src/app/ui.rs`), so counting
     // dividers on that row is an exact tab count, independent of what either
     // tab happens to be titled.
     let tab_bar_row_before = deck

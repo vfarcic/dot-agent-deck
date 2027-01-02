@@ -479,7 +479,7 @@ pub(crate) mod claim {
 
     /// An attempt's claim, and its conversation's for a restore, held until
     /// dropped.
-    pub(crate) struct Claims {
+    pub struct Claims {
         _held: Vec<One>,
     }
 
@@ -539,7 +539,7 @@ pub(crate) mod claim {
     /// `state_dir`. Refused `already-restoring` or `session-in-use` when
     /// another daemon holds either; `spawn-failed` when the directory cannot
     /// be opened or a lock cannot be taken for another reason.
-    pub(crate) fn take(
+    pub fn take(
         state_dir: &Path,
         attempt: &AttemptId,
         session: Option<&str>,
@@ -604,14 +604,14 @@ pub(crate) mod claim {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub(crate) struct Marker {
         /// The attempt whose restore or start over started the agent.
-        pub(crate) from: AttemptId,
+        pub from: AttemptId,
         /// The agent's own attempt, when the journal gave it one.
         #[serde(default)]
-        pub(crate) to: Option<AttemptId>,
+        pub to: Option<AttemptId>,
         /// Round 6: the pane the agent was to be started in, for the log
         /// only: a pane id is no launch's identity (round 7).
         #[serde(default)]
-        pub(crate) pane: Option<String>,
+        pub pane: Option<String>,
         /// Round 7: the launch nonce drawn before the spawn, which the
         /// agent's launch record carries
         /// ([`crate::launch_records::LaunchRecord::launch_nonce`]).
@@ -636,13 +636,13 @@ pub(crate) mod claim {
         pub(crate) boot: Option<String>,
         /// The conversations it may be writing to.
         #[serde(default)]
-        pub(crate) sessions: Vec<String>,
+        pub sessions: Vec<String>,
         /// Whether the one it is in is not known: then every conversation of
         /// agents of `kind` is fenced (`kind` not known: of every kind).
         #[serde(default)]
         pub(crate) unknown: bool,
         #[serde(default)]
-        pub(crate) kind: Option<AgentType>,
+        pub kind: Option<AgentType>,
     }
 
     impl Marker {
@@ -749,7 +749,7 @@ pub(crate) mod claim {
         /// directory that cannot be opened or listed, or a marker that
         /// cannot be opened, read or parsed, reads as one that fences every
         /// conversation, and is logged.
-        pub(crate) fn read(state_dir: &Path) -> Self {
+        pub fn read(state_dir: &Path) -> Self {
             let unreadable = |what: &str, error: &dyn std::fmt::Display| {
                 tracing::warn!(%error, what, "restore: a fence marker could not be read; every restore is refused until it can");
                 Markers {
@@ -2663,7 +2663,7 @@ async fn start_over_as(
 /// automatic restore did not start over, is refused. So is an agent that
 /// exited, whose task is no longer offered: the unit is listed in Interrupted
 /// work again, to be started over with it. Sending closes the unit's work.
-pub(crate) async fn send_saved_task(
+pub async fn send_saved_task(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
     agent_id: &str,
@@ -2929,7 +2929,7 @@ enum Started {
 
 /// Issue #3029: what a start whose agent waited at a question of its own came
 /// to.
-pub(crate) enum Ended {
+pub enum Ended {
     Back(RestoredAgent),
     Refused(RestoreRefused),
 }
@@ -2946,10 +2946,7 @@ impl Late {
     }
 
     /// Where the end of `attempt`'s start is sent.
-    pub(crate) fn take(
-        &self,
-        attempt: &AttemptId,
-    ) -> Option<tokio::sync::oneshot::Receiver<Ended>> {
+    pub fn take(&self, attempt: &AttemptId) -> Option<tokio::sync::oneshot::Receiver<Ended>> {
         let mut late = self.0.lock().unwrap_or_else(|e| e.into_inner());
         late.remove(attempt)
     }

@@ -8,7 +8,7 @@ import type { IDisposable, Terminal } from "@xterm/xterm";
  * hides that cursor, which then stays wherever the last draw ended, often the
  * last column, and paints one of its own: one cell in inverse video. So while
  * the terminal's cursor is hidden, the painted one is where the text goes. The
- * TUI applies the same rule (`src/painted_cursor.rs`).
+ * TUI applies the same rule (`src/app/painted_cursor.rs`).
  *
  * Text composed near the right edge ran past it, and the browser then scrolled
  * the pane sideways to show the input's caret, whatever the agent. So the text

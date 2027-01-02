@@ -2,10 +2,10 @@
 //! (issue #945).
 //!
 //! The slug `vfarcic/dot-agent-deck` used to be spelled out at seven sites
-//! across `src/version.rs`, `src/remote.rs` and `src/ui.rs`: the release feed,
+//! across `src/version.rs`, `src/remote.rs` and `src/app/ui.rs`: the release feed,
 //! the binary download base, two copies of a "star the repo" block, and the
 //! star prompt's own popup line. A fork had to patch all seven and re-patch
-//! whichever of them upstream happened to move — `src/ui.rs` in particular
+//! whichever of them upstream happened to move — `src/app/ui.rs` in particular
 //! churns constantly. All seven now derive from the one literal at the bottom
 //! of this file, so re-pointing a build at another repository is a single edit
 //! in a file upstream has no further reason to touch.
@@ -23,7 +23,7 @@
 //! [`crate::remote::RELEASE_BASE`]'s call sites and `version.rs` already
 //! expect, while the slug itself appears exactly once outside `#[cfg(test)]`
 //! code. The other occurrences under `src/` — the rest of this file's test
-//! module, and two in `src/ui.rs`'s — are byte-identity expectations that a
+//! module, and two in `src/app/ui.rs`'s — are byte-identity expectations that a
 //! fork does not need to touch: they skip once the seam moves.
 //!
 //! Scope: this covers the repo identity compiled into the **binary**. The slug

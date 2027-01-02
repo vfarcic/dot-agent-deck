@@ -1190,20 +1190,17 @@ dependencies = [
 name = "dot-agent-deck"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "arboard",
  "bytes",
  "chrono",
  "clap",
- "cron",
  "crossterm",
  "ctor",
- "dirs",
+ "dot-agent-deck-core",
  "dot-agent-deck-test-harness",
  "futures-util",
  "getrandom 0.4.4",
  "insta",
- "jiff",
  "libc",
  "open",
  "portable-pty",
@@ -1224,6 +1221,47 @@ dependencies = [
  "tokio",
  "tokio-test",
  "toml",
+ "tracing",
+ "tracing-subscriber",
+ "unicode-width",
+ "vt100",
+ "windows 0.101.0",
+ "windows-sys 0.101.0",
+ "xtask-docs",
+ "xtask-screenshots",
+]
+
+[[package]]
+name = "dot-agent-deck-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "cron",
+ "crossterm",
+ "ctor",
+ "dirs",
+ "futures-util",
+ "getrandom 0.4.4",
+ "insta",
+ "jiff",
+ "libc",
+ "portable-pty",
+ "ratatui",
+ "regex",
+ "reqwest",
+ "semver",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "sha2 0.11.3",
+ "shlex",
+ "spec",
+ "tempfile",
+ "thiserror 2.0.31",
+ "tokio",
+ "tokio-test",
+ "toml",
  "toml_edit",
  "tracing",
  "tracing-subscriber",
@@ -1232,8 +1270,6 @@ dependencies = [
  "vte",
  "windows 0.101.0",
  "windows-sys 0.101.0",
- "xtask-docs",
- "xtask-screenshots",
 ]
 
 [[package]]

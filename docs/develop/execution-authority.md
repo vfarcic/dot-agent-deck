@@ -22,8 +22,8 @@ The deck has exactly one principal, the OS user the daemon runs as. Every agent,
 - **Loading.** `load_project_config(dir)` reads `dir/.dot-agent-deck.toml` with no trust check, size cap or validation (`src/project_config.rs:1033-1061`). Only the `[features]` lookup walks up from the launch directory, stopping at the first regular file owned by the current uid (`src/config.rs:1782-1830`). A repository you cloned is owned by you, so that ownership check does not separate a cloned repository from your own.
 - **Execution.** A role's `command` is a free string run as `<$SHELL> -c <command>` when it contains whitespace, or exec'd directly when it is one word (`src/agent_pty.rs:1736-1743`, `src/platform/shell.rs:30-41`). `validate_config` runs only in `dot-agent-deck validate` (`src/main.rs:2493`), never before a spawn.
 - **When it runs**, with no prompt, preview or allowlist at any of these points:
-  - choosing an orchestration in the New Agent form (TUI or desktop), which spawns every role (`src/tab.rs:803-831`); the desktop is never sent the commands at all (`src/event.rs:2493-2508`);
-  - session restore at startup, which re-reads the config and checks role *names* and the directory, not commands (`src/ui.rs:11749-11826`);
+  - choosing an orchestration in the New Agent form (TUI or desktop), which spawns every role (`src/app/tab.rs:803-831`); the desktop is never sent the commands at all (`src/event.rs:2493-2508`);
+  - session restore at startup, which re-reads the config and checks role *names* and the directory, not commands (`src/app/ui.rs:11749-11826`);
   - every delegate to a `clear = true` role, restart-role and spawn-role, each of which re-reads the file (`src/state.rs:5099-5111`, `5858-5914`);
   - every scheduled fire, where the target directory's orchestration wins over the task's own command (`src/spawn.rs:492-510`);
   - every issue-dispatch fire, which spawns roles from the config on the **remote repository's default branch** after `gh repo clone` and `git pull --ff-only` (`src/issue_dispatch_run.rs:1049-1075`, `1253-1287`), and runs that branch's `devbox` warm-up first (`src/issue_dispatch_run.rs:2448-2456`).

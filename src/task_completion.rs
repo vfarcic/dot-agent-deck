@@ -97,7 +97,7 @@ pub(crate) const FAULT_AFTER_HANDOVER: &str = "work-done-after-handover";
 /// ([`crate::spawn::PAUSE_DISPATCH_SEED`]) read them. Built only with the
 /// `e2e` feature.
 #[cfg(feature = "e2e")]
-pub(crate) mod e2e_seams {
+pub mod e2e_seams {
     use std::time::Duration;
 
     const VAR: &str = "DOT_AGENT_DECK_TEST_WORK_DONE_PAUSE_DIR";
@@ -125,7 +125,7 @@ pub(crate) mod e2e_seams {
         crate::doorbell::test_control_dir(VAR)
     }
 
-    pub(crate) async fn pause(name: &str) {
+    pub async fn pause(name: &str) {
         let Some(root) = root(name) else {
             return;
         };

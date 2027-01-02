@@ -9,7 +9,7 @@ dot-agent-deck is a control plane over **external** agent processes: it spawns t
 The agent set is a **curated, compiled-in registry** ([`src/agent_registry.rs`](../../src/agent_registry.rs)) plus a **small finite set of integration strategies**. Two deliberate consequences follow:
 
 - **Runtime / user extensibility is an explicit non-goal.** There is no config knob, no `agent_type` free-form string, and no drop-in plugin directory that lets an end user add an agent without a code change. Every change to dot-agent-deck ships in a release anyway, so requiring a recompile to add an agent costs nothing we weren't already paying — and it buys a typed identity ([`AgentType`](../../src/event.rs)) that the compiler can check everywhere.
-- **Adding an agent is centralisation, not destructuring.** Before the registry, each agent's data — its label, its detection pattern, its default command, its colour, which install mechanism it used — was scattered across `match AgentType` arms in `src/event.rs`, `src/ui.rs`, and the install/materialize modules. The registry pulls all of that into **one cohesive [`AgentSpec`] entry per agent**. The identity stays typed; the win is that the per-agent facts live in exactly one place.
+- **Adding an agent is centralisation, not destructuring.** Before the registry, each agent's data — its label, its detection pattern, its default command, its colour, which install mechanism it used — was scattered across `match AgentType` arms in `src/event.rs`, `src/app/ui.rs`, and the install/materialize modules. The registry pulls all of that into **one cohesive [`AgentSpec`] entry per agent**. The identity stays typed; the win is that the per-agent facts live in exactly one place.
 
 So the two shapes of "add an agent" are:
 
@@ -83,7 +83,7 @@ Then add it to the `ALL` slice so detection, startup dispatch, badges, and the t
 pub static ALL: &[&AgentSpec] = &[&CLAUDE_CODE, &OPEN_CODE, &PI, &CODEX];
 ```
 
-…and add its arm to `spec()` so the lookup stays total over every variant. That is the whole registry change. Detection (`detect_from_basename`), the `Display` label (`src/ui.rs` reads `spec(self).label`), the default command, the badge colour, and the `type:` filter alias (`resolve_type_alias`) are now *derived* from this one entry — there are no other sites to edit for those.
+…and add its arm to `spec()` so the lookup stays total over every variant. That is the whole registry change. Detection (`detect_from_basename`), the `Display` label (`src/app/ui.rs` reads `spec(self).label`), the default command, the badge colour, and the `type:` filter alias (`resolve_type_alias`) are now *derived* from this one entry — there are no other sites to edit for those.
 
 ### 3. Wire the integration strategy
 
@@ -190,9 +190,9 @@ When the dashboard *does* deliver input, the send path returns an honest [`SendR
 
 ### 5. Badge colour + what comes for free
 
-Set `badge_color` on the registry entry to a **named ANSI colour** (e.g. `Color::LightYellow`) — never an absolute `Color::Rgb`, so terminal themes can remap it, matching the palette policy in [`src/palette.rs`](../../src/palette.rs). Pick one not already used by another agent (Claude `LightMagenta`, OpenCode `LightGreen`, Pi `LightCyan`, Codex `LightYellow`), and never the neutral `DarkGray` reserved for the "No agent" placeholder.
+Set `badge_color` on the registry entry to a **named ANSI colour** (e.g. `Color::LightYellow`) — never an absolute `Color::Rgb`, so terminal themes can remap it, matching the palette policy in [`src/app/palette.rs`](../../src/app/palette.rs). Pick one not already used by another agent (Claude `LightMagenta`, OpenCode `LightGreen`, Pi `LightCyan`, Codex `LightYellow`), and never the neutral `DarkGray` reserved for the "No agent" placeholder.
 
-Because the card renderer reads `agent_registry::spec(&session.agent_type).badge_color` and the label from the same entry, the coloured type badge appears with **no `src/ui.rs` change**. Two more things also come for free from the registry:
+Because the card renderer reads `agent_registry::spec(&session.agent_type).badge_color` and the label from the same entry, the coloured type badge appears with **no `src/app/ui.rs` change**. Two more things also come for free from the registry:
 
 - **The `type:` filter.** The `/` search parses `type:<alias>` tokens and resolves them through `resolve_type_alias`, which matches case-insensitively against every entry's label *or* any detection basename. So `type:codex` works the moment the registry entry exists — no filter code to touch.
 - **New-agent default-command wrapping.** At the TUI new-agent spawn seam, `wrap::wrap_launch_command` rewrites a bare command into `dot-agent-deck wrap --agent <basename> -- <command>` **iff** the resolved agent's strategy is `Wrapper` (idempotent, so a restore never double-wraps). A Wrapper-strategy agent is therefore launched under the wrapper automatically, driven entirely by the registry `strategy` field.

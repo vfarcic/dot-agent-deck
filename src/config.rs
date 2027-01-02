@@ -1022,7 +1022,7 @@ fn nearest_config_folder_verdict(
 /// temp file it made and does exactly what `std::fs::write` did, without the
 /// protection. Any other failure (the write, the sync, a full disk) leaves the
 /// old file as it was and is reported.
-pub(crate) fn write_config_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_config_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     write_config_atomically_with(path, bytes, |file, bytes| {
         use std::io::Write as _;
         file.write_all(bytes)?;
@@ -1194,7 +1194,7 @@ pub(crate) struct FileStamp {
 }
 
 impl FileStamp {
-    pub(crate) fn of(meta: &std::fs::Metadata) -> Self {
+    pub fn of(meta: &std::fs::Metadata) -> Self {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt as _;
@@ -1232,7 +1232,7 @@ pub(crate) struct FileIdentity {
 }
 
 impl FileIdentity {
-    pub(crate) fn of(meta: &std::fs::Metadata) -> Self {
+    pub fn of(meta: &std::fs::Metadata) -> Self {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt as _;
@@ -1383,7 +1383,7 @@ pub(crate) enum ConfigLockProblem {
 pub(crate) struct LockFileFacts {
     pub(crate) regular: bool,
     pub(crate) uid: u32,
-    pub(crate) mode: u32,
+    pub mode: u32,
     pub(crate) nlink: u64,
 }
 
@@ -2155,7 +2155,7 @@ fn config_path() -> PathBuf {
     config_dir().join("config.toml")
 }
 
-pub(crate) fn session_path() -> PathBuf {
+pub fn session_path() -> PathBuf {
     if let Ok(dir) = std::env::var("DOT_AGENT_DECK_SESSION") {
         return PathBuf::from(dir);
     }
@@ -3056,7 +3056,7 @@ fn read_star_prompt(path: &Path) -> StarPromptRead {
 /// The launch count in the star reminder's file at `path`, or `None` when
 /// there is no readable file there. Quiet: PRD #2905's What's new reads it as
 /// a sign that an earlier version ran (`whats_new::earlier_version_ran`).
-pub(crate) fn star_prompt_launch_count(path: &Path) -> Option<u64> {
+pub fn star_prompt_launch_count(path: &Path) -> Option<u64> {
     match read_star_prompt(path) {
         StarPromptRead::State(state) => Some(state.launch_count),
         StarPromptRead::Missing | StarPromptRead::Unreadable(_) => None,
@@ -3224,7 +3224,7 @@ fn lock_star_prompt(
 /// The lock [`lock_star_prompt`] describes, for any reminder state shared by
 /// the two clients: `default_name` names the sidecar when `path` has no file
 /// name, `what` names the state in the error, and `wait` bounds the wait.
-pub(crate) fn lock_reminder_state(
+pub fn lock_reminder_state(
     path: &Path,
     default_name: &str,
     what: &str,
@@ -3693,7 +3693,7 @@ pub(crate) fn give_file_the_group_new_files_get(file: &Path) {
 /// `XDG_STATE_HOME` / `HOME`. Rust runs unit tests in parallel and these are
 /// process-global, so any test that wants to observe a specific value of
 /// `state_dir()` must hold this lock for the duration of its env-var fiddling.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub static STATE_DIR_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Serializes tests that mutate `DOT_AGENT_DECK_CONFIG_GEN_STATE` or call
@@ -3752,7 +3752,7 @@ pub(crate) fn dirs_home() -> PathBuf {
 ///
 /// Each per-file `DOT_AGENT_DECK_*` override is checked by its own resolver
 /// *before* this is called, so overrides stay authoritative.
-pub(crate) fn config_dir() -> PathBuf {
+pub fn config_dir() -> PathBuf {
     crate::platform::paths::config_dir()
 }
 

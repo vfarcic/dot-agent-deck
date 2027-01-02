@@ -1332,7 +1332,7 @@ fn restore_014_recognized_agent_is_idle_before_first_hook() {
     // `OpenCode · restored-open…` — a full-name match on this line cannot
     // succeed. That is what silently broke here when the type badge landed
     // (#217, one day after this test): the behaviour stayed correct while the
-    // predicate stopped matching. `src/ui.rs` documents `<type> · …` as the
+    // predicate stopped matching. `src/app/ui.rs` documents `<type> · …` as the
     // shape callers match on, so it is the stable thing to assert; the
     // `wait_for_string` above already proved the restored name is on screen, and
     // the unrecognized state this guards against renders the badge as

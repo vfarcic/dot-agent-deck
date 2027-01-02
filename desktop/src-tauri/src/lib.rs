@@ -817,7 +817,7 @@ const ON_DEMAND_ORCHESTRATION_UNSUPPORTED: &str = "This daemon predates on-deman
 /// from the role's config — sending any of them is refused.
 ///
 /// What the request does carry is the TUI's role-spawn identity
-/// (`src/tab.rs`): the role name as the pane name and membership role, its start
+/// (`src/app/tab.rs`): the role name as the pane name and membership role, its start
 /// marker, its index, the orchestration and its directory, ONE orchestration id
 /// shared by every role, and the run's title — which, like the TUI's, is absent
 /// when the Name is empty so the tab falls back to the orchestration's name.

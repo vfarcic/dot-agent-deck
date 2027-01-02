@@ -755,14 +755,11 @@ impl TrustStore {
         if let Some(dir) = PROCESS_STATE_DIR.get() {
             return TrustStore::at(dir.clone());
         }
-        #[cfg(test)]
-        {
-            TrustStore::at(test_state_dir())
+        #[cfg(any(test, feature = "test-support"))]
+        if crate::unit_test_process::is_unit_test() {
+            return TrustStore::at(test_state_dir());
         }
-        #[cfg(not(test))]
-        {
-            TrustStore::at(crate::config::state_dir())
-        }
+        TrustStore::at(crate::config::state_dir())
     }
 
     /// Point [`Self::default_location`] — and [`crate::schedule_outcome`]'s
@@ -917,7 +914,7 @@ pub(crate) fn lock_named(dir: &TrustedDir, name: &str) -> io::Result<std::fs::Fi
     Ok(file)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_state_dir() -> PathBuf {
     static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
     DIR.get_or_init(|| crate::test_temp::tempdir().expect("a private trust-store directory"))
@@ -1275,7 +1272,7 @@ pub fn verdict_phrase(verdict: &TrustVerdict) -> Option<String> {
 }
 
 /// `path` as a user knows it, without the prefix Windows' canonical paths carry.
-pub(crate) fn plain(path: &Path) -> String {
+pub fn plain(path: &Path) -> String {
     crate::platform::paths::without_verbatim_prefix(&path.to_string_lossy()).into_owned()
 }
 
@@ -1807,11 +1804,8 @@ pub(crate) fn approve_all_for_test(config_dir: &Path) {
 /// project of `config_dir` in the unit-test process's own store — for a UI
 /// fixture whose orchestration is never written to disk and whose subject is
 /// not the gate.
-#[cfg(test)]
-pub(crate) fn approve_orchestration_for_test(
-    config_dir: &Path,
-    orchestration: &OrchestrationConfig,
-) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn approve_orchestration_for_test(config_dir: &Path, orchestration: &OrchestrationConfig) {
     let project = project_identity(config_dir).unwrap_or_else(|_| config_dir.to_path_buf());
     TrustStore::default_location()
         .update(|approvals| {

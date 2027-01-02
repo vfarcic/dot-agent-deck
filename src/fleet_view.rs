@@ -1590,7 +1590,7 @@ fn in_ranges(c: char, ranges: &[(u32, u32)]) -> bool {
 }
 
 /// Whether `c` is refused wherever it appears ([`REFUSED_RANGES`]).
-pub(crate) fn always_refused(c: char) -> bool {
+pub fn always_refused(c: char) -> bool {
     in_ranges(c, REFUSED_RANGES)
 }
 
@@ -1604,7 +1604,7 @@ fn is_selector(c: char) -> bool {
 
 /// A character that shows something of its own: not whitespace, not refused,
 /// and neither a joiner nor a variation selector.
-pub(crate) fn visible(c: char) -> bool {
+pub fn visible(c: char) -> bool {
     !in_ranges(c, WHITESPACE_RANGES) && !always_refused(c) && !is_joiner(c) && !is_selector(c)
 }
 

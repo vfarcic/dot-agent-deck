@@ -78,7 +78,8 @@ mod tests {
     /// cursor is in the status row's last column, the painted one in the box.
     #[test]
     fn claude_codes_cursor_in_a_windows_pane_is_found() {
-        let bytes = include_bytes!("../tests/fixtures/claude-inbox/conpty/resize/claude-turn.bin");
+        let bytes =
+            include_bytes!("../../tests/fixtures/claude-inbox/conpty/resize/claude-turn.bin");
         let mut parser = crate::vt_grid::parser(40, 110, 0);
         parser.process(bytes);
         assert_eq!(parser.screen().cursor_position(), (39, 109));

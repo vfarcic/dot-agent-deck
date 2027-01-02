@@ -1684,7 +1684,7 @@ struct PipeShared {
 }
 
 impl PipeReader {
-    pub(crate) fn spawn<R>(pipe: R, cap: Option<usize>) -> Self
+    pub fn spawn<R>(pipe: R, cap: Option<usize>) -> Self
     where
         R: std::io::Read + PipeFd + Send + 'static,
     {
@@ -1720,7 +1720,7 @@ impl PipeReader {
     }
 
     /// What this stream delivered so far.
-    pub(crate) fn take(self) -> Vec<u8> {
+    pub fn take(self) -> Vec<u8> {
         let mut buf = self
             .shared
             .buf
@@ -1841,7 +1841,7 @@ fn feed_pipe<W: std::io::Write + PipeFd>(
 
 /// Which readiness [`PipeFd::wait_ready`] waits for.
 #[derive(Clone, Copy)]
-pub(crate) enum Ready {
+pub enum Ready {
     Readable,
     Writable,
 }
@@ -1849,7 +1849,7 @@ pub(crate) enum Ready {
 /// The two things [`drain_pipe`] and [`feed_pipe`] need from a pipe beyond
 /// `Read`/`Write`, which only Unix can provide; elsewhere both are no-ops and
 /// the read or write blocks.
-pub(crate) trait PipeFd {
+pub trait PipeFd {
     /// Switch this end to non-blocking. `false` when that failed or is not
     /// supported, in which case reads and writes block.
     fn set_nonblocking(&self) -> bool;
@@ -5603,7 +5603,7 @@ pub(crate) mod homebrew_remote_tests {
 
     /// Where the remote's `brew` can be found.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub(crate) enum BrewAt {
+    pub enum BrewAt {
         /// On the `PATH` of the non-interactive shell.
         OnPath,
         /// Only at its prefix — the usual macOS case, where Homebrew puts
@@ -5618,7 +5618,7 @@ pub(crate) mod homebrew_remote_tests {
     /// `rewrites` points each of the production [`HOMEBREW_PREFIXES`] at a
     /// sandbox path, so neither a Homebrew on the machine running the tests
     /// nor its absence can change an answer.
-    pub(crate) struct SandboxShell {
+    pub struct SandboxShell {
         home: PathBuf,
         path: String,
         rewrites: Vec<(String, String)>,
@@ -5674,9 +5674,9 @@ pub(crate) mod homebrew_remote_tests {
     }
 
     /// What the remote has installed before the flow under test runs.
-    pub(crate) struct Fixture {
+    pub struct Fixture {
         /// Version Homebrew has installed, if any.
-        pub(crate) brew: Option<&'static str>,
+        pub brew: Option<&'static str>,
         /// Version of a copy at `~/.local/bin`, if any.
         pub(crate) local_bin: Option<&'static str>,
         /// What `brew upgrade` lands, and what the release download writes.
@@ -5685,7 +5685,7 @@ pub(crate) mod homebrew_remote_tests {
         pub(crate) brew_upgrade_fails: bool,
     }
 
-    pub(crate) struct Remote {
+    pub struct Remote {
         _dir: tempfile::TempDir,
         root: PathBuf,
         home: PathBuf,
@@ -5695,7 +5695,7 @@ pub(crate) mod homebrew_remote_tests {
     }
 
     impl Remote {
-        pub(crate) fn new(fixture: Fixture) -> Self {
+        pub fn new(fixture: Fixture) -> Self {
             let dir = tempfile::tempdir().expect("tempdir");
             let root = dir.path().canonicalize().unwrap();
             let home = root.join("home");
@@ -5758,7 +5758,7 @@ pub(crate) mod homebrew_remote_tests {
             }
         }
 
-        pub(crate) fn shell(&self, brew_at: BrewAt) -> SandboxShell {
+        pub fn shell(&self, brew_at: BrewAt) -> SandboxShell {
             let mut path = format!("{}:/usr/bin:/bin", self.root.join("stubs").display());
             if brew_at == BrewAt::OnPath {
                 path = format!("{}:{path}", self.brew_prefix.join("bin").display());
@@ -5828,7 +5828,7 @@ pub(crate) mod homebrew_remote_tests {
             .unwrap();
         }
 
-        pub(crate) fn entry(&self) -> RemoteEntry {
+        pub fn entry(&self) -> RemoteEntry {
             RemotesFile::load(&self.registry).unwrap().remotes[0].clone()
         }
 

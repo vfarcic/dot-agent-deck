@@ -108,7 +108,7 @@ pub(crate) fn escape_multiline_for_terminal(s: &str) -> String {
 ///
 /// **Sanitising at the `Display` impl rather than at each producer is the
 /// point**, exactly as issue #576 concluded for `session_warnings`
-/// (`flush_session_warnings`, `src/ui.rs`). There are a dozen `ValidationIssue`
+/// (`flush_session_warnings`, `src/app/ui.rs`). There are a dozen `ValidationIssue`
 /// construction sites today and they only grow; per-producer escaping means
 /// every future one must remember, while one seam at the single consumer covers
 /// them all by construction and cannot be forgotten by a later addition. So
@@ -179,7 +179,7 @@ pub(crate) fn bound_chars(s: &str, max: usize) -> std::borrow::Cow<'_, str> {
 /// deliberately not escaped: nothing parses this output back, and doubling it
 /// would cost real legibility on the messages that quote a Windows path or a
 /// regex.
-pub(crate) fn escape_for_terminal(s: &str) -> std::borrow::Cow<'_, str> {
+pub fn escape_for_terminal(s: &str) -> std::borrow::Cow<'_, str> {
     if !s.chars().any(needs_escape) {
         return std::borrow::Cow::Borrowed(s);
     }
@@ -223,7 +223,7 @@ pub(crate) fn escape_field_for_log(value: &str, max_chars: usize) -> String {
 /// enumerates the swept class in one command. A site that needs a DIFFERENT
 /// bound calls [`escape_field_for_log`] directly and says why there;
 /// `crate::daemon`'s raw hook line is the one that does.
-pub(crate) fn escape_id_for_log(value: &str) -> String {
+pub fn escape_id_for_log(value: &str) -> String {
     escape_field_for_log(value, MAX_QUOTED_VALUE_CHARS)
 }
 

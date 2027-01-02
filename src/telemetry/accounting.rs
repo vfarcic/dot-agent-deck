@@ -2195,7 +2195,7 @@ pub(crate) enum OptScalar {
 
 impl OptScalar {
     /// A non-negative whole number, as a count.
-    pub(crate) fn count(&self) -> Option<u64> {
+    pub fn count(&self) -> Option<u64> {
         match *self {
             OptScalar::U64(v) => Some(v),
             OptScalar::I64(v) => u64::try_from(v).ok(),
@@ -2216,7 +2216,7 @@ impl OptScalar {
         }
     }
 
-    pub(crate) fn as_str(&self) -> Option<&str> {
+    pub fn as_str(&self) -> Option<&str> {
         match self {
             OptScalar::Str(v) => Some(v),
             _ => None,

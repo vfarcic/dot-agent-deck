@@ -207,7 +207,7 @@ mod tests {
     #[test]
     fn a_pane_with_a_visible_cursor_is_taken_after_each_size_change() {
         use super::super::{EdgeReason, EvidenceState};
-        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        let folder = std::path::Path::new(env!("DAD_REPO_ROOT"))
             .join("tests/fixtures/claude-inbox/conpty/resize");
         let bytes = std::fs::read(folder.join("claude-empty.bin")).unwrap();
         let told: serde_json::Value =
@@ -260,7 +260,7 @@ mod tests {
     #[test]
     fn no_recording_of_an_agent_on_a_unix_pty_holds_a_sweep() {
         let mut folders =
-            vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")];
+            vec![std::path::PathBuf::from(env!("DAD_REPO_ROOT")).join("tests/fixtures")];
         let (mut read, mut sweeping) = (0, Vec::new());
         while let Some(folder) = folders.pop() {
             for entry in std::fs::read_dir(&folder).unwrap() {

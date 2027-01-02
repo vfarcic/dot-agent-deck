@@ -25,7 +25,7 @@
 //!   - Every `#[spec("…")]`-annotated test fn under `tests/` AND `src/`
 //!     (parsed via `syn` for fn name, doc comments, and statement-level
 //!     method calls on the harness builder / handle). PRD #83 added
-//!     per-tab-selection unit tests in `src/tab.rs`, so the library
+//!     per-tab-selection unit tests in `src/app/tab.rs`, so the library
 //!     crate is walked too.
 //!
 //! Output:
@@ -57,7 +57,7 @@ pub struct DocsConfig {
     pub catalog_path: PathBuf,
     pub tests_dir: PathBuf,
     /// PRD #83: `#[spec]` tests also live in the library crate
-    /// (e.g. `src/tab.rs` unit/integration tests), so the generator
+    /// (e.g. `src/app/tab.rs` unit/integration tests), so the generator
     /// walks `src/` in addition to `tests/`.
     pub src_dir: PathBuf,
     /// `.dot-agent-deck/recordings` — parent of every per-test
@@ -119,7 +119,7 @@ pub struct DiscoveredTest {
 pub fn generate_all(config: &DocsConfig) -> Result<Vec<GeneratedDoc>, String> {
     let catalog = parse_catalog(&config.catalog_path)?;
     let mut tests = discover_tests(&config.tests_dir)?;
-    // PRD #83: library-crate `#[spec]` tests (e.g. `src/tab.rs`) are
+    // PRD #83: library-crate `#[spec]` tests (e.g. `src/app/tab.rs`) are
     // discovered too.
     tests.extend(discover_tests(&config.src_dir)?);
     tests.sort_by(|a, b| a.spec_id.cmp(&b.spec_id));

@@ -47,7 +47,7 @@ impl SandboxIds {
     /// What the text of a `cap_sid` file records for single folders. `None` for
     /// a text that is not one; the form of Codex before 2026, one identifier
     /// for every folder, records none.
-    pub(crate) fn parse(text: &str) -> Option<Self> {
+    pub fn parse(text: &str) -> Option<Self> {
         let recorded: Recorded = serde_json::from_str(text.trim()).ok()?;
         let all = recorded
             .workspace_by_cwd

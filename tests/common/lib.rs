@@ -5074,7 +5074,7 @@ pub struct BorderWeight {
 /// Every border weight a rendered box may use, in ratatui `BorderType` order.
 ///
 /// The product paints only `Plain` and `Thick` today — `card_border_glyph`
-/// (`src/ui.rs`) and `TerminalWidget::render` (`src/terminal_widget.rs`) both
+/// (`src/app/ui.rs`) and `TerminalWidget::render` (`src/app/terminal_widget.rs`) both
 /// return exactly those two, and `BorderType::Double` appears nowhere in
 /// `src/`. `Double` is listed ANYWAY, deliberately, because every consumer of
 /// this table is either a LOCATOR (find the box's column) or a
@@ -8481,7 +8481,7 @@ pub fn require_real_e2e() -> bool {
 /// package's unit tests, and several of those print their own `SKIP: ` lines
 /// when a tool they drive is absent — `xtask/linkage-check/src/junit_strip.rs`,
 /// `pin_lockstep.rs`, `verify_pr_stream.rs`, `issue_labeler_memory.rs`,
-/// `clean_tmp.rs` and `src/ui.rs`. Anyone counting runtime skips to answer "did
+/// `clean_tmp.rs` and `src/app/ui.rs`. Anyone counting runtime skips to answer "did
 /// any real-agent test actually run?" — the grep in `docs/develop/e2e-lanes.md`
 /// is the canonical one — folds every one of those unrelated skips into the
 /// number without the marker.

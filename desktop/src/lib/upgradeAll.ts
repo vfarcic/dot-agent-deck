@@ -7,7 +7,7 @@
  * `daemon_upgrade_batch`, the batch the CLI's `remote upgrade --all` and the
  * TUI's Upgrade all daemons dialog run too; every line the dialog shows for a
  * deck arrives here already written. The phrases below are the dialog's own,
- * spelled as the TUI's dialog spells them (`src/upgrade_all_dialog.rs`,
+ * spelled as the TUI's dialog spells them (`src/app/upgrade_all_dialog.rs`,
  * CLAUDE.md rule 22).
  */
 import type { ConnectionView } from "../types";

@@ -142,7 +142,7 @@ impl TrustedDir {
     /// Make the file `name` in this directory, open for writing, that only
     /// this user can read or write. A name that is there already, a symlink
     /// included, is refused rather than reused.
-    pub(crate) fn create_new(&self, name: &OsStr) -> io::Result<File> {
+    pub fn create_new(&self, name: &OsStr) -> io::Result<File> {
         #[cfg(unix)]
         {
             let flags =
@@ -345,7 +345,7 @@ impl TrustedDir {
 
     /// The open directory's own metadata.
     #[cfg(unix)]
-    pub(crate) fn metadata(&self) -> io::Result<std::fs::Metadata> {
+    pub fn metadata(&self) -> io::Result<std::fs::Metadata> {
         File::from(self.fd.try_clone()?).metadata()
     }
 

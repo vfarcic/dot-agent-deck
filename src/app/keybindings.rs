@@ -7,7 +7,7 @@
 //! - key-notation parsing (`"Alt+Shift+t"`, `"Ctrl+n"`, `"Enter"`, `""`, …),
 //! - [`Binding`] + [`matches_binding`] for testing a crossterm `KeyEvent`,
 //! - [`KeybindingConfig`] with a `Default` that reproduces *exactly* today's
-//!   hardcoded bindings (mirrored from `src/ui.rs`), plus TOML merge,
+//!   hardcoded bindings (mirrored from `src/app/ui.rs`), plus TOML merge,
 //!   conflict detection, unknown-action handling, and a file-loading
 //!   entrypoint following the existing `DashboardConfig` conventions.
 //!
@@ -140,7 +140,7 @@ pub struct ActionSpec {
 /// generation in Round 3.
 ///
 /// The `default` notations mirror the authoritative hardcoded checks in
-/// `src/ui.rs` as of this branch:
+/// `src/app/ui.rs` as of this branch:
 /// - global Ctrl+ shortcuts: `Ctrl+d` (dashboard/command mode), `Ctrl+n`
 ///   (new pane), `Ctrl+w` (close pane), `Ctrl+l` (toggle orchestration split), `Ctrl+z` (PRD #313: zoom the focused pane);
 ///   `1`..`9` jump to a card. `Ctrl+z` is claimed ONLY in command mode, so in a

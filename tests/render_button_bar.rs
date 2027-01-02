@@ -14,7 +14,7 @@
 //!   Help            → ?        `[Help ?]`
 //!   Quit            → Ctrl+C   `[Quit Ctrl+C]`
 //! The shortcut strings are derived from the keyboard handlers in
-//! `src/ui.rs` (`global_ctrl_action` for Ctrl+N/W, `Char('?')` → Help,
+//! `src/app/ui.rs` (`global_ctrl_action` for Ctrl+N/W, `Char('?')` → Help,
 //! Ctrl+C → Quit). M2 must wire the buttons to those same bindings. PRD #312
 //! removed the `[Toggle Layout Ctrl+T]` button with its chord.
 

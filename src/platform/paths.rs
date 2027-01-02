@@ -698,7 +698,7 @@ fn sid_in_token(
 /// empty or non-UTF-8 path), and the single source of truth every other such
 /// fallback in the crate should read rather than re-typing the literal
 /// `"dot-agent-deck"`.
-pub const DEFAULT_BINARY_NAME: &str = env!("CARGO_PKG_NAME");
+pub const DEFAULT_BINARY_NAME: &str = "dot-agent-deck";
 
 /// The command word generated text uses to tell an agent to run **this** deck
 /// — the `delegate` / `work-done` / `pane` CLI examples in

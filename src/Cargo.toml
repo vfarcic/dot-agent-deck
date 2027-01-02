@@ -1,0 +1,235 @@
+# Issue #3123: the library below the TUI and the CLI. The root package re-exports it.
+[package]
+name = "dot-agent-deck-core"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+build = "build.rs"
+# This directory also holds the root package's `main.rs`, `bin/` and `app/`.
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+
+[lib]
+name = "dot_agent_deck"
+path = "lib.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ratatui = "0.30"
+# PRD #227: EXACT pin. `ui::ctrl_c0_byte` documents crossterm 0.28.1's decoder
+# behavior down to `src/event/sys/unix/parse.rs` line numbers, because the deck's
+# Ctrl+<char> → C0 encoder has to be that decoder's exact inverse. Changing this
+# line is therefore a decoder change: re-verify those `parse.rs` references by
+# hand, and re-read `ctrl_c0_byte`'s contract, before bumping it. (The
+# `keyevent_ctrl_c0_matches_crossterm_decoder` round-trip test catches an
+# encoder/decoder mismatch under `cargo test-fast`, but not a stale line
+# reference.) ratatui 0.30 also depends on crossterm, through
+# `ratatui-crossterm`. Both requirements resolve to the one patched copy that
+# `[patch.crates-io]` below supplies, so a bump also means re-applying or
+# dropping that patch: a version the patch does not supply makes cargo use the
+# registry crate with only a warning, which `tests/vendored_crates.rs`
+# turns into a failure.
+crossterm = "=0.29.0"
+toml = "1.0"
+# PRD #20 §4.1.3: FORMAT-PRESERVING edits of the user's real `~/.codex/config.toml`
+# (scoped Codex hook trust). A serde round-trip through `toml` would reformat the
+# file and strip every comment; `toml_edit` (cargo's own crate) inserts/replaces
+# only the `hooks.state."<key>"` tables and leaves every other byte intact.
+toml_edit = "0.25"
+# reqwest 0.13 renamed 0.12's `rustls-tls` feature to `rustls`, which now also
+# brings its own root-certificate source (rustls-platform-verifier, i.e. the OS
+# trust store). Deliberately NOT naming a roots feature here: 0.13.1 offered
+# `webpki-roots`/`rustls-native-certs` and 0.13.4 removed both, so pinning one
+# breaks on the next patch bump. `rustls` is the one name stable across 0.13.
+reqwest = { version = "0.13", default-features = false, features = [
+  "rustls",
+  "json",
+] }
+semver = "1"
+# EXACT pin, held back from 0.9 deliberately. 0.9.0 creates the Windows
+# pseudoconsole with `PSUEDOCONSOLE_INHERIT_CURSOR` (`src/win/psuedocon.rs`),
+# which makes conhost emit a DSR cursor-position query (`ESC[6n`) and withhold
+# the child's output until a terminal answers it. Nothing here answers, so every
+# Windows pane stalls — reproduced as `build-windows` red with a PTY snapshot of
+# exactly `"\u{1b}[6n"`.
+#
+# Answering it is the correct long-term fix, but the only seam available
+# (`pump_reader`) is shared by every agent on every platform, and a hardcoded
+# `ESC[1;1R` reply is truthful only at ConPTY startup — mid-session on Unix it
+# would be a wrong cursor position written into a live agent's stdin. That is not
+# a trade worth making for a platform that is not a release target (WSL2 runs the
+# Unix paths natively). Revisit together with native-Windows support; until then
+# 0.8.1 keeps the flag, and the whole problem, out of the tree.
+#
+# The deck builds against the patched copy in `vendor/portable-pty`
+# (`[patch.crates-io]` below), so a bump also means re-applying that patch.
+portable-pty = "=0.8.1"
+vt100 = "0.18"
+# PRD #1666 part 3, round 5-wake (Q25): `src/vt_work.rs` prices each byte with
+# the tokenizer `vt100` runs on, before `vt100` parses it. Already in the graph
+# through `vt100` 0.18; it must stay the one version `vt100` uses, which
+# `vt_work`'s `the_meter_and_vt100_share_one_vte` checks in `Cargo.lock`.
+vte = { version = "0.15", default-features = false }
+futures-util = "=0.3.34"
+regex = "1"
+# Held at 0.2.2 (Renovate PR #1982, closed). 0.2.3 gives the halfwidth katakana
+# sound marks U+FF9E/U+FF9F width 1, and ratatui-core 0.1.2's `CellWidth` still
+# adds 1 per mark to make up for the zero width 0.2.2 reported, so ratatui lays
+# a halfwidth `ｶﾞ` out across 3 cells while a terminal draws it in 2: a blank
+# cell after every such cluster, and
+# `ui::tests::truncate_styled_segments_budgets_clusters_at_their_drawn_width`
+# fails. The exact pin holds the whole graph, ratatui's copy included, because
+# cargo resolves every `0.2` requirement to one version — which also keeps
+# Renovate's lock file maintenance (`cargo update`) from taking 0.2.3. Lift it
+# once a ratatui-core release adds that 1 only when unicode-width reports the
+# mark as zero-width, together with the `unicode-width` rule in renovate.json.
+unicode-width = "=0.2.2"
+cron = "0.18.0"
+# The date type `cron` takes and returns. No time-zone features: `chrono` reads
+# the host's zone (`next_fire` in `src/scheduler.rs`).
+jiff = { version = "1", default-features = false, features = ["std"] }
+# Issue #1077: OS randomness for the per-spawn hook capability token
+# (`src/hook_provenance.rs`). Already in this workspace's dependency graph as a
+# transitive of `tempfile`/`rand`, so naming it directly adds no new code to the
+# build — it only makes the dependency explicit rather than incidental, which is
+# what a security-relevant use of it requires. Deliberately `getrandom` and not
+# `rand`: the whole requirement is "N bytes from the operating system", and a
+# userspace PRNG adds seeding and generator surface for nothing.
+getrandom = "0.4"
+# Issue #1635: SHA-256 of a downloaded release asset, checked against the
+# release's checksum manifest before `dot-agent-deck upgrade` replaces
+# anything. Already in this workspace's lockfile (the desktop crate's graph
+# carries 0.10.9), so the version resolves to code the workspace builds today.
+sha2 = "0.11"
+# Issue #1884: `src/pty_open_retry.rs` implements `portable_pty::PtySystem`,
+# whose `openpty` returns `anyhow::Result`. Already in the graph through
+# `portable-pty` itself, so this adds no crate to the build.
+anyhow = "1"
+# For `test-support` alone.
+tempfile = { version = "3", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+serial_test = "4"
+# PRD #201 `pi/live/002`: the injection-seeded orchestration e2e stages a
+# `session.toml` with an `OrchestrationSnapshot` by serializing a real
+# `config::SavedSession` — integration tests don't inherit the package deps, so
+# `toml` is listed here too (same version pin as the package dep). `libc` is now
+# Unix-only, declared under `[target.'cfg(unix)'.dev-dependencies]` below.
+toml = "1.0"
+# PRD #77 Decision 22: insta pinned to a specific version, not `latest`,
+# so a future patch release cannot silently reshape snapshot diffs.
+insta = { version = "=1.49.0", features = ["yaml"] }
+spec = { path = "../xtask/spec" }
+# Issue #1473: both live-deck isolation guards (`src/test_isolation.rs`,
+# `tests/common/lib.rs`) detach the test process before `main`, so a test that
+# never calls a guard — including one written later — still cannot inherit or
+# resolve a route to the developer's running deck. Already in the lockfile via
+# `tauri-utils`, with the same `default-features = false`, so this adds no
+# crate to the build.
+ctor = { version = "1.0", default-features = false }
+# PRD #1589: `src/agent_pty.rs`'s PTY-less test master implements
+# `portable_pty::MasterPty`, whose methods return `anyhow::Error`. Already in the
+# lockfile through `portable-pty` itself, so this adds no crate to the build.
+anyhow = "1"
+# Turns on tokio's `test-util`, which the paused-clock tests need.
+tokio-test = "0.4"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+# PRD #1666 Q35-12: the editor helper splits a Codex editor value with the
+# parser Codex itself uses (`shlex::split`, pinned at 1.3.0 upstream; 2.x
+# removed only quoting APIs and splits byte for byte the same).
+shlex = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+    "Win32_Security",
+    # PRD #163 M1: `ConvertSidToStringSidW`, used by
+    # `platform::paths::endpoint_user_suffix` to derive the per-user named-pipe
+    # segment from the process token's SID (the non-colliding uid analogue).
+    # Also where `SetNamedSecurityInfo` lives for the M4 dir ACLs.
+    "Win32_Security_Authorization",
+    "Win32_System_JobObjects",
+    # PRD #163 M3: `GenerateConsoleCtrlEvent`/`CTRL_BREAK_EVENT`, the best-effort
+    # `killpg(SIGTERM)` stand-in `platform::proc` sends an agent's process group
+    # before the `TerminateJobObject` backstop.
+    "Win32_System_Console",
+    # PRD #163 M4: `CreateFileW`/`ReadFile`/`WriteFile` + `FILE_FLAG_OVERLAPPED`
+    # and the `SECURITY_SQOS_PRESENT` client flags — the wait-bounded synchronous
+    # named-pipe client that gives `ui::send_daemon_request_blocking` the
+    # read/write deadline Unix gets from `SO_RCVTIMEO`.
+    "Win32_Storage_FileSystem",
+    # PRD #163 M4: `OVERLAPPED` + `GetOverlappedResultEx`/`CancelIoEx`, the
+    # deadline mechanism for the above.
+    "Win32_System_IO",
+    # PR #1735 review: `CreateToolhelp32Snapshot`/`Process32*W`, the parent
+    # lookup behind the inbox's process-tree check (`platform::proc`).
+    "Win32_System_Diagnostics_ToolHelp",
+    # PRD #2829: `RegGetValueW`, what the desktop app's installer recorded
+    # (`platform::registry`).
+    "Win32_System_Registry",
+    # PRD #2829: `SetDefaultDllDirectories` (`platform::dll_search`).
+    "Win32_System_LibraryLoader",
+    # PRD #164: `GetSystemDirectoryW`, where `schtasks.exe` is started from.
+    "Win32_System_SystemInformation",
+    # Issue #2956: `SHGetKnownFolderPath` and the `CoTaskMemFree` it needs,
+    # for the ProgramData folder (`platform::paths::program_data_dir`).
+    "Win32_System_Com",
+    # PRD #2828: `JOB_OBJECT_QUERY`, with which a later daemon asks for an
+    # agent's job.
+    "Win32_System_SystemServices",
+    # Issue #3108: whether the computer is in a domain, whose accounts it cannot
+    # know by itself (`platform::fsperm`).
+    "Win32_NetworkManagement_NetManagement",
+    # PRD #2828: the command line the launch shim got (`telemetry::shim`).
+    "Win32_System_Environment",
+    # PRD #2828: whether a started process has opened its working folder
+    # (`platform::held_dir`).
+    "Wdk_System_Threading",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    # PRD #2828: which start of the computer is running (`platform::boot`).
+    "Wdk_System_SystemInformation",
+    # PRD #2828: `CommandLineToArgvW`, for another process's arguments
+    # (`platform::proc::command_line_of`), and `SHGetKnownFolderPath` above.
+    "Win32_UI_Shell",
+] }
+# PRD #164: the Task Scheduler's COM interface, which is what reports a task's
+# owner and permissions (`platform::task_scheduler`); `schtasks` does not, and
+# `windows-sys` has no COM methods.
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_TaskScheduler",
+    "Win32_System_Variant",
+] }
+# `%USERPROFILE%` / `%LOCALAPPDATA%` resolution for `src/platform/paths.rs`.
+dirs = "7"
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
+
+[build-dependencies]
+semver = "1"
+
+[features]
+e2e = []
+e2e-live = []
+# What the root package's unit tests use of this crate's test code. Its
+# dev-dependency turns this on, so the binary the integration tests run has it
+# too: it may add items and must not change what existing code does.
+test-support = ["dep:tempfile"]

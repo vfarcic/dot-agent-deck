@@ -27,7 +27,6 @@ compile_error!(
 // crate calls it.
 mod agent_hook_config;
 pub mod agent_notice;
-pub mod agent_permission_prompt;
 pub mod agent_permissions;
 pub mod agent_pty;
 pub mod agent_registry;
@@ -42,16 +41,10 @@ pub mod authoring_seeds;
 pub mod bounded_read;
 // An agent's word that it waits for the user, and the `waiting` command that says it.
 pub mod agent_waiting;
-// What the commands an agent runs in its own pane share.
-pub mod pane_cli;
-pub mod waiting_cli;
 // Posting the deck's own messages to an agent's inbox, and their delivery states.
 pub mod build_id;
 pub mod build_version_handshake;
 pub(crate) mod deck_message;
-// PRD #385: a pane selection copied to the native clipboard and OSC 52.
-pub mod clipboard;
-pub mod copy_mode;
 // PRD #1589: the daemon side of `close` — resolve, authorize, refuse or close.
 pub mod close_agents;
 // PRD #2828: the daemon's reader of a Windows pane's input mode.
@@ -74,16 +67,12 @@ pub mod daemon_client;
 // Issue #2468: the bounded log `daemon serve` writes without being asked to.
 pub mod daemon_log;
 pub mod daemon_protocol;
-pub mod daemon_proxy_stdio;
 pub mod daemon_restart;
 pub mod daemon_service;
-pub mod daemon_supervise;
 // Issue #1490: why a deck is not connected, and starting its daemon.
 pub mod daemon_start;
-pub mod daemon_status;
 pub mod daemon_stop;
 pub mod daemon_upgrade;
-pub mod daemon_upgrade_batch;
 pub mod deck_list;
 // PRD #1666 part 3 (Q105b.2): the test and `e2e` builds' writer and attach
 // controls; a release build has none.
@@ -112,8 +101,6 @@ pub mod dispatched_units;
 // PRD #1666 part 3 (Q35): checking an agent's input box through its own Ctrl+G.
 pub mod composer_probe;
 pub mod embedded_pane;
-// PRD #1419 Decision 4: the user docs embedded at build time for `docs [topic]`.
-pub mod embedded_docs;
 pub mod ended_role;
 #[cfg(unix)]
 pub mod enter_verified;
@@ -136,9 +123,7 @@ pub mod features;
 pub mod fleet_page_html;
 // PRD #2557: the fleet view's component catalog and the validator every view passes.
 pub mod fleet_view;
-pub mod fleet_view_cli;
 pub mod fleet_view_store;
-pub mod instance_cli;
 // Issue #2616: GitHub owner/repository name grammar, shared with the desktop.
 pub mod github_names;
 // Issue #2418: strict parsing of the PR/issue references agents report on cards.
@@ -157,7 +142,6 @@ pub(crate) mod git_env;
 pub mod hook;
 pub mod hook_binary;
 mod hook_event_order;
-pub mod hook_override;
 pub mod hook_provenance;
 pub mod hooks_manage;
 pub mod hooks_refresh;
@@ -179,12 +163,9 @@ pub mod inbox_spills;
 pub mod inbox_watcher;
 pub mod inbox_witness;
 pub mod ingress_ledger;
-pub mod init;
 pub mod injected_prompt;
 // PRD #1666 part 3 round 5-wake: a wrapper's samples of its agent's line discipline.
 pub mod input_mode;
-// PRD #1790 stage 2: the `dot-agent-deck interrupted` command group.
-pub mod interrupted_cli;
 // PRD #1790 stage 2: the interrupted work list, derived from the work journal.
 pub mod interrupted_work;
 // PRD #1790 stage 2: the daemon side of the interrupted work verbs.
@@ -192,14 +173,12 @@ pub mod interrupted_work_daemon;
 // PRD #1790 stage 2: the bounded `git` and `gh` children of those verbs.
 pub mod interrupted_work_probe;
 pub mod jsonc_edit;
-pub mod keybindings;
 // Issue #1540: the deck's last New-agent-form command, owned by the daemon.
 pub mod last_command;
 pub mod launch_mark;
 pub mod launch_records;
 pub mod lifetime_tag;
 pub mod lock_rank;
-pub mod logging;
 // PRD #1790 stage 2 (final review, auditor 1): Git working trees of any
 // repository lying inside a worktree a removal would delete.
 pub mod login_shell;
@@ -215,13 +194,10 @@ pub mod orchestrator_context;
 pub mod orchestrator_ext;
 pub mod osc52;
 pub mod page_libraries;
-pub mod painted_cursor;
-pub mod palette;
 pub mod pane;
 pub mod pane_input;
 pub mod pane_screen_text;
 pub mod platform;
-pub mod plugin_errors;
 // PRD #819 M4: the short-lived preparation token that bridges the gap between
 // the launch verb and the `StartAgent` sequence that actually spawns.
 pub mod prep_token;
@@ -253,8 +229,6 @@ pub mod reference_check;
 pub mod release_scanner;
 pub mod remote;
 pub mod remote_daemon;
-pub mod remote_doctor;
-pub mod remote_setup;
 pub mod remote_test;
 pub mod remote_tunnel;
 pub mod repo_identity;
@@ -273,7 +247,6 @@ pub mod role_start_pacing;
 pub mod roles_cli;
 // Issue #1897: each agent run in a cgroup of its own, where systemd delegated one.
 pub mod run_cgroup;
-pub mod schedule_cli;
 // PRD #1885: a schedule's last fire, when it was refused as not approved.
 pub mod schedule_outcome;
 // Issue #1635: upgrading this machine's CLI and desktop app in place.
@@ -285,38 +258,28 @@ pub mod state;
 // PRD #211: agent status read from OSC 7501 sequences in a pane's output.
 pub mod status_osc;
 pub mod submitted_prompt;
-// PRD #1401: the TUI's `o` key, which hands a wire URL to the system browser.
-pub mod system_browser;
-// PRD #2174: the star reminder's words, shared by the TUI and the desktop app.
-pub mod star_prompt;
-// PRD #2974: the notice both clients show at startup, from `startup-notice.md`.
-pub mod startup_notice;
-pub mod tab;
-pub mod tab_layout;
 pub mod task_completion;
 pub mod team_restore;
 pub mod work_done_text;
 // PRD #1741: agent-run telemetry over OTLP, off unless an endpoint is set.
 pub mod telemetry;
-pub mod terminal_hangup;
 // PRD #2828: the TUI's events, with a Windows paste put back together.
 pub mod terminal_input;
 // Issue #1537: the DEC private-mode parser shared by the TUI's mouse-mode scan
 // and the daemon's output ring, which restores those modes on replay.
 pub(crate) mod terminal_modes;
-pub mod terminal_widget;
 // Issue #322: test-only, and never part of the shipped library. Unit tests in
 // this crate do not link `tests/common/`, so before this they allocated scratch
 // space in the OS temp dir — the RAM-backed `/tmp` the issue is about.
-#[cfg(test)]
-mod test_temp;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_temp;
 // Test-only: what every git fixture starts from, shared with `tests/` and
 // `xtask/` by `#[path]`.
 #[cfg(test)]
 mod test_git;
 // Test-only, like `test_temp`.
-#[cfg(test)]
-mod test_links;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_links;
 // Issue #666 follow-up: test-only, for the same reason as `test_temp` above.
 // Unit tests do not link `tests/common/`, so `init_test_env`'s scrub of the deck
 // endpoint variables never ran for them and a fixture that spawned an emitter
@@ -324,29 +287,24 @@ mod test_links;
 // Issue #709's load-scaled wait ceilings, for the lib target's own unit tests.
 // `tests/common/lib.rs` has the same helper and the full rationale, but this
 // target does not link that file — the wall `test_isolation` documents.
-#[cfg(test)]
-mod test_budget;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_budget;
 #[cfg(test)]
 mod test_isolation;
 // Issue #1637: test-only. A Unix-style fixture path is not absolute on Windows,
 // so tests of absolute-vs-relative classification spell their paths through it.
-#[cfg(test)]
-mod test_paths;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_paths;
 // Issue #1132: test-only, and shared for the same reason as the two above —
 // unit tests in `spawn.rs`, `ui.rs` and `state.rs` all drive the same `/bin/cat`
 // PTY byte target, and the content-keyed waits that make their assertions
 // deterministic were private to one of them.
-#[cfg(test)]
-mod test_pty_wait;
-// PRD #1885: `dot-agent-deck trust list | approve | revoke`.
-pub mod trust_cli;
-pub mod trust_diff;
-pub mod trust_prompt;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_pty_wait;
 pub mod trust_requests;
 pub mod trust_usage;
 pub mod typed_delivery;
 pub mod typed_delivery_daemon;
-pub mod ui;
 // Issue #2094: what the deck sets for an agent in a pane another agent drives.
 pub mod unattended_pane;
 // PRD #1590: a follow-up to a dispatched unit by name, and its answer back.
@@ -355,21 +313,10 @@ pub mod unit_waiting;
 // Issue #670: the one implementation of the control-character / Unicode-bidi
 // filter applied to producer-supplied strings before they reach a terminal.
 pub mod untrusted_text;
-pub mod upgrade_all_dialog;
-pub mod upgrade_dialog;
 pub mod version;
 // vt100 0.18 sizes grids in `NonZeroU16`; the deck's `u16` geometry crosses here.
 pub mod vt_grid;
 pub mod vt_work;
-pub mod watch;
-// PRD #2905: What's new after an upgrade — the embedded entries, the range a
-// client shows and the seen-state the TUI and the desktop app share.
-pub mod whats_new;
-// PRD #2905: `dot-agent-deck whats-new`, the list as text or JSON.
-pub mod whats_new_cli;
-// PRD #385: the deck's ratatui backend, drawing a two-column glyph so its
-// second column is right whichever width the host terminal gives it.
-pub mod wide_glyph_backend;
 // PRD #1889: the work journal, the deck's durable record of its units of work.
 pub mod work_journal;
 // PRD #1889: which work each launch, attempt, report and end belongs to.
@@ -380,3 +327,8 @@ pub mod worktree;
 pub mod worktree_owner;
 pub mod worktree_reclaim;
 pub mod wrap;
+
+// The bytes a key press is sent as; see the module.
+pub mod key_bytes;
+// Whether this process is one of the upper crate's unit tests; see the module.
+pub mod unit_test_process;

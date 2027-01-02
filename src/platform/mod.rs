@@ -58,4 +58,4 @@ pub mod transport;
 /// PRD #1666 part 3, round 5: verified directory handles, shared by the receipt
 /// spool and the retained-report store.
 pub mod trusted_dir;
-pub(crate) mod tty_state;
+pub mod tty_state;

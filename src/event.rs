@@ -5660,6 +5660,15 @@ impl WorkDoneTaskReply {
     }
 }
 
+impl std::fmt::Display for AgentType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // PRD #20 M2: the human label is registry data now (single source of
+        // truth), not a per-variant `match` here. Labels are unchanged
+        // (ClaudeCode / OpenCode / Pi / "No agent").
+        write!(f, "{}", crate::agent_registry::spec(self).label)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

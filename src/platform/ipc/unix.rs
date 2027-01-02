@@ -681,7 +681,7 @@ pub(crate) fn max_endpoint_path_len() -> usize {
 /// zeroed `sockaddr_un` and size the address to `offsetof(sun_path) + len + 1`
 /// rather than `size_of::<sockaddr_un>()`, so the trailing NUL is included and
 /// nothing beyond it is.
-pub(crate) fn sockaddr_un(endpoint: &Path) -> io::Result<(libc::sockaddr_un, libc::socklen_t)> {
+pub fn sockaddr_un(endpoint: &Path) -> io::Result<(libc::sockaddr_un, libc::socklen_t)> {
     use std::os::unix::ffi::OsStrExt;
 
     // SAFETY: `sockaddr_un` is a plain C struct of scalars and a byte array,
@@ -721,7 +721,7 @@ pub(crate) fn sockaddr_un(endpoint: &Path) -> io::Result<(libc::sockaddr_un, lib
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub mod tests {
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
@@ -739,7 +739,7 @@ pub(crate) mod tests {
     /// is full — the one place the two Unixes genuinely differ, so the test
     /// asserts against what the platform actually did rather than guessing.
     #[derive(Debug, PartialEq, Eq)]
-    pub(crate) enum QueueFull {
+    pub enum QueueFull {
         /// Linux: a *blocking* `connect(2)` parks indefinitely. This is the
         /// hang issue #435 is about.
         Parks,
@@ -761,9 +761,9 @@ pub(crate) mod tests {
     /// The backlog is set to 1 via a raw `listen(2)` because
     /// `UnixListener::bind` hardcodes 128, and queuing 129 connections to reach
     /// the same state is slower and no more faithful.
-    pub(crate) struct SaturatedListener {
+    pub struct SaturatedListener {
         _dir: tempfile::TempDir,
-        pub(crate) path: std::path::PathBuf,
+        pub path: std::path::PathBuf,
         listener: UnixListener,
         /// Connections already sitting in the accept queue. Held so they are
         /// not closed, and so the queue stays full for the whole test.
@@ -778,7 +778,8 @@ pub(crate) mod tests {
     }
 
     impl SaturatedListener {
-        pub(crate) fn new() -> Self {
+        #[allow(clippy::new_without_default)]
+        pub fn new() -> Self {
             let dir = tempfile::tempdir().expect("tempdir");
             let path = dir.path().join("saturated.sock");
 

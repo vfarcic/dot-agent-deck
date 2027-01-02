@@ -16,7 +16,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
  * reads the file: it asks once at startup whether this launch is one the
  * reminder shows at, and reports the choice.
  *
- * The words are the TUI's (`src/star_prompt.rs`, CLAUDE.md rule 22), and a
+ * The words are the TUI's (`src/app/star_prompt.rs`, CLAUDE.md rule 22), and a
  * Rust test in the desktop crate reads this file to keep them so.
  */
 

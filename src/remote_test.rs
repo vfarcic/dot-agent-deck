@@ -1134,9 +1134,9 @@ pub(crate) const WINDOWS_INSTALL_ADVICE: &str = "Install the deck on the host, w
 /// What a `daemon proxy-stdio` run that brought no reply back means.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProxyFailure {
-    pub(crate) state: EndpointTestState,
-    pub(crate) remedy: Option<String>,
-    pub(crate) detail: Option<String>,
+    pub state: EndpointTestState,
+    pub remedy: Option<String>,
+    pub detail: Option<String>,
 }
 
 /// Classify a finished `daemon proxy-stdio` run that brought no reply back,

@@ -135,7 +135,7 @@ pub(crate) mod injected {
     }
 
     #[cfg(unix)]
-    pub(crate) fn push(errors: impl IntoIterator<Item = anyhow::Error>) {
+    pub fn push(errors: impl IntoIterator<Item = anyhow::Error>) {
         QUEUE.with(|q| q.borrow_mut().extend(errors));
     }
 
@@ -145,7 +145,7 @@ pub(crate) mod injected {
 
     /// Empty the queue, returning how many queued errors no attempt consumed.
     #[cfg(unix)]
-    pub(crate) fn drain() -> usize {
+    pub fn drain() -> usize {
         QUEUE.with(|q| q.borrow_mut().drain(..).count())
     }
 }

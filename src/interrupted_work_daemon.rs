@@ -193,9 +193,9 @@ pub const MAX_DISMISS_BYTES: usize = crate::close_agents::MAX_SELECTOR_BYTES;
 const GH: &str = "gh";
 
 /// One fresh read of everything the list is derived from.
-pub(crate) struct Snapshot {
-    pub(crate) list: InterruptedList,
-    pub(crate) read: JournalRead,
+pub struct Snapshot {
+    pub list: InterruptedList,
+    pub read: JournalRead,
     kept: Vec<KeptReport>,
 }
 
@@ -213,7 +213,7 @@ pub(crate) fn sources(
 
 /// Read the journal, the launch records and the kept reports, and derive
 /// the list. Blocking.
-pub(crate) fn snapshot(
+pub fn snapshot(
     journal: &WorkJournal,
     retained: Option<&RetainedStore>,
 ) -> std::io::Result<Snapshot> {

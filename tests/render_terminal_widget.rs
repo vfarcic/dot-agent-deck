@@ -3,7 +3,7 @@
 //! These pin the render half of the PRD #84 contract
 //! (`https://github.com/vfarcic/dot-agent-deck/blob/764d6c144994d546936d879e2fdd624b0e202ec0/prds/done/84-rendering-layer-rework.md`): the widget must render the vt100 screen 1:1 against its
 //! inner area — no `min(area, screen)` col clamp, no cursor-anchored row
-//! window (the two heuristics removed in M5, `src/terminal_widget.rs:94-117`).
+//! window (the two heuristics removed in M5, `src/app/terminal_widget.rs:94-117`).
 //!
 //! Both tests drive the production `TerminalWidget` (a public
 //! `ratatui::widgets::Widget`) directly against an in-process
@@ -72,7 +72,7 @@ fn inner_dump(buf: &Buffer, inner: Rect) -> String {
 /// the upstream size mismatch the PRD #84 contract eliminates). The 1:1
 /// contract maps screen cell (r, c) onto inner cell (r, c), so the inner top
 /// row must show screen row 0's `TOP_ROW_0` marker. RED today: the current
-/// cursor-anchored row window (`src/terminal_widget.rs:96-117`) anchors on the
+/// cursor-anchored row window (`src/app/terminal_widget.rs:96-117`) anchors on the
 /// bottom cursor and shows screen rows 4..8 instead, so `TOP_ROW_0` is absent
 /// from the top row. Goes GREEN at M5 when the windowing heuristic is removed.
 #[spec("render/widget/001")]

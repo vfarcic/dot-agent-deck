@@ -422,7 +422,7 @@ fn before_open(_name: &OsStr) {
 /// Open directories and `*at` calls over them. PRD #1858's usage readers
 /// open their files through [`fd::open_dir_no_symlinks`] and
 /// [`fd::open_beneath_at`] too, so the deck has one `openat2` wrapper.
-pub(crate) mod fd {
+pub mod fd {
     use std::ffi::{CStr, CString};
     use std::io;
     use std::os::unix::ffi::OsStrExt;

@@ -2165,7 +2165,7 @@ fn build_event_typed_with_version(
     // builder is shared by the Codex/default hook arms (all decode
     // the same `ClaudeCodeHookInput`) and this feature is Claude-Code only.
     // Defense-in-depth: the consumer-side check in
-    // `orchestrator_remit_pane_latest_clear_session_start` (`src/ui.rs`) is
+    // `orchestrator_remit_pane_latest_clear_session_start` (`src/app/ui.rs`) is
     // what actually enforces the scope for a raw `AgentEvent` injected
     // straight onto the hook socket, which bypasses this builder entirely.
     if event_type == EventType::SessionStart
@@ -4455,7 +4455,7 @@ mod tests {
     /// PRD #211: a captured Antigravity hook payload.
     fn agy(name: &str) -> String {
         std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            std::path::Path::new(env!("DAD_REPO_ROOT"))
                 .join("tests/fixtures/antigravity")
                 .join(name),
         )
@@ -7334,7 +7334,7 @@ mod question_tests {
     use spec::spec;
 
     fn fixture(name: &str) -> Value {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        let path = std::path::Path::new(env!("DAD_REPO_ROOT"))
             .join("tests/fixtures/agent-questions")
             .join(name);
         serde_json::from_str(&std::fs::read_to_string(&path).expect("read fixture"))
@@ -7836,7 +7836,7 @@ mod question_tests {
             eprintln!("SKIP: node {version} cannot strip TypeScript types");
             return;
         }
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("pi-extension");
+        let dir = std::path::Path::new(env!("DAD_REPO_ROOT")).join("pi-extension");
         let out = std::process::Command::new("node")
             .args(["--test", "test/questions.test.ts"])
             .current_dir(&dir)

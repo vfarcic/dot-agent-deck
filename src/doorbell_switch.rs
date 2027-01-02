@@ -117,17 +117,15 @@ pub fn parse_state(value: &str) -> Option<bool> {
 /// environment's overrides. A file that is there but cannot be used holds
 /// every agent off ([`DoorbellSwitch::from_load`]); its warning is in the daemon's
 /// log.
-#[cfg(not(test))]
-pub fn at_spawn() -> DoorbellSwitch {
-    let load = crate::config::DashboardConfig::load_bounded_status();
-    DoorbellSwitch::from_load(&load, |name| std::env::var(name).ok())
-}
-
+///
 /// Unit tests read neither the developer's `config.toml` nor their
 /// environment: a test that needs the switch off sets it on the generation.
-#[cfg(test)]
 pub fn at_spawn() -> DoorbellSwitch {
-    DoorbellSwitch::default()
+    if crate::unit_test_process::is_unit_test() {
+        return DoorbellSwitch::default();
+    }
+    let load = crate::config::DashboardConfig::load_bounded_status();
+    DoorbellSwitch::from_load(&load, |name| std::env::var(name).ok())
 }
 
 #[cfg(test)]

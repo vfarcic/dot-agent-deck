@@ -918,7 +918,7 @@ pub async fn write_marker_best_effort(worktree_path: &Path, branch: &str, creato
 /// arms one, and keyed by the marker's canonical directory so tests running
 /// at once cannot fire each other's.
 #[cfg(test)]
-pub(crate) mod seams {
+pub mod seams {
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::{LazyLock, Mutex};

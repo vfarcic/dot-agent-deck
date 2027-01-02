@@ -6,7 +6,7 @@ import { FALLBACK_RECHECK_SECS, newerCheck, type SelfUpgradeApi, type SelfUpgrad
  * Issue #2450 — how old the last check must be before the window coming back
  * (focus, or the page becoming visible) checks again: an hour, so switching
  * windows does not ask GitHub each time. The TUI uses the same floor on a
- * terminal focus-in (`FOCUS_RECHECK_FLOOR` in `src/upgrade_dialog.rs`).
+ * terminal focus-in (`FOCUS_RECHECK_FLOOR` in `src/app/upgrade_dialog.rs`).
  */
 export const FOCUS_RECHECK_FLOOR_SECS = 60 * 60;
 

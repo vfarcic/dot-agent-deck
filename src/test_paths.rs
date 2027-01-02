@@ -9,7 +9,7 @@
 
 /// `path`, written Unix-style, as an absolute path on this platform:
 /// unchanged on Unix, and under `C:\` with backslashes on Windows.
-pub(crate) fn abs(path: &str) -> String {
+pub fn abs(path: &str) -> String {
     if cfg!(windows) {
         format!("C:{}", path.replace('/', "\\"))
     } else {
@@ -17,6 +17,7 @@ pub(crate) fn abs(path: &str) -> String {
     }
 }
 
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::path::Path;

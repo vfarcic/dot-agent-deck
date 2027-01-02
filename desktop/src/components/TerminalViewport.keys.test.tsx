@@ -12,7 +12,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
  * do. Only the two addons that need a GPU or a layout engine are stubbed; key
  * handling needs neither.
  *
- * The expected bytes are the TUI's (`keyevent_to_bytes` in `src/ui.rs`). A bare
+ * The expected bytes are the TUI's (`keyevent_to_bytes` in `src/app/ui.rs`). A bare
  * CR submits in every supported agent; `ESC[13;2u` inserts a newline in every
  * one; `ESC[13;5u` is whatever each agent binds Ctrl+Enter to, which differs
  * (`docs/develop/desktop-gui-terminal-keys.md` has the measured table).

@@ -174,7 +174,7 @@ pub(crate) struct PostedMessage {
 
 impl PostedMessage {
     /// The inbox message's id.
-    pub(crate) fn id(&self) -> &str {
+    pub fn id(&self) -> &str {
         &self.id
     }
 
@@ -182,7 +182,7 @@ impl PostedMessage {
     /// receivers ([`crate::inbox_hub::InboxHub::finish_owned_post`]): file
     /// work, so never inside a turn other operations wait for. The inbox
     /// message's id.
-    pub(crate) fn finish(self, registry: &Arc<AgentPtyRegistry>) -> String {
+    pub fn finish(self, registry: &Arc<AgentPtyRegistry>) -> String {
         registry.inbox().finish_owned_post(&self.to, self.spilled);
         self.id
     }
@@ -193,7 +193,7 @@ impl PostedMessage {
 /// the file) once it has left any turn it holds.
 #[derive(Debug)]
 pub(crate) struct CommitRefused {
-    pub(crate) why: String,
+    pub why: String,
     /// Held for its drop, which removes the file.
     pub(crate) _spill: crate::inbox_hub::MintedSpill,
 }

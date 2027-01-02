@@ -30,9 +30,9 @@ There is one notice at a time. A second one replaces the first; to say two thing
 
 ## How it works
 
-`src/startup_notice.rs` holds the text, the parser and the record; both clients draw the same parsed blocks. `due()` answers the notice to show at this start: the build's, when it is for this system, is not turned off and was not hidden.
+`src/app/startup_notice.rs` holds the text, the parser and the record; both clients draw the same parsed blocks. `due()` answers the notice to show at this start: the build's, when it is for this system, is not turned off and was not hidden.
 
-- **The TUI** (`src/ui_startup_notice.rs`) opens it after the startup has settled on a mode, over whatever that is, and closing it returns there. So a star reminder or a restored team's review opened earlier in the startup comes after it. What's new's footer hint is withheld while it is open.
+- **The TUI** (`src/app/ui_startup_notice.rs`) opens it after the startup has settled on a mode, over whatever that is, and closing it returns there. So a star reminder or a restored team's review opened earlier in the startup comes after it. What's new's footer hint is withheld while it is open.
 - **The desktop app** (`desktop/src/components/StartupNoticeDialog.tsx`) puts it first in the order of prompts that open by themselves (`desktop/src/hooks/useStartupTurn.ts`), and the others wait until the app knows whether one is due. A reload of the webview does not bring back a notice dismissed in the same run.
 - Like the star reminder, it takes no key or click for its first moment on screen.
 - It is not shown by CLI subcommands or the daemon, which never ask for it.

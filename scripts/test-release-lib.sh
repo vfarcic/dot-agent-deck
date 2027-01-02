@@ -6,6 +6,9 @@
 # `release-lib` job (ci.yml); docs/develop/release-lib-tier.md has why it exists,
 # why it is advisory and which tests it leaves to the debug tiers.
 #
+# Both packages are named: without `-p` cargo runs the root package's tests alone,
+# and most of the library's are in core (`src/Cargo.toml`).
+#
 # Usage: scripts/test-release-lib.sh [extra nextest args…]
 #
 # `--test inbox_adapter_floor` is there for the bin. `--lib` alone does not build
@@ -23,4 +26,4 @@
 # `OTEL_SDK_DISABLED` as the `test-fast` alias sets it (.cargo/config.toml).
 set -euo pipefail
 
-exec cargo nextest run --release --lib --test inbox_adapter_floor --config "env.OTEL_SDK_DISABLED='true'" "$@"
+exec cargo nextest run --release -p dot-agent-deck -p dot-agent-deck-core --lib --test inbox_adapter_floor --config "env.OTEL_SDK_DISABLED='true'" "$@"

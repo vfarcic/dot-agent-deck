@@ -42,7 +42,7 @@ import {
 
 /**
  * PRD #1885 — `Review project commands`: what starting an orchestration would
- * run, shown before anything runs. The TUI's prompt (`src/trust_prompt.rs`), in
+ * run, shown before anything runs. The TUI's prompt (`src/app/trust_prompt.rs`), in
  * the same words: the project, the orchestration and whether it was approved
  * before, then each role's name (marked `changed` or `new`), command, agent,
  * description and prompt, its `start` and `clear` flags (both part of what is

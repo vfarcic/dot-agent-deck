@@ -8,7 +8,7 @@
  * to xterm, so an app-level shortcut or a key xterm already sends correctly is
  * untouched.
  *
- * Every exception matches `keyevent_to_bytes` in `src/ui.rs`, so the same
+ * Every exception matches `keyevent_to_bytes` in `src/app/ui.rs`, so the same
  * keypress means the same thing to an agent whichever client it was typed into:
  * the modified Enters, Ctrl+/, and the editing shortcuts (Cmd+Left,
  * Ctrl+Backspace, …), whose bytes each supported agent's input box was
@@ -83,7 +83,7 @@ function only(key: TerminalKey, ...held: Modifier[]): boolean {
 /**
  * The line-editing chords xterm.js sends nothing for, or sends as a key the
  * agents read differently, mapped to the bytes the TUI sends for them
- * (`editing_chord_bytes` in `src/ui.rs`): Cmd/Super+Left and Right as nothing
+ * (`editing_chord_bytes` in `src/app/ui.rs`): Cmd/Super+Left and Right as nothing
  * at all, Cmd/Super+Backspace as a one-character DEL, Ctrl+Backspace as BS
  * (also a one-character delete in every agent), and Ctrl+Delete / Alt+Delete
  * as `ESC[3;<m>~`, which Claude Code and Pi do not read as a word delete. The

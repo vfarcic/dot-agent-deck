@@ -355,7 +355,7 @@ pub fn collect_tests_from_sources(sources: &[(String, String)]) -> Result<Invent
         };
         // PRD #83: recurse into inline `mod` blocks so `#[spec]` tests
         // that live inside `#[cfg(test)] mod tests { … }` (e.g. the
-        // `tabs/selection/*` unit tests in `src/tab.rs`) are found, not
+        // `tabs/selection/*` unit tests in `src/app/tab.rs`) are found, not
         // just top-level test fns in `tests/`. Mirrors the docs
         // generator's `collect_spec_tests_from_items` walk.
         collect_entries_from_items(&parsed.items, path, "", &mut out);
@@ -707,7 +707,7 @@ fn collect_tests_at_ref(reference: &str) -> Result<Inventory, String> {
         sources.push((f, body));
     }
     // src/ — PRD #83: the library crate can hold `#[spec]` tests too
-    // (e.g. `src/tab.rs`). Only keep files that carry a `#[spec(` so a
+    // (e.g. `src/app/tab.rs`). Only keep files that carry a `#[spec(` so a
     // ref's whole `src/` tree isn't syn-parsed, matching the on-disk and
     // docs-generator approach. (Scanning `src/` at BOTH refs keeps a
     // src-resident test that existed at merge-base out of the Created
@@ -740,7 +740,7 @@ fn collect_tests_on_disk(root: &Path) -> Result<Inventory, String> {
         Ok(())
     })?;
     // src/ — PRD #83: `#[spec]` tests also live in the library crate
-    // (e.g. `src/tab.rs`). Pre-filter to files that actually carry a
+    // (e.g. `src/app/tab.rs`). Pre-filter to files that actually carry a
     // `#[spec(` so we don't syn-parse the whole crate every run, matching
     // the docs generator's approach.
     let src_dir = root.join("src");
@@ -1247,9 +1247,10 @@ mod tests {
             }
         "#
         );
-        let base = collect_tests_from_sources(&[("src/tab.rs".to_string(), one.to_string())])
+        let base = collect_tests_from_sources(&[("src/app/tab.rs".to_string(), one.to_string())])
             .expect("parses");
-        let head = collect_tests_from_sources(&[("src/tab.rs".to_string(), two)]).expect("parses");
+        let head =
+            collect_tests_from_sources(&[("src/app/tab.rs".to_string(), two)]).expect("parses");
 
         assert_eq!(compute_modified(&base, &head), Vec::<ModifiedRow>::new());
         let created = compute_created(&base, &head);
@@ -1304,12 +1305,12 @@ mod tests {
                 }
             }
         "#;
-        let sources = vec![("src/tab.rs".to_string(), src.to_string())];
+        let sources = vec![("src/app/tab.rs".to_string(), src.to_string())];
         let map = collect_tests_from_sources(&sources).expect("parses");
         assert_eq!(map.len(), 3);
         assert_eq!(map["dashboard/pane/004"][0].fn_name, "pane_004_top");
         assert_eq!(map["tabs/selection/001"][0].fn_name, "selection_001_nested");
-        assert_eq!(map["tabs/selection/001"][0].file, "src/tab.rs");
+        assert_eq!(map["tabs/selection/001"][0].file, "src/app/tab.rs");
         assert_eq!(map["tabs/selection/001"][0].module_path, "tests");
         assert_eq!(map["tabs/selection/002"][0].module_path, "tests::deeper");
         assert_eq!(map["dashboard/pane/004"][0].module_path, "");
@@ -1379,7 +1380,7 @@ mod tests {
     /// assertion is a **walked** one — `walk_rs_files` gets it from `read_dir`,
     /// so its separators are whatever the platform produced, and `\` on Windows
     /// is what `to_string_lossy` used to leak into the inventory table. The
-    /// pre-existing parser tests feed a synthetic `"src/tab.rs"` literal that is
+    /// pre-existing parser tests feed a synthetic `"src/app/tab.rs"` literal that is
     /// forward-slashed before it ever reaches this code and is stored verbatim,
     /// so an assertion on the field there cannot fail on any platform — which
     /// is why the defect survived.

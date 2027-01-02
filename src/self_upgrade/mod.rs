@@ -35,6 +35,7 @@
 //! the design and the trust boundary.
 
 pub mod agent_hooks;
+pub mod check;
 pub mod cli;
 pub mod collector;
 pub mod detect;

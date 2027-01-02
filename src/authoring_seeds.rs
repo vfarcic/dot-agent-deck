@@ -3,7 +3,7 @@
 //!
 //! `schedule` and `dispatcher` differ from a plain agent
 //! only by the seed posted as their first inbox message (PRD #1666). These constants used
-//! to be private to `src/ui.rs`, which was fine while the TUI was the only
+//! to be private to `src/app/ui.rs`, which was fine while the TUI was the only
 //! thing that started one. The desktop starts them too now, and it does so by
 //! asking the DAEMON to compose and post the seed
 //! ([`crate::daemon_protocol::AttachRequest::StartAgent`]'s `authoring_kind`),

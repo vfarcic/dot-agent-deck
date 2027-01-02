@@ -19,7 +19,7 @@
 //!
 //! ## The shape, and why it is not the TUI's `Ctrl+N` flow
 //! The TUI's interactive orchestration path writes the context ITSELF
-//! (`src/ui.rs`'s `prepare_orchestrator_prompt(&orch_config, &dir_str, None)`),
+//! (`src/app/ui.rs`'s `prepare_orchestrator_prompt(&orch_config, &dir_str, None)`),
 //! so driving `Ctrl+N` here would have the client overwrite the daemon's file
 //! with a task-less one and prove nothing. The client this verb exists for is
 //! the desktop, and its sequence is the one modelled here, over the attach

@@ -20,7 +20,7 @@ This covers what the TUI draws into a terminal. The desktop app draws its own ca
 
 Issue #359 was opened about the `·` separators in card titles and the card's bottom-border stats label, and offered three policies: avoid ambiguous characters in width-constrained regions, treat them as wide everywhere, or make it configurable. Re-checked against `main`, `·` is not the only ambiguous character the deck draws. Each of these is class `A` too (verify with `python3 -c "import unicodedata as u; print([u.east_asian_width(c) for c in '·…—─│┌┐└┘'])"`):
 
-- `…`, which truncation appends (`truncate_to_cap` in `src/tab_layout.rs`, `truncate_path_head` in `src/ui.rs`) and budgets one column for;
+- `…`, which truncation appends (`truncate_to_cap` in `src/app/tab_layout.rs`, `truncate_path_head` in `src/app/ui.rs`) and budgets one column for;
 - `—`, used in status and hint messages;
 - the box-drawing glyphs ratatui draws card and pane borders with (`─ │ ┌ ┐ └ ┘`).
 

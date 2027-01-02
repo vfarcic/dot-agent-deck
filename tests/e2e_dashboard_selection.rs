@@ -4,7 +4,7 @@
 //!
 //! Selection cue note: PRD #13 Option A cues the highlighted card with a `▸`
 //! title prefix (and a cyan-bold border), not an absolute background fill, and
-//! `▸` is used ONLY for that selection marker (src/ui.rs `render_session_card`).
+//! `▸` is used ONLY for that selection marker (src/app/ui.rs `render_session_card`).
 //! So "no card carries the highlight" is asserted as the absence of `▸` from the
 //! rendered grid — the same observable the L1 selection tests use.
 //!

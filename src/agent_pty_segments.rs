@@ -177,7 +177,7 @@ pub(super) enum ProbeEnd {
 
 /// A probe's job on the writer, from its enqueue to its end.
 #[cfg(target_os = "linux")]
-pub(crate) struct ProbeJob {
+pub struct ProbeJob {
     claim: Arc<crate::doorbell_txn::JobClaim>,
     in_flight: Arc<PtyInFlight>,
     done: oneshot::Receiver<PtyJobDone>,
@@ -2015,12 +2015,12 @@ pub(crate) const HELD_REPEAT_AFTER: Duration = Duration::from_secs(30);
 /// PRD #1666 part 3 (Q35-20e): one read of what every pane's card shows of
 /// held typing ([`AgentPtyRegistry::held_display_pass`]).
 #[derive(Debug, Default)]
-pub(crate) struct HeldDisplayPass {
+pub struct HeldDisplayPass {
     /// Each pane's current generation and what its card shows.
-    pub(crate) panes: Vec<crate::event::InputHeldUpdate>,
+    pub panes: Vec<crate::event::InputHeldUpdate>,
     /// When a timer may next change what a card shows; `None` when only a
     /// gate's move can ([`AgentPtyRegistry::held_display`]).
-    pub(crate) next: Option<Instant>,
+    pub next: Option<Instant>,
 }
 
 /// PRD #1666 part 3 (Q35-20e): what a client was last told of a pane's held
@@ -2053,7 +2053,7 @@ impl HeldDisplayShown {
     /// The updates `pass` owes clients when the watcher repeats what it
     /// shows ([`HELD_REPEAT_AFTER`]): what [`Self::changes`] owes, and every
     /// other pane's current word, whatever it shows, nothing included.
-    pub(crate) fn repeat(&mut self, pass: HeldDisplayPass) -> Vec<crate::event::InputHeldUpdate> {
+    pub fn repeat(&mut self, pass: HeldDisplayPass) -> Vec<crate::event::InputHeldUpdate> {
         let current = pass.panes.clone();
         let mut out = self.changes(pass);
         for update in current {
@@ -3191,7 +3191,7 @@ mod tests {
     #[test]
     fn probe_059_the_keymap_is_read_after_settlement_and_after_the_redraw_wait() {
         let source = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/agent_pty_segments.rs"),
+            std::path::Path::new(env!("DAD_REPO_ROOT")).join("src/agent_pty_segments.rs"),
         )
         .unwrap();
         let request = source
@@ -3218,7 +3218,7 @@ mod tests {
     #[test]
     fn probe_103_the_admitted_frame_carries_the_session_check() {
         let source = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/agent_pty_segments.rs"),
+            std::path::Path::new(env!("DAD_REPO_ROOT")).join("src/agent_pty_segments.rs"),
         )
         .unwrap();
         let request = source

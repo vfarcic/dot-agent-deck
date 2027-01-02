@@ -83,7 +83,7 @@ impl Report {
 
 /// How the CLI beside the collector was installed by the upgrade.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Mode {
+pub enum Mode {
     /// The CLI's folder is writable: the collector is replaced in place.
     Replace,
     /// The CLI's folder is not writable: the collector is downloaded, checked

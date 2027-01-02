@@ -155,7 +155,7 @@ impl Keys {
 }
 
 impl HookEventOrder {
-    pub(crate) fn new(predecessor_wait: Duration) -> Self {
+    pub fn new(predecessor_wait: Duration) -> Self {
         Self {
             shared: Arc::new(Shared {
                 open: Mutex::new(Open::default()),

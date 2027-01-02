@@ -312,7 +312,7 @@ mod tests {
     /// The shadow tokenizer is `vt100`'s own: one `vte` in the lock file.
     #[test]
     fn the_meter_and_vt100_share_one_vte() {
-        let lock = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.lock"))
+        let lock = std::fs::read_to_string(concat!(env!("DAD_REPO_ROOT"), "/Cargo.lock"))
             .expect("Cargo.lock");
         let vtes = lock.matches("\nname = \"vte\"\n").count();
         assert_eq!(

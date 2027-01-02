@@ -95,7 +95,7 @@ impl SecondAccount {
         Some(account)
     }
 
-    pub(crate) fn name(&self) -> &str {
+    pub fn name(&self) -> &str {
         &self.name
     }
 
@@ -106,7 +106,7 @@ impl SecondAccount {
 
     /// Run `f` as this account, on a thread of its own. Only what `f` does on
     /// that thread is the account's: a thread or process it starts is not.
-    pub(crate) fn run<T: Send>(&self, f: impl FnOnce() -> T + Send) -> T {
+    pub fn run<T: Send>(&self, f: impl FnOnce() -> T + Send) -> T {
         std::thread::scope(|scope| {
             scope
                 .spawn(|| {

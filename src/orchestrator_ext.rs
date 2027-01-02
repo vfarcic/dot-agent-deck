@@ -1100,7 +1100,7 @@ mod tests {
     #[test]
     fn every_relative_import_of_the_extension_is_embedded() {
         let position = |name: &str| EXTENSION_FILES.iter().position(|(n, _)| *n == name);
-        let source_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("pi-extension/src");
+        let source_dir = Path::new(env!("DAD_REPO_ROOT")).join("pi-extension/src");
         let mut problems = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         let mut queue = vec!["index.ts".to_string()];
@@ -1246,7 +1246,7 @@ mod tests {
     #[test]
     fn pi_006_the_generated_inbox_receiver_matches_its_generator() {
         use crate::inbox_receiver::{PI_MODULE_DTS, PI_MODULE_DTS_PATH, PI_MODULE_PATH, pi_module};
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = Path::new(env!("DAD_REPO_ROOT"));
         let generated = [
             (PI_MODULE_PATH, pi_module()),
             (PI_MODULE_DTS_PATH, PI_MODULE_DTS.to_string()),
@@ -1746,7 +1746,7 @@ mod tests {
             .arg("--test-reporter=tap")
             .arg(format!("--test-name-pattern=^{pin} "))
             .arg(file)
-            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("pi-extension"))
+            .current_dir(Path::new(env!("DAD_REPO_ROOT")).join("pi-extension"))
             .output()
             .expect("run node --test");
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -1941,7 +1941,7 @@ mod tests {
             eprintln!("SKIP: node {version} cannot strip TypeScript types");
             return;
         }
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("pi-extension");
+        let dir = Path::new(env!("DAD_REPO_ROOT")).join("pi-extension");
         let out = std::process::Command::new("node")
             .arg("--test")
             .args(SUITES)

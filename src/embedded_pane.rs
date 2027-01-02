@@ -1152,8 +1152,8 @@ impl InboxActionSender {
     }
 
     /// Test seam: `answer` arrives for a press made now.
-    #[cfg(test)]
-    pub(crate) fn answer_for_test(&self, answer: InboxActionAnswer) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn answer_for_test(&self, answer: InboxActionAnswer) {
         let mut slot = self.slot.lock().unwrap_or_else(|p| p.into_inner());
         let press = slot.begin();
         slot.land(press, answer);
@@ -1496,7 +1496,7 @@ impl EmbeddedPaneController {
     /// as its reattach does once it meets the restarted deck, when the pane is
     /// still attached on `replaced` — a process the caller knows the deck
     /// replaced. Answers whether it was recorded.
-    pub(crate) fn mark_lost_to_restart(&self, pane_id: &str, replaced: &Incarnation) -> bool {
+    pub fn mark_lost_to_restart(&self, pane_id: &str, replaced: &Incarnation) -> bool {
         let panes = self.panes.lock().unwrap();
         let Some(pane) = panes.get(pane_id) else {
             return false;
@@ -1517,14 +1517,14 @@ impl EmbeddedPaneController {
 
     /// Issue #1913: whether this controller holds a local pane under
     /// `pane_id` at all, attached or not.
-    pub(crate) fn holds_pane(&self, pane_id: &str) -> bool {
+    pub fn holds_pane(&self, pane_id: &str) -> bool {
         self.panes.lock().unwrap().contains_key(pane_id)
     }
 
     /// Test-only: record that `pane_id`'s agent was lost for `reason`, as
     /// the pane's reattach does, without waiting out a reattach.
-    #[cfg(all(test, unix))]
-    pub(crate) fn mark_pane_lost_for_test(&self, pane_id: &str, reason: PaneLostReason) {
+    #[cfg(all(any(test, feature = "test-support"), unix))]
+    pub fn mark_pane_lost_for_test(&self, pane_id: &str, reason: PaneLostReason) {
         let panes = self.panes.lock().unwrap();
         *panes
             .get(pane_id)
@@ -1537,8 +1537,8 @@ impl EmbeddedPaneController {
 
     /// Test-only: end `pane_id`'s I/O task having recorded `reason`, as a
     /// reattach that gives up does, and return once input to the pane fails.
-    #[cfg(all(test, unix))]
-    pub(crate) fn end_pane_io_for_test(&self, pane_id: &str, reason: PaneLostReason) {
+    #[cfg(all(any(test, feature = "test-support"), unix))]
+    pub fn end_pane_io_for_test(&self, pane_id: &str, reason: PaneLostReason) {
         let input_tx = {
             let mut panes = self.panes.lock().unwrap();
             let pane = panes.get_mut(pane_id).expect("the pane");
@@ -1563,7 +1563,7 @@ impl EmbeddedPaneController {
     /// tests that build an empty controller just to satisfy a function
     /// signature. The daemon socket path is a tempdir placeholder; any
     /// attempt to spawn or attach against it will fail.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn for_render_only_tests() -> Self {
         Self::new(render_only_socket_path(), render_only_runtime())
     }
@@ -1571,8 +1571,8 @@ impl EmbeddedPaneController {
     /// Test-only: an inert pane `pane_id`, named after its id, whose
     /// attachment is agent `agent_id` as daemon process `incarnation`
     /// accepted it.
-    #[cfg(test)]
-    pub(crate) fn insert_attached_pane_for_tests(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn insert_attached_pane_for_tests(
         &self,
         pane_id: &str,
         agent_id: &str,
@@ -1590,8 +1590,8 @@ impl EmbeddedPaneController {
     /// Test-only: reattach pane `pane_id` to agent `agent_id` as daemon process
     /// `incarnation` accepted it, keeping the pane and its name, as the IO
     /// worker's auto-reattach does.
-    #[cfg(test)]
-    pub(crate) fn reattach_pane_for_tests(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reattach_pane_for_tests(
         &self,
         pane_id: &str,
         agent_id: &str,
@@ -1606,8 +1606,8 @@ impl EmbeddedPaneController {
     }
 
     /// Test-only: pane `pane_id`'s name.
-    #[cfg(test)]
-    pub(crate) fn pane_name_for_tests(&self, pane_id: &str) -> Option<String> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn pane_name_for_tests(&self, pane_id: &str) -> Option<String> {
         self.panes
             .lock()
             .unwrap()
@@ -5024,7 +5024,7 @@ const PANE_SCROLLBACK_LINES: usize = 10_000;
 
 thread_local! {
     /// Set while a `catch_unwind`-guarded vt100 feed is running on this thread
-    /// (see [`guarded_parser_feed`]). The `run_tui` panic hook (`src/ui.rs`)
+    /// (see [`guarded_parser_feed`]). The `run_tui` panic hook (`src/app/ui.rs`)
     /// reads it via [`in_guarded_parser_feed`] so a *contained* parser panic is
     /// not treated like a genuine fatal panic — i.e. it does not restore/tear
     /// down the live terminal and exit the TUI.
@@ -5048,7 +5048,7 @@ thread_local! {
 /// mode. That leaves this getter with no caller in an abort build, hence the
 /// conditional `dead_code` allowance.
 #[cfg_attr(panic = "abort", allow(dead_code))]
-pub(crate) fn in_guarded_parser_feed() -> bool {
+pub fn in_guarded_parser_feed() -> bool {
     IN_GUARDED_PARSER_FEED.with(Cell::get)
 }
 
@@ -5062,7 +5062,7 @@ pub(crate) fn in_guarded_parser_feed() -> bool {
 /// mid-unwind and poison the lock.
 ///
 /// [`catch_unwind`]: std::panic::catch_unwind
-pub(crate) fn guarded_parser_feed<T>(f: impl FnOnce() -> T) -> std::thread::Result<T> {
+pub fn guarded_parser_feed<T>(f: impl FnOnce() -> T) -> std::thread::Result<T> {
     IN_GUARDED_PARSER_FEED.with(|flag| flag.set(true));
     let result = std::panic::catch_unwind(AssertUnwindSafe(f));
     IN_GUARDED_PARSER_FEED.with(|flag| flag.set(false));
@@ -6208,6 +6208,42 @@ impl PaneController for EmbeddedPaneController {
     }
 }
 
+/// How much output an empty pane must have consumed before a failed scroll can
+/// be treated as evidence that the agent keeps no terminal scrollback. Measured
+/// in live pane screenfuls (`rows * cols`), never against the parser's configured
+/// scrollback capacity.
+pub const SCROLL_NOTICE_MIN_SCREENFULS: u64 = 8;
+
+/// Build the terminal-managed rendering shape measured in the issue diagnosis:
+/// exact-height DECSTBM regions followed by whole-region cursor-positioned
+/// repaints, with no newline-driven output. Repositioning overwrites live cells
+/// instead of scrolling a line off the top, so a correctly-sized vt100 parser
+/// retains zero scrollback even after many screenfuls of bytes.
+#[doc(hidden)]
+pub fn synthetic_decstbm_repaint_stream(rows: u16, cols: u16) -> Vec<u8> {
+    assert!(
+        rows >= 2 && cols >= 2,
+        "the repaint fixture needs a real region"
+    );
+    let target_bytes = SCROLL_NOTICE_MIN_SCREENFULS * u64::from(rows) * u64::from(cols);
+    let mut bytes = Vec::with_capacity(target_bytes as usize + usize::from(rows * cols));
+    let mut frame = 0_u16;
+    while (bytes.len() as u64) < target_bytes {
+        bytes.extend_from_slice(format!("\x1b[1;{rows}r").as_bytes());
+        let alternating_top = 2 + frame % rows.saturating_sub(1);
+        bytes.extend_from_slice(format!("\x1b[{alternating_top};{rows}r").as_bytes());
+        for row in 1..=rows {
+            bytes.extend_from_slice(format!("\x1b[{row};1H").as_bytes());
+            bytes.extend(std::iter::repeat_n(
+                b'a' + (frame % 26) as u8,
+                usize::from(cols - 1),
+            ));
+        }
+        frame = frame.wrapping_add(1);
+    }
+    bytes
+}
+
 #[cfg(test)]
 mod tests {
     use spec::spec;
@@ -6845,7 +6881,7 @@ mod tests {
         // next scroll would explain the deck's own history loss as a property of
         // the agent.
         // The pane is 1 row x 10 cols, so one screenful is 10 bytes.
-        let threshold = crate::ui::SCROLL_NOTICE_MIN_SCREENFULS * 10;
+        let threshold = crate::embedded_pane::SCROLL_NOTICE_MIN_SCREENFULS * 10;
         assert!(
             crasher.len() as u64 >= threshold,
             "precondition: the panicking chunk alone must exceed the notice \
@@ -7638,7 +7674,7 @@ mod tests {
     #[test]
     fn scan_mouse_mode_enables_nothing_on_a_terminal_managed_repaint_stream() {
         let (flag, mut state) = mouse_scanner();
-        let stream = crate::ui::synthetic_decstbm_repaint_stream(51, 120);
+        let stream = crate::embedded_pane::synthetic_decstbm_repaint_stream(51, 120);
         // In pieces, so its sequences straddle boundaries the way they do on a
         // real PTY.
         for piece in stream.chunks(997) {

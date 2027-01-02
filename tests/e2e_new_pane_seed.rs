@@ -3,7 +3,7 @@
 //! L2 tests for PRD #196 — the new-agent (new-pane) Command field seeds from the
 //! last command you spawned when no `default_command` is configured.
 //!
-//! Fallback chain for the Command-field seed (`src/ui.rs:4125`):
+//! Fallback chain for the Command-field seed (`src/app/ui.rs:4125`):
 //!   1. `default_command` (when non-empty) — explicit config always wins.
 //!   2. the last command the user spawned an interactive agent with, if any.
 //!   3. blank (fresh install / never spawned).

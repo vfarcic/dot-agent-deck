@@ -8,7 +8,7 @@
 //! `/clear`-originated `SessionStart`, on the orchestrator start-role pane
 //! re-delivers the `.dot-agent-deck/orchestrator-context-*.md` pointer, scoped
 //! to the start role only, by posting it to the start role's inbox the way the
-//! spawn-time seed is (`post_orchestrator_prompt`, `src/ui.rs`).
+//! spawn-time seed is (`post_orchestrator_prompt`, `src/app/ui.rs`).
 //!
 //! Uses the `remit-reassert-orchestration` fixture (`orchestrator` start
 //! role running a synthetic script written by each test into the deck's
@@ -538,7 +538,7 @@ fn inject_compacting(
 /// pane was already doing. It is inert for the feature under test: the two
 /// re-assertion triggers are a `Compacting` status and a `/clear`-shaped
 /// `SessionStart` (`should_reassert_orchestrator_remit` /
-/// `orchestrator_remit_pane_latest_clear_session_start`, `src/ui.rs`), and the
+/// `orchestrator_remit_pane_latest_clear_session_start`, `src/app/ui.rs`), and the
 /// `Working` this sets is neither. It carries the caller's own `agent_type` so
 /// it cannot change the session's recorded one relative to the injection that
 /// follows — `apply_event` fixes a session's `agent_type` from its first
@@ -914,7 +914,7 @@ fn orchestration_remit_004_start_role_clear_reasserts_remit() {
          this test watched it. 0 means no re-arm ran at all and the delivery above came \
          from somewhere else, so this detector is blind — check it before anything else. \
          2 or more is a double fire: in this window only `reassert_orchestrator_prompt` \
-         (`src/ui.rs` -> `src/orchestrator_context.rs`) publishes one, so a second file IS \
+         (`src/app/ui.rs` -> `src/orchestrator_context.rs`) publishes one, so a second file IS \
          a second re-arm, and the edge detection on \
          `orchestration_remit_clear_reasserted_at` is what to look at. The pointer count \
          cannot see this at all — two confirmed deliveries and one retried delivery leave \

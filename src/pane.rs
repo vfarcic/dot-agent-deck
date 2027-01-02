@@ -344,7 +344,7 @@ impl Default for AgentSpawnOptions<'_> {
             display_name: None,
             tab_membership: None,
             // Conservative VT100 fallback — production callers in
-            // `src/ui.rs` always set both explicitly via the layout
+            // `src/app/ui.rs` always set both explicitly via the layout
             // helpers; defaults exist only for test fixtures.
             rows: 24,
             cols: 80,

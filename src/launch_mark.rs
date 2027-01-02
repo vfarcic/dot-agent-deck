@@ -820,10 +820,7 @@ mod tests {
     /// Scenario: read the desktop's copy of the lead out of its source and find it equal to the TUI's, so the two clients cannot drift apart (CLAUDE.md rule 22).
     #[test]
     fn the_desktop_tile_uses_the_same_lead() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/desktop/src/lib/restoreWarning.ts"
-        );
+        let path = concat!(env!("DAD_REPO_ROOT"), "/desktop/src/lib/restoreWarning.ts");
         let source = std::fs::read_to_string(path).expect("the desktop's restore warning words");
         let declared = format!("export const RESTORE_WARNING_LEAD = {RESTORE_WARNING_LEAD:?};");
         assert!(

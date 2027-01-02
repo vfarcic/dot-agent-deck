@@ -1890,7 +1890,7 @@ pub fn open_pinned(
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub mod tests {
     use std::collections::VecDeque;
 
     use spec::spec;

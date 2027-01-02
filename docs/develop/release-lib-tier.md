@@ -1,6 +1,6 @@
 # The release-profile lib tier
 
-Issue #2134. Until this tier, CI built no test in the release profile: its test jobs build the dev profile, where `debug_assertions` is on. A shipped deck is a release build, with `debug_assertions` off, overflow checks off and the optimizer on, so a code path that behaves differently there was tested by nothing. This tier runs the deck's own unit tests (the root package's `--lib` target, the same tests `cargo test-fast` runs in-crate) in the release profile.
+Issue #2134. Until this tier, CI built no test in the release profile: its test jobs build the dev profile, where `debug_assertions` is on. A shipped deck is a release build, with `debug_assertions` off, overflow checks off and the optimizer on, so a code path that behaves differently there was tested by nothing. This tier runs the deck's own unit tests (the `--lib` targets of the root package and of `dot-agent-deck-core`, the same tests `cargo test-fast` runs in-crate) in the release profile.
 
 ## Running it
 
@@ -8,7 +8,7 @@ Issue #2134. Until this tier, CI built no test in the release profile: its test 
 scripts/test-release-lib.sh            # any extra arguments go to nextest
 ```
 
-The script runs `cargo nextest run --release --lib --test inbox_adapter_floor` with `OTEL_SDK_DISABLED=true` as the `test-fast` alias sets it. A release build is the heaviest compile in the repository.
+The script runs `cargo nextest run --release -p dot-agent-deck -p dot-agent-deck-core --lib --test inbox_adapter_floor` with `OTEL_SDK_DISABLED=true` as the `test-fast` alias sets it. A release build is the heaviest compile in the repository.
 
 **The integration test is there for the bin.** Cargo builds a package's bins for any of its integration tests, and `inbox_adapter_floor` is a single test, of the bin itself. A separate `cargo build --release --bin dot-agent-deck` in front gives the same bin for much more work: dev-dependencies add tokio's `test-util` feature, so a build without them compiles the deck's library, and the dependencies above tokio, a second time (issue #3075).
 

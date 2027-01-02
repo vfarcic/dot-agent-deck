@@ -1,6 +1,6 @@
 //! PRD #2974 — how the TUI draws the startup notice. L1: in-process
 //! `TestBackend` and `insta`, no PTY. Its keys, links and place among the
-//! startup prompts are unit tests beside it (`src/ui_startup_notice_tests.rs`),
+//! startup prompts are unit tests beside it (`src/app/ui_startup_notice_tests.rs`),
 //! and the spawned binary is `tests/e2e_startup_notice.rs`.
 
 use dot_agent_deck::ui::render_startup_notice_to_buffer;

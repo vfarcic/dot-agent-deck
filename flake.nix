@@ -89,8 +89,8 @@
       # rebuild:
       #   * `Cargo.toml`, `Cargo.lock` and `.cargo/` are the workspace, its
       #     dependency graph and its aliases;
-      #   * `build.rs` plus `build_version_resolve.rs`, which build.rs declares
-      #     as an out-of-line `mod` (build.rs:11);
+      #   * `build.rs` plus `build_version_resolve.rs` and `build_version_emit.rs`,
+      #     which build.rs and `src/build.rs` declare as out-of-line `mod`s;
       #   * `src/`, and with it `assets/` and `pi-extension/src/`, which `src/`
       #     pulls in at compile time via `include_str!` (src/config_gen.rs:7,
       #     src/config_gen.rs:11, src/orchestrator_ext.rs:52-55);
@@ -145,6 +145,7 @@
           ./.cargo
           ./build.rs
           ./build_version_resolve.rs
+          ./build_version_emit.rs
           ./whats-new.toml
           ./startup-notice.md
           ./src

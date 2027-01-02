@@ -562,7 +562,7 @@ mod tests {
                 format!("{}\n", words.join("\n")),
                 "{bad:?}"
             );
-            let result = crate::upgrade_dialog::RunResult::from_outcome_and_hooks(
+            let result = crate::self_upgrade::check::RunResult::from_outcome_and_hooks(
                 &replace(),
                 &outcome,
                 lines.clone(),

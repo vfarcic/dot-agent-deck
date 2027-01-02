@@ -114,7 +114,7 @@ fn manager_001_lists_schedules_with_status_and_next_fire() {
     // the `[Schedules s]` button-bar button, so a keyboard user can tell
     // which key drives each action. Before the fix the buttons rendered `[Add]` /
     // `[Edit]` / `[Delete]` / `[Run now]` with the shortcut field empty
-    // (src/ui.rs Button::new(.., "", ..)), so no `<label> <key>` pair appeared.
+    // (src/app/ui.rs Button::new(.., "", ..)), so no `<label> <key>` pair appeared.
     for (label, key) in [
         ("Add", "a"),
         ("Edit", "e"),

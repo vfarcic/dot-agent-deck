@@ -36,12 +36,12 @@ const MAX_LINE: usize = 4 * 1024 * 1024;
 
 /// What the shim recorded of a witness file before it started the agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Mark {
+pub struct Mark {
     /// The file's length: only what is past it is read.
-    pub(crate) len: u64,
+    pub len: u64,
     /// The device and inode of the log the shim prepared, for a witness
     /// that is a log (#2629); `None` for an agent's own store.
-    pub(crate) file: Option<(u64, u64)>,
+    pub file: Option<(u64, u64)>,
 }
 
 impl From<u64> for Mark {
@@ -52,7 +52,7 @@ impl From<u64> for Mark {
 
 /// What one [`WitnessWatch::poll`] read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Witnessed {
+pub enum Witnessed {
     /// No complete line says either.
     Nothing,
     /// A line says the agent opened the conversation.
@@ -64,7 +64,7 @@ pub(crate) enum Witnessed {
 
 /// Reading one witness file past the shim's mark.
 #[derive(Debug)]
-pub(crate) struct WitnessWatch {
+pub struct WitnessWatch {
     file: File,
     read: u64,
     line: Vec<u8>,
@@ -78,7 +78,7 @@ impl WitnessWatch {
     /// Open `path`, named by the shim for conversation `id`, positioned at
     /// `mark`. `None` when the witness does not accept the name, the file is
     /// not a regular file of the daemon's user, or it is shorter than `mark`.
-    pub(crate) fn open(
+    pub fn open(
         witness: &StoreWitness,
         path: &Path,
         mark: impl Into<Mark>,
@@ -159,7 +159,7 @@ impl WitnessWatch {
     /// [`MAX_READ_PER_POLL`], and answer what the first complete line among
     /// it that says anything about conversation `id` says. A line still
     /// being written is kept for the next poll.
-    pub(crate) fn poll(&mut self, witness: &StoreWitness, id: &str) -> Witnessed {
+    pub fn poll(&mut self, witness: &StoreWitness, id: &str) -> Witnessed {
         let budget = MAX_READ_TOTAL.saturating_sub(self.read);
         let want = MAX_READ_PER_POLL.min(usize::try_from(budget).unwrap_or(usize::MAX));
         if want == 0 {
@@ -205,7 +205,7 @@ impl WitnessWatch {
 /// or rewrite its writer lock. A blank Codex locks the new conversation it
 /// opens, under that one's id, never this one.
 #[derive(Debug, Clone)]
-pub(crate) struct WriterLock {
+pub struct WriterLock {
     path: std::path::PathBuf,
     /// When the restored agent was spawned, compared at full precision:
     /// a write before it, even in the same second, carries an earlier
@@ -220,7 +220,7 @@ pub(crate) struct WriterLock {
 impl WriterLock {
     /// The writer lock `witness` names for conversation `id` from `file`,
     /// the witness file the shim named, to be written at `since` or later.
-    pub(crate) fn of(
+    pub fn of(
         witness: &StoreWitness,
         file: &Path,
         id: &str,

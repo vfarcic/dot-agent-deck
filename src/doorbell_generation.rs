@@ -153,7 +153,7 @@ const TAKE_BACK_AFTER: [Duration; 5] = [
 /// What the generation's last attempt left in the box, to be taken back.
 #[derive(Debug, Clone)]
 pub(crate) struct LeftInBox {
-    pub(crate) left: Leftover,
+    pub left: Leftover,
     /// The box's input epoch at that attempt's admission, which the
     /// reconcile after a withdrawal compares with.
     pub(crate) admitted_epoch: u64,
@@ -191,7 +191,7 @@ pub struct GenerationDoorbell {
     /// suspended rather than withdrawing and ringing again.
     gap_withdrawn: AtomicBool,
     /// Where a terminal's reports reach a ring that holds the writer.
-    pub(crate) reports: crate::agent_pty::ReportLane,
+    pub reports: crate::agent_pty::ReportLane,
     /// The e2e build's stand-in editor's executable and the stand-in profile
     /// selected for this generation, when one was.
     #[cfg(feature = "e2e")]
@@ -223,7 +223,7 @@ pub struct GenerationDoorbell {
 
 impl LeftInBox {
     /// Whether it is time to take it back.
-    pub(crate) fn due(&self, now: Instant) -> bool {
+    pub fn due(&self, now: Instant) -> bool {
         now >= self.not_before
     }
 }

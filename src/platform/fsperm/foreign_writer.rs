@@ -19,12 +19,12 @@
 /// One entry of a stored DACL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AclEntry {
-    pub(crate) kind: u8,
+    pub kind: u8,
     pub(crate) flags: u8,
     pub(crate) mask: u32,
     /// The trustee's canonical SID string; empty for a kind whose layout is
     /// not known here.
-    pub(crate) sid: String,
+    pub sid: String,
 }
 
 /// An object's owner and DACL. `dacl: None` is an object without one, which
@@ -133,7 +133,7 @@ impl AclEntry {
 
 /// Why an object is not only the user's to change.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Foreign {
+pub enum Foreign {
     /// This account owns it, and an owner can always change its permissions.
     Owner(String),
     /// This account or group may change it.

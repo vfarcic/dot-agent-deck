@@ -432,7 +432,7 @@ impl OrchestrationConfig {
             .collect();
         // PRD #111 reviewer S2: first-wins on duplicate `role_index`,
         // matching the hydration loop's duplicate-pane handling at
-        // `src/ui.rs::hydration` (`role_pane_ids[role_index].is_some()` →
+        // `src/app/ui.rs::hydration` (`role_pane_ids[role_index].is_some()` →
         // keep the first slot, drop the rest). Without this guard the
         // two paths drifted: hydration kept the first pane_id while
         // synthesis kept the *last* role_name, producing a tab whose
@@ -1997,7 +1997,7 @@ start = true
         // role_index. The daemon is not supposed to emit duplicates,
         // but if it does, the synthesised config's role.name and
         // role.start must come from the same slot whose pane survives
-        // the hydration de-dup (`src/ui.rs::hydration`) — otherwise the
+        // the hydration de-dup (`src/app/ui.rs::hydration`) — otherwise the
         // tab label and the live pane come from different bucket
         // entries.
         let slots = vec![

@@ -1487,7 +1487,7 @@ fn list_rules() -> ExitCode {
 /// this walk.
 ///
 /// `src/` is scanned alongside `tests/` because PRD #83 added per-tab-selection
-/// `#[spec]` unit tests in `src/tab.rs`; the e2e-only rules key off the `e2e_`
+/// `#[spec]` unit tests in `src/app/tab.rs`; the e2e-only rules key off the `e2e_`
 /// filename prefix, so library sources never trip the sleep/polling rule.
 fn scan_sources(root: &Path, tests_dir: &Path) -> (Vec<SpecOccurrence>, ScannedFindings) {
     let mut test_files = collect_test_rs_files(tests_dir);

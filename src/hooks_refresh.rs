@@ -91,7 +91,7 @@ impl InstallAttempt {
 /// One installed agent after its install: what the install could not do, what
 /// else it has to say, and what its config names now (`None` when it could not be read).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Installed {
+pub struct Installed {
     pub agent: AgentType,
     pub failed: Vec<String>,
     pub notes: Vec<InstallNote>,
@@ -196,7 +196,7 @@ pub fn startup_install() -> Option<StartupNote> {
 /// agents, could not update those in `failed`, with why, and has `notes` to
 /// tell. A failure is what the status line leads with, since it is the one the
 /// user has to act on, then a note; both are printed on exit.
-pub(crate) fn startup_note(
+pub fn startup_note(
     changed: &[AgentType],
     failed: &[(AgentType, Vec<String>)],
     notes: &[String],
