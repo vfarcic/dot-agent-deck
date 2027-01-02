@@ -42,7 +42,7 @@ What happens to the running daemon:
   Restart now? [r] / Keep current daemon [K]:
   ```
 
-  `r` restarts now; the new daemon brings back the agents it can. Anything else, including `Enter`, keeps the current daemon with your agents, and its next restart runs the new release. If the list changes while you decide, you are asked again.
+  `r` restarts now; the new daemon brings back the agents it can. Anything else, including `Enter`, keeps the current daemon with your agents; the new release stays installed. Run the upgrade again when they have finished. A restart before that runs the new release only if the daemon was started from the copy you upgraded, not from the desktop app's own copy. If the list changes while you decide, you are asked again.
 - **Agents running, no terminal** (a script, a scheduled job): it installs, keeps the current daemon, and lists what still runs. Run it again from a terminal to choose.
 - **No daemon running**: it installs; the next daemon runs the new release.
 - **Started by the desktop app on that host**: the app has its own copy of the daemon, which this upgrade does not update. The daemon is restarted onto the release just installed in `~/.local/bin` or Homebrew instead. When agents run, you first choose whether to restart now or keep the current daemon. On macOS, Claude Code may then ask you to log in again ([macOS as a remote host](remote-requirements.md#macos-as-a-remote-host)). Update the app there too, so that both are on the same release.

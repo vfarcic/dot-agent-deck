@@ -48,18 +48,17 @@ const PLUMBING_START_ALLOWANCE: Duration =
 pub const REMOTE_PROBE_DEADLINE: Duration = PLUMBING_START_ALLOWANCE;
 
 /// Laptop-side wall-clock bound on one `daemon restart-installed --json`: the
-/// start allowance plus the whole restart round trip the remote client itself
-/// allows ([`crate::daemon_client::RESTART_REQUEST_TIMEOUT`]), which covers
-/// everything the daemon may do before it answers — checking the installed
-/// build ([`crate::daemon_restart::RESTART_VERIFY_TIMEOUT`]) and waiting for
-/// respawns to settle ([`crate::agent_pty::RESPAWN_SETTLE_TIMEOUT`]) — plus a
-/// margin. The drain happens after the daemon has answered, so it costs this
-/// command nothing, except when the installed build takes over from a daemon
-/// started from another copy (issue #3150): it then waits up to
-/// [`crate::restart_installed::RELEASE_TIMEOUT`] for that daemon to leave.
-pub const REMOTE_RESTART_DEADLINE: Duration = PLUMBING_START_ALLOWANCE
-    .saturating_add(crate::daemon_client::RESTART_REQUEST_TIMEOUT)
-    .saturating_add(crate::restart_installed::RELEASE_TIMEOUT);
+/// start allowance plus everything the remote client itself allows
+/// ([`crate::restart_installed::RESTART_INSTALLED_LIMIT`]). The most it can
+/// spend is when the installed build takes over from a daemon started from
+/// another copy (issue #3150): two restart requests, and then the wait for that
+/// daemon to leave. Each request's limit
+/// ([`crate::daemon_client::RESTART_REQUEST_TIMEOUT`]) covers what the daemon
+/// may do before it answers — checking the installed build
+/// ([`crate::daemon_restart::RESTART_VERIFY_TIMEOUT`]) and waiting for respawns
+/// to settle ([`crate::agent_pty::RESPAWN_SETTLE_TIMEOUT`]) — plus a margin.
+pub const REMOTE_RESTART_DEADLINE: Duration =
+    PLUMBING_START_ALLOWANCE.saturating_add(crate::restart_installed::RESTART_INSTALLED_LIMIT);
 
 /// How much longer a restart whose confirmation goes on stdin may run than
 /// [`REMOTE_RESTART_DEADLINE`]: the remote reads its stdin before it sends the
@@ -73,6 +72,12 @@ const DAEMON_RESTART_WORST_CASE_MS: u128 = crate::daemon_restart::RESTART_VERIFY
     .as_millis()
     + crate::agent_pty::RESPAWN_SETTLE_TIMEOUT.as_millis();
 
+/// The worst case of a takeover: that answer twice, the look at the running
+/// daemon between them, and the wait for the daemon to leave (issue #3164).
+const TAKEOVER_WORST_CASE_MS: u128 = 2 * DAEMON_RESTART_WORST_CASE_MS
+    + crate::restart_installed::RELEASE_PROBE_TIMEOUT.as_millis()
+    + crate::restart_installed::RELEASE_TIMEOUT.as_millis();
+
 // Both bounds must outlast the daemon's worst case before it answers, or the
 // laptop gives up on a restart the daemon is about to accept (PRD #1487 review).
 const _: () = assert!(
@@ -80,15 +85,13 @@ const _: () = assert!(
 );
 const _: () = assert!(
     REMOTE_RESTART_DEADLINE.as_millis()
-        > PLUMBING_START_ALLOWANCE.as_millis()
-            + DAEMON_RESTART_WORST_CASE_MS
-            + crate::restart_installed::RELEASE_TIMEOUT.as_millis()
+        > PLUMBING_START_ALLOWANCE.as_millis() + TAKEOVER_WORST_CASE_MS
 );
 const _: () = assert!(
     REMOTE_RESTART_DEADLINE.as_millis() + REMOTE_RESTART_STDIN_EXTRA.as_millis()
         > PLUMBING_START_ALLOWANCE.as_millis()
             + crate::daemon_restart::CONFIRM_STDIN_TIMEOUT.as_millis()
-            + DAEMON_RESTART_WORST_CASE_MS
+            + TAKEOVER_WORST_CASE_MS
 );
 
 /// The exit code clap uses for a usage error — what a deck binary that predates
@@ -1498,7 +1501,10 @@ mod tests {
 
     #[test]
     fn the_restart_deadline_leaves_room_for_the_whole_restart_round_trip() {
-        assert!(REMOTE_RESTART_DEADLINE > crate::daemon_client::RESTART_REQUEST_TIMEOUT);
+        assert!(
+            REMOTE_RESTART_DEADLINE - REMOTE_PROBE_DEADLINE
+                >= crate::restart_installed::RESTART_INSTALLED_LIMIT
+        );
         assert!(REMOTE_RESTART_DEADLINE > REMOTE_PROBE_DEADLINE);
         assert!(
             REMOTE_PROBE_DEADLINE.as_secs() > crate::daemon_upgrade::UPGRADE_SSH_CONNECT_TIMEOUT

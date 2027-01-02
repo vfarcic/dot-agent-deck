@@ -315,7 +315,7 @@ function DecisionBody({ question, deck, kind, answering, undelivered, onDecide }
         ? "Keep current daemon leaves them running on the daemon you have now."
         : kind === "local-upgrade"
           ? "Keep current daemon leaves them running on the old version. Press Upgrade when they have finished."
-          : "Keep current daemon leaves them running on the old version; the new version stays installed for its next restart."}</p>
+          : "Keep current daemon leaves them running on the old version; the new version stays installed. Press Upgrade again when they have finished."}</p>
       {undelivered && <p role="alert" data-testid="upgrade-decision-error">Your answer did not reach DOT Deck, so nothing has been stopped or restarted yet. Choose again to retry.</p>}
       <div>
         <button className="button secondary" data-testid="upgrade-keep-current" autoFocus onClick={() => onDecide("keep-current")}>Keep current daemon</button>

@@ -483,7 +483,7 @@ impl UpgradeAllDialog {
             lines.push((format!("  {line}"), plain()));
         }
         lines.push((
-            "Keep current daemon leaves them running on the old version; the new version stays installed for its next restart."
+            "Keep current daemon leaves them running on the old version; the new version stays installed. Upgrade again when they have finished."
                 .to_string(),
             plain(),
         ));
