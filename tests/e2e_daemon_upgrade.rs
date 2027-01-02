@@ -1113,3 +1113,229 @@ fn wire_restart_011_the_tui_version_check_hands_a_supervised_daemon_back_to_its_
         "the service's daemon must be this build"
     );
 }
+
+/// Stands in for ssh: runs each remote command line in a local shell, with the
+/// environment the fixture's daemon has, so the production `SshDaemonPort`
+/// drives the real plumbing commands of the build the upgrade installed.
+struct LocalShell {
+    dir: PathBuf,
+    attach: PathBuf,
+}
+
+impl dot_agent_deck::remote::SshExecutor for LocalShell {
+    fn run(
+        &self,
+        _target: &dot_agent_deck::remote::SshTarget,
+        command: &str,
+    ) -> Result<dot_agent_deck::remote::SshOutput, dot_agent_deck::remote::SshError> {
+        let mut shell = Command::new("/bin/sh");
+        shell.args(["-c", command]).stdin(Stdio::null());
+        SupervisedDaemon::daemon_env(&mut shell, &self.dir, &self.attach);
+        // An ssh session does not have the running daemon's settings.
+        shell
+            .env("DOT_AGENT_DECK_STATE_DIR", self.dir.join("session-state"))
+            .env("DOT_AGENT_DECK_SOCKET", self.dir.join("session-hook.sock"));
+        let output = shell.output().expect("run the remote command locally");
+        Ok(dot_agent_deck::remote::SshOutput {
+            status: output.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    }
+}
+
+/// Stands in for the download to `~/.local/bin` or for `brew upgrade`: the
+/// build is already at `binary`, which is not the copy the daemon was started
+/// from.
+struct InstalledElsewhere {
+    binary: PathBuf,
+    method: dot_agent_deck::daemon_upgrade::InstallMethod,
+}
+
+/// Put this build where `method` puts it under `root`, and return the path the
+/// upgrade records for it. For Homebrew that is the `bin` link into the
+/// versioned Cellar keg.
+fn install_elsewhere(
+    root: &Path,
+    method: dot_agent_deck::daemon_upgrade::InstallMethod,
+) -> InstalledElsewhere {
+    use dot_agent_deck::daemon_upgrade::InstallMethod;
+    let binary = match method {
+        InstallMethod::Homebrew => {
+            let keg = root.join("homebrew/Cellar/dot-agent-deck/9.9.9/bin");
+            fs::create_dir_all(&keg).expect("create the keg");
+            retain_binary(&keg.join("dot-agent-deck"));
+            let bin = root.join("homebrew/bin");
+            fs::create_dir_all(&bin).expect("create the Homebrew bin folder");
+            let link = bin.join("dot-agent-deck");
+            std::os::unix::fs::symlink("../Cellar/dot-agent-deck/9.9.9/bin/dot-agent-deck", &link)
+                .expect("link the keg");
+            link
+        }
+        _ => {
+            let bin = root.join("local-bin");
+            fs::create_dir_all(&bin).expect("create the install folder");
+            let binary = bin.join("dot-agent-deck");
+            retain_binary(&binary);
+            binary
+        }
+    };
+    InstalledElsewhere { binary, method }
+}
+
+impl dot_agent_deck::daemon_upgrade::Installer for InstalledElsewhere {
+    fn install(
+        &self,
+        version: &str,
+    ) -> Result<
+        dot_agent_deck::daemon_upgrade::InstalledBuild,
+        dot_agent_deck::daemon_upgrade::InstallError,
+    > {
+        Ok(dot_agent_deck::daemon_upgrade::InstalledBuild {
+            version: version.to_string(),
+            method: self.method,
+            binary: self.binary.to_string_lossy().into_owned(),
+        })
+    }
+}
+
+/// Answers every restart question with "Restart now", keeping what was asked.
+#[derive(Default)]
+struct RestartNow {
+    asked: RefCell<Vec<RestartStopSet>>,
+}
+
+impl dot_agent_deck::daemon_upgrade::RestartDecider for RestartNow {
+    fn decide(
+        &self,
+        _deck: &str,
+        at_stake: &RestartStopSet,
+        _stale: bool,
+    ) -> dot_agent_deck::daemon_upgrade::RestartChoice {
+        self.asked.borrow_mut().push(at_stake.clone());
+        dot_agent_deck::daemon_upgrade::RestartChoice::RestartNow
+    }
+}
+
+/// The remote upgrade every client runs, against the daemon at `attach`, with
+/// the new build where `installer` put it.
+fn upgrade_over_ssh(
+    dir: &Path,
+    attach: &Path,
+    installer: &InstalledElsewhere,
+    decider: &dyn dot_agent_deck::daemon_upgrade::RestartDecider,
+) -> dot_agent_deck::daemon_upgrade::UpgradeOutcome {
+    use dot_agent_deck::daemon_upgrade::{CLIENT_VERSION, UpgradePlan, upgrade_daemon};
+    use dot_agent_deck::remote::{RemoteDeckBinary, SshTarget};
+    let port = dot_agent_deck::remote_daemon::SshDaemonPort::new(
+        LocalShell {
+            dir: dir.to_path_buf(),
+            attach: attach.to_path_buf(),
+        },
+        SshTarget::parse("deck@mac", 22, None),
+        RemoteDeckBinary::DefaultInstall,
+    );
+    upgrade_daemon(
+        "mac",
+        &UpgradePlan {
+            version: CLIENT_VERSION.into(),
+            successor: RestartSuccessor::Installed,
+        },
+        installer,
+        &port,
+        decider,
+        &mut |_| {},
+    )
+}
+
+/// What the copy a daemon was started from answers when no upgrade reached it.
+const OLDER_COPY: &str = "#!/bin/sh\nprintf 'dot-agent-deck 0.0.1\\n'\n";
+
+/// Scenario: Start a daemon with live agents from one copy of the deck, as the desktop app's bundled build does, and run the remote upgrade with the new build landing in Homebrew while the daemon's own copy still reports the old version, then again with it landing in the `~/.local/bin` place and the daemon's own copy gone. The upgrade asks about the live agents, restarts the daemon, and the daemon answering afterwards is a new process running the build the upgrade installed (issue #3150).
+#[spec("lifecycle/wire-restart/012")]
+#[test]
+fn wire_restart_012_an_upgrade_moves_a_daemon_started_from_another_copy_onto_the_installed_build() {
+    use dot_agent_deck::daemon_upgrade::{InstallMethod, UpgradeOutcome};
+    for (method, own_copy_is_gone) in [
+        (InstallMethod::Homebrew, false),
+        (InstallMethod::LocalBin, true),
+    ] {
+        let mut daemon = InstalledDaemon::spawn();
+        let agents = daemon.seed_live_set();
+        daemon.replace_target(OLDER_COPY, 0o700);
+        if own_copy_is_gone {
+            fs::remove_file(&daemon.target).expect("remove the daemon's own copy");
+        }
+        let before = daemon.hello().unwrap().instance_id;
+        assert!(before.is_some());
+
+        let installer = install_elsewhere(daemon._dir.path(), method);
+        let decider = RestartNow::default();
+        let outcome = upgrade_over_ssh(daemon._dir.path(), &daemon.attach, &installer, &decider);
+        // Recorded first, so the fixture ends the successor whatever follows.
+        let serving = daemon.runtime.block_on(async {
+            let stream = dot_agent_deck::platform::ipc::IpcStream::connect(&daemon.attach)
+                .await
+                .ok()?;
+            dot_agent_deck::platform::peercred::peer_pid(&stream).ok()
+        });
+        if let Some(pid) = serving.filter(|pid| *pid != daemon.child.id()) {
+            fs::write(&daemon.successor_pid, pid.to_string()).expect("record the successor");
+        }
+        let env = serving.and_then(dot_agent_deck::platform::proc::environment_of);
+
+        let UpgradeOutcome::Restarted { stopped, .. } = &outcome else {
+            panic!("the upgrade did not finish: {}", outcome.summary("mac"));
+        };
+        assert_full_set(stopped, &agents);
+        assert_eq!(decider.asked.borrow().len(), 1, "asked once, with the set");
+        assert_full_set(&decider.asked.borrow()[0], &agents);
+        assert_ne!(daemon.hello().unwrap().instance_id, before);
+        let env = env.expect("read the new daemon's environment");
+        for (name, file) in [
+            ("DOT_AGENT_DECK_STATE_DIR", "state"),
+            ("DOT_AGENT_DECK_SOCKET", "hook.sock"),
+        ] {
+            let kept = (name.into(), daemon._dir.path().join(file).into());
+            assert!(env.contains(&kept), "the old daemon's {name} is lost");
+        }
+        daemon.assert_replaced();
+    }
+}
+
+/// Scenario: Run a daemon as a service whose command names one copy of the deck, and run the remote upgrade with the new build landing in another place. The service would start the old copy again at the next login, so the daemon is left running under its service and the message says which copy to update and what to do next (issue #3150).
+#[spec("lifecycle/wire-restart/013")]
+#[test]
+fn wire_restart_013_an_upgrade_leaves_a_service_that_runs_another_copy_and_says_what_to_do() {
+    use dot_agent_deck::daemon_upgrade::{InstallMethod, NoDecider, UpgradeOutcome};
+    let mut daemon = SupervisedDaemon::spawn(None);
+    let old_pid = daemon.service_pid();
+    let installer = install_elsewhere(daemon.dir.path(), InstallMethod::Homebrew);
+    let staged = daemon.binary.with_extension("staged");
+    fs::write(&staged, OLDER_COPY).expect("write the older copy");
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o700)).expect("older copy mode");
+    fs::rename(&staged, &daemon.binary).expect("put the older copy at the service's path");
+
+    let outcome = upgrade_over_ssh(daemon.dir.path(), &daemon.attach, &installer, &NoDecider);
+    let summary = outcome.summary("mac");
+    assert!(
+        matches!(
+            outcome,
+            UpgradeOutcome::Failed {
+                old_daemon_gone: false,
+                ..
+            }
+        ),
+        "{summary}"
+    );
+    for said in [
+        daemon.binary.to_str().unwrap(),
+        installer.binary.to_str().unwrap(),
+        "update the copy it was started from",
+        "upgrade again",
+    ] {
+        assert!(summary.contains(said), "missing {said:?} in: {summary}");
+    }
+    assert_eq!(daemon.serving_pid(), Some(old_pid), "{summary}");
+    assert!(daemon.supervisor.try_wait().unwrap().is_none());
+}

@@ -34,6 +34,17 @@ pub fn spawn_daemon_serve_detached_without_env(
     exe: &Path,
     remove: &[&str],
 ) -> std::io::Result<u32> {
+    spawn_daemon_serve_detached_in_env(state_dir, exe, None, remove)
+}
+
+/// [`spawn_daemon_serve_detached_without_env`], with `env` as the child's
+/// environment instead of this process's when it is given (issue #3150).
+pub fn spawn_daemon_serve_detached_in_env(
+    state_dir: &Path,
+    exe: &Path,
+    env: Option<&[(std::ffi::OsString, std::ffi::OsString)]>,
+    remove: &[&str],
+) -> std::io::Result<u32> {
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::process::CommandExt;
 
@@ -67,6 +78,9 @@ pub fn spawn_daemon_serve_detached_without_env(
         .stdin(stdin)
         .stdout(stdout)
         .stderr(stderr);
+    if let Some(env) = env {
+        cmd.env_clear().envs(env.iter().map(|(k, v)| (k, v)));
+    }
     for key in remove {
         cmd.env_remove(key);
     }

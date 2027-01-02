@@ -54,9 +54,12 @@ pub const REMOTE_PROBE_DEADLINE: Duration = PLUMBING_START_ALLOWANCE;
 /// build ([`crate::daemon_restart::RESTART_VERIFY_TIMEOUT`]) and waiting for
 /// respawns to settle ([`crate::agent_pty::RESPAWN_SETTLE_TIMEOUT`]) — plus a
 /// margin. The drain happens after the daemon has answered, so it costs this
-/// command nothing.
-pub const REMOTE_RESTART_DEADLINE: Duration =
-    PLUMBING_START_ALLOWANCE.saturating_add(crate::daemon_client::RESTART_REQUEST_TIMEOUT);
+/// command nothing, except when the installed build takes over from a daemon
+/// started from another copy (issue #3150): it then waits up to
+/// [`crate::restart_installed::RELEASE_TIMEOUT`] for that daemon to leave.
+pub const REMOTE_RESTART_DEADLINE: Duration = PLUMBING_START_ALLOWANCE
+    .saturating_add(crate::daemon_client::RESTART_REQUEST_TIMEOUT)
+    .saturating_add(crate::restart_installed::RELEASE_TIMEOUT);
 
 /// How much longer a restart whose confirmation goes on stdin may run than
 /// [`REMOTE_RESTART_DEADLINE`]: the remote reads its stdin before it sends the
@@ -77,7 +80,9 @@ const _: () = assert!(
 );
 const _: () = assert!(
     REMOTE_RESTART_DEADLINE.as_millis()
-        > PLUMBING_START_ALLOWANCE.as_millis() + DAEMON_RESTART_WORST_CASE_MS
+        > PLUMBING_START_ALLOWANCE.as_millis()
+            + DAEMON_RESTART_WORST_CASE_MS
+            + crate::restart_installed::RELEASE_TIMEOUT.as_millis()
 );
 const _: () = assert!(
     REMOTE_RESTART_DEADLINE.as_millis() + REMOTE_RESTART_STDIN_EXTRA.as_millis()
