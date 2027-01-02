@@ -1029,7 +1029,8 @@ fn argv_through_link_gate(
         .env("DAD_BUILD_GATE_DIR", pool.path())
         // The ambient environment must not decide the branch under test.
         .env_remove("DAD_LINKER")
-        .env_remove("DAD_NO_MOLD");
+        .env_remove("DAD_NO_MOLD")
+        .env_remove("NIX_CC");
     for (k, v) in envs {
         cmd.env(k, v);
     }
@@ -1061,9 +1062,9 @@ const RUSTC_ARGV: [&str; 6] = [
 ];
 
 /// With mold on PATH the driver is told to use it — and the flag is PREPENDED,
-/// leaving rustc's own argv byte-identical after it. The ordering matters:
-/// `-fuse-ld=` is last-wins, so appending it would silently override a
-/// `-fuse-ld` rustc itself passed rather than deferring to it.
+/// leaving an argv that names no linker byte-identical after it. The ordering
+/// matters: `-fuse-ld=` is last-wins, so appending it would silently override a
+/// `-fuse-ld` somebody passed through `-C link-arg`.
 #[test]
 fn mold_is_used_when_available_and_argv_is_otherwise_untouched() {
     if !bash_present() || !flock_present() {
@@ -1081,6 +1082,86 @@ fn mold_is_used_when_available_and_argv_is_otherwise_untouched() {
         "mold was on PATH, so -fuse-ld=mold must be prepended with rustc's \
          argv following it verbatim"
     );
+}
+
+/// What an official rustc (1.90 or later) passes to link with its bundled
+/// rust-lld, in the middle of the rest of its argv.
+const BUNDLED_LLD_ARGV: [&str; 5] = [
+    "-Wl,--as-needed",
+    "-B/sysroot/lib/rustlib/x86_64-unknown-linux-gnu/bin/gcc-ld",
+    "-fuse-ld=lld",
+    "-o",
+    "/tmp/a b/target/debug/deps/test-1234",
+];
+
+/// Scenario (issue #3123): the official toolchain's own request for its bundled
+/// rust-lld is removed when mold links, and in a Nix shell even when mold does
+/// not, because that lld gives a binary no run path into /nix/store. Without
+/// mold and without a Nix `cc`, which is CI, rustc's argv is untouched.
+#[test]
+fn rustcs_bundled_lld_is_dropped_for_mold_and_in_a_nix_shell_only() {
+    if !bash_present() || !flock_present() {
+        eprintln!("SKIP: needs `bash` and `flock` on PATH");
+        return;
+    }
+    let without_lld = [
+        "-Wl,--as-needed",
+        "-o",
+        "/tmp/a b/target/debug/deps/test-1234",
+    ];
+    let with_mold: Vec<&str> = std::iter::once("-fuse-ld=mold")
+        .chain(without_lld)
+        .collect();
+    let nix = ("NIX_CC", "/nix/store/x-gcc-wrapper");
+    // (name, mold on PATH, environment, argv wanted)
+    type Case<'a> = (&'a str, bool, Vec<(&'a str, &'a str)>, Vec<&'a str>);
+    let cases: [Case; 4] = [
+        ("mold on PATH", true, vec![("NIX_CC", "")], with_mold),
+        (
+            "a Nix shell with DAD_NO_MOLD=1",
+            true,
+            vec![nix, ("DAD_NO_MOLD", "1")],
+            without_lld.to_vec(),
+        ),
+        (
+            "a Nix shell without mold",
+            false,
+            vec![nix],
+            without_lld.to_vec(),
+        ),
+        (
+            "neither, as in CI",
+            false,
+            vec![("NIX_CC", "")],
+            BUNDLED_LLD_ARGV.to_vec(),
+        ),
+    ];
+    for (name, mold, envs, want) in cases {
+        let Some(seen) = argv_through_link_gate(mold, &envs, &BUNDLED_LLD_ARGV) else {
+            eprintln!("SKIP: host is missing one of {GATE_TOOLS:?}");
+            return;
+        };
+        assert_eq!(seen, want, "{name}");
+    }
+}
+
+/// A second `-fuse-ld` comes from somebody's own `-C link-arg`. It wins, as it
+/// always has, and rustc's `-B` stays because a chosen `lld` may be found
+/// through it.
+#[test]
+fn a_linker_chosen_through_link_arg_keeps_rustcs_argv() {
+    if !bash_present() || !flock_present() {
+        eprintln!("SKIP: needs `bash` and `flock` on PATH");
+        return;
+    }
+    let mut args = BUNDLED_LLD_ARGV.to_vec();
+    args.push("-fuse-ld=lld");
+    let Some(seen) = argv_through_link_gate(true, &[], &args) else {
+        eprintln!("SKIP: host is missing one of {GATE_TOOLS:?}");
+        return;
+    };
+    let want: Vec<&str> = std::iter::once("-fuse-ld=mold").chain(args).collect();
+    assert_eq!(seen, want);
 }
 
 /// The property the whole detection-instead-of-RUSTFLAGS choice exists to buy:
