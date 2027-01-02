@@ -354,6 +354,13 @@ impl<'a> Agent<'a> {
             "the notice was typed and the message never settled. {}",
             self.state()
         );
+        // A Codex's message settles while its prompt hook still runs, and the
+        // stand-in writes down what the hook handed it once the hook has ended.
+        assert!(
+            wait_until(WAIT, || self.file("taken").contains(body)),
+            "the message settled and its text never reached the agent. {}",
+            self.state()
+        );
         assert_eq!(self.notices(id), 1, "{}", self.state());
         assert_eq!(self.message(id).deliveries, 1, "{}", self.state());
         assert_eq!(
