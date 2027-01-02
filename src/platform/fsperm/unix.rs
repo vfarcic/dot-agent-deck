@@ -930,6 +930,14 @@ pub fn verify_endpoint_trusted(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether there is nothing at the daemon endpoint `path`, as when no daemon
+/// has run: what [`verify_endpoint_trusted`] refuses with `stat failed`, told
+/// apart from an endpoint that is there and must not be trusted. A link at
+/// `path` is something, wherever it leads.
+pub fn endpoint_is_absent(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
@@ -1338,6 +1346,7 @@ mod tests {
         let err = verify_endpoint_trusted(&missing).expect_err("an absent endpoint is refused");
         assert!(err.starts_with("stat failed:"), "{err}");
         assert!(err.contains("os error 2"), "ENOENT must be named: {err}");
+        assert!(endpoint_is_absent(&missing));
 
         // A dangling symlink used to read as absent, because `metadata`
         // followed links and the `ENOENT` came from the target. Since issue
@@ -1354,6 +1363,10 @@ mod tests {
             "a planted link must not be reported as an absent endpoint: {err}"
         );
         assert!(err.contains("symlink"), "{err}");
+        assert!(
+            !endpoint_is_absent(&dangling),
+            "a planted link is something"
+        );
     }
 
     /// Issue #1020: a symlink at the endpoint path is refused, and the socket it

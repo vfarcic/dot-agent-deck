@@ -502,7 +502,7 @@ describe("UpgradeDialog", () => {
     emit({ ...decision, atStake: hostile });
     const list = within(screen.getByTestId("upgrade-decision")).getByTestId("upgrade-at-stake");
     expect(list.textContent ?? "").not.toMatch(unsafe);
-    expect(list).toHaveTextContent("Agent coder[2J]52;c;cm0= (pane 2Keep current daemon, in /work/gnp.exe)");
+    expect(list).toHaveTextContent("Agent coder[2J]52;c;cm0= (pane 2 Keep current daemon, in /work/gnp.exe)");
     expect(list).toHaveTextContent("Role lead31m of tdd, pane 1 (the orchestrator)");
     fireEvent.click(screen.getByTestId("upgrade-restart-now"));
     await finish({ outcome: "failed", stage: "restarting", reason: "refused\u001b]0;pwned\u0007\u202e", installedVersion: "0.45.0\u001b[31m" });

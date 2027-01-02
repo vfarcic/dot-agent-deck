@@ -786,16 +786,20 @@ enum DaemonCmd {
         #[arg(long)]
         force: bool,
     },
-    /// Run the daemon as a user service (systemd on Linux, launchd on
-    /// macOS), so it starts at login and comes back after a crash or an
-    /// upgrade. Starts it now unless a daemon is already running; never stops
-    /// one (PRD #143).
-    // On Windows it registers a Task Scheduler logon task (PRD #164). The help
-    // above says so once Windows builds are published (docs/develop/windows.md).
+    /// Run the daemon as a user service (systemd on Linux, launchd on macOS,
+    /// a Task Scheduler task on Windows), so it starts at login and comes back
+    /// after a crash or an upgrade. Starts it now unless a daemon is already
+    /// running; never stops one. On Windows the task runs only while you are
+    /// signed in on the desktop.
     Install,
     /// Remove the service `install` set up, so the daemon no longer starts at
     /// login. A daemon it started keeps running until `daemon stop`.
-    Uninstall,
+    Uninstall {
+        /// Plumbing (PRD #2829): what the Windows app's uninstaller passes.
+        /// Leaves a service that runs another copy than this one alone.
+        #[arg(long, hide = true)]
+        only_this_program: bool,
+    },
     /// Plumbing (PRD #164): what the Windows logon task `install` registers
     /// runs. Starts `daemon serve` with each `--env NAME=VALUE` set, and
     /// starts it again after any exit but a requested stop.
@@ -1467,6 +1471,10 @@ enum HooksAction {
         /// Agent type
         #[arg(long, value_enum, default_value_t = CliAgent::ClaudeCode)]
         agent: CliAgent,
+        /// Plumbing (PRD #2829): what the Windows app's uninstaller passes.
+        /// Removes every agent's hooks that run this copy, and no other's.
+        #[arg(long, hide = true, conflicts_with = "agent")]
+        only_this_program: bool,
     },
     /// Update every installed agent's hooks to this copy, as the deck does
     /// when it starts, and say what they run now. Another live install the
@@ -2653,6 +2661,7 @@ fn before_command(
 }
 
 fn main() -> ExitCode {
+    dot_agent_deck::platform::dll_search::restrict();
     // Issue #1396 item 1: a prepared start's trampoline on every Unix but
     // Linux. First of all, so nothing the deck does at startup runs in the
     // agent's directory before its identity is checked, and the agent's
@@ -2809,7 +2818,27 @@ fn main() -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                 }
-                HooksAction::Uninstall { agent } => {
+                HooksAction::Uninstall {
+                    only_this_program: true,
+                    ..
+                } => {
+                    let this = match std::env::current_exe() {
+                        Ok(this) => this,
+                        Err(e) => {
+                            eprintln!("Could not find this program's own path: {e}");
+                            return ExitCode::FAILURE;
+                        }
+                    };
+                    let (lines, ok) =
+                        agent_registry::uninstall_program_hooks(&this.to_string_lossy());
+                    for line in lines {
+                        println!("{line}");
+                    }
+                    if !ok {
+                        return ExitCode::FAILURE;
+                    }
+                }
+                HooksAction::Uninstall { agent, .. } => {
                     let Some(agent_type) = agent.agent_type() else {
                         if let Err(e) = dot_agent_deck::retired_devin::uninstall() {
                             eprintln!("Failed to uninstall Devin hooks: {e}");
@@ -3805,6 +3834,9 @@ fn main() -> ExitCode {
                     elapsed_ms = pre_bind_started.elapsed().as_millis() as u64,
                     "daemon serve: pre-bind work done, starting the server"
                 );
+                // PRD #2829: last, so what came before reads the folder the
+                // daemon was started in, and still before its runtime.
+                dot_agent_deck::project_resolve::leave_startup_folder();
                 run_daemon_serve_cli(hook_binaries)
             }
             DaemonCmd::Hello => run_daemon_hello_cli(),
@@ -3812,7 +3844,9 @@ fn main() -> ExitCode {
             DaemonCmd::Restart { force } => run_daemon_restart_cli(force),
             DaemonCmd::Status { json } => run_daemon_status_cli(json),
             DaemonCmd::Install => run_daemon_install_cli(),
-            DaemonCmd::Uninstall => run_daemon_uninstall_cli(),
+            DaemonCmd::Uninstall { only_this_program } => {
+                run_daemon_uninstall_cli(only_this_program)
+            }
             DaemonCmd::Supervise { env } => {
                 let env = match env
                     .iter()
@@ -4038,7 +4072,7 @@ fn main() -> ExitCode {
 /// launch directory it returns that directory unchanged, which is the
 /// pre-#577 path exactly.
 fn launch_project_dir() -> std::path::PathBuf {
-    let start = std::env::current_dir().unwrap_or_else(|e| {
+    let start = dot_agent_deck::project_resolve::launch_folder().unwrap_or_else(|e| {
         // Not fatal: `.` preserves the pre-#577 fallback, and a deck that
         // cannot resolve its own cwd still starts with the flag OFF.
         tracing::warn!(
@@ -5011,7 +5045,8 @@ fn run_remote_upgrade(name: &str, version: String, no_install: bool, json: bool)
     };
     // The row read above, for the install as for the port, so both reach
     // the same machine even if the row changes meanwhile.
-    let mut installer = SshInstaller::for_entry(&entry, path.clone(), report());
+    let mut installer =
+        SshInstaller::for_entry(&entry, path.clone(), upgrade_ssh_executor(), report());
     installer.no_install = no_install;
     let port =
         dot_agent_deck::remote_daemon::SshDaemonPort::for_entry(upgrade_ssh_executor(), &entry);
@@ -5076,7 +5111,11 @@ fn run_remote_upgrade_all(json: bool) -> ExitCode {
     } else {
         || Box::new(std::io::stdout())
     };
-    let decks = match RemoteBatchDeck::from_deck_list(&path, report) {
+    let decks = match RemoteBatchDeck::from_deck_list(
+        &path,
+        dot_agent_deck::daemon_upgrade::upgrade_ssh_executor,
+        report,
+    ) {
         Ok(decks) => decks,
         Err(e) => {
             eprintln!("{e}");
@@ -5802,8 +5841,8 @@ async fn run_daemon_install_cli() -> ExitCode {
 }
 
 #[tokio::main]
-async fn run_daemon_uninstall_cli() -> ExitCode {
-    match dot_agent_deck::daemon_service::run_uninstall().await {
+async fn run_daemon_uninstall_cli(only_this_program: bool) -> ExitCode {
+    match dot_agent_deck::daemon_service::run_uninstall(only_this_program).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("daemon uninstall: {e}");

@@ -1,0 +1,35 @@
+---
+source: tests/render_upgrade_dialog.rs
+expression: text
+---
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+  ┌ Upgrade to v0.47.0 ──────────────────────────────────────────────────────────────────────────────────────────────┐  
+  │                                                                                                                  │  
+  │ DOT Deck (desktop app): update available: v0.47.0 (current: v0.46.0)                                             │  
+  │ DOT Deck at C:\Users\u\AppData\Local\DOT Deck. Upgrading downloads `dot-agent-deck-desktop-windows-amd64.exe`    │  
+  │ from release v0.47.0, checks it, and runs it, which replaces the app. DOT Deck then restarts to run v0.47.0.     │  
+  │ Its checksum is checked against the release's checksum file. Build provenance will NOT be checked: the GitHub    │  
+  │ CLI (`gh`) is not installed.                                                                                     │  
+  │                                                                                                                  │  
+  │ dot-agent-deck CLI: update available: v0.47.0 (current: v0.46.0)                                                 │  
+  │ Downloaded binary at C:\Users\u\bin\dot-agent-deck.exe. Upgrading downloads `dot-agent-deck-windows-amd64.exe`   │  
+  │ from release v0.47.0, checks it, and replaces C:\Users\u\bin\dot-agent-deck.exe.                                 │  
+  │ Its checksum is checked against the release's checksum file. Build provenance will NOT be checked: the GitHub    │  
+  │ CLI (`gh`) is not installed.                                                                                     │  
+  │ Upgrading does not restart the daemon on this machine, so its agents keep running. The next time you start the   │  
+  │ TUI, it restarts a daemon running another version onto its own, asking first when agents are running on it.      │  
+  │                                                                                                                  │  
+  │ Upgrade DOT Deck (desktop app) to v0.47.0?                                                                       │  
+  │                                                                                                                  │  
+  │ > Cancel   — close, changing nothing                                                                             │  
+  │   Upgrade  — upgrade it now                                                                                      │  
+  │                                                                                                                  │  
+  │ ↑/↓ choose · Enter confirms · Esc closes                                                                         │  
+  └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

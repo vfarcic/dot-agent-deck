@@ -7,7 +7,7 @@ import type { AgentBackground, ConnectionView } from "../types";
  * orchestration and role names, active tool names and details, the daemon's own
  * status message — originates in an agent process, so it is attacker-influenced
  * by prompt injection from any file an agent reads. The daemon-side scrub does
- * NOT close this: `src/daemon_client.rs` calls `strip_control_chars`, whose
+ * NOT close this: `src/daemon_client.rs` calls `on_one_line`, whose
  * `char::is_control` test covers general category `Cc` only, so the bidi
  * formatting codepoints (category `Cf`) reach the webview intact.
  *
@@ -223,9 +223,32 @@ export function clampAfter(value: string, max: number, process: (head: string) =
   return cut || kept.cut ? `${kept.head}…` : kept.head;
 }
 
-/** Sanitise, then clamp. The display copy of any daemon-supplied string. */
+/**
+ * Sanitised text of several lines as one: each line break or tab, with the
+ * white space around it, becomes one space, so the words on both sides stay
+ * apart. The webview's copy of `src/untrusted_text.rs::one_safe_line`, except
+ * that `trim()` here also removes U+FEFF, which Rust's `trim` keeps.
+ *
+ * With `enough`, the lines after the first `enough` UTF-16 units are left out,
+ * for a caller that cuts the result anyway.
+ */
+export function onOneLine(value: string, enough = Infinity): string {
+  if (!LINE_BREAK.test(value)) return sanitizeText(value);
+  let shown = "";
+  for (const [line] of value.matchAll(LINE)) {
+    const words = sanitizeText(line).trim();
+    if (words !== "") shown += shown === "" ? words : ` ${words}`;
+    if (shown.length > enough) break;
+  }
+  return shown;
+}
+const LINE_BREAK = /[\n\r\t\v\f\u0085\u2028\u2029]/;
+const LINE = /[^\n\r\t\v\f\u0085\u2028\u2029]+/g;
+
+/** Put on one line, sanitise, then clamp. The display copy of any daemon-supplied string. */
 export function displayText(value: string, max: number): string {
-  return clampText(sanitizeText(value), max);
+  /* A code point is at most two units, so what is left out is past the cut. */
+  return clampText(onOneLine(value, 2 * max), max);
 }
 
 /** What a reader takes for a double quotation mark: the marks themselves, the double and longer primes, accents that stand alone, the ditto mark, and other scripts' look-alikes. */

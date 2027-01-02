@@ -38,6 +38,8 @@ const TREE: Record<string, Extract<DeckDirectoryListing, { kind: "listing" }>> =
   "/home/dev/Alpha-project": { kind: "listing", path: "/home/dev/Alpha-project", displayPath: "/home/dev/Alpha-project", parent: "/home/dev", entries: [], truncated: false },
   "/home/dev/beta/leaf": { kind: "listing", path: "/home/dev/beta/leaf", displayPath: "/home/dev/beta/leaf", parent: "/home/dev/beta", entries: [], truncated: false },
   "/canonical-parent-of-home": { kind: "listing", path: "/canonical-parent-of-home", displayPath: "/canonical-parent-of-home", entries: [{ path: "/home/dev", displayName: "dev", isProject: false }], truncated: false },
+  "C:\\": { kind: "listing", path: "\\\\?\\C:\\", displayPath: "C:\\", drives: ["D:\\", "Z:\\"], entries: [{ path: "\\\\?\\C:\\Users", displayName: "Users", isProject: false }], truncated: false },
+  "D:\\": { kind: "listing", path: "\\\\?\\D:\\", displayPath: "D:\\", drives: ["C:\\", "Z:\\"], entries: [], truncated: false },
   "/typed/link/": { kind: "listing", path: "/real/target", displayPath: "/real/target", parent: "/real", entries: [], truncated: false },
 };
 TREE["/home/dev"] = TREE[""];
@@ -867,6 +869,27 @@ describe("New agent dialog — hidden, symlinked and past-the-cap directories (i
 });
 
 describe("New agent dialog — going up (PRD #1223 U3)", () => {
+  /**
+   * Scenario: a Windows deck lists the top of `C:`, which has no `..` row. The
+   * other drives stand there instead, and clicking one, or Enter on it, lists it.
+   */
+  it("goes from the top of one Windows drive to another", async () => {
+    const runtime = fakeRuntime({ newAgentOptions: vi.fn(async (): Promise<NewAgentOptions> => ({ ...structuredClone(DECK_OPTIONS), defaultDir: "C:\\" }) as NewAgentOptions) });
+    renderDialog(runtime);
+    await currentPath("C:\\");
+    const rows = () => within(directoryList()).getAllByRole("option").map((row) => row.textContent);
+    expect(rows()).toEqual(["D:\\", "Z:\\", "Users"]);
+    fireEvent.click(within(directoryList()).getByText("D:\\"));
+    await currentPath("D:\\");
+    // An empty drive still offers the way back, by key too: Enter opens the
+    // drive under the cursor rather than using this directory.
+    expect(rows()).toEqual(["C:\\", "Z:\\"]);
+    fireEvent.keyDown(directoryList(), { key: "ArrowDown" });
+    fireEvent.keyDown(directoryList(), { key: "ArrowUp" });
+    fireEvent.keyDown(directoryList(), { key: "Enter" });
+    await currentPath("C:\\");
+  });
+
   /**
    * Scenario: browse into `beta`. The browser offers Use this directory and
    * no Up button; the `..` row is what goes up, and clicking it lists the
@@ -1971,6 +1994,28 @@ describe("New agent dialog — orchestrations (PRD #1223 M6)", () => {
     rerenderWith({ ...runtime, fleet: [deck(LOCAL, { deckKind: "local" }, [orchestrationRole("12", LOCAL, "Alpha-project-orchestrator-1")]), runtime.fleet[1]] });
 
     await waitFor(() => expect(onAppeared).toHaveBeenCalledWith({ deckId: LOCAL, agentId: "12" }));
+  });
+
+  /**
+   * Scenario (PRD #2829): while the launch is still going on, the daemon
+   * already lists a role of the new run, under the name and in the directory
+   * that were just chosen. The dialog says it is starting, and says neither
+   * that the name is taken nor that the directory runs an orchestration.
+   */
+  it("does not take the run it is starting for another one", async () => {
+    const runtime = fakeRuntime({ newAgentOrchestrations: orchestrationsOf(), runAction: vi.fn(() => new Promise<never>(() => {})) });
+    const { rerenderWith } = renderDialog(runtime);
+    await reachProjectForm();
+    fireEvent.click(await chip());
+    fireEvent.click(screen.getByTestId("new-agent-start"));
+    expect(await screen.findByTestId("new-agent-starting")).toBeVisible();
+
+    const started = { ...orchestrationRole("13", LOCAL, "Alpha-project-orchestrator-1"), cwd: PROJECT };
+    rerenderWith({ ...runtime, fleet: [deck(LOCAL, { deckKind: "local" }, [started]), runtime.fleet[1]] });
+
+    expect(screen.getByTestId("new-agent-starting")).toBeVisible();
+    expect(screen.queryByTestId("new-agent-title-taken")).toBeNull();
+    expect(screen.queryByTestId("new-agent-same-directory")).toBeNull();
   });
 
   /**

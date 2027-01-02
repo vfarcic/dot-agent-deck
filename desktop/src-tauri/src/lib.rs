@@ -4,6 +4,7 @@ mod agent_view;
 // PRD #211: the Antigravity experimental notice, the TUI's in the desktop's dialog.
 mod antigravity_notice;
 mod appearance;
+mod cli_program;
 mod daemon_bridge;
 mod deck_list_watch;
 mod decks;
@@ -32,11 +33,11 @@ mod webview_boundary_tests;
 // nothing to a normal build.
 // Tests only: the held client's acting requests against a replaced daemon
 // (PRD #1666 part 2).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod request_admission_tests;
 // Tests only: an action on an agent reaches the daemon process that listed it,
 // never a same-build restart that reuses the id (PRD #1666 part 2).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod restart_binding_tests;
 #[cfg(test)]
 mod selection_capture;
@@ -56,9 +57,9 @@ mod whats_new;
 // crate's shared upgrade procedure.
 mod upgrade;
 mod upgrade_all;
-// Tests only: binding the production attach server's listener without the
-// process-umask flip (issue #1078).
-#[cfg(all(test, unix))]
+// Tests only: the endpoints and listeners test daemons serve on, on every
+// platform and without the process-umask flip (issue #1078).
+#[cfg(test)]
 mod test_listener;
 
 use std::collections::HashMap;
@@ -2533,10 +2534,10 @@ async fn list_directories_on(
     path: Option<String>,
     options: DesktopListingOptions,
 ) -> Result<DesktopDirectoryListing, String> {
-    if let Some(path) = path.as_deref() {
-        validate_pasted_project_path(path)?;
-    }
     let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
+    if let Some(path) = path.as_deref() {
+        validate_pasted_project_path(scope.endpoint(), path)?;
+    }
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
     let options = dot_agent_deck::daemon_protocol::DirectoryListingOptions {
@@ -2578,6 +2579,7 @@ async fn list_directories_on(
             .map(|entry| (entry.name, entry.path, entry.is_project, entry.is_symlink)),
         listing.truncated,
         listing.in_git_repo,
+        listing.drives,
     ))
 }
 
@@ -2794,8 +2796,8 @@ async fn new_agent_orchestrations_on(
     deck_id: &str,
     path: &str,
 ) -> Result<DesktopNewAgentOrchestrations, String> {
-    validate_pasted_project_path(path)?;
     let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
+    validate_pasted_project_path(scope.endpoint(), path)?;
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
     if let Some(reason) = orchestration_launch_unavailable(&daemon).await? {
@@ -4047,8 +4049,10 @@ async fn start_agent_action(
         rows.unwrap_or(24),
         cols.unwrap_or(80),
     )?;
+    // ONE capture, before the first await (issue #1116).
+    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
     if let Some(cwd) = cwd.as_deref() {
-        validate_pasted_project_path(cwd)?;
+        validate_pasted_project_path(scope.endpoint(), cwd)?;
     }
     if let Some(kind) = authoring_kind {
         if command.is_none() {
@@ -4079,8 +4083,6 @@ async fn start_agent_action(
             );
         }
     }
-    // ONE capture, before the first await (issue #1116).
-    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
     if whats_new_seed.is_some() && scope.identity() != crate::dto::DeckScope::local()?.identity() {
         return Err(WHATS_NEW_LOCAL_ONLY.into());
     }
@@ -4196,6 +4198,7 @@ async fn start_orchestration_action(
     let request = validate_orchestration_start(request)?;
     // ONE capture, before the first await (issue #1116).
     let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
+    validate_pasted_project_path(scope.endpoint(), &request.path)?;
     start_orchestration_on(state, scope, request).await
 }
 
@@ -4211,6 +4214,9 @@ struct ValidatedOrchestrationStart {
 }
 
 /// The New agent launch's shape checks, run before any deck is contacted.
+///
+/// Not the project path's, which depends on the deck's machine
+/// ([`validate_pasted_project_path`]).
 fn validate_orchestration_start(
     request: StartOrchestrationRequest,
 ) -> Result<ValidatedOrchestrationStart, DesktopActionError> {
@@ -4222,7 +4228,6 @@ fn validate_orchestration_start(
         rows,
         cols,
     } = request;
-    validate_pasted_project_path(&path)?;
     if !is_valid_display_name(&orchestration) {
         return Err(
             "orchestration name is invalid, oversized, empty, or contains control characters"
@@ -4719,6 +4724,19 @@ async fn desktop_set_zoom(webview: Webview, level: f64) -> Result<f64, String> {
     Ok(snapped.as_f64())
 }
 
+/// PRD #2829: draw the window's title bar in the appearance the user chose. A
+/// command rather than the webview's own `setTheme` for the reason
+/// [`desktop_set_zoom`] gives: that needs a permission `core:default` leaves out.
+#[tauri::command]
+async fn desktop_set_window_theme(
+    webview: Webview,
+    mode: settings::AppearanceMode,
+) -> Result<(), String> {
+    ensure_main_webview(&webview)?;
+    appearance::apply_window_theme(&webview.window(), mode);
+    Ok(())
+}
+
 /// Push a level at a webview, logging rather than propagating a failure.
 ///
 /// Shared by the command above and the launch-time apply, so there is one call
@@ -4764,10 +4782,7 @@ async fn desktop_upgrade_daemon(
     attempt_id: String,
 ) -> Result<upgrade::UpgradeOutcomeDto, String> {
     use dot_agent_deck::daemon_upgrade::UpgradeOutcome;
-    use dot_agent_deck::daemon_upgrade::{
-        NoInstall, SshInstaller, UpgradePlan, WireDaemonPort, upgrade_daemon, upgrade_ssh_executor,
-    };
-    use dot_agent_deck::remote_daemon::SshDaemonPort;
+    use dot_agent_deck::daemon_upgrade::{NoInstall, UpgradePlan, WireDaemonPort, upgrade_daemon};
 
     ensure_main_webview(&webview)?;
     let attempt_id = upgrade::validate_attempt_id(&attempt_id)?;
@@ -4827,12 +4842,7 @@ async fn desktop_upgrade_daemon(
                 // the dialog shows the stages and the outcome instead.
                 // The row read once above, for the install as for the port,
                 // so both reach the same machine (Greptile 4208066970).
-                let installer = SshInstaller::for_entry(
-                    &entry,
-                    crate::decks::remotes_path(),
-                    Box::new(std::io::sink()),
-                );
-                let port = SshDaemonPort::for_entry(upgrade_ssh_executor(), &entry);
+                let (installer, port) = upgrade::remote_parts(&entry, crate::decks::remotes_path());
                 upgrade_daemon(
                     &deck_name,
                     &plan,
@@ -5349,6 +5359,7 @@ pub(crate) fn app_context<R: tauri::Runtime>() -> tauri::Context<R> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    dot_agent_deck::platform::dll_search::restrict();
     // Issue #1350: the decks a pre-#1350 build kept in `desktop.toml` move to
     // the shared `remotes.toml` here, once per launch and before anything below
     // reads a snapshot — `appearance::init()` is the first — so the first
@@ -5375,6 +5386,8 @@ pub fn run() {
         // already the one the user chose. Registered before `build()`, which is
         // what puts it in the plugin store ahead of the config-declared window.
         .plugin(appearance::init())
+        // PRD #2829: which command a sentence names, on the same terms.
+        .plugin(cli_program::init())
         // Issue #1403: the terminal copy chord's clipboard write, and (issue
         // #1964) the terminal's paste on macOS. The page may only write and
         // read text through it (`capabilities/default.json`).
@@ -5407,6 +5420,10 @@ pub fn run() {
         .setup(|app| {
             init_features();
             old_github_sign_in::delete_in_background(app.handle());
+            self_upgrade::remove_replaced_app_in_background();
+            // PRD #2829: what an app that was killed left behind.
+            #[cfg(unix)]
+            tauri::async_runtime::spawn_blocking(dot_agent_deck::remote_tunnel::sweep_leftovers);
             question_notification::listen(app.handle());
             let stored = settings::load_snapshot().settings;
             // PRD #741 M7: the stored deck selection goes into force before the
@@ -5422,6 +5439,7 @@ pub fn run() {
             deck_list_watch::spawn(app.handle().clone(), deck_list_watch::rows_of(&stored));
             if let Some(window) = app.get_webview_window("main") {
                 apply_zoom(window.as_ref(), stored.zoom.level);
+                appearance::apply_window_theme(&window.as_ref().window(), stored.appearance.mode);
                 agent_page::prepare(&window, stored.zoom.level.as_f64());
                 // PRD #1105 M11: seed the focus state, in case the window came up
                 // focused before a `Focused` event could be delivered. Nothing is
@@ -5522,6 +5540,7 @@ pub fn run() {
             desktop_check_deck_name,
             desktop_test_endpoint,
             desktop_set_zoom,
+            desktop_set_window_theme,
             desktop_run_action,
             desktop_upgrade_daemon,
             desktop_upgrade_decide,
@@ -5701,7 +5720,7 @@ mod tests {
     /// not observed.
     fn fleet_of(hosts: &[&str]) -> DesktopSettings {
         use crate::settings::{EndpointId, EndpointSettings, RemoteEndpointSettings, Selection};
-        use dot_agent_deck::remote_tunnel::{Hostname, RemoteSocketPath};
+        use dot_agent_deck::remote_tunnel::{Hostname, RemoteAttachAddress};
 
         let remote = hosts
             .iter()
@@ -5710,7 +5729,7 @@ mod tests {
                 let id = EndpointId::parse(&format!("deck00000000000{index}")).expect("a valid id");
                 let mut row =
                     RemoteEndpointSettings::new(id, Hostname::parse(host).expect("a valid host"));
-                row.socket = Some(RemoteSocketPath::parse("/run/deck.sock").expect("a path"));
+                row.socket = Some(RemoteAttachAddress::parse("/run/deck.sock").expect("a path"));
                 row
             })
             .collect();
@@ -5735,6 +5754,11 @@ mod tests {
     /// socketless row can contribute no key to either set, because
     /// `EndpointIdentity` is derived from a `RemoteEndpoint` and that row cannot
     /// build one.
+    ///
+    /// Not on Windows: an app there reaches a deck without a socket path (PRD
+    /// #2829), so it has no deck this could be said of. The tests in
+    /// `settings.rs` state that rule.
+    #[cfg(not(windows))]
     #[tokio::test]
     async fn a_deck_with_no_socket_gets_no_watcher_and_no_tunnel() {
         use crate::settings::{EndpointId, RemoteEndpointSettings};
@@ -7871,20 +7895,17 @@ command = "configured-planner"
     ///
     /// Only the classification is exercised here; what the launch then does
     /// with it is `an_indeterminate_start_the_deck_does_not_list_is_reported_as_unconfirmed`.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_start_whose_connection_drops_is_indeterminate_and_a_refusal_is_not() {
         use dot_agent_deck::daemon_protocol::{
             AttachResponse, DAEMON_CAPABILITIES, KIND_REQ, KIND_RESP, PROTOCOL_VERSION, read_frame,
             write_frame,
         };
-        use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().expect("a scratch dir for the socket");
-        let socket = dir.path().join("s");
-        let listener = tokio::net::UnixListener::bind(&socket).expect("bind the scripted deck");
-        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
-            .expect("restate 0o600 on the socket inode");
+        let socket = crate::test_listener::endpoint_in(dir.path());
+        let listener =
+            crate::test_listener::bind_owner_only(&socket).expect("bind the scripted deck");
         // Each call opens its own short-lived connection, and
         // `start_prepared_role` re-handshakes before every start — so the
         // script is: hello, the start that is dropped, hello, the start that is
@@ -7892,7 +7913,7 @@ command = "configured-planner"
         let deck = tokio::spawn(async move {
             let mut answered_starts = 0usize;
             loop {
-                let Ok((stream, _peer)) = listener.accept().await else {
+                let Ok(stream) = crate::test_listener::accept_client(&listener).await else {
                     return;
                 };
                 let (mut reader, mut writer) = stream.into_split();

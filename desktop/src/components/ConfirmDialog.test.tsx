@@ -19,6 +19,31 @@ function Page() {
   return <div ref={ref} data-testid="page">agent</div>;
 }
 
+describe("ConfirmDialog from the keyboard", () => {
+  const REFUSAL = { title: "Stop refused", summary: "One agent would not come back.", lines: ["coder — will not come back"], hint: "To stop anyway, run: dot-agent-deck daemon stop --force" };
+
+  /** Scenario: a stop is refused. The keyboard is on OK, so Enter closes the refusal, and Escape closes it too. */
+  it("puts the keyboard on the refusal's OK, and closes it with Escape", async () => {
+    const onClose = vi.fn();
+    render(<ConfirmDialog state={{ ...STATE, action: async () => REFUSAL }} onClose={onClose} />);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Close agent" })));
+    expect(screen.getByRole("button", { name: "OK" })).toHaveFocus();
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByRole("button", { name: "OK" }), { key: "Escape" });
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  /** Scenario: Escape on the question is Cancel: the dialog closes and nothing runs. */
+  it("takes Escape as Cancel on the question", () => {
+    const action = vi.fn(async () => undefined);
+    const onClose = vi.fn();
+    render(<ConfirmDialog state={{ ...STATE, action }} onClose={onClose} />);
+    fireEvent.keyDown(screen.getByRole("alertdialog"), { key: "Escape" });
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(action).not.toHaveBeenCalled();
+  });
+});
+
 /* Issue #1709 — the confirmation is on the overlay stack, so it fences the rest of the window. */
 describe("ConfirmDialog on the overlay stack", () => {
   /** Scenario: With a confirmation open, the rest of the window is inert, a page it is drawn over included; once it is gone the window is live again. */

@@ -1184,6 +1184,62 @@ fn upgrade_dialog_016_focus_in_rechecks_only_after_the_floor() {
     );
 }
 
+/// Scenario: Open the upgrade dialog in a TUI on Windows whose CLI was downloaded, beside a desktop app its installer put on the machine, both behind. The dialog shows both plans, asks about the app first with Cancel selected, and choosing Upgrade starts the app's upgrade.
+#[spec("upgrade/upgrade-dialog/018")]
+#[test]
+fn upgrade_dialog_018_the_installed_windows_app_comes_before_the_cli() {
+    let on_windows = |copy, exe: &str, method| {
+        let mut found = installation(copy, exe, CURRENT, method);
+        found.platform = Some(Platform::WindowsAmd64);
+        found
+    };
+    let cli_exe = r"C:\Users\u\bin\dot-agent-deck.exe";
+    let cli = on_windows(
+        CopyKind::Cli,
+        cli_exe,
+        InstallMethod::DownloadedWritable {
+            binary: PathBuf::from(cli_exe),
+        },
+    );
+    let dir = r"C:\Users\u\AppData\Local\DOT Deck";
+    let app = on_windows(
+        CopyKind::Desktop,
+        &format!(r"{dir}\dot-agent-deck.exe"),
+        InstallMethod::DesktopWindows {
+            dir: PathBuf::from(dir),
+            registered: true,
+        },
+    );
+    let plans: Vec<UpgradePlan> = discover::app_first(&cli, Some(&app))
+        .into_iter()
+        .map(plan_for)
+        .collect();
+    let mut dialog = UpgradeDialog::new(plans.clone());
+    assert_eq!(dialog.phase(), Phase::Confirm(0));
+    assert_eq!(dialog.selected(), UpgradeChoice::Cancel);
+    let text = render(&mut dialog);
+    let flat = flat(&text);
+    for plan in &plans {
+        for line in plan.lines() {
+            assert!(
+                flat.contains(line.trim()),
+                "missing plan line {line:?}\n{text}"
+            );
+        }
+    }
+    assert!(
+        flat.contains("Upgrade DOT Deck (desktop app) to v"),
+        "{text}"
+    );
+    assert_eq!(dialog.handle_key(key(KeyCode::Tab)), Effect::None);
+    assert_eq!(
+        dialog.handle_key(key(KeyCode::Enter)),
+        Effect::Run(0),
+        "the app's upgrade starts"
+    );
+    insta::assert_snapshot!(text);
+}
+
 /// Scenario: Open the upgrade dialog on a copy running on Windows while no release has a Windows build, then press `y`. The dialog says that no Windows builds are published and what to do instead, offers only Close, and never starts an upgrade. In the narrowest terminal that shows a plan, 12 rows tall, the whole text is reached by scrolling.
 #[spec("upgrade/upgrade-dialog/017")]
 #[test]

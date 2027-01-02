@@ -17,7 +17,6 @@ Since PRD [#2828](https://github.com/vfarcic/dot-agent-deck/issues/2828) a Windo
 
 | Not there on Windows | Where | What the user sees |
 |---|---|---|
-| The desktop app | Reaching a Windows deck from it is [#2829](https://github.com/vfarcic/dot-agent-deck/issues/2829) | `remote test` says so |
 | Background commands | `platform::proc::process_table` answers `None` | No **Waiting** for background work |
 | The check of an input box that something was typed into | `src/composer_probe/`, Linux only | As on macOS, the deck holds its notice until the next prompt |
 | The load average | Windows has none | `unknown` |
@@ -30,11 +29,11 @@ How [messages reach an agent](agent-messaging.md#native-windows-prd-2828) and ho
 
 `connect`, `remote add`, `remote upgrade`, `remote test` and `remote doctor` run the `ssh` of the machine they are typed on (`src/remote.rs`, `src/connect.rs`, `src/remote_test.rs`, `src/remote_tunnel.rs`).
 
-- **`remote test` uses no tunnel when either end is Windows**, because a Windows end has no Unix socket to forward. It runs `dot-agent-deck daemon proxy-stdio` on the remote machine over ssh, and the attach protocol goes through that process's input and output (`src/daemon_proxy_stdio.rs`). Its ssh process forwards no agent, X11 or Kerberos credentials, opens no configured port forward, shares no connection and runs no `LocalCommand`. A `ProxyCommand` starts programs of its own, which those settings do not reach. Nor do they reach a jump host's ssh, so before each command the test asks ssh how that command would be routed and stops when a jump host is on the way.
+- **`remote test` and the desktop app use no tunnel when either end is Windows** ([the app's side](desktop-gui-remote-decks.md#a-deck-with-windows-at-either-end)), because a Windows end has no Unix socket to forward. It runs `dot-agent-deck daemon proxy-stdio` on the remote machine over ssh, and the attach protocol goes through that process's input and output (`src/daemon_proxy_stdio.rs`). Its ssh process forwards no agent, X11 or Kerberos credentials, opens no configured port forward, shares no connection and runs no `LocalCommand`. A `ProxyCommand` starts programs of its own, which those settings do not reach. What reaches a jump host's ssh depends on the client. On macOS and Linux a generated ssh config carries the settings there too. A Windows client has none, so before each command it asks ssh how that command would be routed, and stops when a jump host is on the way. The desktop app on Windows does so before every ssh command it runs for a remote deck, the ones that check, start, install and restart it included. The terminal's `connect`, `remote add`, `remote upgrade` and `remote doctor` do not: the user types them, and they follow the machine's ssh config.
 - **`remote doctor` skips six checks** about port forwarding and the host's `sshd -T` policy when either end is Windows, and still checks ForwardAgent, because `connect` forwards the agent whenever the ssh config asks.
-- **Finding out that a host is Windows.** `remote add` asks `uname`, and when that fails `echo %OS%:%PROCESSOR_ARCHITECTURE%:$PSEdition`, which tells `cmd.exe` from PowerShell. It records `platform` (`windows-amd64` or `windows-arm64`) and the first path `where dot-agent-deck.exe` prints as `windows_binary`. Commands for a row without a `windows_binary` run `%USERPROFILE%\scoop\shims\dot-agent-deck.exe`.
+- **Finding out that a host is Windows.** `remote add` asks `uname`, and when that fails `echo %OS%:%PROCESSOR_ARCHITECTURE%:$PSEdition`, which tells `cmd.exe` from PowerShell. It records `platform` (`windows-amd64` or `windows-arm64`) and the first path `where dot-agent-deck.exe` prints as `windows_binary`. When that finds none, `reg query` asks for the folder the desktop app's installer recorded (`APP_DECK` in `src/remote.rs`), because the installer adds nothing to `Path` and the user may have chosen the folder. **Test connection** looks in the same two places. Commands for a row without a `windows_binary` run `%USERPROFILE%\scoop\shims\dot-agent-deck.exe`.
 - **`remote test` corrects a row.** When it fails at the transport, it probes the machine, records the platform it found and tries once more. It drops the recorded `socket`, and `windows_binary` from a row that is no longer Windows. It records a `windows_binary` it had to look for only once a daemon has answered through it. A change it could not write to the deck list fails the test.
-- **A daemon on another pipe** is recorded as the row's `socket` (`\\.\pipe\…`) and handed to `proxy-stdio` as `DOT_AGENT_DECK_ATTACH_SOCKET`. A value that is not a named pipe, or that holds a `"`, `%` or `!`, is refused before ssh runs.
+- **A daemon on another pipe** is recorded as the row's `socket` (`\\.\pipe\…`) and handed to `proxy-stdio` as `DOT_AGENT_DECK_ATTACH_SOCKET`. The commands that check or restart the daemon set the same variable. A pipe whose name holds a `"`, `%`, `!`, `$`, backtick or anything but printable ASCII is refused and never put on a command line, whether or not the row records a platform. For a Windows row, the commands that check or restart the daemon, and `remote test` on the command line, also refuse a value that is not a named pipe. The desktop app's connection and its **Test connection** do not: they pass on a socket path they find in such a row. `cmd.exe` takes `$` and the backtick as written. They are refused because a pipe alone makes a row without a platform a Windows one, so the line can reach a POSIX shell or PowerShell before the machine has been asked what it is.
 - **A `cmd.exe` line is sent with nothing around it.** Windows' OpenSSH server runs `cmd.exe /c "<line>"`, and `cmd` removes that outer pair. The deck once added a pair of its own, and no deck command ran on a real Windows host (2026-12-20, OpenSSH 9.5 and 10.4). A recorded path may hold only letters, digits, spaces and `._+-\()`, so it needs no escaping inside its quotes.
 - **A daemon is not started over ssh** on a Windows host, because it ends with the ssh session (measured 2026-12-20, 2 of 2). `daemon install` is the way.
 - **Windows' own `ssh.exe`, started inside an ssh session, does not return** once the remote command has ended. No time limit of the deck's covers it, because the connection was made.
@@ -75,7 +74,7 @@ The task's `<Hidden>` setting hides the task in Task Scheduler's list, not its w
 | The daemon, Ctrl-C in a pane, processes that end with the daemon | `tests/windows_daemon.rs` |
 | Which program a command starts, npm's `.cmd` files, `TERM` | `tests/windows_agent_command.rs`, `windows_agent_start.rs`, `windows_pane_term.rs` |
 | Codex under `wrap` | `tests/windows_wrap.rs`, `src/wrap/windows.rs` |
-| Hooks of Claude Code and Antigravity | `tests/windows_hook_command.rs`, `windows_antigravity_hooks.rs` |
+| Hooks of Claude Code, Codex and Antigravity | `tests/windows_hook_command.rs`, `windows_antigravity_hooks.rs` |
 | Messages: receivers, the typed notice, a message to a dispatcher | `tests/windows_receivers.rs`, `windows_doorbell.rs` |
 | Teams | `tests/windows_teams.rs`, `windows_team_runs.rs`, and `windows_doorbell_011` for delegating and reporting back |
 | Agents and teams after a restart | `tests/windows_restore.rs`, `windows_launch_shim.rs`, `windows_shim_arguments.rs` |
@@ -132,6 +131,7 @@ Before publishing is turned on:
 
 - **The fixes since `c441bf445`**, listed above, once each. The refusal of a team on a FAT disk and on a mapped drive was seen on the machine on 2026-12-25, in the form and from `schedule run-now`, and so was the refusal to restore a team's agent on FAT; no automated test uses a real FAT disk. What is left there is Interrupted work's row for such an agent, which has said since that it cannot come back. For the old console it means a paste with line feeds only, the same over ssh into a Windows deck, short and long, and Ctrl-Break in `connect`.
 - **What nobody tried**: typing AltGr characters (they were only pasted), the filter field in the old console, stopping and starting the machine with agents running, a share on another machine, hooks that reach a deck that runs as administrator through Git Bash (each passed, but not together), and of the telemetry: tokens of agents that an agent started, Codex's own telemetry, and the launch mark (`src/launch_mark.rs`).
+- **The fixes of the pass over the installed app** (PRD [#2829](https://github.com/vfarcic/dot-agent-deck/issues/2829)) that only a person at the machine can see: a Claude Code that starts at the full width of its pane every time, the look of the menu of a right click in a terminal (CI checks what it is about), that the Copy and Paste menu of a very short right click opens at the click while the mouse moves on, also with the display at 150 % and with the app zoomed in, that a right click in Codex types nothing and **Paste** in either menu pastes once, a Codex that was never prompted taking its first task while several agents start at once, a Claude pane that is opened again right after a question was answered, the title bar in each theme, and a first window that fits above the taskbar.
 
 **With a signed-in agent:**
 
@@ -152,20 +152,46 @@ Before publishing is turned on:
 
 One pull request, because the check above refuses a part of it. The exact workflow text is in that test file, in `WINDOWS_AMD64_LEG`, `WINDOWS_ARM64_LEG`, `WINDOWS_BUILD_STEP` and `SCOOP_STEPS`, and the functions beside them show where it goes; the checks on the Windows release already run on that text.
 
-1. `src/self_upgrade/detect.rs`: `WINDOWS_BUILDS_PUBLISHED` to `true`. Read the comments on it and on `Platform` again.
+1. `src/self_upgrade/detect.rs`: `WINDOWS_BUILDS_PUBLISHED` to `true`. Read the comments on it and on `Platform` again. The same constant makes the installed desktop app offer its own update, so the release has to carry `dot-agent-deck-desktop-windows-amd64.exe`, listed in `checksums-desktop.txt`, from its first Windows build on.
 2. `.github/workflows/release.yml`, job `build`: the two Windows legs, the Windows build step before **Package**, `shell: bash` on **Package**, and `&& runner.os != 'Windows'` on the plain **Build** step. Give the Rust cache step `if: runner.os != 'Windows'`, because `ci.yml` proves these legs without a cache. A failed Windows leg then stops the Linux and macOS release too.
 3. `.github/workflows/release-publish.yml`, job `publish`: the two Scoop steps after the Homebrew ones (they moved there from `release.yml`'s `finalize` with issue #2878). They need the `SCOOP_BUCKET_TOKEN` secret, so check that it is still registered and valid. The first release that runs them replaces the manifest in `vfarcic/scoop-bucket`, which until then names a Windows file its release does not have.
-4. `.github/workflows/ci.yml`: `build-windows-release` on pushes to `main` again.
-5. The comments that say nothing is published: those two workflows, `.github/actions/windows-release-build/action.yml`, `.github/scripts/verify-baked-version.sh`, `Taskfile.yml`, `xtask/linkage-check/src/release_channel_vars.rs`, `src/platform/fsperm/mod.rs` and the `daemon install` help in `src/main.rs`.
-6. The user docs: move [the user page below](#the-user-page-for-a-release-that-has-windows-builds) to `docs/windows.md`, with its service and upgrade parts in `docs/daemon-service.md` and `docs/upgrading.md`, and add it to `docs/published.toml`, `xtask/site/src/bundles.rs` and `xtask/docs-eval/questions.toml`. Then the platform statements in `README.md`, `site/landing/index.html`, `docs/installation.md`, `docs/getting-started.md`, `docs/remote-environments.md`, `docs/remote-requirements.md`, `docs/interrupted-work.md`, `docs/interrupted-work-restore.md`, `docs/session-management.md`, `docs/configuration-environment.md`, `docs/agent-hooks.md` and `docs/troubleshooting-agents.md`. Commit [`2d6214ac1`](https://github.com/vfarcic/dot-agent-deck/commit/2d6214ac1) in PR #2857 has all of them as they were written for a published preview.
-7. The maintainer docs: this page, [`ci-on-demand.md`](ci-on-demand.md), [`self-upgrade.md`](self-upgrade.md#windows), [`desktop-gui-packaging.md`](desktop-gui-packaging.md), [`windows-symlinks.md`](windows-symlinks.md), CLAUDE.md rule 5, and the `tag-release` and `publish-docs` skills where they list what a release publishes.
-8. `changelog.d/164.feature.md`: the Windows builds are new to users then, and so are the parts of the deck made to work there.
+4. `.github/workflows/ci.yml`: `build-windows-release` on pushes to `main` again. In its `build-windows` job, take `continue-on-error` off the step that checks the view of a page with scripts on WebView2, and "not blocking" out of its name: a Windows user then depends on [what keeps such a page in](agent-page.md).
+5. The comments that say nothing is published: those two workflows, `.github/actions/windows-release-build/action.yml`, `.github/scripts/verify-baked-version.sh`, `Taskfile.yml`, `xtask/linkage-check/src/release_channel_vars.rs` and `src/platform/fsperm/mod.rs`.
+6. The user docs: move [the user page below](#the-user-page-for-a-release-that-has-windows-builds) to `docs/windows.md`, with its service and upgrade parts in `docs/daemon-service.md` and `docs/upgrading.md`, and add it to `docs/published.toml`, `xtask/site/src/bundles.rs` and `xtask/docs-eval/questions.toml`. Then the platform statements in `README.md`, `site/landing/index.html`, `docs/installation.md`, `docs/getting-started.md`, `docs/remote-environments.md`, `docs/remote-requirements.md`, `docs/interrupted-work.md`, `docs/interrupted-work-restore.md`, `docs/session-management.md`, `docs/configuration-environment.md`, `docs/agent-hooks.md` and `docs/troubleshooting-agents.md`. Commit [`2d6214ac1`](https://github.com/vfarcic/dot-agent-deck/commit/2d6214ac1) in PR #2857 has all of them as they were written for a published preview, before there was a desktop app. [The desktop app's lines on published pages](#the-desktop-apps-lines-on-published-pages) has the rest.
+7. **Decide whether the CLI on its own carries the newer console too.** The desktop installer puts `conpty.dll` and `OpenConsole.exe` beside `dot-agent-deck.exe` ([The console the panes run in](desktop-gui-packaging.md#the-console-the-panes-run-in)); the bare `.exe` and the Scoop package do not, so their panes run in Windows' own console. To ship it there, the Scoop package has to become an archive with the four files (the licence is one), because Scoop installs what the manifest's `url` names; its shim starts the program in the real folder, where the deck looks for them. `dot-agent-deck upgrade` replaces one file today and would have to replace all of them, or the bare `.exe` stays without. ARM64 needs the package's `arm64` files; the installer takes only x64. If they stay out, say in the user page that the two installs differ.
+8. The maintainer docs: this page, [`ci-on-demand.md`](ci-on-demand.md), [`self-upgrade.md`](self-upgrade.md#windows), [`desktop-gui-packaging.md`](desktop-gui-packaging.md), [`windows-symlinks.md`](windows-symlinks.md), CLAUDE.md rule 5, and the `tag-release` and `publish-docs` skills where they list what a release publishes.
+9. `changelog.d/164.feature.md`: the Windows builds are new to users then, and so are the parts of the deck made to work there.
+
+### The desktop app's lines on published pages
+
+What the published pages have to say about the app once its installer is in a release. Each line is as it goes on that page, its links included.
+
+| Page | Change |
+|---|---|
+| `README.md`, `site/landing/index.html`, `docs/desktop/index.md` (its opening) | Name Windows x86_64 (`.exe`) beside macOS on Apple Silicon and Linux amd64, as a preview |
+| `docs/installation.md`, Platform Support | The first line below, for native Windows |
+| `docs/installation.md`, Desktop app | The second line below, in the table of assets. Remove "There is no desktop app for Windows yet." and link `windows.md#install-the-desktop-app` under a **Windows** heading |
+| `docs/installation.md`, Uninstall | Link `windows.md#uninstall-the-desktop-app-on-windows` |
+| `docs/upgrading.md`, What upgrading does for each install method | The third line below |
+| `docs/desktop/index.md`, What you see on each outcome | The fourth line below |
+| `docs/desktop/daemons.md`, The fields of a remote daemon | **Key file**: in the app on Windows, a path such as `C:\Users\you\.ssh\id_ed25519` too. **Jump host**: not from the app on Windows. **Daemon socket**: on a Windows host, a named pipe |
+| `docs/desktop/daemons.md`, What a remote daemon must already have, and Start a daemon from the app | On a Windows host, install the deck and its daemon there; the app starts and upgrades neither. Link `../windows.md#a-native-windows-machine-as-the-remote` |
+| `docs/brief.md`, Forms, filters, diagrams and charts | "This is in the desktop app, on Linux and on macOS 14 or newer" also names Windows, where such pages work |
+| `docs/brief.md`, A press waits two minutes or longer | Name Windows beside macOS in the table's rows for Claude Code and Codex on macOS and for Antigravity: the deck checks no input box there either |
+| `docs/desktop/daemons.md`, its opening | `remotes.toml` is in `%APPDATA%\dot-agent-deck` on Windows |
+
+```markdown
+| Windows native (x86_64, ARM64) | [Preview](windows.md#install-the-desktop-app) (`.exe` installer), x86_64 only | [Preview](windows.md), with known gaps; WSL is the fully supported way |
+| Windows x86_64 (preview) | `dot-agent-deck-desktop-windows-amd64.exe` | Unsigned |
+| Desktop app | The Windows installer | Downloads and checks the new installer, runs it without showing its window, and offers **Relaunch**. The `dot-agent-deck.exe` beside the app is upgraded with it. |
+| The app, Windows installer | `Replaced <folder> with v<new>. Quit and reopen DOT Deck to run it.` and **Relaunch** | Press **Relaunch**. Your agents keep running. |
+```
 
 ## The user page, for a release that has Windows builds
 
 **Not published, and not true of any release today.** This is the page written for users, kept for the pull request that turns publishing on.
 
-DOT Deck (`dot-agent-deck`) runs on Windows in two ways: inside WSL, which is the fully supported way, and as a native Windows program, which is a **preview**. The preview is the terminal UI, the daemon and the CLI; there is no desktop app for Windows. Install it with `scoop install dot-agent-deck` ([Install with Scoop](#install-with-scoop)) and start it with `dot-agent-deck`.
+DOT Deck (`dot-agent-deck`) runs on Windows in two ways: inside WSL, which is the fully supported way, and as a native Windows program, which is a **preview**. The preview has both clients: the [desktop app](#install-the-desktop-app) for x86_64, and the terminal UI with the daemon and the CLI for x86_64 and ARM64. For the desktop app, run its installer; for the terminal UI, run `scoop install dot-agent-deck` ([Install with Scoop](#install-with-scoop)) and start it with `dot-agent-deck`.
 
 **What "preview" means here:** the Windows builds are tested automatically, and the main parts were tried on a Windows machine, with agents that were not signed in. Nobody has used them for daily work yet. Please [report](https://github.com/vfarcic/dot-agent-deck/issues) what works and what does not.
 
@@ -174,7 +200,8 @@ DOT Deck (`dot-agent-deck`) runs on Windows in two ways: inside WSL, which is th
 | | Inside WSL | Native Windows (preview) |
 |---|---|---|
 | Support | The same as on Linux | Preview, with the gaps on this page |
-| Install | The [Linux binary](../installation.md#download-binary), inside WSL | [Scoop](#install-with-scoop) or the [`.exe`](#install-the-exe) |
+| Desktop app | No | Yes, on x86_64: [Install the desktop app](#install-the-desktop-app) |
+| Terminal UI and CLI | The [Linux binary](../installation.md#download-binary), inside WSL | [Scoop](#install-with-scoop) or the [`.exe`](#install-the-exe) |
 | Agents | The ones the deck supports on Linux | See [Which agents work on native Windows](#which-agents-work-on-native-windows) |
 | Teams of agents, and getting agents back after a restart | Yes | Yes, with [limits for teams](#teams-of-agents-on-native-windows) and [for getting agents back](#getting-agents-back-on-native-windows) |
 
@@ -221,6 +248,70 @@ gh attestation verify "$env:LOCALAPPDATA\Programs\dot-agent-deck\dot-agent-deck.
   --signer-workflow vfarcic/dot-agent-deck/.github/workflows/release.yml
 ```
 
+### Install the desktop app
+
+The desktop app for Windows is one installer for x86_64, `dot-agent-deck-desktop-windows-amd64.exe`. It installs DOT Deck for your Windows account and needs no administrator rights.
+
+1. Download it from the [latest release](https://github.com/vfarcic/dot-agent-deck/releases/latest).
+2. **It is not signed**, so check where it came from before you run it, with the [GitHub CLI](https://cli.github.com/), and run it only if this reports a verified attestation:
+
+   ```powershell
+   gh attestation verify dot-agent-deck-desktop-windows-amd64.exe `
+     --repo vfarcic/dot-agent-deck `
+     --signer-workflow vfarcic/dot-agent-deck/.github/workflows/release.yml
+   ```
+
+3. Run it. Because it is not signed, Windows may show **Windows protected your PC** and say that it "prevented an unrecognized app from starting". When the check in step 2 passed, click **More info**, make sure that the app named there is `dot-agent-deck-desktop-windows-amd64.exe`, and click **Run anyway**. The publisher reads **Unknown publisher**.
+4. Follow the installer:
+   1. **Welcome to DOT Deck Setup**: click **Next**.
+   2. **Choose Install Location**: keep `%LOCALAPPDATA%\DOT Deck`, or click **Browse** and choose another folder, on a drive with a letter, without a `%` in its path and with a path of fewer than about 90 characters. **Next** installs at once. Setup refuses a folder that does not fit and installs nothing: click through to the end, start Setup again and choose another one.
+   3. **Installation Complete**: click **Next**.
+   4. **Completing DOT Deck Setup**: choose whether to run DOT Deck now and whether to create a desktop shortcut, and click **Finish**.
+
+   The app shows its window with Microsoft's WebView2. When the computer has none, the installer downloads it, so stay online. The bar stands still while it does.
+5. Open **DOT Deck** from the Start menu, unless Setup already did. When no daemon runs, the Dashboard says **No daemon is running on this machine.** Press **Start daemon** and confirm.
+
+**Check it worked:** the Dashboard's **Local daemon** section lists your agents, or says **No agents are running yet**.
+
+The app is in `%LOCALAPPDATA%\DOT Deck`, with a `dot-agent-deck.exe` of the same version beside it, which the app uses for the daemon. `conpty.dll` and `OpenConsole.exe` there are Microsoft's console, which your agents' terminals run in: keep them together. That folder is not on your `Path`. Where the app tells you to run a command and there is no `dot-agent-deck` on your `Path`, it shows the command with that copy's full path, ready to paste into PowerShell or the Command Prompt. To run another command with it, name it in full, for example in PowerShell:
+
+```powershell
+& "$env:LOCALAPPDATA\DOT Deck\dot-agent-deck.exe" daemon status
+```
+
+For the terminal UI in every terminal, also install the CLI [with Scoop](#install-with-scoop) or as [the `.exe`](#install-the-exe), at the app's version.
+
+#### Upgrade the desktop app on Windows
+
+Upgrade from the app, as on macOS and Linux: press the upgrade button at the bottom of the rail or **Upgrade…** on the Dashboard's banner, then **Upgrade** ([Upgrade the app](../desktop/index.md#upgrade-the-app)). The app downloads the new installer, checks it and runs it without showing its window, while DOT Deck stays open. Press **Relaunch** to change to the new version.
+
+- **Your agents keep running**, on the daemon they started in. After **Relaunch**, the app offers to restart an older daemon, and asks first when agents are running.
+- **When the upgrade fails**, the dialog says why, and whether the old version is still installed or something was left changed. If another program, such as a virus scanner, had one of the files open, try again in a moment.
+- **A copy the installer did not put there**, such as a folder you copied from another computer, is not upgraded in place. The dialog gives the address of the installer instead.
+- **You can also run a newer installer yourself.** It asks you to close the app first. It does not stop the daemon.
+
+#### Uninstall the desktop app on Windows
+
+1. Stop the daemon if you want your agents to end now: uninstalling does not stop it. Press **Stop daemon** in the Dashboard's **Local daemon** section.
+2. Close DOT Deck.
+3. Open Windows' **Settings**, then **Apps** → **Installed apps**, find **DOT Deck**, open its **…** menu, choose **Uninstall** and confirm.
+4. The uninstaller names the folder it removes DOT Deck from. Click **Uninstall**.
+
+**Your agents' settings are cleaned up too**: the uninstaller removes the hooks this copy added for Claude Code, OpenCode, Codex and Antigravity. The hooks of another copy, such as Scoop's, stay. An upgrade keeps all of them. If you left the daemon running and an agent starts in it before you sign out, that agent's hooks can come back.
+
+**When some hooks could not be removed**, the uninstaller says so at its end: `Some of the hooks that DOT Deck added to your agents' settings could not be removed`. That happens when an agent's settings file is a link to another file, for example. Open that agent's settings file and delete the entries that run the `dot-agent-deck.exe` the message names; until then the agent can report an error for each of them.
+
+**With the daemon still running, the uninstaller asks first**: `DOT Deck's daemon is still running, and your agents run in it.` **OK** uninstalls the app and leaves the agents running until you sign out of Windows; the files they use go the next time you sign in. **Cancel** changes nothing. With the app still open, it asks about that too, and **Cancel** there also leaves everything as it was, your agents' hooks included. If you renamed or moved DOT Deck's folder after installing, the uninstaller may instead tell you that some files stay: delete the folder it names yourself after you sign in the next time.
+
+If `daemon install` set the daemon up [from the app's copy](#run-the-daemon-as-a-service), uninstalling removes that task too. A task that runs another copy, such as Scoop's, stays.
+
+**Your settings and sessions stay**, for when you install DOT Deck again, also when you tick **Delete the application data**, which covers only what the app's window stored. To remove them, stop the daemon and delete these two folders. A CLI you installed separately uses them too.
+
+| Folder | What is in it |
+|---|---|
+| `%APPDATA%\dot-agent-deck` | Settings, the list of remote daemons, schedules |
+| `%LOCALAPPDATA%\dot-agent-deck` | What the deck needs to bring agents back, and its logs |
+
 ### Which agents work on native Windows
 
 | Agent | Starts | Shows its status on the card |
@@ -234,7 +325,7 @@ gh attestation verify "$env:LOCALAPPDATA\Programs\dot-agent-deck\dot-agent-deck.
 An agent without status still has its card and its pane, and you can work with it there. The card does not tell you when the agent is working, waiting for you or finished.
 
 - **Claude Code**: `claude --version` shows which one you have. If it is older than 2.1.139, update it and run `dot-agent-deck hooks install --agent claude-code` once.
-- **Codex** gets the deck's notices only when it is 0.175.0 or later on a Windows whose console supports pasting into it, runs as `codex.exe`, and binds none of the notice's letters; otherwise its card says why, and it takes its messages at your next prompt ([troubleshooting](../troubleshooting-messages.md#a-codex-card-on-windows-says-the-deck-cant-type-its-notice)). After its pane changes size, a message for Codex, such as a worker's report, can wait, for example when you dismissed the notice `⚠ 1 warning · f2 to view` in its last row. Send Codex a prompt and it takes its messages then, or restart it. When you run `dot-agent-deck wrap -- codex` yourself with a part of its output redirected to a file, that part still goes to the console.
+- **Codex** gets the deck's notices only when it is 0.175.0 or later on a Windows whose console supports pasting into it, runs as `codex.exe`, and binds none of the notice's letters; otherwise its card says why, and it takes its messages at your next prompt ([troubleshooting](../troubleshooting-messages.md#a-codex-card-on-windows-says-the-deck-cant-type-its-notice)). After its pane changes size, a message for Codex, such as a worker's report, can wait, for example when you dismissed the notice `⚠ 1 warning · f2 to view` in its last row. Send Codex a prompt and it takes its messages then, or restart it. On a busy computer, for example while several agents start at once, a Codex can miss the check it makes at its start and then gets no notice until you restart it: its card says that the console hands the notice over as separate keys, and it takes its messages at your next prompt. When you run `dot-agent-deck wrap -- codex` yourself with a part of its output redirected to a file, that part still goes to the console.
 - **Antigravity**: the deck installs its hooks into `%USERPROFILE%\.gemini\config\hooks.json`. On macOS and Linux the card also shows the final reply of a finished turn; on Windows it does not.
 - **OpenCode** can stay on an empty screen when it starts, because an install of its own stopped half way. Close the agent, delete `node_modules` in OpenCode's config folder (`%USERPROFILE%\.config\opencode`) if it is there, run `npm install @opencode-ai/plugin@<version>` in that folder with the version `opencode --version` prints, and start the agent again.
 
@@ -273,14 +364,23 @@ When the deck restarts, after an upgrade or a crash for example, it brings your 
 
 ### What native Windows does not do yet
 
-- **The load average**: the **Host of this deck** overlay shows the disks and the memory, and **Load per core** reads `unknown`, because Windows has no load average.
+- **The load average**: the TUI's **Host of this deck** overlay and the desktop app's **Host** pane show the disks and the memory, and **Load per core** reads `unknown`, because Windows has no load average.
 - **Background commands** an agent leaves running are not counted, so its card does not read **Waiting** for them.
 - **Text you typed into an agent's box and did not send** holds the deck's messages back until you send a prompt, as on macOS.
-- **The desktop app.**
+- **The desktop app on ARM64.** Its installer is for x86_64 only, and nobody has tried it on an ARM64 computer. The terminal UI and the CLI have an ARM64 build.
 
 ### Remote machines from native Windows
 
 From native Windows you can work with a deck on a Linux or macOS machine: `dot-agent-deck remote add` registers it and `dot-agent-deck connect` opens it, as in [Remote Environments](../remote-environments.md). They use the `ssh` on your `Path`, such as the OpenSSH client that comes with Windows. Run them in a terminal on the Windows desktop: typed inside an ssh session, `remote add` can hang.
+
+The desktop app on Windows shows the agents of Linux, macOS and Windows machines beside your own. Add a machine as on the other systems, in **Settings → Daemons → Add a daemon** ([Daemons](../desktop/daemons.md#watch-a-daemon-on-another-machine)). ssh reads its settings from `%USERPROFILE%\.ssh\config`. What is different from the app on macOS and Linux:
+
+- **A jump host does not work.** With one in **Jump host**, or as `ProxyJump` in your ssh config, the app does not connect, runs nothing on that machine and says `… from Windows DOT Deck does not connect through a jump host yet …`. Use that deck from Linux or macOS, or reach its machine without a jump host.
+- **Key file** takes a path such as `C:\Users\you\.ssh\id_ed25519`, or one starting with `~/`. The path cannot contain a space.
+- **ssh logs in again for each terminal you open and each action**, instead of once for the machine. So use a key that ssh can use without asking you: a security key you have to touch asks each time.
+- **Port forwards from your ssh config are not opened** by the app, so a [reverse tunnel](../remote-recipes.md#reaching-networks-only-your-laptop-can-see) it would open from macOS or Linux is not there.
+
+These are the differences of the commands in a terminal:
 
 - **`remote test` needs a recent release on the remote machine.** With an older one it says `Run: dot-agent-deck remote upgrade <name>`.
 - **`remote test` does not run through a jump host**: it stops and says so. Test such a deck from Linux or macOS.
@@ -289,14 +389,18 @@ From native Windows you can work with a deck on a Linux or macOS machine: `dot-a
 
 ### A native Windows machine as the remote
 
-From Linux, macOS or Windows, `dot-agent-deck connect` can open the terminal UI of a deck on a native Windows machine. The desktop app cannot reach a Windows deck yet ([#2829](https://github.com/vfarcic/dot-agent-deck/issues/2829)).
+From Linux, macOS or Windows, `dot-agent-deck connect` can open the terminal UI of a deck on a native Windows machine. The desktop app shows its agents beside your local ones.
 
-1. On the Windows machine, install the deck, for example [with Scoop](#install-with-scoop). `remote add` and `remote upgrade` do not install one there.
+1. On the Windows machine, install the deck: the [desktop app](#install-the-desktop-app), or the CLI [with Scoop](#install-with-scoop). `remote add` and `remote upgrade` do not install one there.
 2. Leave the ssh server's shell at `cmd.exe`, its default. `remote add` refuses a machine whose shell is PowerShell, and says how to switch it back.
-3. From your machine, run `dot-agent-deck remote add <name> <user>@<host> --service`. It registers the deck the Windows machine finds first on its `Path`, installs the hooks there and, with `--service`, sets the daemon up to start at logon.
-4. Run `dot-agent-deck remote test <name>`, then `dot-agent-deck connect <name>`.
+3. From your machine, run `dot-agent-deck remote add <name> <user>@<host> --service`. It registers the deck the Windows machine finds first on its `Path`, or else the one the desktop app brought, installs the hooks there and, with `--service`, sets the daemon up to start at logon.
+4. Run `dot-agent-deck remote test <name>`, then `dot-agent-deck connect <name>`. In the desktop app, the machine is in the Dashboard's **Daemon** selector.
 
-- **No daemon runs there**: a daemon started over ssh would end with the ssh session, so the deck does not start one. Run `dot-agent-deck daemon install` on the Windows machine.
+You can also add the machine in the desktop app, in **Settings → Daemons → Add a daemon**, once steps 1 and 2 are done. Leave **Daemon socket** empty and press **Test connection**: it finds out that the machine runs Windows and where the deck is.
+
+- **No daemon runs there**: a daemon started over ssh would end with the ssh session, so neither `connect` nor the app's **Start daemon** starts one. Run `dot-agent-deck daemon install` on the Windows machine. The daemon runs only while that user is signed in to its desktop; an ssh session does not count.
+- **Upgrade the deck on the Windows machine itself**: `remote upgrade` and the app's **Upgrade** refuse, and say so.
+- **From the desktop app on macOS and Linux**, as [from Windows](#remote-machines-from-native-windows), ssh logs in again for each terminal you open and each action, and the port forwards in your ssh config are not opened. A jump host works from macOS and Linux.
 - **`remote test` says the deck could not be started**: install it there, or run `remote add` again when it has moved. If the machine itself changed, for example from Linux to Windows, `remote test` notices and corrects your deck list.
 - **The deck's folder there** may have only letters, digits, spaces and `._+-\()` in its path.
 
@@ -324,7 +428,7 @@ The XML file in that line is a copy of the task definition for you to read; Task
 
 #### When `daemon install` refuses or fails
 
-- **`daemon install` says no daemon answered in time.** Run `schtasks /Query /TN <task name> /V /FO LIST`, with the name `daemon install` printed, and read `daemon.log` in `%LOCALAPPDATA%\dot-agent-deck`. If the task runs, your shell and the task disagree about the daemon's location: run `daemon install` from a shell without `DOT_AGENT_DECK_SOCKET` or `DOT_AGENT_DECK_ATTACH_SOCKET` set, or with the values the task should use.
+- **`daemon install` says no daemon answered in time.** The task runs only while you are signed in to the Windows desktop, so over ssh to a computer where you are not, it waits: sign in there once. Otherwise, run `schtasks /Query /TN <task name> /V /FO LIST`, with the name `daemon install` printed, and read `daemon.log` in `%LOCALAPPDATA%\dot-agent-deck`. If the task runs, your shell and the task disagree about the daemon's location: run `daemon install` from a shell without `DOT_AGENT_DECK_SOCKET` or `DOT_AGENT_DECK_ATTACH_SOCKET` set, or with the values the task should use.
 - **`daemon install` refuses a path containing `%`.** Task Scheduler would read it as an environment variable. Install the deck, or set the locations, under a path without `%`.
 - **`daemon install` says someone besides you and this computer's administrators could replace the deck.** The message names the file or folder and who can change it, or says that it is on the network or on a disk that keeps no file permissions. Folders made directly under `C:\`, and a Scoop install with `--global` in its usual place under `C:\ProgramData`, let every user add files. Install the deck in your user profile, for example with `scoop install` without `--global`, and run `daemon install` from that copy.
 - **`daemon install` or `daemon uninstall` says the task is already registered and belongs to, or can be changed by, another account.** Nothing was changed. Ask that account's user or an administrator to run the `schtasks /Delete` command in the message, then run yours again.
@@ -375,4 +479,4 @@ The other way round is allowed: a TUI or a command you run as administrator can 
 
 Another ordinary user of the computer cannot connect to your daemon, so they cannot read or control your agents through it, and your deck refuses to talk to a daemon another user runs in its place. Such a user can stop your deck from starting, by taking its names first. The daemon then reports that the named pipe `already exists — another daemon (or another user) holds it`: check for a daemon of your own with `dot-agent-deck daemon status`, and if there is none, ask the other user or an administrator.
 
-This protects the connection, not your files. Keep `dot-agent-deck.exe`, the deck's configuration and any folder you set with `DOT_AGENT_DECK_STATE_DIR` where only you and administrators can change files, such as your user profile. `dot-agent-deck daemon install` refuses a program that someone else could replace, and so does `dot-agent-deck hooks install`: it skips such a copy for one only you can change, and fails, naming the file or folder and who can change it, when there is none. For Codex and Antigravity, whose hooks run in `cmd.exe`, it also refuses a deck whose path holds `%` or `!`, which `cmd.exe` would expand into another path, and leaves the agent's hook file as it was; install the deck in a folder without those characters.
+This protects the connection, not your files. Keep `dot-agent-deck.exe`, the deck's configuration and any folder you set with `DOT_AGENT_DECK_STATE_DIR` where only you and administrators can change files, such as your user profile. `dot-agent-deck daemon install` refuses a program that someone else could replace, and so does `dot-agent-deck hooks install`: it skips such a copy for one only you can change, and fails, naming the file or folder and who can change it, when there is none. For Codex and Antigravity, whose hooks run in PowerShell or `cmd.exe`, it also refuses a deck whose path holds `%` or `!`, and for Codex `$` or a backtick, which those shells would read as something else, and leaves the agent's hook file as it was; install the deck in a folder without those characters.

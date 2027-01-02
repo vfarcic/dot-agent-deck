@@ -254,7 +254,7 @@ pub enum RemoteConnectError {
 /// means a Windows host, where `remote upgrade` cannot install.
 fn reinstall_hint(name: &str, install_path: &str) -> String {
     if install_path.contains('\\') {
-        "Install the deck on that machine with Scoop, or run `dot-agent-deck remote add` again so it records where the deck is.".to_string()
+        "Install the deck on that machine, with the desktop app's installer or with Scoop, or run `dot-agent-deck remote add` again so it records where the deck is.".to_string()
     } else {
         format!("Run `dot-agent-deck remote upgrade {name}` to (re)install.")
     }
@@ -772,6 +772,7 @@ pub fn ssh_error_detail(err: &SshError) -> String {
         SshError::Io { source, .. } => source.to_string(),
         SshError::HostKeyVerificationFailed { .. } => err.to_string(),
         SshError::Other { detail, .. } => detail.clone(),
+        SshError::JumpHostRefused { reason, .. } => reason.clone(),
     };
     crate::untrusted_text::escape_control_and_bidi(&raw)
 }
@@ -1077,6 +1078,7 @@ impl RemoteUpgrader for SystemRemoteUpgrader {
         let installer = SshInstaller::for_entry(
             &entry,
             self.remotes_path.clone(),
+            upgrade_ssh_executor(),
             Box::new(std::io::stdout()),
         );
         let port = crate::remote_daemon::SshDaemonPort::for_entry(upgrade_ssh_executor(), &entry);

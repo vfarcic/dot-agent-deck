@@ -155,6 +155,27 @@ test.describe("terminal composition", () => {
   });
 
   /**
+   * Scenario (PRD #2829): on Windows, the right button is pressed in the
+   * terminal, which holds its text field under the pointer for the menu, and
+   * the menu never comes. Text composed after that is still at the agent's
+   * prompt, and so is the input its candidate list follows.
+   */
+  test("composes at the prompt after a right press that brought no menu", async ({ page, browserName }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, "platform", { configurable: true, get: () => "Win32" });
+      if ("userAgentData" in Navigator.prototype) Object.defineProperty(Navigator.prototype, "userAgentData", { configurable: true, get: () => ({ platform: "Windows" }) });
+    });
+    const show = await openTerminal(page);
+    await show(windowsClaude);
+    const viewport = page.getByTestId("terminal-2");
+    const box = (await viewport.boundingBox())!;
+    await viewport.dispatchEvent("mousedown", { button: 2, clientX: box.x + 200, clientY: box.y + 100, bubbles: true });
+    await expect(viewport.locator(".terminal-host")).toHaveClass(/holds-menu-field/);
+    await compose(page, browserName, "にほん");
+    expect(await placement(page)).toEqual({ grid: [COLS, ROWS], text: PROMPT, input: PROMPT, pastEdge: false, moved: 0 });
+  });
+
+  /**
    * Scenario: while Japanese text is being composed at Claude Code's painted
    * cursor, Claude Code clears its input box to draw it again, which leaves no
    * painted cursor on the screen for a moment. The text stays where it was.

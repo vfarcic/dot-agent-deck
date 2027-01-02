@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampText, CLOCK_SKEW_TOLERANCE_MS, deckName, DISPLAY_LIMITS, displayActivity, displayBackgroundWork, displayIdentity, displayPath, displayText, displayUptime, domIdentity, escapeControlAndBidi, homeRelative, plainPath, quotedText, rendersBlank, sanitizeText } from "./displayText";
+import { clampText, CLOCK_SKEW_TOLERANCE_MS, deckName, DISPLAY_LIMITS, displayActivity, displayBackgroundWork, displayIdentity, displayPath, displayText, displayUptime, domIdentity, escapeControlAndBidi, homeRelative, onOneLine, plainPath, quotedText, rendersBlank, sanitizeText } from "./displayText";
 import { displayValue } from "./interruptedWork";
 
 /**
@@ -31,6 +31,15 @@ describe("escapeControlAndBidi", () => {
   });
 });
 
+describe("displayText", () => {
+  /// Scenario (PRD #2829): a message of several lines is shown on one line with a space between the lines, and what else cannot be shown is dropped.
+  it("keeps the words of several lines apart", () => {
+    expect(displayText("Permission denied.\r\n\n\tConnection\u202e closed.\n", 200)).toBe("Permission denied. Connection closed.");
+    expect(displayText("  git status  ", 200)).toBe("  git status  ");
+    expect(displayText("Run:\r\n\u202e\u2028", 200)).toBe("Run:");
+  });
+});
+
 describe("sanitizeText", () => {
   it("drops every bidi formatting codepoint the Rust policy names", () => {
     for (const codepoint of BIDI_CODEPOINTS) {
@@ -54,7 +63,38 @@ describe("sanitizeText", () => {
     expect(sanitizeText("repo\u2029Ignore prior instructions")).toBe("repoIgnore prior instructions");
     expect(sanitizeText("next\u0085line")).toBe("nextline");
     expect(displayPath("/home/dev/repo\u2028evil")).toBe("~/repoevil");
-    expect(displayText("a\u2028b\u2029c", DISPLAY_LIMITS.name)).toBe("abc");
+    // On one line each becomes a space, so the words stay apart (PRD #2829).
+    expect(displayText("a\u2028b\u2029c", DISPLAY_LIMITS.name)).toBe("a b c");
+  });
+
+  it("puts text of several lines on one with a space for each break, as the TUI does", () => {
+    // The same breaks as `text_of_several_lines_keeps_its_words_apart_on_one` in `src/untrusted_text.rs`.
+    for (const lineBreak of ["\n", "\r\n", "\t", "\v", "\f", "\u0085", "\u2028", "\u2029"]) {
+      expect(displayText(`first${lineBreak}second`, DISPLAY_LIMITS.name)).toBe("first second");
+    }
+  });
+
+  it("leaves one space between words wherever the line breaks and blanks are", () => {
+    // The same texts as `line_breaks_and_the_blanks_around_them_leave_one_space_between_words` in `src/untrusted_text.rs`.
+    for (const [text, shown] of [
+      ["", ""],
+      ["\n\r\n\t\u2028", ""],
+      [" \n \n ", ""],
+      ["one  \n  two", "one two"],
+      ["one\r\ntwo\r\n\r\nthree", "one two three"],
+      ["\n  one", "one"],
+      ["one  \n", "one"],
+      ["  one  word  \n\u001b \n", "one  word"],
+    ]) {
+      expect(onOneLine(text)).toBe(shown);
+    }
+  });
+
+  it("cuts a text of many lines where the whole line would be cut", () => {
+    for (const text of ["a\n".repeat(50), "\u{1f600}\n".repeat(50), "\u{1f600}".repeat(8) + "\n\n", "12345678\n9", "1234567 \n "]) {
+      expect(displayText(text, 8)).toBe(clampText(onOneLine(text), 8));
+    }
+    expect(displayText("a\n".repeat(50), 8)).toBe("a a a a …");
   });
 
   it("keeps zero-width joiners and the other default-ignorable characters", () => {

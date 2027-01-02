@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EndpointsPanel } from "./EndpointsPanel";
 
@@ -208,6 +208,31 @@ describe("EndpointsPanel", () => {
     expect(saved.zoom).toEqual(DEFAULT_DESKTOP_SETTINGS.zoom);
   });
 
+  /// Scenario (PRD #2829): A user adds a daemon without pressing Test connection. Once it is stored it is tested by itself, what the test found (its socket) is saved, so the app can connect to it, and the test's answer is shown. One whose socket was typed in is not tested.
+  it("tests a daemon that was added untested, and saves its socket", async () => {
+    const testEndpoint = vi.fn(async () => report({ ok: true, discoveredSocket: "/run/user/1000/deck.sock" }));
+    let stored: DesktopSettingsDto = DEFAULT_DESKTOP_SETTINGS;
+    const view = renderPanel({}, { testEndpoint, onSave: (next) => { stored = next; return undefined; } });
+    const add = async (socket?: string) => {
+      fireEvent.click(screen.getByTestId("add-deck"));
+      fireEvent.change(screen.getByLabelText("Host"), { target: { value: "build-box" } });
+      if (socket) fireEvent.change(screen.getByLabelText("Daemon socket"), { target: { value: socket } });
+      await waitFor(() => expect(screen.getByLabelText("Daemon name")).toHaveValue("build-box"));
+      await act(async () => { fireEvent.click(screen.getByTestId("save-new-deck")); });
+      await act(async () => { view.update(stored); });
+      return stored.endpoints!.selection;
+    };
+
+    const id = await add();
+    await waitFor(() => expect(stored.endpoints?.remote[0].socket).toBe("/run/user/1000/deck.sock"));
+    expect(testEndpoint).toHaveBeenCalledTimes(1);
+    expect(testEndpoint).toHaveBeenCalledWith(expect.objectContaining({ endpoints: expect.objectContaining({ selection: id }) }), id);
+
+    await act(async () => { view.update(stored); });
+    await add("/run/typed.sock");
+    expect(testEndpoint).toHaveBeenCalledTimes(1);
+  });
+
   /// Scenario: A user replaces the suggested name before saving a new deck; the chosen name reaches the saved row.
   it("saves a user-chosen name for a new deck", async () => {
     const defaultDeckName = vi.fn(async () => "deploy-build-box");
@@ -219,7 +244,7 @@ describe("EndpointsPanel", () => {
     fireEvent.change(screen.getByLabelText("User"), { target: { value: "deploy" } });
     fireEvent.change(screen.getByLabelText("Host"), { target: { value: "build-box" } });
     await waitFor(() => expect(defaultDeckName).toHaveBeenCalledWith("build-box", "deploy"));
-    expect(screen.getByLabelText("Daemon name")).toHaveValue("deploy-build-box");
+    await waitFor(() => expect(screen.getByLabelText("Daemon name")).toHaveValue("deploy-build-box"));
     fireEvent.change(screen.getByLabelText("Daemon name"), { target: { value: "production" } });
     fireEvent.click(screen.getByTestId("save-new-deck"));
 
@@ -778,6 +803,28 @@ describe("EndpointsPanel", () => {
   });
 
   /**
+   * Scenario (PRD #2829): the daemon was added by hand with a Unix socket, and
+   * Test connection finds out that its host is Windows. The panel records the
+   * platform and the binary found there, and drops the socket that cannot be
+   * right, so the app connects the way a Windows host needs.
+   */
+  it("records what a probe learned about a Windows host", async () => {
+    const windowsBinary = "C:\\Tools\\dot-agent-deck.exe";
+    const testEndpoint = vi.fn(async () => report({ platform: "windows-amd64", windowsBinary }));
+    const { onSave } = renderPanel(
+      { endpoints: { remote: [deck({ socket: "/run/deck.sock" })], selection: "deck0000000000aa" } },
+      { testEndpoint },
+    );
+
+    fireEvent.click(screen.getByTestId("test-connection"));
+
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    const [row] = (onSave.mock.calls[0][0] as DesktopSettingsDto).endpoints?.remote ?? [];
+    expect(row).toMatchObject({ platform: "windows-amd64", windows_binary: windowsBinary });
+    expect(row.socket).toBeUndefined();
+  });
+
+  /**
    * Scenario (issue #2663): Test connection discovers a socket and a daemon
    * answers there with a version this app will not connect to. The report
    * carries the socket, since a daemon answered whatever its verdict, and the
@@ -830,8 +877,8 @@ describe("EndpointsPanel", () => {
   });
 
   /**
-   * Scenario: a probe is running — ssh takes seconds — and the user edits
-   * another field of the same deck while it runs. When the probe's socket
+   * Scenario: a probe is running — ssh takes seconds — and the deck is renamed
+   * while it runs. When the probe's socket
    * write-back lands it must build on the document as it is NOW, not on the one
    * the click closed over (PRD #741, Greptile P1 on #1035): spreading the
    * captured copy silently reverted every edit made during the probe.
@@ -848,10 +895,10 @@ describe("EndpointsPanel", () => {
 
     fireEvent.click(screen.getByTestId("test-connection"));
     await waitFor(() => expect(testEndpoint).toHaveBeenCalled());
-    // The user types a port while ssh is still out there.
+    // The rename lands while ssh is still out there.
     const edited: DesktopSettingsDto = {
       ...settings,
-      endpoints: { remote: [deck({ port: 2222 })], selection: "deck0000000000aa" },
+      endpoints: { remote: [deck({ name: "renamed" })], selection: "deck0000000000aa" },
     };
     update(edited);
     settle(report({ discoveredSocket: "/run/user/1000/dot-agent-deck-attach.sock" }));
@@ -859,7 +906,129 @@ describe("EndpointsPanel", () => {
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     const saved = onSave.mock.calls[0][0] as DesktopSettingsDto;
     expect(saved.endpoints?.remote[0].socket).toBe("/run/user/1000/dot-agent-deck-attach.sock");
-    expect(saved.endpoints?.remote[0].port).toBe(2222);
+    expect(saved.endpoints?.remote[0].name).toBe("renamed");
+    expect(await screen.findByTestId("deck-result")).toBeVisible();
+  });
+
+  /**
+   * Scenario: the user points the deck at another machine, route or socket while
+   * its probe is running. What the probe learned about the old one is not written
+   * into the row, and its result is not shown as the row's.
+   */
+  it.each([
+    ["host", { host: "other-box" }],
+    ["port", { port: 2222 }],
+    ["jump host", { jump: "bastion" }],
+    ["socket", { socket: "/run/other.sock" }],
+  ])("drops a result whose row has another %s by the time it lands", async (_, change) => {
+    let settle: (value: EndpointTestReportDto) => void = () => {};
+    const testEndpoint = vi.fn(
+      () => new Promise<EndpointTestReportDto>((resolve) => { settle = resolve; }),
+    );
+    const { onSave, settings, update } = renderPanel(
+      { endpoints: { remote: [deck()], selection: "deck0000000000aa" } },
+      { testEndpoint },
+    );
+
+    fireEvent.click(screen.getByTestId("test-connection"));
+    await waitFor(() => expect(testEndpoint).toHaveBeenCalled());
+    update({ ...settings, endpoints: { remote: [deck(change)], selection: "deck0000000000aa" } });
+    settle(report({ platform: "windows-amd64", windowsBinary: "C:\\deck\\dot-agent-deck.exe", discoveredSocket: "/run/user/1000/dot-agent-deck-attach.sock" }));
+
+    await waitFor(() => expect(screen.getByTestId("test-connection")).toHaveTextContent("Test connection"));
+    expect(onSave).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("deck-result")).toBeNull();
+  });
+
+  /**
+   * Scenario (PRD #2829): a daemon is typed in and tested before it is added.
+   * The test is given the daemon as typed, its whole result is shown, a refusal
+   * longer than a line included, and what it learned is in the daemon that is
+   * then added. Another host typed afterwards takes the result away.
+   */
+  it("tests a daemon that is still being added, and shows all of the answer", async () => {
+    const remedy = "Use this deck from Linux or macOS, or reach it without a jump host.";
+    const detail = `${"this ssh route goes through a jump host. ".repeat(8)}${remedy}`;
+    const testEndpoint = vi.fn(async () => report({ ok: false, state: "transport_failed", detail, platform: "windows-amd64", windowsBinary: "C:\\deck\\dot-agent-deck.exe" }));
+    const { onSave } = renderPanel({ endpoints: { remote: [deck()], selection: "local" } }, { testEndpoint });
+    fireEvent.click(screen.getByTestId("add-deck"));
+    fireEvent.change(screen.getByLabelText("Host"), { target: { value: "new-box" } });
+    fireEvent.click(screen.getByTestId("test-connection"));
+
+    expect(await screen.findByTestId("deck-result-detail")).toHaveTextContent(remedy);
+    const [asked, id] = testEndpoint.mock.calls[0] as unknown as [DesktopSettingsDto, string];
+    expect(asked.endpoints?.remote.map((row) => row.host)).toEqual([deck().host, "new-box"]);
+    expect(asked.endpoints?.remote[1].id).toBe(id);
+    expect(onSave).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("Host"), { target: { value: "other-box" } });
+    expect(screen.queryByTestId("deck-result")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Host"), { target: { value: "new-box" } });
+    await waitFor(() => expect(screen.getByTestId("save-new-deck")).toBeEnabled());
+    fireEvent.click(screen.getByTestId("save-new-deck"));
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    const saved = (onSave.mock.calls[0][0] as DesktopSettingsDto).endpoints?.remote.at(-1);
+    expect(saved).toMatchObject({ host: "new-box", windows_binary: "C:\\deck\\dot-agent-deck.exe" });
+  });
+
+  /**
+   * Scenario (PRD #2829): the user edits a stored daemon so that it is another
+   * machine or login, or is reached through another jump host. What was learned
+   * about the old one goes, so nothing of it is run or assumed on the new one. A
+   * socket the user typed stays, and so does everything when only the key file
+   * changes.
+   */
+  it("forgets what it knew of the host when the daemon is pointed elsewhere", () => {
+    const socket = "\\\\.\\pipe\\mine";
+    const learned = { platform: "windows-amd64", windows_binary: "C:\\deck.exe", binary: "/opt/homebrew/bin/dot-agent-deck" };
+    const edit = (label: string, value: string) => {
+      const { onSave } = renderPanel({ endpoints: { remote: [deck({ ...learned, socket })], selection: "deck0000000000aa" } });
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+      cleanup();
+      return (onSave.mock.calls[0][0] as DesktopSettingsDto).endpoints!.remote[0];
+    };
+    const forgotten = { platform: undefined, windows_binary: undefined, socket };
+    expect(edit("Host", "new-box")).toMatchObject({ ...forgotten, host: "new-box", binary: undefined });
+    expect(edit("User", "me")).toMatchObject({ ...forgotten, user: "me", binary: undefined });
+    expect(edit("Port", "2222")).toMatchObject({ ...forgotten, port: 2222, binary: undefined });
+    // The same machine by the deck list's rule, which keeps a Homebrew path.
+    expect(edit("Jump host", "bastion")).toMatchObject({ ...forgotten, jump: "bastion", binary: learned.binary });
+    expect(edit("Key file", "/k/id")).toMatchObject({ ...learned, socket });
+  });
+
+  /**
+   * Scenario (PRD #2829): Test connection finds the socket of a daemon that is
+   * still being added, and the user then types another host. The socket found on
+   * the first host goes with it.
+   */
+  it("forgets a socket the test found when the host is edited afterwards", async () => {
+    const socket = "/run/user/1000/deck.sock";
+    renderPanel({}, { testEndpoint: vi.fn(async () => report({ discoveredSocket: socket })) });
+    fireEvent.click(screen.getByTestId("add-deck"));
+    fireEvent.change(screen.getByLabelText("Host"), { target: { value: "new-box" } });
+    fireEvent.click(screen.getByTestId("test-connection"));
+    await waitFor(() => expect(screen.getByLabelText("Daemon socket")).toHaveValue(socket));
+    fireEvent.change(screen.getByLabelText("Host"), { target: { value: "other-box" } });
+    expect(screen.getByLabelText("Daemon socket")).toHaveValue("");
+  });
+
+  /**
+   * Scenario: a result is on screen and the user then edits the deck's port. The
+   * result goes, because nothing was tested there. A rename leaves it.
+   */
+  it("shows a result only while the row is the one that was tested", async () => {
+    const { settings, update } = renderPanel(
+      { endpoints: { remote: [deck()], selection: "deck0000000000aa" } },
+      { testEndpoint: vi.fn(async () => report({})) },
+    );
+    fireEvent.click(screen.getByTestId("test-connection"));
+    await screen.findByTestId("deck-result");
+    const withRow = (row: ReturnType<typeof deck>) =>
+      update({ ...settings, endpoints: { remote: [row], selection: "deck0000000000aa" } });
+    withRow(deck({ name: "renamed" }));
+    expect(screen.getByTestId("deck-result")).toBeVisible();
+    withRow(deck({ name: "renamed", port: 2222 }));
+    expect(screen.queryByTestId("deck-result")).toBeNull();
   });
 
   /**

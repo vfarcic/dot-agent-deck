@@ -129,20 +129,10 @@ fn serve(op: &str) -> AttachResponse {
 impl RestartingDeck {
     /// Serve as the process `first` until told to restart.
     pub(crate) fn start(tag: &str, first: &'static str) -> Self {
-        use std::os::unix::fs::PermissionsExt;
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        // No tag in the path: macOS's temp folder is about 50 bytes long and a
-        // socket's path must stay under its 104, which a long tag overran.
-        let dir = std::env::temp_dir().join(format!("dad-{}-{unique}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("create the scratch dir");
-        let socket = dir.join("s");
-        let listener = tokio::net::UnixListener::bind(&socket)
+        // No tag in the path: a long one overran the length of a socket's path.
+        let (dir, socket) = crate::test_listener::scratch_socket("");
+        let listener = crate::test_listener::bind_owner_only(&socket)
             .unwrap_or_else(|e| panic!("bind the deck {tag} at {}: {e}", socket.display()));
-        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
-            .expect("restate 0o600 on the socket inode");
         let recorded = Arc::new(Mutex::new(Vec::new()));
         let script = Arc::new(Mutex::new(Script {
             current: first,
@@ -152,7 +142,7 @@ impl RestartingDeck {
             let recorded = Arc::clone(&recorded);
             let script = Arc::clone(&script);
             tokio::spawn(async move {
-                while let Ok((stream, _peer)) = listener.accept().await {
+                while let Ok(stream) = crate::test_listener::accept_client(&listener).await {
                     let process = script.lock().unwrap().current;
                     let recorded = Arc::clone(&recorded);
                     let script = Arc::clone(&script);
@@ -297,6 +287,8 @@ impl RestartingDeck {
         Endpoint::Local(LocalEndpoint::at(&self.socket))
     }
 
+    // Its tests need Tauri's mock runtime, which is not built on Windows.
+    #[cfg(unix)]
     pub(crate) fn config_generation(&self, advertised: bool, reply: Option<AttachResponse>) {
         let mut script = self.script.lock().unwrap();
         script.generate_capability = Some(advertised);
@@ -304,10 +296,12 @@ impl RestartingDeck {
         script.generate_requests.clear();
     }
 
+    #[cfg(unix)]
     pub(crate) fn config_requests(&self) -> Vec<serde_json::Value> {
         self.script.lock().unwrap().generate_requests.clone()
     }
 
+    #[cfg(unix)]
     pub(crate) fn silence_config_generation(&self) {
         self.script.lock().unwrap().silent_generate = true;
     }
@@ -692,7 +686,7 @@ async fn handshake_013_a_rollback_after_a_restart_stops_nothing() {
         .await
         .expect("the deck is trusted");
     let options = || dot_agent_deck::daemon_client::StartAgentOptions {
-        command: Some("cat".into()),
+        command: Some(crate::test_listener::IDLE_COMMAND.into()),
         ..Default::default()
     };
 
@@ -759,7 +753,7 @@ async fn handshake_013_a_start_result_names_the_process_that_answered_it() {
             &state,
             &wire,
             crate::StartAgentRequest {
-                command: Some("cat".into()),
+                command: Some(crate::test_listener::IDLE_COMMAND.into()),
                 cwd: Some("/project".into()),
                 display_name: None,
                 rows: Some(24),

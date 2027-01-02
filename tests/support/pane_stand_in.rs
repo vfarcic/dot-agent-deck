@@ -521,15 +521,27 @@ mod windows {
                 .rsplit_once("\x1b[?")
                 .is_some_and(|(_, last)| last.ends_with('c'))
         };
-        while !ended(&answers) && started.elapsed() < Duration::from_secs(10) {
+        // The shipped console leaves `CSI c` to a viewer, so nothing may come.
+        let both = |answers: &str| {
+            ["2004", "9001"]
+                .iter()
+                .all(|mode| answers.contains(&format!("\x1b[?{mode};")))
+        };
+        let mut answered = None;
+        while !ended(&answers) && started.elapsed() < Duration::from_secs(5) {
             answers.push_str(&console.keys().0);
+            if both(&answers) {
+                answered.get_or_insert_with(|| started.elapsed());
+            }
         }
         let says = |mode: &str, states: [&str; 2]| {
             states
                 .iter()
                 .any(|state| answers.contains(&format!("\x1b[?{mode};{state}$y")))
         };
-        let framed = says("2004", ["1", "3"]) && says("9001", ["1", "2"]);
+        // Codex waits this long.
+        let in_time = answered.is_some_and(|after: Duration| after < Duration::from_millis(250));
+        let framed = in_time && says("2004", ["1", "3"]) && says("9001", ["1", "2"]);
         if framed {
             console.write("\x1b[?9001h");
             console.take_pastes(true);
@@ -537,7 +549,7 @@ mod windows {
         append(
             dir,
             "pastes-answer",
-            &format!("{framed} after {:?}: {answers:?}", started.elapsed()),
+            &format!("{framed} after {answered:?}: {answers:?}"),
         );
     }
 

@@ -164,7 +164,7 @@
 //!      authentication surface, key *material* and a passphrase are excluded by
 //!      shape (`KeyPath` must start `/` or `~/`, so a PEM block cannot be
 //!      written there — measured, the sentinel is refused by `KeyPath` and
-//!      `RemoteSocketPath`), and the storage policy is that a credential goes
+//!      `RemoteAttachAddress`), and the storage policy is that a credential goes
 //!      behind the `SecretStore` seam instead. Pinned by
 //!      [`tests::an_ssh_argument_field_bounds_and_restricts_rather_than_forbidding_text`],
 //!      which exists so the next reader finds the boundary measured rather than
@@ -194,17 +194,20 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use dot_agent_deck::daemon_client::{Endpoint, RemoteEndpoint};
+use dot_agent_deck::daemon_client::{Endpoint, ProxyRoute, RemoteEndpoint, RemoteRoute};
 use dot_agent_deck::deck_list::{DeckName, NameDigest};
 use dot_agent_deck::platform::fsperm;
 use dot_agent_deck::platform::paths::config_dir;
+use dot_agent_deck::remote::{
+    HostPlatform, PlatformTag, RemoteBinaryPath, RemoteDeckBinary, WindowsBinaryPath,
+};
 // PRD #741 M6: the validating ssh-argument newtypes ARE this section's schema.
 // `ALLOWED_FIELD_TYPES` refuses `String`, so the endpoint fields have to be
 // types whose `Deserialize` bounds and charset-checks them — which is exactly
 // what these are. See `xtask/linkage-check/src/desktop_project_boundary.rs` for
 // why `remote_tunnel` is on that rule's allowlist.
 use dot_agent_deck::remote_tunnel::{
-    HostAlias, Hostname, KeyPath, RemoteSocketPath, SshPort, SshUser,
+    HostAlias, Hostname, KeyPath, RemoteAttachAddress, SshPort, SshUser,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -677,7 +680,7 @@ impl EndpointSettings {
         }
         self.remote
             .iter()
-            .filter(|deck| deck.socket.is_none())
+            .filter(|deck| deck.endpoint().is_none())
             .map(|deck| UnconfiguredDeck {
                 id: deck.id.clone(),
                 label: deck.describe(),
@@ -839,7 +842,7 @@ pub struct RemoteEndpointSettings {
     /// It cannot be derived. OpenSSH expands neither `~` nor an environment
     /// variable on the remote side of `-L`, and the far host's
     /// `XDG_RUNTIME_DIR` and uid are not knowable from here without a second
-    /// ssh round trip — [`RemoteSocketPath`] records the mechanism. So it is
+    /// ssh round trip — [`dot_agent_deck::remote_tunnel::RemoteSocketPath`] records the mechanism. So it is
     /// either typed by the user or discovered.
     ///
     /// Stored as **optional, with discovery filling it**. A row without one is
@@ -863,8 +866,28 @@ pub struct RemoteEndpointSettings {
     /// 3. **Report `NoRemoteSocket` as its own named state** — "not configured
     ///    yet, press Test connection" — rather than folding it into a generic
     ///    failure, which is M10's stated shape for every other outcome anyway.
+    ///
+    /// # A named pipe, or nothing, on a Windows host (PRD #2829)
+    ///
+    /// A Windows daemon listens on a named pipe, so that is what the field
+    /// holds there. A deck reached through `daemon proxy-stdio` (either side
+    /// is Windows) does not need it: the host's own deck resolves its default
+    /// endpoint, so such a row is connectable without one.
     #[serde(default)]
-    pub socket: Option<RemoteSocketPath>,
+    pub socket: Option<RemoteAttachAddress>,
+    /// The host's platform as `remotes.toml` records it, when this build knows
+    /// it (PRD #2829). It decides how the deck is reached
+    /// ([`Self::endpoint`]) and which shell its commands are written for.
+    #[serde(default)]
+    pub platform: Option<PlatformTag>,
+    /// The deck to run on a Windows host, when one is recorded.
+    #[serde(default)]
+    pub windows_binary: Option<WindowsBinaryPath>,
+    /// The deck to run on a Unix host, when one is recorded (a Homebrew
+    /// install). Part of the connection only for a Windows client, which runs
+    /// `daemon proxy-stdio` there too.
+    #[serde(default)]
+    pub binary: Option<RemoteBinaryPath>,
     /// The login name, when the ssh config does not already decide it.
     #[serde(default)]
     pub user: Option<SshUser>,
@@ -901,7 +924,43 @@ impl RemoteEndpointSettings {
             name_digest: None,
             port: default_ssh_port(),
             socket: None,
+            platform: None,
+            windows_binary: None,
+            binary: None,
             user: None,
+        }
+    }
+
+    /// What the row says the host runs. A named pipe says Windows by itself,
+    /// for a row that has one and records no platform.
+    pub fn host_platform(&self) -> HostPlatform {
+        match self.platform {
+            Some(tag) => HostPlatform::from_tag(Some(tag.as_str())),
+            None if self.socket.as_ref().is_some_and(|socket| socket.is_pipe()) => {
+                HostPlatform::Windows
+            }
+            None => HostPlatform::Unknown,
+        }
+    }
+
+    /// How a client on Windows (`client_windows`) or not reaches this row's
+    /// daemon, by the rule `remote test` picks its transport with. `None` when
+    /// that takes a socket path the row does not have.
+    fn route(&self, client_windows: bool) -> Option<RemoteRoute> {
+        use dot_agent_deck::remote_test::{Transport, transport_for};
+        let host = self.host_platform();
+        match transport_for(client_windows, host) {
+            Transport::Tunnel => self.socket.as_ref()?.socket_path().map(RemoteRoute::Tunnel),
+            Transport::ProxyStdio => Some(RemoteRoute::Proxy(ProxyRoute {
+                attach: self.socket.clone(),
+                binary: match (host, &self.windows_binary) {
+                    (HostPlatform::Windows, Some(path)) => {
+                        RemoteDeckBinary::WindowsPath(path.clone())
+                    }
+                    (HostPlatform::Windows, None) => RemoteDeckBinary::WindowsDefault,
+                    _ => RemoteDeckBinary::recorded_or_default(self.binary.as_ref()),
+                },
+            })),
         }
     }
 
@@ -932,18 +991,23 @@ impl RemoteEndpointSettings {
     /// document has been written back — which is the order the user does
     /// things in.
     #[cfg(unix)]
-    pub fn endpoint_at(&self, socket: RemoteSocketPath) -> RemoteEndpoint {
-        let mut row = self.clone();
-        row.socket = Some(socket);
-        row.endpoint()
-            .expect("a row with a socket always yields an endpoint")
+    pub fn endpoint_at(
+        &self,
+        socket: dot_agent_deck::remote_tunnel::RemoteSocketPath,
+    ) -> RemoteEndpoint {
+        self.endpoint_by(RemoteRoute::Tunnel(socket))
     }
 
     /// The connectable endpoint this row describes, or `None` while it has no
-    /// remote socket path — see [`Self::socket`].
+    /// remote socket path and needs one — see [`Self::socket`].
     pub fn endpoint(&self) -> Option<RemoteEndpoint> {
+        self.route(cfg!(windows))
+            .map(|route| self.endpoint_by(route))
+    }
+
+    fn endpoint_by(&self, route: RemoteRoute) -> RemoteEndpoint {
         let mut endpoint =
-            RemoteEndpoint::new(self.host.clone(), self.socket.clone()?).with_port(self.port.get());
+            RemoteEndpoint::with_route(self.host.clone(), route).with_port(self.port.get());
         if let Some(user) = &self.user {
             endpoint = endpoint.with_user(user.clone());
         }
@@ -953,7 +1017,7 @@ impl RemoteEndpointSettings {
         if let Some(jump) = &self.jump {
             endpoint = endpoint.with_jump(jump.clone());
         }
-        Some(endpoint)
+        endpoint
     }
 
     /// How this row is NAMED, with or without a socket path.
@@ -6438,7 +6502,16 @@ forms it is.";
                     name_digest: Some(NameDigest::of("build box")),
                     port: SshPort::parse(2222).unwrap(),
                     socket: Some(
-                        RemoteSocketPath::parse("/run/user/1000/dot-agent-deck-attach.sock")
+                        RemoteAttachAddress::parse("/run/user/1000/dot-agent-deck-attach.sock")
+                            .unwrap(),
+                    ),
+                    platform: PlatformTag::parse("linux-arm64"),
+                    windows_binary: Some(
+                        WindowsBinaryPath::try_from(r"C:\Tools\dot-agent-deck.exe".to_string())
+                            .unwrap(),
+                    ),
+                    binary: Some(
+                        RemoteBinaryPath::try_from("/opt/homebrew/bin/dot-agent-deck".to_string())
                             .unwrap(),
                     ),
                     user: Some(SshUser::parse("dev").unwrap()),
@@ -7319,6 +7392,9 @@ name = \"build-box\"
 name_digest = \"d355f793f70ab0f6\"
 port = 2222
 socket = \"/run/user/1000/dot-agent-deck-attach.sock\"
+platform = \"linux-arm64\"
+windows_binary = 'C:\\Tools\\dot-agent-deck.exe'
+binary = \"/opt/homebrew/bin/dot-agent-deck\"
 user = \"dev\"
 
 [zoom]
@@ -7400,7 +7476,8 @@ level = 1.0
     /// Scenario: the selected deck exists but has no remote socket path yet —
     /// the state M10's `Test connection` is there to leave behind. It resolves
     /// to local with its **own** reason, so the UI can say "press Test
-    /// connection" instead of "that deck is gone".
+    /// connection" instead of "that deck is gone". An app on Windows needs no
+    /// socket path (PRD #2829), so there the row resolves to its own deck.
     #[test]
     fn a_selected_deck_with_no_socket_path_has_its_own_fallback_reason() {
         let id = EndpointId::parse("halfway").unwrap();
@@ -7413,12 +7490,97 @@ level = 1.0
         };
 
         let resolved = endpoints.resolve();
+        if cfg!(windows) {
+            let Endpoint::Remote(remote) = &resolved.endpoint else {
+                panic!("an app on Windows reaches the row without a socket path");
+            };
+            assert_eq!(remote.host().as_str(), "build-box");
+            assert_eq!(resolved.fallback, None);
+            return;
+        }
         assert_eq!(resolved.endpoint, crate::local_deck::local_endpoint());
         assert_eq!(
             resolved.fallback,
             Some(SelectionFallback::NoRemoteSocket { id }),
             "a half-configured deck is not the same state as a missing one"
         );
+    }
+
+    /// PRD #2829: a row is reached by its tunnel between two Unix machines, and
+    /// through `daemon proxy-stdio` when either side is Windows, where it needs
+    /// no socket and names the binary its host's shell runs.
+    #[test]
+    fn a_rows_platform_picks_its_route_and_its_binary() {
+        use dot_agent_deck::daemon_client::{ProxyRoute, RemoteRoute};
+        let row = |platform: Option<&str>, socket: Option<&str>| {
+            let mut row = RemoteEndpointSettings::new(
+                EndpointId::parse("deck1").unwrap(),
+                Hostname::parse("box").unwrap(),
+            );
+            row.platform = platform.and_then(PlatformTag::parse);
+            row.socket = socket.map(|raw| RemoteAttachAddress::parse(raw).unwrap());
+            row
+        };
+        let proxied = |attach: Option<&str>, binary: RemoteDeckBinary| {
+            Some(RemoteRoute::Proxy(ProxyRoute {
+                attach: attach.map(|raw| RemoteAttachAddress::parse(raw).unwrap()),
+                binary,
+            }))
+        };
+        const SOCKET: &str = "/run/user/1000/deck.sock";
+        const PIPE: &str = r"\\.\pipe\dot-agent-deck-dev";
+
+        for unix in [None, Some("linux-amd64"), Some("darwin-arm64")] {
+            assert!(matches!(
+                row(unix, Some(SOCKET)).route(false),
+                Some(RemoteRoute::Tunnel(socket)) if socket.as_str() == SOCKET
+            ));
+            assert_eq!(row(unix, None).route(false), None, "no socket to forward");
+            assert_eq!(
+                row(unix, None).route(true),
+                proxied(None, RemoteDeckBinary::recorded_or_default(None)),
+                "a Windows client needs none"
+            );
+        }
+        let homebrew =
+            RemoteBinaryPath::try_from("/opt/homebrew/bin/dot-agent-deck".to_string()).unwrap();
+        let mut mac = row(Some("darwin-arm64"), Some(SOCKET));
+        mac.binary = Some(homebrew.clone());
+        assert_eq!(
+            mac.route(true),
+            proxied(
+                Some(SOCKET),
+                RemoteDeckBinary::recorded_or_default(Some(&homebrew))
+            )
+        );
+
+        for client_windows in [false, true] {
+            assert_eq!(
+                row(Some("windows-amd64"), None).route(client_windows),
+                proxied(None, RemoteDeckBinary::WindowsDefault)
+            );
+            assert_eq!(
+                row(None, Some(PIPE)).route(client_windows),
+                proxied(Some(PIPE), RemoteDeckBinary::WindowsDefault),
+                "a named pipe says Windows by itself"
+            );
+        }
+        let path = WindowsBinaryPath::try_from(r"C:\Tools\dot-agent-deck.exe".to_string()).unwrap();
+        let mut windows = row(Some("windows-arm64"), Some(PIPE));
+        windows.windows_binary = Some(path.clone());
+        assert_eq!(
+            windows.route(false),
+            proxied(Some(PIPE), RemoteDeckBinary::WindowsPath(path))
+        );
+
+        // A Windows deck with no socket is a deck to connect to, not one that
+        // still has to be configured.
+        let fleet = EndpointSettings {
+            remote: vec![row(Some("windows-amd64"), None)],
+            selection: Selection::All,
+        };
+        assert!(fleet.unconfigured_decks().is_empty());
+        assert_eq!(fleet.connectable_endpoints().len(), 2);
     }
 
     /// Scenario: a fully configured deck is selected. It resolves to a
@@ -7440,8 +7602,8 @@ level = 1.0
         assert_eq!(remote.key().map(KeyPath::as_str), Some("~/.ssh/id_ed25519"));
         assert_eq!(remote.jump().map(HostAlias::as_str), Some("bastion"));
         assert_eq!(
-            remote.socket().as_str(),
-            "/run/user/1000/dot-agent-deck-attach.sock"
+            remote.attach_address(),
+            Some("/run/user/1000/dot-agent-deck-attach.sock")
         );
         assert!(
             resolved.endpoint.as_local().is_none(),
@@ -7651,7 +7813,8 @@ level = 1.0
     /// Scenario: the fleet selection is asked what it observes. A single-deck
     /// selection observes exactly the deck it resolves to; `All` observes the
     /// local deck plus every stored row that has a socket to connect to, with
-    /// the half-configured row left out because there is no address to watch.
+    /// the half-configured row left out because there is no address to watch. An
+    /// app on Windows needs none (PRD #2829) and observes that row too.
     /// PRD #742 M1 — the set `resolve()` cannot express.
     #[test]
     fn the_fleet_observes_every_connectable_deck_and_a_single_selection_observes_one() {
@@ -7661,10 +7824,10 @@ level = 1.0
             configured.clone(),
             Hostname::parse("build-box.example.com").unwrap(),
         );
-        connectable.socket = Some(RemoteSocketPath::parse("/run/deck.sock").unwrap());
+        connectable.socket = Some(RemoteAttachAddress::parse("/run/deck.sock").unwrap());
         let rows = vec![
             connectable,
-            // No socket: storable, and deliberately not connectable.
+            // No socket: storable, and connectable from Windows only.
             RemoteEndpointSettings::new(halfway, Hostname::parse("relay.example.com").unwrap()),
         ];
 
@@ -7675,8 +7838,8 @@ level = 1.0
         let observed = fleet.connectable_endpoints();
         assert_eq!(
             observed.len(),
-            2,
-            "the local deck and the one row with somewhere to connect to"
+            if cfg!(windows) { 3 } else { 2 },
+            "the local deck and each row this app has somewhere to connect to for"
         );
         assert_eq!(
             observed[0],
@@ -7712,6 +7875,9 @@ level = 1.0
     /// **PRD #742 Open Question 3, answered.** Before this, one list answered
     /// both questions and the socketless row was simply absent: not in the
     /// numerator, not in the denominator, and with no group on screen.
+    ///
+    /// An app on Windows can reach the third as well (PRD #2829), so there the
+    /// connectable set holds every deck and the unconfigured set is empty.
     #[test]
     fn a_deck_with_no_socket_is_in_the_fleet_and_not_in_the_connectable_set() {
         let first = EndpointId::parse("first").unwrap();
@@ -7731,19 +7897,27 @@ level = 1.0
             selection: Selection::All,
         };
 
+        let (connectable, unconfigured) = if cfg!(windows) {
+            (4, vec![])
+        } else {
+            (
+                3,
+                vec![UnconfiguredDeck {
+                    id: halfway,
+                    label: "relay.example.com".to_string(),
+                    name: None,
+                }],
+            )
+        };
         assert_eq!(
             fleet.connectable_endpoints().len(),
-            3,
-            "the local deck and the two rows with an address — the socketless row has none"
+            connectable,
+            "the local deck and the rows this app can reach"
         );
         assert_eq!(
             fleet.unconfigured_decks(),
-            vec![UnconfiguredDeck {
-                id: halfway,
-                label: "relay.example.com".to_string(),
-                name: None,
-            }],
-            "the socketless row is a fleet member, labelled by its address"
+            unconfigured,
+            "a row it cannot reach is a fleet member, labelled by its address"
         );
         assert_eq!(
             fleet.connectable_endpoints().len() + fleet.unconfigured_decks().len(),
@@ -7774,6 +7948,9 @@ level = 1.0
     /// `NoRemoteSocket`, which the selector prints. A second group would render
     /// the same fact twice and break the invariant that a single-deck
     /// selection's fleet is exactly `[resolve().endpoint]`.
+    ///
+    /// In an app on Windows the row is connectable (PRD #2829), so no selection
+    /// shows it as unconfigured.
     #[test]
     fn only_the_all_selection_shows_a_deck_with_no_socket() {
         let halfway = EndpointId::parse("halfway").unwrap();
@@ -7804,15 +7981,15 @@ level = 1.0
         };
         assert_eq!(
             all.unconfigured_decks().len(),
-            1,
-            "under All the row has nowhere else to be stated, which is the gap this closes"
+            if cfg!(windows) { 0 } else { 1 },
+            "under All a row the app cannot reach has nowhere else to be stated"
         );
     }
 
     /// A stored row with an address, for the fleet cases above.
     fn connectable_row(id: &EndpointId, host: &str) -> RemoteEndpointSettings {
         let mut row = RemoteEndpointSettings::new(id.clone(), Hostname::parse(host).unwrap());
-        row.socket = Some(RemoteSocketPath::parse("/run/deck.sock").unwrap());
+        row.socket = Some(RemoteAttachAddress::parse("/run/deck.sock").unwrap());
         row
     }
 
@@ -8134,7 +8311,7 @@ level = 1.0
     /// 2. **Shape, for the two that matter most.** Key *material* and a
     ///    passphrase are excluded by construction: `KeyPath` must start `/` or
     ///    `~/` and admits no newline, so a PEM block cannot be written there,
-    ///    and `RemoteSocketPath` must be absolute. Both refuse the sentinel.
+    ///    and `RemoteAttachAddress` must be absolute or a named pipe. Both refuse the sentinel.
     /// 3. **The policy, which is the actual control.** A credential goes behind
     ///    the `SecretStore` seam PRD #803 M5 named. The field-type allowlist is
     ///    what forces that conversation to happen; it is not a proof that it
@@ -8157,7 +8334,10 @@ level = 1.0
         // The half the shape rules out, which is the one that matters: key
         // material and a passphrase-bearing blob have nowhere to sit.
         assert!(KeyPath::parse(SENTINEL).is_err(), "not absolute or ~/");
-        assert!(RemoteSocketPath::parse(SENTINEL).is_err(), "not absolute");
+        assert!(
+            RemoteAttachAddress::parse(SENTINEL).is_err(),
+            "not absolute"
+        );
         const PEM: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaA==\n";
         for refused in [PEM, "aGVsbG8gd29ybGQ=", "a+b/c==", "tok en", "tok\0en"] {
             assert!(KeyPath::parse(refused).is_err(), "KeyPath: {refused:?}");
@@ -8383,12 +8563,15 @@ level = 1.0
                     "the renamed deck is still the selected one"
                 );
             } else {
+                // An app on Windows reaches that deck without a socket.
+                let expected: &[&str] = if cfg!(windows) { &[] } else { &["bench-2"] };
+                let unconfigured = after.unconfigured_decks();
                 assert_eq!(
-                    after.unconfigured_decks()[0]
-                        .name
-                        .as_ref()
-                        .map(DeckName::as_str),
-                    Some("bench-2"),
+                    unconfigured
+                        .iter()
+                        .filter_map(|deck| deck.name.as_ref().map(DeckName::as_str))
+                        .collect::<Vec<_>>(),
+                    expected,
                     "the fleet's socketless deck carries its new name"
                 );
             }

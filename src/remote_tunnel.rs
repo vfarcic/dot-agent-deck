@@ -47,8 +47,9 @@
 //!   a variant nothing can construct is a claim the code does not keep. The
 //!   `proxy-stdio` option (1B) is the Windows answer: its remote half is
 //!   `dot-agent-deck daemon proxy-stdio` ([`crate::daemon_proxy_stdio`], PRD
-//!   #164), and `remote test` ([`crate::remote_test`]) uses it when either end
-//!   is Windows ([`proxy_command_args`]). The desktop app does not yet (#2829).
+//!   #164), and `remote test` ([`crate::remote_test`]) and the desktop app
+//!   ([`crate::proxy_transport`]) use it when either end is Windows
+//!   ([`proxy_command_args`]).
 
 use std::fmt;
 use std::num::NonZeroU16;
@@ -137,6 +138,15 @@ pub enum SshArgumentError {
          must be present"
     )]
     EmptyAtSeparatedPart { field: &'static str },
+    #[error(
+        "{field} opens with '\\\\', so it must be a Windows named pipe: \\\\.\\pipe\\ and a name"
+    )]
+    NotANamedPipe { field: &'static str },
+    #[error(
+        "{field} is a named pipe whose name holds {what}: use printable ASCII without '\"', '%', \
+         '!', '$', '`', '/' or a further '\\'"
+    )]
+    PipeNameByte { field: &'static str, what: String },
     /// The one value a `u16` can hold and a TCP port cannot. Its own variant
     /// rather than a `ForbiddenByte`, because [`SshPort`] validates a number
     /// and the other variants all describe bytes of text.
@@ -348,6 +358,103 @@ ssh_argument! {
     /// `-L` is parsed by splitting on `:`, so a colon here would silently
     /// re-interpret the forward spec.
     RemoteSocketPath
+}
+
+/// Where a daemon on another machine attaches: a Unix socket path, or a named
+/// pipe on a Windows host (PRD #2829).
+///
+/// What a deck-list row's `socket` holds. A path is checked exactly as
+/// [`RemoteSocketPath`] checks it, because it becomes one when the deck is
+/// reached through `ssh -L`; that type stays strict and never holds a pipe. A
+/// pipe is handed to the host's deck inside double quotes on a line written for
+/// `cmd.exe`, which another shell reads where the host is not the Windows one its
+/// row was taken for. So its name takes printable ASCII without the characters
+/// `cmd.exe` (`"`, `%`, `!`) or a POSIX shell or PowerShell (`$`, a backtick)
+/// acts on there, and without a path separator.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RemoteAttachAddress(String);
+
+/// How every local named pipe's path opens.
+const PIPE_PREFIX: &str = r"\\.\pipe\";
+
+/// Windows' own limit on a whole pipe path, in characters.
+const MAX_PIPE_PATH_BYTES: usize = 256;
+
+impl RemoteAttachAddress {
+    const FIELD: &'static str = "the daemon socket";
+
+    /// Validate `raw` and wrap it. The only constructor.
+    pub fn parse(raw: &str) -> Result<Self, SshArgumentError> {
+        if !raw.starts_with('\\') {
+            return RemoteSocketPath::parse(raw).map(Self::from);
+        }
+        if raw.len() > MAX_PIPE_PATH_BYTES {
+            return Err(SshArgumentError::TooLong {
+                field: Self::FIELD,
+                actual: raw.len(),
+                max: MAX_PIPE_PATH_BYTES,
+            });
+        }
+        let name = raw
+            .get(..PIPE_PREFIX.len())
+            .filter(|prefix| prefix.eq_ignore_ascii_case(PIPE_PREFIX))
+            .map(|_| &raw[PIPE_PREFIX.len()..])
+            .filter(|name| !name.is_empty())
+            .ok_or(SshArgumentError::NotANamedPipe { field: Self::FIELD })?;
+        let refused = name.bytes().find(|byte| {
+            !(byte.is_ascii_graphic() || *byte == b' ')
+                || matches!(byte, b'"' | b'%' | b'!' | b'$' | b'`' | b'/' | b'\\')
+        });
+        match refused {
+            Some(byte) => Err(SshArgumentError::PipeNameByte {
+                field: Self::FIELD,
+                what: describe_byte(byte),
+            }),
+            None => Ok(Self(raw.to_string())),
+        }
+    }
+
+    /// The validated value.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether this is a Windows named pipe, which names the host's platform
+    /// as surely as a recorded one does.
+    pub fn is_pipe(&self) -> bool {
+        self.0.starts_with('\\')
+    }
+
+    /// The path `ssh -L` can forward to, or `None` for a named pipe.
+    pub fn socket_path(&self) -> Option<RemoteSocketPath> {
+        RemoteSocketPath::parse(&self.0).ok()
+    }
+}
+
+impl From<RemoteSocketPath> for RemoteAttachAddress {
+    fn from(path: RemoteSocketPath) -> Self {
+        Self(path.0)
+    }
+}
+
+impl fmt::Display for RemoteAttachAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Serialize for RemoteAttachAddress {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for RemoteAttachAddress {
+    /// Deserialize through `String` and then validate, as the macro's types do.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw).map_err(serde::de::Error::custom)
+    }
 }
 
 /// The TCP port `ssh` connects to, which is never zero.
@@ -923,6 +1030,10 @@ pub enum TunnelError {
         #[source]
         source: std::io::Error,
     },
+    /// The deck's route is `daemon proxy-stdio`, which forwards nothing, or
+    /// the other way round (PRD #2829). A caller picked the wrong transport.
+    #[error("{deck} is not reached this way: its route is {route}")]
+    WrongRoute { deck: String, route: &'static str },
     #[error("could not start {program}: {source}")]
     Spawn {
         program: String,
@@ -1067,7 +1178,6 @@ pub fn proxy_jump_check_args(destination: &SshDestination, command: &str) -> Vec
 ///
 /// OpenSSH prints `proxyjump` only when one is set; a value of `none` is the
 /// spelling that switches it off, so it counts as no jump.
-#[cfg_attr(unix, allow(dead_code))]
 pub fn resolved_proxy_jump(dump: &str) -> Option<String> {
     dump.lines().find_map(|line| {
         let mut fields = line.split_whitespace();
@@ -1253,6 +1363,13 @@ mod tunnel {
             socket: PathBuf,
             ready_timeout: Duration,
         ) -> Result<Self, TunnelError> {
+            let crate::daemon_client::RemoteRoute::Tunnel(remote_socket) = endpoint.route() else {
+                return Err(TunnelError::WrongRoute {
+                    deck: endpoint.describe(),
+                    route: "`daemon proxy-stdio` over ssh",
+                });
+            };
+            let remote_socket = remote_socket.as_str().to_string();
             check_socket_path(&socket)?;
             let config = config_path_for(&socket);
             // The config path is the socket path with a different extension, so
@@ -1276,7 +1393,6 @@ mod tunnel {
             })?;
 
             let deck = endpoint.describe();
-            let remote_socket = endpoint.socket().as_str().to_string();
             let mut command = build_tunnel_command(ssh, endpoint, &socket, &config);
             let mut child = match command.spawn() {
                 Ok(child) => child,
@@ -1510,9 +1626,10 @@ mod tunnel {
         /// **rendered**; [`Self::stderr_raw_text`] is the one that may be
         /// **matched**.
         pub fn stderr_text(&self) -> String {
-            crate::untrusted_text::strip_control_and_bidi(&self.stderr_raw_text(), true)
-                .trim()
-                .to_string()
+            crate::remote::without_ssh_advice(&crate::untrusted_text::strip_control_and_bidi(
+                &self.stderr_raw_text(),
+                true,
+            ))
         }
 
         /// Tear the tunnel down: signal the child's process group, reap it, and
@@ -1713,7 +1830,7 @@ mod tunnel {
         args.push(format!(
             "{}:{}",
             local_socket.to_string_lossy(),
-            endpoint.socket()
+            endpoint.attach_address().unwrap_or_default()
         ));
         args.extend(destination_args(&endpoint.destination()));
         args
@@ -1854,7 +1971,11 @@ mod tunnel {
         /// probe that ran anyway could resolve — and report — a configuration
         /// with the user's `ForwardAgent yes` still in force on the jump hop.
         pub fn create() -> Result<Self, TunnelError> {
-            let dir = tunnel_socket_dir()?;
+            Self::create_in(&tunnel_socket_dir()?)
+        }
+
+        /// [`Self::create`] in `dir`, which the caller made private.
+        pub(crate) fn create_in(dir: &Path) -> Result<Self, TunnelError> {
             let socket = dir.join(socket_file_name());
             check_socket_path(&socket)?;
             let path = config_path_for(&socket);
@@ -1873,11 +1994,27 @@ mod tunnel {
         pub fn path(&self) -> &Path {
             &self.path
         }
+
+        /// Remove the file now, for a process that is about to exit and drops
+        /// nothing (PRD #2829). No ssh may be started with it afterwards.
+        pub(crate) fn remove(&self) {
+            remove_if_regular_file(&self.path);
+        }
     }
 
     impl Drop for ProbeConfig {
         fn drop(&mut self) {
-            remove_if_regular_file(&self.path);
+            self.remove();
+        }
+    }
+
+    /// Clear away what processes that are gone left in this user's tunnel
+    /// directory ([`reap_orphaned_tunnels`]). Opening a tunnel does the same;
+    /// an app whose every deck is reached without one never opens any
+    /// (PRD #2829).
+    pub fn sweep_leftovers() {
+        if let Ok(dir) = tunnel_socket_dir() {
+            reap_orphaned_tunnels(&dir);
         }
     }
 
@@ -1904,9 +2041,10 @@ mod tunnel {
         /// that may be **rendered**, exactly as [`RemoteTunnel::stderr_text`]
         /// is for the tunnel's.
         pub fn stderr_text(&self) -> String {
-            crate::untrusted_text::strip_control_and_bidi(&self.stderr, true)
-                .trim()
-                .to_string()
+            crate::remote::without_ssh_advice(&crate::untrusted_text::strip_control_and_bidi(
+                &self.stderr,
+                true,
+            ))
         }
     }
 
@@ -3145,8 +3283,8 @@ pub use tunnel::{
     EndpointConnection, ProbeConfig, ProbeOutput, REMOTE_SOCKET_PROBE, RemoteTunnel,
     SYSTEM_SSH_CONFIG_INCLUDE, TunnelHealth, USER_SSH_CONFIG_INCLUDE, build_tunnel_command,
     check_socket_path, owner_pid_from_socket_name, proxy_command_args, reap_orphaned_tunnels,
-    remote_command_args, resolved_config_args, run_probe, socket_file_name, tunnel_args,
-    tunnel_config_text, tunnel_socket_dir, tunnel_socket_dir_in,
+    remote_command_args, resolved_config_args, run_probe, socket_file_name, sweep_leftovers,
+    tunnel_args, tunnel_config_text, tunnel_socket_dir, tunnel_socket_dir_in,
 };
 
 #[cfg(test)]
@@ -3797,6 +3935,50 @@ mod tests {
         );
     }
 
+    /// PRD #2829: where a Unix socket path is taken, so is a named pipe, and
+    /// nothing a shell would act on inside double quotes: `cmd.exe`, or the
+    /// POSIX shell or PowerShell of a host taken for Windows by its pipe. The forward's own type
+    /// still refuses a pipe.
+    #[test]
+    fn an_attach_address_is_a_socket_path_or_a_named_pipe() {
+        for pipe in [
+            r"\\.\pipe\dot-agent-deck-dev-attach",
+            r"\\.\PIPE\with space & (more)",
+        ] {
+            let address =
+                RemoteAttachAddress::parse(pipe).unwrap_or_else(|e| panic!("{pipe}: {e}"));
+            assert!(address.is_pipe() && address.socket_path().is_none());
+            assert_eq!(address.as_str(), pipe);
+            assert!(RemoteSocketPath::parse(pipe).is_err());
+        }
+        let path = RemoteAttachAddress::parse("/run/user/1000/attach.sock").unwrap();
+        assert!(!path.is_pipe());
+        assert_eq!(
+            path.socket_path().unwrap().as_str(),
+            "/run/user/1000/attach.sock"
+        );
+        for refused in [
+            "",
+            "attach.sock",
+            r"\\.\pipe\",
+            r"\\.\pipe",
+            r"\\server\pipe\deck",
+            r"C:\pipe\deck",
+            "\\\\.\\pipe\\a\"b",
+            r"\\.\pipe\%USERNAME%",
+            r"\\.\pipe\a!b",
+            r"\\.\pipe\a$(id)",
+            r"\\.\pipe\a`id`",
+            r"\\.\pipe\a\b",
+            "\\\\.\\pipe\\a\nb",
+            "\\\\.\\pipe\\d\u{e9}ck",
+        ] {
+            assert!(RemoteAttachAddress::parse(refused).is_err(), "{refused:?}");
+        }
+        let long = format!(r"\\.\pipe\{}", "a".repeat(256));
+        assert!(RemoteAttachAddress::parse(&long).is_err());
+    }
+
     /// The whole endpoint round-trips through the settings document format M6
     /// will store it in, including the optional fields being genuinely
     /// optional.
@@ -4010,6 +4192,8 @@ mod tests {
             SshArgumentError::UnclosedBracket { .. } => "UnclosedBracket",
             SshArgumentError::BareIpv6Separator { .. } => "BareIpv6Separator",
             SshArgumentError::EmptyAtSeparatedPart { .. } => "EmptyAtSeparatedPart",
+            SshArgumentError::NotANamedPipe { .. } => "NotANamedPipe",
+            SshArgumentError::PipeNameByte { .. } => "PipeNameByte",
             SshArgumentError::PortZero => "PortZero",
         }
     }

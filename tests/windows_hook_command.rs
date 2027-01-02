@@ -9,6 +9,9 @@
 //! Windows. [`run_as_claude_code`] is that rule, with Node standing in for
 //! Claude Code's own spawn, and the built `dot-agent-deck.exe` runs as the hook
 //! against a named pipe this test serves.
+//!
+//! Codex's hooks run here too, the way Codex runs them ([`run_as_codex`],
+//! PRD #2829).
 #![cfg(windows)]
 
 #[path = "../src/test_temp.rs"]
@@ -132,6 +135,11 @@ fn run_as_claude_code(
         command.env_remove(var);
     }
     command.envs(env.iter().copied());
+    Some(run_hook(command, stdin))
+}
+
+/// Run `command` with `stdin` as the hook JSON.
+fn run_hook(mut command: Command, stdin: &str) -> Output {
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -141,7 +149,7 @@ fn run_as_claude_code(
     // A hook that never started closes its end: the write's failure is not
     // the finding, what reached the pipe is.
     let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
-    Some(child.wait_with_output().expect("wait for the hook"))
+    child.wait_with_output().expect("wait for the hook")
 }
 
 /// A named pipe standing in for the daemon's hook endpoint, and every byte
@@ -391,4 +399,226 @@ fn an_installed_hook_runs_the_program_dot_agent_deck_bin_names() {
         endpoint.event(&session).is_some(),
         "a relative DOT_AGENT_DECK_BIN is ignored and the installed deck runs"
     );
+}
+
+/// The shells Codex runs a hook in on Windows, in the order it looks for them.
+#[derive(Clone, Copy, Debug)]
+enum CodexShell {
+    PowerShell(Shell),
+    Cmd,
+}
+
+const CODEX_SHELLS: [CodexShell; 3] = [
+    CodexShell::PowerShell(Shell::PowerShell7),
+    CodexShell::PowerShell(Shell::WindowsPowerShell),
+    CodexShell::Cmd,
+];
+
+/// Run the hook command `line` as Codex does on Windows with `shell`:
+/// `build_command` in `codex-rs/hooks/src/engine/command_runner.rs`, read at
+/// 0.179.0. PowerShell gets the line as one argument, followed by the lines that
+/// pass its exit code on; `cmd.exe` gets it unescaped in a pair of quotes.
+/// `None` when the shell is missing off CI.
+fn run_as_codex(
+    line: &str,
+    shell: CodexShell,
+    stdin: &str,
+    env: &[(&str, &std::ffi::OsStr)],
+) -> Option<Output> {
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = match shell {
+        CodexShell::PowerShell(shell) => {
+            let mut command = Command::new(shell.program()?);
+            command.args([
+                "-NoProfile",
+                "-Command",
+                &format!(
+                    "{line}\nif ($?) {{ exit 0 }}\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\nexit 1"
+                ),
+            ]);
+            command
+        }
+        CodexShell::Cmd => {
+            let mut command =
+                Command::new(std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into()));
+            command.arg("/C").raw_arg(format!("\"{line}\""));
+            command
+        }
+    };
+    command.creation_flags(CREATE_NO_WINDOW);
+    for var in ["DOT_AGENT_DECK_BIN", "DOT_AGENT_DECK_PANE_CAPABILITY"] {
+        command.env_remove(var);
+    }
+    command.envs(env.iter().copied());
+    Some(run_hook(command, stdin))
+}
+
+/// Run `line` as Codex's `PreToolUse` hook in `shell` and answer whether it
+/// ended well and the deck got its event, or else what happened. `None` when
+/// the shell is missing off CI.
+fn codex_report(
+    endpoint: &HookEndpoint,
+    line: &str,
+    shell: CodexShell,
+) -> Option<Result<(), String>> {
+    let session = format!("session-{}", unique());
+    let stdin = serde_json::json!({
+        "session_id": session,
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": "echo it's \"quoted\""},
+    });
+    let output = run_as_codex(
+        line,
+        shell,
+        &stdin.to_string(),
+        &[
+            ("DOT_AGENT_DECK_SOCKET", endpoint.name.as_os_str()),
+            ("DOT_AGENT_DECK_PANE_ID", "pane-1".as_ref()),
+        ],
+    )?;
+    let event = endpoint.event(&session);
+    if output.status.success() && event.as_ref().is_some_and(|e| e["agent_type"] == "codex") {
+        return Some(Ok(()));
+    }
+    Some(Err(format!(
+        "{shell:?} ran {line}: {}, and the deck got {event:?}; stdout: {}; stderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout).trim(),
+        String::from_utf8_lossy(&output.stderr).trim()
+    )))
+}
+
+/// The commands under `PreToolUse` in the `hooks.json` of `home`.
+fn codex_commands(home: &Path) -> Vec<String> {
+    let written: Value =
+        serde_json::from_slice(&std::fs::read(home.join("hooks.json")).unwrap()).unwrap();
+    written["hooks"]["PreToolUse"]
+        .as_array()
+        .expect("PreToolUse rules")
+        .iter()
+        .flat_map(|rule| rule["hooks"].as_array().expect("handlers"))
+        .map(|handler| handler["command"].as_str().expect("a command").to_string())
+        .collect()
+}
+
+/// Scenario: Install the deck's Codex hooks with the deck in folders whose
+/// names hold a space, as the installer's default folder does, `'`, parentheses
+/// and `&`, over a `hooks.json` an earlier deck wrote for the same folder. Run
+/// the one `PreToolUse` command that is there then, as Codex does, in both
+/// PowerShells and in `cmd.exe`: each time the deck must receive the event.
+#[test]
+fn an_installed_codex_hook_reports_to_the_deck_in_each_shell_codex_uses() {
+    let dir = scratch();
+    let homes = test_temp::tempdir().expect("a temp dir");
+    let endpoint = HookEndpoint::serve();
+    let mut failures = Vec::new();
+    for (n, folder) in ["plain", "DOT Deck", "it's", "(paren) x", "r&d"]
+        .into_iter()
+        .enumerate()
+    {
+        let exe = deck_in(dir.path(), folder);
+        let home = homes.path().join(format!("codex-{n}"));
+        std::fs::create_dir_all(&home).unwrap();
+        let earlier = format!("\"{}\" hook --agent codex", exe.display());
+        std::fs::write(
+            home.join("hooks.json"),
+            serde_json::json!({"hooks": {"PreToolUse": [
+                {"hooks": [{"type": "command", "command": earlier}]}
+            ]}})
+            .to_string(),
+        )
+        .unwrap();
+        dot_agent_deck::codex_hooks_manage::install_to(&home, exe.to_str().unwrap())
+            .expect("install the Codex hooks");
+        let commands = codex_commands(&home);
+        assert_eq!(commands.len(), 1, "{folder:?}: {commands:?}");
+        for shell in CODEX_SHELLS {
+            if let Some(Err(failure)) = codex_report(&endpoint, &commands[0], shell) {
+                failures.push(format!("{folder:?}: {failure}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Scenario: Run the command the deck used to write for Codex, with the deck's
+/// path in double quotes, as Codex runs it. Both PowerShells must refuse it and
+/// `cmd.exe` must run it, so that the test above can only pass through the new
+/// spelling.
+#[test]
+fn a_double_quoted_codex_hook_does_not_run_in_powershell() {
+    let dir = scratch();
+    let endpoint = HookEndpoint::serve();
+    let exe = deck_in(dir.path(), "DOT Deck");
+    let line = format!("\"{}\" hook --agent codex", exe.display());
+    for shell in CODEX_SHELLS {
+        let Some(result) = codex_report(&endpoint, &line, shell) else {
+            continue;
+        };
+        assert_eq!(
+            result.is_ok(),
+            matches!(shell, CodexShell::Cmd),
+            "{shell:?}: {result:?}"
+        );
+    }
+}
+
+/// Scenario: Put the deck in folders whose names hold a space, `'`, `%`,
+/// parentheses, `&` and a comma, and run it by the name the deck gives agents
+/// on Windows, with a report's path in double quotes behind it, in Git Bash, in
+/// both PowerShells and in `cmd.exe` as Node starts it. Each time the deck must
+/// run and be given that one path: it answers that the file is not there.
+#[test]
+fn the_deck_command_an_agent_is_given_runs_in_every_windows_shell() {
+    use std::os::windows::process::CommandExt as _;
+    let dir = scratch();
+    let mut failures = Vec::new();
+    for folder in [
+        "plain",
+        "DOT Deck",
+        "it's",
+        "50%",
+        "(paren) x",
+        "r&d",
+        "a,b",
+    ] {
+        let exe = deck_in(dir.path(), folder);
+        let word =
+            dot_agent_deck::platform::paths::windows_agent_command_word(exe.to_str().unwrap())
+                .expect("a word for a drive path");
+        let missing = format!(".dot-agent-deck/report-{}.md", unique());
+        let line = format!("{word} work-done --task-id m-1 --task-file \"{missing}\"");
+        let cmd = {
+            let mut cmd =
+                Command::new(std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into()));
+            cmd.args(["/d", "/s", "/c"]).raw_arg(format!("\"{line}\""));
+            Some(cmd)
+        };
+        let shells = Shell::ALL
+            .iter()
+            .map(|shell| (format!("{shell:?}"), shell.command(&line)))
+            .chain([("Cmd".to_string(), cmd)]);
+        for (shell, command) in shells {
+            let Some(mut command) = command else { continue };
+            command
+                .current_dir(dir.path())
+                .env("DOT_AGENT_DECK_PANE_ID", "pane-1")
+                .env(
+                    "DOT_AGENT_DECK_SOCKET",
+                    r"\\.\pipe\dot-agent-deck-test-absent",
+                );
+            let output = run_hook(command, "");
+            let said = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            if !(said.contains("failed to read task file") && said.contains(&missing)) {
+                failures.push(format!("{folder:?} in {shell}: {line}: {said}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

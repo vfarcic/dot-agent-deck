@@ -44,6 +44,7 @@ type SelfUpgradeAction =
   | "staged-install"
   | "install-deb"
   | "swap-app"
+  | "run-installer"
   | "manual-download"
   /* Issue #2465: the CLI is current, and the release resource collector beside it is behind. */
   | "upgrade-collector";

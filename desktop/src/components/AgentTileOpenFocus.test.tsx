@@ -2,7 +2,7 @@ import { fireEvent, render } from "@testing-library/react";
 import { useEffect } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createFixtureStartedAgent } from "../data/fixture";
-import type { NoTerminalState } from "../lib/terminalInput";
+import type { NoTerminalState, TerminalCut } from "../lib/terminalInput";
 import type { AgentSession } from "../types";
 import { AgentTile } from "./AgentTile";
 
@@ -25,12 +25,13 @@ vi.mock("./TerminalViewport", () => ({
 const agent = createFixtureStartedAgent({ id: "7", daemonId: "deck-2685", displayName: "Typist", command: "claude", cwd: "/project" });
 const unreachable: NoTerminalState = { reason: "unreachable-deck", notice: "The daemon is not answering." };
 
-function tile(props: { agent?: AgentSession; noTerminal?: NoTerminalState } = {}) {
+function tile(props: { agent?: AgentSession; noTerminal?: NoTerminalState; terminalCut?: TerminalCut } = {}) {
   return (
     <AgentTile
       agent={props.agent ?? agent}
       mode="live"
       noTerminal={props.noTerminal}
+      terminalCut={props.terminalCut}
       onTerminalInput={vi.fn(async () => {})}
       onTerminalResize={vi.fn(async () => {})}
     />
@@ -58,6 +59,55 @@ it("does not replay the opening when the pane's terminal comes back", () => {
   rerender(tile({ noTerminal: unreachable }));
   rerender(tile());
   expect(focused.count).toBe(1);
+});
+
+/// Scenario (PRD #2829): The keyboard is in the terminal when its daemon stops answering, or when its connection is lost. Once the terminal is back it has the keyboard again.
+it.each([
+  ["the daemon stopped answering", { noTerminal: unreachable }],
+  ["the connection was lost", { terminalCut: "lost" as const }],
+])("gives the keyboard back to a terminal that comes back: %s", (_, away) => {
+  const { rerender, getByTestId } = render(<div role="dialog" aria-modal="true" tabIndex={-1}>{tile()}</div>);
+  getByTestId("keys-7").focus();
+  rerender(<div role="dialog" aria-modal="true" tabIndex={-1}>{tile(away)}</div>);
+  expect(focused.count).toBe(1);
+  rerender(<div role="dialog" aria-modal="true" tabIndex={-1}>{tile()}</div>);
+  expect(focused.count).toBe(2);
+});
+
+/// Scenario (PRD #2829): The user types into the terminal when its daemon stops answering. The keyboard stays on the notice that takes the terminal's place, inside the part of the pane whose keys are not the app's, and once the terminal is back it has the keyboard again. With the keyboard elsewhere, the notice does not take it.
+it("keeps the keyboard where the terminal was while it is away", () => {
+  const pane = (props = {}) => <div role="dialog" aria-modal="true" tabIndex={-1}><button data-testid="other">Other</button>{tile(props)}</div>;
+  const { rerender, getByTestId } = render(pane());
+  getByTestId("keys-7").focus();
+  rerender(pane({ noTerminal: unreachable }));
+  expect(document.activeElement).toBe(getByTestId("terminal-absent-7"));
+  expect(document.activeElement?.closest(".agent-terminal-stack")).not.toBeNull();
+  rerender(pane());
+  expect(focused.count).toBe(2);
+
+  getByTestId("other").focus();
+  rerender(pane({ noTerminal: unreachable }));
+  expect(document.activeElement).toBe(getByTestId("other"));
+});
+
+/// Scenario (PRD #2829): While the terminal is away the user moves the keyboard to another control. The terminal comes back without taking it.
+it("does not take the keyboard back from what the user went to", () => {
+  const pane = (props = {}) => <div role="dialog" aria-modal="true" tabIndex={-1}><button data-testid="other">Other</button>{tile(props)}</div>;
+  const { rerender, getByTestId } = render(pane());
+  getByTestId("keys-7").focus();
+  rerender(pane({ noTerminal: unreachable }));
+  getByTestId("other").focus();
+  rerender(pane());
+  expect(focused.count).toBe(1);
+  expect(document.activeElement).toBe(getByTestId("other"));
+});
+
+/// Scenario (PRD #2829): A terminal whose connection ended says so beside it: while it is opened again it takes keys and says they are held, and once that failed it takes none.
+it("says that the terminal's connection ended", () => {
+  const { rerender, getByTestId } = render(tile({ terminalCut: "reopening" }));
+  expect(getByTestId("terminal-input-status-7")).toHaveTextContent("what you type is sent once it is back");
+  rerender(tile({ terminalCut: "lost" }));
+  expect(getByTestId("terminal-input-status-7")).toHaveTextContent("You can type again once it is back");
 });
 
 /// Scenario: The pane opens for an agent whose terminal is read-only. The disabled terminal is not asked to take focus.

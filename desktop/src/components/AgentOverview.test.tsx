@@ -157,6 +157,19 @@ describe("disconnected daemon actions (issue #1490)", () => {
   });
 });
 
+describe("a deck with no daemon (PRD #2829)", () => {
+  /** Scenario: no daemon runs on this machine, and the app says so in one sentence: the card's note has it, the header line does not repeat it, and there is no technical detail to open. */
+  it("says it once, with no error text", () => {
+    const deck = createFixtureSnapshot("disconnected");
+    deck.agents = [];
+    const message = "No daemon is running on this machine.";
+    deck.connection = { ...deck.connection, deckKind: "local", message, detail: undefined, disconnectedReason: { kind: "not-running", action: "start-daemon", message, host: "this machine" } };
+    render(<AgentOverview runtime={runtime({ mode: "live", snapshot: deck, fleet: [deck] })} onNavigate={vi.fn()} />);
+    expect(screen.getAllByText(message)).toHaveLength(1);
+    expect(screen.queryByTestId("daemon-state")).not.toBeInTheDocument();
+  });
+});
+
 describe("failed starts and connection errors per deck (PR #1623 review)", () => {
   /** A disconnected deck with no daemon, named by `deckId`. */
   function notRunningDeck(deckId: string, host: string): DeckSnapshot {

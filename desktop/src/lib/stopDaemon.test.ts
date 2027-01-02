@@ -28,6 +28,20 @@ describe("a refused Stop in the TUI's words", () => {
     expect(STOP_ANYWAY_HINT).toContain("dot-agent-deck daemon stop --force");
   });
 
+  /** Scenario (PRD #2829): the daemon that refused is on another machine, where the command has to run: here it would stop this machine's daemon. The hint names that machine before the command, which stays as it is. */
+  it("says where to run the command for a daemon on another machine", () => {
+    const hint = stopRefusalFrom(new StopRefusedError("refused", "refused", []), "deck-1", "build-box")?.hint;
+    expect(hint).toBe(`This daemon is not on this machine, so run the command on build-box. ${STOP_ANYWAY_HINT}`);
+  });
+
+  /** Scenario (PRD #2829): the daemon on another machine did not answer whether a stop is safe, so the refusal brings a hint of its own. That machine is named before it too, and the hint stays whole. */
+  it("says where to run the command of a hint the refusal brings", () => {
+    const own = rustString("STOP_UNCHECKED_HINT")!;
+    const refused = new StopRefusedError("refused", "refused", [], own);
+    expect(stopRefusalFrom(refused, "deck-1", "build-box")?.hint).toBe(`This daemon is not on this machine, so run the command on build-box. ${own}`);
+    expect(stopRefusalFrom(refused, "deck-1")?.hint).toBe(own);
+  });
+
   /** Scenario: the crate rejects a refused Stop daemon with its summary and agent lines as data; the webview turns that into the dialog's refusal, and any other rejection stays what it was. */
   it("turns the crate's refusal into the dialog's, and nothing else", () => {
     const summary = "daemon has 1 managed agent(s) running; pass --force to terminate them";
