@@ -146,6 +146,8 @@ fn release_features(arguments: &str) -> std::process::Output {
         .args(arguments.split(' '))
         .current_dir(repo_root())
         .env("CARGO_NET_OFFLINE", "true")
+        // As the workflows have it.
+        .env("CARGO_TERM_COLOR", "always")
         .output()
         .unwrap()
 }

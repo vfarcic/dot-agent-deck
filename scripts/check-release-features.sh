@@ -24,7 +24,8 @@ for arg in "$@"; do
 done
 
 # `${args[@]+…}`: the bash of macOS takes an empty list for an unset one.
-tree=$(cargo tree --edges "$edges" --prefix none --format '{p} [{f}]' ${args[@]+"${args[@]}"})
+# Without colours, which CI asks cargo for.
+tree=$(cargo tree --color never --edges "$edges" --prefix none --format '{p} [{f}]' ${args[@]+"${args[@]}"})
 
 # Whether any line of `$tree` fits the options. A search that fails is an end
 # and not a "no".
