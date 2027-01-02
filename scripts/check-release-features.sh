@@ -25,13 +25,32 @@ done
 
 # `${args[@]+…}`: the bash of macOS takes an empty list for an unset one.
 tree=$(cargo tree --edges "$edges" --prefix none --format '{p} [{f}]' ${args[@]+"${args[@]}"})
-if [ -z "$tree" ]; then
+
+# Whether any line of `$tree` fits the options. A search that fails is an end
+# and not a "no".
+any_line() {
+  local status=0
+  grep "$@" <<<"$tree" || status=$?
+  if [ "$status" -gt 1 ]; then
+    echo "::error::the search through cargo's answer failed: $*" >&2
+    exit "$status"
+  fi
+  return "$status"
+}
+
+# `name v1.2.3 (where it is from) [its,features] (*)`, or nothing between the
+# packages that were asked for. In any other form the controls could be missed.
+known='^([A-Za-z0-9_-]+ v[0-9][^ ]*( \(.*\))? \[[A-Za-z0-9_+./,-]*\]( \(\*\))?)?$'
+if ! any_line -qE '^[A-Za-z0-9_-]+ v[0-9]'; then
   echo "::error::cargo named no package for: $*"
   exit 1
 fi
-if found=$(grep -E '^dot-agent-deck-phone-net .*\[([^]]*,)?test-controls(,[^]]*)?\]' <<<"$tree"); then
+if any_line -vE "$known"; then
+  echo "::error::cargo answered in a form that this script does not know, for: $*"
+  exit 1
+fi
+if any_line -E '^dot-agent-deck-phone-net .*\[([^]]*,)?test-controls(,[^]]*)?\]'; then
   echo "::error::this build would contain the test controls of the phone's sandbox: $*"
-  echo "$found"
   exit 1
 fi
 echo "No test controls in: cargo build $*"

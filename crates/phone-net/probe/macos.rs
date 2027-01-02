@@ -15,7 +15,7 @@ use crate::attempts::{
     Got, address_here, forked, from_io, got, pass_local, set_option, unix_address, unix_connect,
     use_runtime,
 };
-use crate::probe::{Asked, IN_MEMORY};
+use crate::probe::{Asked, IN_MEMORY, say};
 
 unsafe extern "C" {
     #[link_name = "syscall"]
@@ -436,9 +436,15 @@ pub fn attempt(name: &str, asked: &Asked, tokio: Option<&Runtime>) -> Got {
             // Mach has calls of its own for threads and other processes.
             "mach_thread" => {
                 let mut thread = 0;
-                mach(thread_create(mach_task_self_, &mut thread))?;
-                // It was never started.
-                mach(thread_terminate(thread))
+                let made = mach(thread_create(mach_task_self_, &mut thread));
+                // It was never started. Ending it is cleaning up, and not an
+                // answer to whether it could be made.
+                if made.is_ok()
+                    && let Err(error) = mach(thread_terminate(thread))
+                {
+                    say(&format!("mach_thread_left_behind {error}"));
+                }
+                made
             }
             // As another process's would be read, had it the port.
             "memory_by_mach" => {

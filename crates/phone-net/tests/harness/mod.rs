@@ -165,6 +165,10 @@ impl Service {
             ))
         });
         let (port, listeners) = bound.expect("a port that is free at each address");
+        for listener in &listeners {
+            // A caller that is gone again must not make `accept` wait.
+            listener.set_nonblocking(true).unwrap();
+        }
         let (stopped, stop) = std::io::pipe().unwrap();
         let thread = std::thread::spawn(move || echo(&listeners, &stopped));
         Self {
@@ -181,6 +185,10 @@ impl Drop for Service {
         let _ = self.thread.take().unwrap().join();
     }
 }
+
+/// How long a caller may take to read its answer, before it is dropped. So
+/// long can the end of a `Service` take for each one that reads nothing.
+const PATIENCE_OF_ECHO: Duration = Duration::from_millis(500);
 
 /// Until the other end of `stopped` is closed.
 fn echo(listeners: &[TcpListener], stopped: &PipeReader) {
@@ -218,6 +226,9 @@ fn echo(listeners: &[TcpListener], stopped: &PipeReader) {
         {
             if let Ok((stream, _)) = listener.accept()
                 && streams.len() < MOST
+                // macOS hands the listener's setting on.
+                && stream.set_nonblocking(false).is_ok()
+                && stream.set_write_timeout(Some(PATIENCE_OF_ECHO)).is_ok()
             {
                 streams.push(stream);
             }
@@ -272,4 +283,28 @@ pub fn assert_refused(run: Run, refusal: Refusal, what: &str) {
         Some(refusal),
         "{what}: {status}"
     );
+}
+
+/// Scenario: A caller sends to the echo service and reads none of the answers,
+/// until the service cannot write any more. The service still ends when its
+/// test does.
+#[test]
+fn a_caller_that_reads_nothing_does_not_hold_up_the_end() {
+    let here = IpAddr::from([127, 0, 0, 1]);
+    let service = Service::new(&[here]);
+    let mut caller = TcpStream::connect((here, service.port)).unwrap();
+    caller
+        .set_write_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    // Both directions are full when the caller cannot write either.
+    let start = Instant::now();
+    while caller.write_all(&[0; 4096]).is_ok() {
+        assert!(start.elapsed() < PATIENCE, "the service took everything");
+    }
+    let (ended, end) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(service);
+        let _ = ended.send(());
+    });
+    assert_eq!(end.recv_timeout(Duration::from_secs(10)), Ok(()));
 }

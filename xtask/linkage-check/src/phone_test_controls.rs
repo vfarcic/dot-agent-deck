@@ -177,6 +177,94 @@ fn cargo_says_whether_a_build_has_the_controls() {
     }
 }
 
+/// Runs the script with programs of our own in the place of cargo's, and of
+/// `grep`'s where there is one.
+#[cfg(unix)]
+fn with_stand_ins(cargo: &str, grep: Option<&str>) -> (bool, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    for (name, body) in [("cargo", Some(cargo)), ("grep", grep)] {
+        if let Some(body) = body {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+        }
+    }
+    let path = std::env::var("PATH").unwrap();
+    let output = std::process::Command::new("bash")
+        .arg(repo_root().join("scripts/check-release-features.sh"))
+        .arg("--release")
+        .env("PATH", format!("{}:{path}", dir.path().display()))
+        .output()
+        .unwrap();
+    let text = [output.stdout, output.stderr].concat();
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&text).into_owned(),
+    )
+}
+
+/// Only an answer that the script can read, and that has no controls in it,
+/// lets a build go on.
+#[cfg(unix)]
+#[test]
+fn an_answer_it_cannot_read_stops_the_build() {
+    const DECK: &str = "dot-agent-deck v0.1.0 (/a (b)/c) []";
+    const NET: &str = "dot-agent-deck-phone-net v0.0.0 (/a/crates/phone-net)";
+    let says = |lines: &[&str]| format!("cat <<'END'\n{}\nEND", lines.join("\n"));
+    let without = says(&[
+        DECK,
+        &format!("{NET} []"),
+        "serde v1.0.0 [default,std] (*)",
+        "",
+        "quote v1.0.0+a.b (proc-macro) [std]",
+    ]);
+    let unknown = "in a form that this script does not know";
+    for (what, cargo, grep, expected) in [
+        ("without", &*without, None, None),
+        (
+            "with",
+            &says(&[DECK, &format!("{NET} [a,test-controls] (*)")]),
+            None,
+            Some("would contain the test controls"),
+        ),
+        ("cargo fails", &format!("{without}\nexit 3"), None, Some("")),
+        ("nothing", "exit 0", None, Some("named no package")),
+        ("blank", "echo ' '", None, Some("named no package")),
+        (
+            "another order",
+            &says(&[DECK, &format!("{NET} test-controls")]),
+            None,
+            Some(unknown),
+        ),
+        (
+            "a tree",
+            &says(&[DECK, &format!("├── {NET} [test-controls]")]),
+            None,
+            Some(unknown),
+        ),
+        (
+            "other words",
+            &says(&["warning: nothing to print"]),
+            None,
+            Some("named no package"),
+        ),
+        (
+            "the search fails",
+            &without,
+            Some("exit 2"),
+            Some("the search through cargo's answer failed"),
+        ),
+    ] {
+        let (success, text) = with_stand_ins(cargo, grep);
+        assert_eq!(success, expected.is_none(), "{what}: {text}");
+        assert!(
+            text.contains(expected.unwrap_or("No test controls")),
+            "{what}: {text}"
+        );
+    }
+}
+
 /// Each step that builds a release asks first, with the same arguments.
 #[test]
 fn each_release_build_asks_cargo_first() {
