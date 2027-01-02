@@ -1060,6 +1060,18 @@ pub enum TunnelError {
         secs: u64,
         remote: String,
     },
+    /// ssh made the forwarded socket and this machine could not connect to it.
+    #[error(
+        "this machine could not connect to its own end of the ssh tunnel to {deck}, {path}, \
+         within {secs}s: {source}"
+    )]
+    ForwardNotTaken {
+        deck: String,
+        secs: u64,
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -1216,11 +1228,11 @@ mod tunnel {
     const TUNNEL_KEEPALIVE_INTERVAL_SECS: u64 = 15;
     const TUNNEL_KEEPALIVE_COUNT_MAX: u64 = 3;
 
-    /// How long [`RemoteTunnel::open`] waits for the forwarded socket to
-    /// appear. Generous relative to the connect timeout because ssh has to
+    /// How long [`RemoteTunnel::open`] waits for the forwarded socket to take
+    /// connections. Generous relative to the connect timeout because ssh has to
     /// authenticate first, and authentication can involve a hardware key the
     /// user has to touch.
-    const FORWARD_READY_TIMEOUT: Duration = Duration::from_secs(30);
+    pub(super) const FORWARD_READY_TIMEOUT: Duration = Duration::from_secs(30);
     const FORWARD_READY_POLL: Duration = Duration::from_millis(20);
 
     /// Grace between SIGTERM and SIGKILL when tearing a tunnel down.
@@ -1453,59 +1465,54 @@ mod tunnel {
             Ok(tunnel)
         }
 
-        /// Poll for the forwarded socket, failing fast if the child dies first.
+        /// Wait until the forwarded socket takes connections, failing fast if
+        /// the child dies first.
         fn await_forward(
             &mut self,
             endpoint: &RemoteEndpoint,
             ready_timeout: Duration,
         ) -> Result<(), TunnelError> {
-            let deadline = Instant::now() + ready_timeout;
-            loop {
-                // The socket's *appearance* is an establishment signal, not a
-                // health signal — it means the local ssh client bound it. What
-                // is on the far end is the daemon's business and the
-                // handshake's.
-                //
-                // `is_socket()` rather than "any inode exists": this was the
-                // one filesystem check in the module without a type guard, and
-                // while `clear_stale_socket` plus the 0700 directory make a
-                // non-socket here near-unreachable, "near-unreachable" is not
-                // the standard every other check in this file is held to.
-                if is_socket(&self.socket) {
-                    return Ok(());
-                }
-                match self.child.try_wait() {
+            let socket = self.socket.clone();
+            let seen = await_listener(
+                ready_timeout,
+                || takes_connections(&socket),
+                || match self.child.try_wait() {
+                    Ok(None) => Ok(()),
                     Ok(Some(status)) => {
                         self.settle_stderr();
-                        return Err(classify_exit(
+                        Err(classify_exit(
                             &self.deck,
                             endpoint,
                             &self.stderr_raw_text(),
                             &self.stderr_text(),
                             status.code(),
                             &self.remote_socket,
-                        ));
+                        ))
                     }
-                    Ok(None) => {}
-                    Err(source) => {
-                        return Err(TunnelError::Spawn {
-                            program: "ssh".to_string(),
-                            source,
-                        });
-                    }
-                }
-                if Instant::now() >= deadline {
-                    let remote = self.remote_socket.clone();
-                    let deck = self.deck.clone();
-                    self.close();
-                    return Err(TunnelError::ForwardTimeout {
-                        deck,
-                        secs: ready_timeout.as_secs(),
-                        remote,
-                    });
-                }
-                std::thread::sleep(FORWARD_READY_POLL);
-            }
+                    Err(source) => Err(TunnelError::Spawn {
+                        program: "ssh".to_string(),
+                        source,
+                    }),
+                },
+            )?;
+            let deck = self.deck.clone();
+            let secs = ready_timeout.as_secs();
+            let error = match seen {
+                Ok(true) => return Ok(()),
+                Ok(false) => TunnelError::ForwardTimeout {
+                    deck,
+                    secs,
+                    remote: self.remote_socket.clone(),
+                },
+                Err(source) => TunnelError::ForwardNotTaken {
+                    deck,
+                    secs,
+                    path: socket.to_string_lossy().into_owned(),
+                    source,
+                },
+            };
+            self.close();
+            Err(error)
         }
 
         /// The address a client connects to.
@@ -3024,6 +3031,66 @@ mod tunnel {
         std::fs::symlink_metadata(path)
             .map(|metadata| metadata.file_type().is_socket())
             .unwrap_or(false)
+    }
+
+    /// Whether the forwarded socket takes connections: `Ok(false)` while there is
+    /// no socket at `path`, and an error when there is one and a connect to it
+    /// fails. ssh binds the socket, which makes its file appear, before it
+    /// listens, and a connect in between is refused.
+    ///
+    /// Taking a connection is an establishment signal, not a health signal: ssh
+    /// takes it before it asks the far end, so what is there is the daemon's
+    /// business and the handshake's. The connection is closed unused. ssh passes
+    /// it on, and the daemon reads it as a clean end before a first frame.
+    ///
+    /// `is_socket()` rather than "any inode exists": while `clear_stale_socket`
+    /// plus the 0700 directory make a non-socket here near-unreachable,
+    /// "near-unreachable" is not the standard every other check in this file is
+    /// held to.
+    pub(super) fn takes_connections(path: &Path) -> std::io::Result<bool> {
+        if !is_socket(path) {
+            return Ok(false);
+        }
+        match crate::platform::ipc::IpcClient::probe(path) {
+            Ok(()) => Ok(true),
+            // Linux's answer for a full accept queue, which a listening socket
+            // has. macOS refuses such a connect, so there it is tried again.
+            Err(error)
+                if cfg!(target_os = "linux") && error.kind() == std::io::ErrorKind::WouldBlock =>
+            {
+                Ok(true)
+            }
+            // Removed since the look above.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Call `look` until it answers `Ok(true)` or `limit` has passed, and return
+    /// its last answer. An error from `look` is tried again like `Ok(false)`:
+    /// a refused or interrupted connect, or a process out of file descriptors,
+    /// can succeed the next time. An error from `still_running`, called after
+    /// each look that found nothing, ends the wait at once.
+    pub(super) fn await_listener(
+        limit: Duration,
+        mut look: impl FnMut() -> std::io::Result<bool>,
+        mut still_running: impl FnMut() -> Result<(), TunnelError>,
+    ) -> Result<std::io::Result<bool>, TunnelError> {
+        let deadline = Instant::now() + limit;
+        loop {
+            // Read before the look, so that the last look comes after the limit
+            // however long this process was stalled.
+            let last = Instant::now() >= deadline;
+            let seen = look();
+            if matches!(seen, Ok(true)) {
+                return Ok(seen);
+            }
+            still_running()?;
+            if last {
+                return Ok(seen);
+            }
+            std::thread::sleep(FORWARD_READY_POLL);
+        }
     }
 
     /// Remove `path` only if it is still a socket. Used at teardown, where a
@@ -5249,14 +5316,22 @@ mod tunnel_tests {
     /// A stand-in that binds the forwarded socket and then sleeps, which is
     /// what a real `ssh -N -L` does from this side.
     fn binding_standin(dir: &Path) -> SshProgram {
+        binding_standin_of(dir, "SOCK_STREAM", "s.listen(1)")
+    }
+
+    /// [`binding_standin`] with a socket of `kind`, and `after_bind`, a line of
+    /// Python, in place of its `listen`.
+    fn binding_standin_of(dir: &Path, kind: &str, after_bind: &str) -> SshProgram {
         let binder = dir.join("bind.py");
         std::fs::write(
             &binder,
-            "import socket, sys, time\n\
-             s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n\
-             s.bind(sys.argv[1])\n\
-             s.listen(1)\n\
-             time.sleep(3600)\n",
+            format!(
+                "import socket, sys, time\n\
+                 s = socket.socket(socket.AF_UNIX, socket.{kind})\n\
+                 s.bind(sys.argv[1])\n\
+                 {after_bind}\n\
+                 time.sleep(3600)\n"
+            ),
         )
         .expect("write the binder");
         standin_ssh(
@@ -5316,6 +5391,178 @@ mod tunnel_tests {
         );
         assert_eq!(tunnel.health(), TunnelHealth::Alive);
         assert_eq!(tunnel.deck(), "build-box");
+    }
+
+    /// A stream socket bound at `path` that does not listen yet: what ssh's
+    /// forwarded socket is between its two steps.
+    fn bound_socket(path: &Path) -> std::os::fd::OwnedFd {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        // SAFETY: all-zero is a valid `sockaddr_un`.
+        let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+        addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        let bytes = path.as_os_str().as_encoded_bytes();
+        assert!(bytes.len() < addr.sun_path.len(), "{path:?} is too long");
+        for (slot, byte) in addr.sun_path.iter_mut().zip(bytes) {
+            *slot = *byte as libc::c_char;
+        }
+        // SAFETY: `socket(2)` takes no pointers, and the fd it returns is owned
+        // by the `OwnedFd` alone.
+        let socket = unsafe {
+            let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+            assert!(fd >= 0, "socket: {}", std::io::Error::last_os_error());
+            std::os::fd::OwnedFd::from_raw_fd(fd)
+        };
+        // SAFETY: `addr` is a NUL-terminated `sockaddr_un` that outlives the
+        // call, passed with its own size.
+        let bound = unsafe {
+            libc::bind(
+                socket.as_raw_fd(),
+                std::ptr::addr_of!(addr).cast(),
+                std::mem::size_of_val(&addr) as libc::socklen_t,
+            )
+        };
+        assert_eq!(bound, 0, "bind: {}", std::io::Error::last_os_error());
+        socket
+    }
+
+    /// ssh binds the forwarded socket and then listens on it, and a connect in
+    /// between is refused. The socket here listens only once the wait has looked
+    /// at it and not taken it for ready, so the gap is met on any machine.
+    #[test]
+    fn a_bound_socket_is_ready_only_once_it_listens() {
+        use std::os::fd::AsRawFd;
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = socket_in(temp.path());
+        let socket = bound_socket(&path);
+        let mut met_the_gap = false;
+        let seen = tunnel::await_listener(
+            Duration::from_secs(30),
+            || tunnel::takes_connections(&path),
+            || {
+                met_the_gap = true;
+                // SAFETY: `listen(2)` takes no pointers; the fd is open.
+                let listening = unsafe { libc::listen(socket.as_raw_fd(), 5) };
+                assert_eq!(listening, 0, "{}", std::io::Error::last_os_error());
+                Ok(())
+            },
+        )
+        .expect("nothing ended the wait");
+        assert!(
+            met_the_gap,
+            "a socket that does not listen was taken for ready"
+        );
+        assert!(matches!(seen, Ok(true)), "{seen:?}");
+        std::os::unix::net::UnixStream::connect(&path).expect("the first connect is taken");
+    }
+
+    /// What one look at the forwarded socket proves: nothing there, a connect
+    /// that failed (with its own error), or a listener, also one whose queue is
+    /// full where the system tells that apart from a refusal.
+    #[test]
+    fn only_a_taken_connect_or_a_full_queue_is_a_listener() {
+        use crate::platform::ipc::{QueueFull, SaturatedListener};
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = socket_in(temp.path());
+        assert!(matches!(tunnel::takes_connections(&path), Ok(false)));
+
+        let _socket = bound_socket(&path);
+        let refused = tunnel::takes_connections(&path).expect_err("it does not listen");
+        assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
+
+        let full = SaturatedListener::new();
+        let seen = tunnel::takes_connections(&full.path);
+        match full.behaviour {
+            QueueFull::Parks => assert!(matches!(seen, Ok(true)), "{seen:?}"),
+            QueueFull::Refuses => assert!(seen.is_err(), "{seen:?}"),
+        }
+    }
+
+    /// A connect that failed on this side is no listener. It is tried again, and
+    /// the error is the answer only when it is still there at the limit.
+    #[test]
+    fn a_failed_connect_is_tried_again_until_the_limit() {
+        let failures = [libc::EINTR, libc::EMFILE, libc::ECONNREFUSED];
+        let mut left = failures.iter();
+        let mut looks = 0;
+        let seen = tunnel::await_listener(
+            Duration::from_secs(30),
+            || {
+                looks += 1;
+                match left.next() {
+                    Some(errno) => Err(std::io::Error::from_raw_os_error(*errno)),
+                    None => Ok(true),
+                }
+            },
+            || Ok(()),
+        );
+        assert!(matches!(seen, Ok(Ok(true))), "{seen:?}");
+        assert_eq!(looks, failures.len() + 1);
+
+        let seen = tunnel::await_listener(
+            Duration::ZERO,
+            || Err(std::io::Error::from_raw_os_error(libc::EMFILE)),
+            || Ok(()),
+        )
+        .expect("nothing ended the wait")
+        .expect_err("it never connected");
+        assert_eq!(seen.raw_os_error(), Some(libc::EMFILE));
+    }
+
+    /// A forwarded socket that is there and takes no connection is this machine's
+    /// fault: the error says so, comes at the limit given and not at the default
+    /// one, and the socket goes with the tunnel. One stand-in binds and never
+    /// listens, the other binds a socket of a type a stream cannot connect to.
+    ///
+    /// An attempt counts only when the socket was seen before its limit, because
+    /// the tunnel's last look comes after it. A stand-in slower than that gets
+    /// another attempt with a longer limit.
+    #[test]
+    fn a_forwarded_socket_that_takes_no_connection_is_an_error_about_this_machine() {
+        if !python3_available() {
+            println!("SKIP: python3 is not available, so no stand-in can bind a Unix socket");
+            return;
+        }
+        for (kind, reason) in [
+            ("SOCK_STREAM", libc::ECONNREFUSED),
+            ("SOCK_DGRAM", libc::EPROTOTYPE),
+        ] {
+            let err = [1, 2, 4, 8]
+                .into_iter()
+                .map(Duration::from_secs)
+                .find_map(|limit| {
+                    let temp = tempfile::tempdir().expect("tempdir");
+                    let ssh = binding_standin_of(temp.path(), kind, "pass");
+                    let socket = socket_in(temp.path());
+                    let started = Instant::now();
+                    let (opened, seen_in_time) = std::thread::scope(|scope| {
+                        let opening = scope.spawn(|| {
+                            RemoteTunnel::open_at_within(&ssh, &deck(), socket.clone(), limit)
+                        });
+                        while !is_socket_at(&socket) && !opening.is_finished() {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        let seen = is_socket_at(&socket) && started.elapsed() < limit;
+                        (opening.join().expect("the open returns"), seen)
+                    });
+                    let err = opened.expect_err("nothing listens on it");
+                    assert!(
+                        started.elapsed() < tunnel::FORWARD_READY_TIMEOUT,
+                        "a limit of {limit:?} was given, and the default one was waited for"
+                    );
+                    assert!(!socket.exists(), "the socket goes with the tunnel");
+                    seen_in_time.then_some(err)
+                })
+                .expect("the stand-in binds within 8 s");
+            let TunnelError::ForwardNotTaken { source, .. } = &err else {
+                panic!("{kind}: expected an error about this machine, got {err:?}");
+            };
+            assert_eq!(source.raw_os_error(), Some(reason), "{kind}: {err}");
+            assert!(err.to_string().contains("this machine"), "{err}");
+            assert_eq!(
+                crate::remote_test::state_from_tunnel_error(&err).0,
+                crate::remote_test::EndpointTestState::TransportFailed
+            );
+        }
     }
 
     /// Teardown: the child's whole process group goes, the child is **reaped**
