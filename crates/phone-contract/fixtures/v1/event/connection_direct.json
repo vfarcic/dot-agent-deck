@@ -1,0 +1,9 @@
+{
+  "event": "connection",
+  "kind": "direct",
+  "port": 47821,
+  "addresses": [
+    "192.168.1.20",
+    "fd00::1:2"
+  ]
+}

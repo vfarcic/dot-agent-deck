@@ -67,13 +67,13 @@ pub(crate) const FULL_GATES: &[&[&str]] = &[
     &["cargo", "test-fast"],
 ];
 
-/// Every xtask package's tests, and no root package, desktop crates or test
+/// The tests of every package under `xtask/` and `crates/`, and no root package, desktop crates or test
 /// harness crate.
 ///
-/// `--workspace --exclude` rather than a `-p` list, so a new `xtask/*` member
+/// `--workspace --exclude` rather than a `-p` list, so a new member there
 /// is included without anyone editing this line;
 /// `the_workspace_has_no_member_this_helper_does_not_account_for` fails if a
-/// member that is not an xtask appears. The test harness crate
+/// member from anywhere else appears. The test harness crate
 /// (`tests/common`, issue #2083) is excluded because it depends on the root
 /// package, so running it would build the root package this plan avoids.
 pub(crate) const XTASK_TESTS: &[&str] = &[
@@ -197,6 +197,16 @@ pub(crate) const TEXT_CLASSES: &[TextClass] = &[
                   renovate_automerge_lanes, release_workflow_wiring, pin_lockstep and \
                   code_cleanup_scope",
         patterns: &[Pattern::File("renovate.json")],
+        root_tests: &[],
+        root_lib_modules: &[],
+    },
+    // Not text, but no gate reads it: the app is outside the root workspace.
+    TextClass {
+        name: "mobile app",
+        read_by: "read by xtask/site's redirect test, which reads every tracked file; the app's \
+                  own checks are `pnpm test` and `pnpm build` in mobile/, and \
+                  .github/workflows/mobile.yml",
+        patterns: &[Pattern::Under("mobile/")],
         root_tests: &[],
         root_lib_modules: &[],
     },
@@ -938,6 +948,14 @@ mod tests {
     }
 
     #[test]
+    fn a_mobile_app_change_runs_the_xtask_tests() {
+        let changed = paths(&["mobile/src/App.tsx", "mobile/pnpm-lock.yaml"]);
+        assert_eq!(commands(&changed), vec![xtask()]);
+        assert!(render("as given", &changed, &plan(&changed)).contains("`pnpm test`"));
+        assert_eq!(commands(&paths(&["mobile/src-tauri/src/lib.rs"])), full());
+    }
+
+    #[test]
     fn a_claude_md_or_changelog_change_runs_the_xtask_tests() {
         assert_eq!(
             commands(&paths(&["CLAUDE.md", "changelog.d/1.misc.md"])),
@@ -1084,7 +1102,7 @@ mod tests {
     }
 
     /// The crates a narrowed plan does not run in full, as (manifest dir,
-    /// package name). Every other workspace member is an xtask, which
+    /// package name). The others are in `xtask/` or `crates/`, which
     /// [`XTASK_TESTS`] runs whole.
     const PARTLY_RUN_CRATES: &[(&str, &str)] = &[
         ("", ROOT_PACKAGE),
@@ -1556,13 +1574,15 @@ mod tests {
             .collect();
         for member in &members {
             let accounted = member.starts_with("xtask/")
+                || member.starts_with("crates/")
+                || member.starts_with("services/")
                 || PARTLY_RUN_CRATES
                     .iter()
                     .any(|(dir, _)| *member == if dir.is_empty() { "." } else { dir })
                 || ROOT_SCANNED_CRATES.iter().any(|(dir, _)| member == dir);
             assert!(
                 accounted,
-                "workspace member {member} is neither an xtask (run whole by XTASK_TESTS) \
+                "workspace member {member} is neither in xtask/, crates/ or services/ (run whole by XTASK_TESTS) \
                  nor scanned by the guard — add it to PARTLY_RUN_CRATES and exclude it \
                  from XTASK_TESTS"
             );

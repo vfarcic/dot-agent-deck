@@ -8478,8 +8478,8 @@ without depending on the config struct API.
 ##### orchestration/delegate/023 — A `clear = true` replacement worker that dies before it is ready is REPORTED to the orchestrator, promptly, instead of costing 31 s of silence and then nothing (issue #584).
 - **Layer:** fast integration (real `handle_delegate` against daemon-owned PTYs; no LLM and no `e2e` feature gate).
 - **Agent:** none — a stand-in that refuses to start once the TEST drops a `die` marker beside it, so "the replacement dies before it is ready" is a fact the test establishes rather than a race it hopes for. The orchestrator's inbox is the observable (PRD #1666 S5).
-- **Asserts:** the precondition that the FIRST worker is up before the refusal is armed; then that, within a budget of **5 s**, the orchestrator's inbox holds a daemon notice that the task did not reach the worker — "delegated worker never came up" (naming the worker's pane) when the replacement died before the task was posted, or the task's "undeliverable" notice (naming the role, fenced) when it died just after — bound to the orchestrator that delegated, naming the remediation options (notify the user, re-delegate, reassign), with no bare role name and nothing written into the dead pane. **Second-failure arm** (Greptile P2 on PR #1338): with the `die` marker still in place, the user types into the orchestrator and the same delegate is sent again; a second such notice must arrive within the same budget — which needs the first delegation's commission released, or the second delegate is refused as busy (PRD #1666 S5: an undeliverable task releases its own commission and idle-worker record).
-- **Budget re-derived in issue #243, from a measurement instead of from the alternative.** It was 20 s, justified as "well under the `SESSION_START_WAIT_TIMEOUT` + readiness buffer (31 s) the pre-fix path burned" — a ceiling picked to sit under the thing it replaced. That reasoning expired twice: #584 itself ended the readiness wait on the replacement's PTY reaching EOF, and #243 then removed the dead wait outright for declared-no-signal agents, so 31 s is nobody's behaviour and a 20 s ceiling on a ~0.1 s operation asserted approximately nothing. Measured on this branch at **103.1-104.1 ms** idle and **54.4-108.4 ms** across eight runs with all 16 cores saturated and a concurrent full fast tier — the figure is set by the fixture's own 50 ms poll and barely moves under load, because the notice is driven by the child's exit and not by a timer. 5 s is ~46x the slowest measurement (room for a CI runner an order of magnitude slower) and still 6x under the 30 s a reverted EOF-driven wait would cost. Deliberately not tighter: this is an upper bound on a fast event, so it IS the load-sensitive direction.
+- **Asserts:** the precondition that the FIRST worker is up before the refusal is armed; then that, within a budget of **5 s** that starts once the test has seen the replacement's launch record on disk, the orchestrator's inbox holds a daemon notice that the task did not reach the worker — "delegated worker never came up" (naming the worker's pane) when the replacement died before the task was posted, or the task's "undeliverable" notice (naming the role, fenced) when it died just after — bound to the orchestrator that delegated, naming the remediation options (notify the user, re-delegate, reassign), with no bare role name and nothing written into the dead pane. **Second-failure arm** (Greptile P2 on PR #1338): with the `die` marker still in place, the user types into the orchestrator and the same delegate is sent again; a second such notice must arrive within the same budget — which needs the first delegation's commission released, or the second delegate is refused as busy (PRD #1666 S5: an undeliverable task releases its own commission and idle-worker record).
+- **Budget re-derived in issue #243, from a measurement instead of from the alternative.** It was 20 s, justified as "well under the `SESSION_START_WAIT_TIMEOUT` + readiness buffer (31 s) the pre-fix path burned" — a ceiling picked to sit under the thing it replaced. That reasoning expired twice: #584 itself ended the readiness wait on the replacement's PTY reaching EOF, and #243 then removed the dead wait outright for declared-no-signal agents, so 31 s is nobody's behaviour and a 20 s ceiling on a ~0.1 s operation asserted approximately nothing. Measured on this branch at **103.1-104.1 ms** idle and **54.4-108.4 ms** across eight runs with all 16 cores saturated and a concurrent full fast tier — the figure is set by the fixture's own 50 ms poll and barely moves under load, because the notice is driven by the child's exit and not by a timer. 5 s is ~46x the slowest measurement (room for a CI runner an order of magnitude slower) and still 6x under the 30 s a reverted EOF-driven wait would cost. Deliberately not tighter: this is an upper bound on a fast event, so it IS the load-sensitive direction. Since PRD #3113 the 5 s do not include the syncs of the replacement's launch record, which the daemon makes before it looks at the replacement, nor the 3 s spacing between two replacements: on a starved disk the notice came, correct, after a budget that began at the delegate. The budget begins after the test's own sync of the record's directory, which can end later than the daemon's, so a lost notice or one that waits much longer fails, and one late by less than that sync took does not.
 - **Also asserts, since issue #1423:** once the notice is posted, the delegation's PRD #126 idle-worker record is retired within the same 5 s budget — the worker was given nothing, so the orchestrator must not later be told it went idle on this task. Read through the read-only `AgentPtyRegistry::outstanding_delegation_seq`, so the check cannot itself retire the record. the respawn-error and identity-gate exits are pinned by the unit tests `dispatch_one_owned_drops_its_noted_delivery_when_the_respawn_fails` and `dispatch_one_owned_cancels_silence_watch_when_worker_identity_is_unresolved` (the latter also asserts a newer delegation's record survives an older one's undelivered exit). Does not wait out the idle timeout itself (two hours by default).
 - **Does not assert:** WHY a real replacement dies — #584's own trigger was environment-side and is not reproduced here (see `orchestration/dispatch/003` for the parity control that rules out the reported hypothesis); any retry of the delegate, which this fix deliberately does not add; the daemon-log `warn!`, which carries the role and command the notice omits.
 - **Platform coverage:** mac+linux (unix-only — the stand-in is a POSIX shell script).
@@ -22056,3 +22056,307 @@ The agent pane's Brief tab, including the page and press safety from Fleet's fir
 - **Asserts:** Haiku runs a script in the foreground that writes a unique start marker and sleeps 20 s; once the marker appears, an Escape written through the attach input path interrupts it and Claude shows `Interrupted`; a reply request typed into the pane starts the next turn, after which the script's own operation (selected by the script's name in its program, word or commands) exports while the run is open, marked `deck.operation.end=interrupted`, ending within 5 s of the Escape; no operation is marked `run_end`; the script's finish marker is absent.
 - **Does not assert:** which hooks Claude Code fired (measured by hand on 2.1.322: none for the interrupted call), the card's status after the interrupt (it stays Working until the next turn, since Claude Code fires no `Stop` for an interrupted turn), or a deck message delivered after the interrupt (the deck holds it while the card is Working).
 - **Platform coverage:** linux (lane 2 runs on a developer's machine).
+
+### Phone contract and session (PRD #3113)
+
+The types and byte formats that the daemon and the phone app share, and both ends of their TLS session. Library tests, kept with the code under `crates/`.
+
+##### phone/contract/001 — Each version 1 example still reads and writes to the same JSON.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** every file in `fixtures/v1/` for a request, answer, refusal and event reads with the crate's types and is written back to equal JSON; every request, an answer to each and every event has an example; each file has the checksum in `SHA256SUMS`. An unknown field, event or word from a newer build does no harm, and an unknown request is refused by name. `paired` has every field of a paired `hello`'s answer, `state` included.
+- **Does not assert:** that the daemon or the app sends these messages.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/002 — A phone and a deck choose the highest version they have in common.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** the choice for lists in any order, and that a version found insecure is never chosen.
+- **Does not assert:** the `hello` exchange itself (`phone/session/012`).
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/003 — Without a common version the refusal says which side to update.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** `version_unsupported` carries the deck's versions, the insecure ones, and `app` or `deck`.
+- **Does not assert:** the words the app shows.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/004 — A signature serves one purpose and exactly the values it covers.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-client/tests/session.rs`).
+- **Agent:** none.
+- **Asserts:** a signature for sending for five minutes is refused for allowing once and the reverse; changing any one of the seven shared values, or the six only allowing once has, or moving text from one field into the next makes it wrong.
+- **Does not assert:** challenges that are old or used, which the daemon checks.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/005 — Pairing codes read back exactly and fit the drawn size.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** codes for a relay and for direct addresses keep every value and stay within the 195 characters of version 6, level L at their limits; addresses that do not fit are refused, `fitting` drops the last ones; an unknown kind asks to update the app.
+- **Does not assert:** drawing or scanning a code.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/006 — A damaged pairing code is refused.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** RFC 9285's examples both ways and its invalid ones; a code cut at any length, with bytes left over, with another start, without port or address, with five addresses, or with a relay address that is missing, too long or not printable.
+- **Does not assert:** that a changed byte inside a key is noticed: it cannot be, and the connection then fails.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/007 — Actions whose texts look alike have different digests.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** ten commands that differ in an alphabet, an invisible character, blanks, line ends, composition or case all differ.
+- **Does not assert:** how the app marks such characters.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/008 — A moved boundary between parts changes an action's digest.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** actions with the same text split differently between old and new text, path and content, files, field names and values, title and message, tool and directory, or with a part empty instead of missing, all differ; an action that is not whole, needs a directory and has none or a relative one, is above 32 KiB or carries a part of another kind cannot be made. The phone offers Allow once only for a digest it computed itself that equals the deck's.
+- **Does not assert:** what an agent's hook reports.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/009 — Byte formats match examples that another program made.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** the three signed strings, the digest of one action of each kind, both kinds of pairing code, an agent's token and one notification equal the hex in `fixtures/v1/bytes/`.
+- **Does not assert:** Swift and Kotlin code, which use this crate.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/010 — Values that are not as agreed are refused.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs` and `crates/phone-client/tests/session.rs`).
+- **Agent:** none.
+- **Asserts:** padded or otherwise spelled base64, wrong lengths, compressed points, numbers above 2^53, fractions, `null` in the place of any value in the examples except a Brief's own content, texts that are too long and contradicting fields are refused while reading; a point off the curve and signatures that are cut, extended or not DER are refused when verified; `Debug` shows no secret, digits, text, name or Brief of any example message, refusals included, also not in an answer that was not read further.
+- **Does not assert:** the daemon's answer to them (`phone/session/005`).
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/011 — A pairing signature belongs to one session and its keys.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-client/tests/session.rs`).
+- **Agent:** none.
+- **Asserts:** it is refused for another deck, session, session key or approval key, with the two keys exchanged, and when another key made it.
+- **Does not assert:** the one-time secret or the digits.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/012 — Nothing is written that a reader refuses.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** each list that has a limit of its own is accepted at its limit and refused with one entry more, and such a list cannot be made either; an answer and events whose fields contradict each other, and a request with the number 0, cannot be written.
+- **Does not assert:** that the daemon or the app calls these writers.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/013 — The contract has the daemon's limits.
+
+- **Layer:** fast tier, L1 test of the root package (`tests/phone_contract_limits.rs`).
+- **Agent:** none.
+- **Asserts:** the limits for a text, a component's id, a value's path, a decision, and a question's prompt, labels, descriptions, questions, options and id equal the daemon's constants; the frame limit for an answer is above the daemon's limit for a Brief, and the list of deliveries takes as many as the daemon keeps; the daemon's instance id fits.
+- **Does not assert:** names, roles and groups, which the daemon may hold longer and cuts for the phone; that an answer with the largest Brief, its checked references and every delivery fits into one frame, which it may not.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/contract/014 — A limit is checked before the work.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** reading a pairing code of 10 MB, making an action of 10 MB and writing a message of 10 MB each refuse after allocating a small, fixed amount; a code of an unknown kind asks to update the app, whatever its length; the longest code and message still pass.
+- **Does not assert:** time taken, or the cost of reading a message within its frame limit.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/session/001 — A phone whose key signs outside the TLS library connects.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-client/tests/session.rs`).
+- **Agent:** none.
+- **Asserts:** TLS 1.3 with raw public keys on both sides completes with a P-256 key reached only through `PhoneKeys`, both ends compute the same session id and another one for the next connection, the deck learns the proved key, messages go both ways, and a key that fails ends the handshake.
+- **Does not assert:** a key in real phone hardware.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/session/002 — Wrong keys, old versions, other protocols and early data are refused.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-client/tests/session.rs`).
+- **Agent:** none.
+- **Asserts:** a phone refuses another deck's key; a deck reports an unknown phone by its own key and refuses one that is not P-256; TLS 1.2 and another or no application protocol are refused from either side; neither side takes part in early data, although two permissive ends do.
+- **Does not assert:** what the daemon tells a phone it does not know.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/session/003 — A slow key holds up nobody else.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-client/tests/session.rs`).
+- **Agent:** none.
+- **Asserts:** on a single-threaded runtime a second phone connects while the first one's key is still signing, and the first then connects too.
+- **Does not assert:** the timeout of a handshake.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/session/008 — A certificate is not accepted in place of a raw key.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-client/tests/session.rs`).
+- **Agent:** none.
+- **Asserts:** a deck refuses a phone, and a phone refuses a deck, that can offer only a certificate; with the phone's demand for a raw key removed the same deck gets through.
+- **Does not assert:** parsing of certificates, which neither side does.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/session/009 — Each connection is a full handshake and asks the key again.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-client/tests/session.rs`).
+- **Agent:** none.
+- **Asserts:** two connections with the same settings are both full and the key signs twice, also when only one side has resumption off; with both on, the second is resumed and the key is not asked.
+- **Does not assert:** reconnecting over a real network.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/session/010 — A phone has to hold the key it shows.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-client/tests/session.rs`).
+- **Agent:** none.
+- **Asserts:** a phone that shows a paired phone's public key and signs with another is refused for a bad signature.
+- **Does not assert:** what a revoked phone hears.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/session/011 — A deck has to hold the key it shows.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-client/tests/session.rs`).
+- **Agent:** none.
+- **Asserts:** a deck that shows the public key from the pairing code and signs with another is refused by the phone, and hears that the proof was wrong.
+- **Does not assert:** the pairing code's own path to the phone.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/session/012 — A version that was not offered ends the session.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-client/tests/session.rs`).
+- **Agent:** none.
+- **Asserts:** the phone ends the session over the version, before it reads the rest of the answer; an offered version is accepted and a refusal is passed on.
+- **Does not assert:** the daemon's choice (`phone/contract/002`).
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/session/013 — Silence ends in a timeout.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-client/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** connecting to a silent deck, accepting a silent phone, a phone's key that never answers, and a deck that does not answer hello each end with a timeout, the key's only after it was asked; the phone then lets go of the silent deck's connection.
+- **Does not assert:** the limits in use (10 seconds each), or waits after hello.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/session/014 — Only the hybrid key exchange is accepted.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-client/tests/session.rs`).
+- **Agent:** none.
+- **Asserts:** phone and deck both report X25519MLKEM768 as the group they used; a phone and a deck that offer only older groups are refused for having none in common, and get through to each other.
+- **Does not assert:** the strength of the exchange, or builds for phones (`mobile.yml` builds the crate for them).
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/notify/012 — Equal notifications never make equal blocks.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** 200 blocks with the same content and key have distinct nonces and encrypted bytes, and so do two made by separate new processes.
+- **Does not assert:** the message id, which the daemon makes.
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/notify/013 — A changed notification does not open.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** every changed byte of the header and of the tag, and changed content, a wrong length of each field, a byte in the padding, another generation, phone or deck, an unknown key and a past expiry are refused, each with its reason.
+- **Does not assert:** that one message is shown once, which needs the phone's storage (`phone/notify/014`).
+- **Platform coverage:** mac+linux+windows.
+
+##### phone/notify/016 — The stored notification opens and the longest names fit.
+
+- **Layer:** fast tier, L1 in-process library test (`crates/phone-contract/src/tests.rs`).
+- **Agent:** none.
+- **Asserts:** the stored block opens with its key; names of 200 and 320 bytes with every other field at its limit fit 1,024 bytes; a longer name is cut between characters.
+- **Does not assert:** how iOS or Android shows it.
+- **Platform coverage:** mac+linux+windows.
+
+### Phone network process (PRD #3113)
+
+`phone-net`, the one process that talks to the internet for paired phones, and its lockdown. Kept with the code under `crates/`. Each attempt also runs without the lockdown, in a process of its own, and has to work there. Outside CI, where this computer does not offer an optional kernel feature (key rings, `clone3`, `pidfd_getfd`, tracing, MPTCP), the test says so by name and checks the refusal alone; in CI that is a failure.
+
+##### phone/confine/001 — The confined process reaches no file and cannot tell which exist.
+
+- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`, on macOS `confinement_macos.rs`): a real process, started as the daemon will start it.
+- **Agent:** none.
+- **Asserts:** thirteen ways to read, write, create, link, rename and delete in a home and a state directory work without the lockdown and answer `EPERM` with it, and the files are unchanged; thirteen ways to ask about a file (`stat`, `access`, `readlink`, opening it, naming it to a local socket that tokio holds, and others) answer the same for one that exists and one that does not.
+- **Does not assert:** files that iroh may need later (step S3).
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS, also what connects, binds or sends by a local socket and what changes files answers the same for a path that exists and one that does not.
+
+##### phone/confine/002 — The confined process changes no file.
+
+- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`, on macOS `confinement_macos.rs`): a real process, started as the daemon will start it.
+- **Agent:** none.
+- **Asserts:** mode, owner, times, length and attributes of files can be changed without the lockdown and not with it.
+- **Does not assert:** files that are already open, of which it has none.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`.
+
+##### phone/confine/003 — The confined process reaches no local socket.
+
+- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`, on macOS `confinement_macos.rs`): a real process, started as the daemon will start it.
+- **Agent:** none.
+- **Asserts:** connecting to a stream socket file, a datagram socket file and an abstract socket, making a socket pair or a netlink socket, and giving the local sockets that tokio holds an abstract name, copying them or passing them on, work without the lockdown and answer `EPERM` with it.
+- **Does not assert:** the deck's own socket, for which a listening socket stands in.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS there are no abstract and netlink sockets; kernel, route and virtual machine sockets, shared memory and semaphores are tried in their place, and the lookup of the services for the keychain, the pasteboard, preferences, opening programs and notifications, a property of the hardware, the variables of the firmware, opening a driver and posting a notification to another program. Whether a notification of the system (`notify_post`) arrives is printed and not asserted.
+
+##### phone/confine/004 — The confined process signals no other process.
+
+- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`, on macOS `confinement_macos.rs`): a real process, started as the daemon will start it.
+- **Agent:** none.
+- **Asserts:** fourteen ways to signal its parent, everybody or another process, or to read or change that process's limits, priority and processors, work without the lockdown and are refused with it. Two of them, `kill` and a datagram that makes the kernel send SIGKILL, end the other processes without the lockdown and leave them running with it.
+- **Does not assert:** a real daemon as the parent.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS the other process says which signals reach it, and none does that the process sends to a group, to it alone or through a socket whose signals it is to receive. A signal to everybody is tried only where `DOT_AGENT_DECK_DISPOSABLE_MACHINE` is 1, as in that job, which fails when it was not tried; elsewhere the test says that it was left out.
+
+##### phone/confine/005 — The confined process starts no program and sees into no other process.
+
+- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`, on macOS `confinement_macos.rs`): a real process, started as the daemon will start it.
+- **Agent:** none.
+- **Asserts:** a thread, fork by `clone` and `clone3`, `posix_spawn`, `execve` and `execveat`, tracing another process and reading its memory, environment and descriptors, and `unshare`, `memfd_create`, `add_key`, `personality` and `prctl`, work without the lockdown and are refused with it; a system call in the 32-bit convention ends the process. Calls that some systems switch off themselves, such as `io_uring` and `bpf`, are checked to be missing from the filter's list.
+- **Does not assert:** attacks on the kernel through the calls that are open.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS the calls that only Linux has are left out, and three harmless calls show that the profile's list of system calls is applied. A thread made with Mach's own call and a read of its own memory through Mach work without the lockdown and are refused with it. Not shown: that the lockdown keeps it from another process's task port and memory, and from tracing one. They are refused, but in that job the system refuses them without the lockdown too, and the test prints `UNVERIFIED`.
+
+##### phone/confine/006 — The process starts with an empty environment and holds only its two pipes.
+
+- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`, on macOS `confinement_macos.rs`): a real process, started as the daemon will start it.
+- **Agent:** none.
+- **Asserts:** `/proc/<pid>/environ` of a process started by a parent with a marker is empty, and its descriptors are `/dev/null` three times and the two pipes, with and without a relay, also when the parent left a connection open. Started with the parent's environment it has the marker, and refuses to go on.
+- **Does not assert:** the daemon itself, for which a parent in the test stands in.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS the environment is read with `KERN_PROCARGS2`.
+
+##### phone/confine/007 — The process is stopped at its limits.
+
+- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`, on macOS `confinement_macos.rs`): a real process, started as the daemon will start it.
+- **Agent:** none.
+- **Asserts:** 2 GiB of addresses and 400 descriptors can be had without the lockdown and not with it; it cannot set its limits; the core size and the number of further processes and threads are 0, and no other process of the same user can open its memory.
+- **Does not assert:** the limits on processor time and resident memory, and that an agent's pane goes on: the daemon samples and restarts the process from step S9.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS only the limit on descriptors is tried.
+
+##### phone/confine/008 — Without a complete lockdown the process does not run.
+
+- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`, on macOS `confinement_macos.rs`): a real process, started as the daemon will start it.
+- **Agent:** none.
+- **Asserts:** when a step of the lockdown fails, or claims to work and does nothing, or the filter leaves one of six calls open, or it runs as root or with capabilities (the system's answers are faked), the process ends with the reason as its exit code, before it reports `ready` and before it opens a network socket; so it does with a second thread, a local socket or the wrong end in the place of a pipe, or no state directory to check with.
+- **Does not assert:** what the clients show for the reason; a real start as root. Where the kernel's Landlock has no rule for TCP ports (below level 4), the failure of that rule is not tried, and the test says so.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS the holes are rules added to the profile, or no sandbox at all, with which each part of the self-check is also run by itself, and what the self-check makes in `/private/tmp` is gone afterwards, also when the process that removes it cannot be started; root is not tried.
+
+##### phone/confine/009 — The process reaches no TCP service but the relay's port.
+
+- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`, on macOS `confinement_macos.rs`): a real process, started as the daemon will start it.
+- **Agent:** none.
+- **Asserts:** with a relay, TCP to its port, UDP, a tokio runtime and the socket options of QUIC work, another option is refused, and another port is refused (below Landlock level 4 only over MPTCP and Fast Open) over IPv4, an IPv6 socket, MPTCP and TCP Fast Open; without a relay no TCP socket can be made (on macOS no TCP connection). At each Landlock level the kernel has, the attempts of `phone/confine/001`–`005` are refused, except `execve`, `execveat`, ending the other processes, the 32-bit call and the questions about missing files, which are not made there; the other port is refused from level 4. Each half of the lockdown refuses something the other does not.
+- **Does not assert:** UDP to services on this computer and TCP to the relay's port there, which stay open; iroh itself (step S3).
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`. On macOS the services on this computer are refused also at the relay's port, and the relay is an address kept for documentation, where nobody answers: a connection to its port is on its way, and to another is refused.
+
+##### phone/confine/010 — The parent's environment is not in the process's memory.
+
+- **Layer:** fast tier, L2 process integration (`crates/phone-net/tests/confinement.rs`, on macOS `confinement_macos.rs`): a real process, started as the daemon will start it.
+- **Agent:** none.
+- **Asserts:** a search of all its readable memory as it starts does not find the parent's marker, and finds it in a process started with the parent's environment.
+- **Does not assert:** what the daemon sends through the pipe later.
+- **Platform coverage:** linux; macos in the CI job `phone-confinement-macos`.

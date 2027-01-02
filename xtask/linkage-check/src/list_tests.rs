@@ -712,7 +712,9 @@ fn collect_tests_at_ref(reference: &str) -> Result<Inventory, String> {
     // docs-generator approach. (Scanning `src/` at BOTH refs keeps a
     // src-resident test that existed at merge-base out of the Created
     // section and into Modified, as expected.)
-    for f in git_ls_tree(reference, "src")? {
+    let mut library = git_ls_tree(reference, "src")?;
+    library.extend(git_ls_tree(reference, "crates")?);
+    for f in library {
         if !f.ends_with(".rs") {
             continue;
         }
@@ -743,8 +745,8 @@ fn collect_tests_on_disk(root: &Path) -> Result<Inventory, String> {
     // (e.g. `src/tab.rs`). Pre-filter to files that actually carry a
     // `#[spec(` so we don't syn-parse the whole crate every run, matching
     // the docs generator's approach.
-    let src_dir = root.join("src");
-    walk_rs_files(&src_dir, &mut |abs_path| {
+    // `crates/` the same way: its members keep their tests with their code.
+    let mut library = |abs_path: &Path| {
         let body = std::fs::read_to_string(abs_path)
             .map_err(|e| format!("read {}: {e}", abs_path.display()))?;
         if !body.contains("#[spec(") {
@@ -753,7 +755,9 @@ fn collect_tests_on_disk(root: &Path) -> Result<Inventory, String> {
         let rel = rel_to_root(root, abs_path)?;
         sources.push((rel, body));
         Ok(())
-    })?;
+    };
+    walk_rs_files(&root.join("src"), &mut library)?;
+    walk_rs_files(&root.join("crates"), &mut library)?;
     collect_tests_from_sources(&sources)
 }
 

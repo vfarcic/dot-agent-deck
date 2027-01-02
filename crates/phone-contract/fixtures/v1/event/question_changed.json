@@ -1,0 +1,48 @@
+{
+  "event": "question_changed",
+  "agent": "0LgVUNvjJBb6Y6zIemZgCw",
+  "question": {
+    "id": "q-12_a",
+    "revision": 2,
+    "kind": "permission",
+    "age_ms": 4000,
+    "questions": [
+      {
+        "prompt": "Allow Bash?",
+        "header": "Permission",
+        "multi_select": false,
+        "options": [
+          {
+            "index": 1,
+            "label": "Yes",
+            "role": "allow_once"
+          },
+          {
+            "index": 3,
+            "label": "No",
+            "description": "Tell the agent what to do instead",
+            "role": "deny"
+          }
+        ]
+      }
+    ],
+    "answer": "phone",
+    "action": {
+      "kind": "command",
+      "tool": "Bash",
+      "directory": "/home/me/shop",
+      "command": "rm -r build && make “größer”",
+      "fields": [
+        {
+          "name": "timeout",
+          "value": "120000"
+        },
+        {
+          "name": "run_in_background",
+          "value": "true"
+        }
+      ]
+    },
+    "action_digest": "t3kHyM7je4saq2rczimKplvfowXfRD0D8u_vXZD1d1Y"
+  }
+}

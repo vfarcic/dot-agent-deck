@@ -1,0 +1,11 @@
+{
+  "id": 5,
+  "ok": {
+    "delivery": {
+      "number": 8,
+      "state": "delivered",
+      "text": "Go",
+      "sent_at": 1
+    }
+  }
+}

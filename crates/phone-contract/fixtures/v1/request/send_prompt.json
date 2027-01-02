@@ -1,0 +1,10 @@
+{
+  "id": 5,
+  "op": "send_prompt",
+  "action": {
+    "instance": "4f2c9a",
+    "number": 7
+  },
+  "agent": "0LgVUNvjJBb6Y6zIemZgCw",
+  "text": "Run the tests again.\nThen stop."
+}

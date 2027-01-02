@@ -1,0 +1,14 @@
+{
+  "id": 5,
+  "op": "allow_once",
+  "action": {
+    "instance": "4f2c9a",
+    "number": 7
+  },
+  "agent": "0LgVUNvjJBb6Y6zIemZgCw",
+  "question_id": "q-12_a",
+  "question_revision": 2,
+  "action_digest": "t3kHyM7je4saq2rczimKplvfowXfRD0D8u_vXZD1d1Y",
+  "challenge": "LdAL134CIs7YgmZUganB2fkHMJ0W4F7QB6HqY5KEd6k",
+  "signature": "MAYCAQECAQE"
+}

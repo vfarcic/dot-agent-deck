@@ -135,6 +135,9 @@
       #     workspace without its manifest and lib target, though
       #     `-p dot-agent-deck` never compiles it.
       #
+      #   * `crates/` and `services/` (PRD #3113), workspace members too, for
+      #     the same reason.
+      #
       # The rest of `tests/` is left out on purpose: `doCheck = false`, so
       # nothing compiles it.
       src = lib.fileset.toSource {
@@ -152,6 +155,8 @@
           ./pi-extension/src
           ./examples
           ./xtask
+          ./crates
+          ./services
           ./tests/common
           ./desktop/agent-page
           ./desktop/package.json

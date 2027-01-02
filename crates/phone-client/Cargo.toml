@@ -1,0 +1,34 @@
+[package]
+name = "dot-agent-deck-phone-client"
+version = "0.0.0"
+description = "The session between DOT Deck's phone app and its daemon"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+
+[features]
+# The connection to the deck: `dial.rs`.
+iroh = ["dep:iroh"]
+# Software keys, for tests. Never in an app or a daemon.
+test-keys = ["dep:aws-lc-rs"]
+
+[dependencies]
+dot-agent-deck-phone-contract = { path = "../phone-contract" }
+# The same features as rustls asks for.
+aws-lc-rs = { version = "1.18", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"], optional = true }
+# `aws_lc_rs` has the post-quantum key exchange, and the daemon builds it
+# already. The code names it: rustls picks none when a build also has `ring`.
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-aws-lc-rs"], optional = true }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "rt", "time"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs"] }
+
+[dev-dependencies]
+dot-agent-deck-phone-client = { path = ".", features = ["test-keys"] }
+# `tls12` so that a test can offer it and be refused.
+rustls = { version = "0.23.49", default-features = false, features = ["tls12"] }
+spec = { path = "../../xtask/spec" }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }

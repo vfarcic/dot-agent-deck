@@ -1,0 +1,16 @@
+{
+  "id": 5,
+  "error": {
+    "code": "version_unsupported",
+    "detail": {
+      "deck_versions": [
+        2,
+        3
+      ],
+      "refused": [
+        1
+      ],
+      "update": "app"
+    }
+  }
+}

@@ -28,7 +28,8 @@ fn script() -> PathBuf {
     repo_root().join("scripts/main-red-backstop.sh")
 }
 
-/// A stand-in for `gh api`. Reads serve `runs.json`, `jobs-<id>.json` and
+/// A stand-in for `gh api`. Reads serve `runs.json`, `jobs-<id>.json` (for an
+/// earlier attempt's jobs too) and
 /// `status-<sha>.json` (a commit with no file has no statuses), applying
 /// `--jq` with the real `jq`. A missing runs or jobs file, or a `fail-status`
 /// file, is an API error. A `-X POST` to a statuses URL is recorded in
@@ -56,6 +57,8 @@ if [ "$method" = POST ]; then
 fi
 case "$url" in
   */actions/workflows/ci.yml/runs\?*) f="$FAKE_GH_DIR/runs.json" ;;
+  */actions/runs/*/attempts/*/jobs\?per_page=100)
+    id="${url#*/actions/runs/}"; f="$FAKE_GH_DIR/jobs-${id%%/*}.json" ;;
   */actions/runs/*/jobs\?per_page=100) id="${url%/jobs*}"; f="$FAKE_GH_DIR/jobs-${id##*/}.json" ;;
   */commits/*/status\?per_page=100)
     [ -f "$FAKE_GH_DIR/fail-status" ] && { echo "fake gh: HTTP 502 for $url" >&2; exit 1; }
@@ -218,6 +221,13 @@ fn running(id: u64, sha: &str, pushed: i64) -> serde_json::Value {
     r
 }
 
+/// A run that is being rerun: attempt 2 is going, attempt 1 is over.
+fn rerunning(id: u64, sha: &str, pushed: i64) -> serde_json::Value {
+    let mut r = running(id, sha, pushed);
+    r["run_attempt"] = 2.into();
+    r
+}
+
 fn stdout(out: &Output) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
@@ -252,7 +262,8 @@ fn main_red_backstop_001_a_green_latest_run_ends_the_stretch() {
     fake.runs(&[
         run(2, "bbb", 200, 150, "success"),
         run(1, "aaa", 300, 250, "failure"),
-    ]);
+    ])
+    .jobs(1, &[("test", "failure"), ("mobile", "skipped")]);
     let out = fake.run(&["--send"]);
     assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
     assert_eq!(first_word(&out), "GREEN", "{}", stdout(&out));
@@ -543,6 +554,195 @@ fn main_red_backstop_008_unreadable_runs_or_statuses_are_exit_2() {
     assert_eq!(fake.file("posts"), "");
 }
 
+const NO_MOBILE: &[(&str, &str)] = &[("test", "success"), ("mobile", "skipped")];
+const MOBILE_RED: &[(&str, &str)] = &[
+    ("test", "success"),
+    ("mobile / mobile-web", "success"),
+    ("mobile / mobile-ios", "failure"),
+];
+const MOBILE_GREEN: &[(&str, &str)] = &[
+    ("mobile / mobile-web", "success"),
+    ("mobile / mobile-ios", "success"),
+];
+
+/// A merge that does not change the mobile app starts none of its jobs, so its
+/// green run says nothing about a mobile red before it (PRD #3113). The message
+/// goes out once, and its mark does not quiet a later red of `main` itself.
+#[test]
+fn main_red_backstop_014_a_green_run_without_mobile_jobs_does_not_hide_a_mobile_red() {
+    tools_present();
+    let fake = Fake::new();
+    let runs = [
+        run(4, "ddd", 50, 40, "success"),
+        run(3, "ccc", 150, 130, "failure"),
+        run(2, "bbb", 250, 230, "success"),
+        run(1, "aaa", 400, 350, "failure"),
+    ];
+    fake.runs(&runs)
+        .jobs(4, NO_MOBILE)
+        .jobs(3, MOBILE_RED)
+        .jobs(2, NO_MOBILE)
+        .jobs(1, MOBILE_RED);
+    let out = fake.run(&["--send"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    assert_eq!(first_word(&out), "ALERT", "{}", stdout(&out));
+    let sent = fake.file("sent");
+    assert!(
+        sent.contains("the mobile app on main red for 350 min") && sent.contains("commit: ccc"),
+        "{sent}"
+    );
+    assert!(sent.contains("failed: mobile / mobile-ios"), "{sent}");
+    let posts = fake.file("posts");
+    assert!(
+        posts.contains("aaa state=success") && posts.contains("ccc state=success"),
+        "{posts}"
+    );
+    assert!(
+        !posts.contains("bbb") && !posts.contains("ddd"),
+        "only the app's failed commits are marked: {posts}"
+    );
+
+    fake.statuses("aaa", &[("main-red/backstop", "success", 5, "sent")]);
+    assert_eq!(first_word(&fake.run(&[])), "SENT");
+
+    let mut later = vec![run(5, "eee", 90, 80, "failure")];
+    later.extend(runs[1..].iter().cloned());
+    fake.runs(&later);
+    assert_eq!(first_word(&fake.run(&[])), "ALERT", "a red of its own");
+}
+
+/// A later push that passes the mobile jobs ends it, whatever else that push
+/// broke, and a red before that push stays over.
+#[test]
+fn main_red_backstop_015_a_later_mobile_pass_ends_a_mobile_red() {
+    tools_present();
+    let fake = Fake::new();
+    fake.runs(&[
+        run(3, "ccc", 90, 80, "success"),
+        run(2, "bbb", 250, 230, "success"),
+        run(1, "aaa", 400, 350, "failure"),
+    ])
+    .jobs(3, NO_MOBILE)
+    .jobs(2, MOBILE_GREEN)
+    .jobs(1, MOBILE_RED);
+    assert_eq!(first_word(&fake.run(&[])), "GREEN");
+
+    fake.runs(&[
+        run(4, "ddd", 50, 40, "success"),
+        run(3, "ccc", 90, 80, "failure"),
+        run(2, "bbb", 250, 230, "success"),
+        run(1, "aaa", 400, 350, "failure"),
+    ])
+    .jobs(4, NO_MOBILE)
+    .jobs(3, MOBILE_RED);
+    let out = fake.run(&[]);
+    assert!(
+        stdout(&out).contains("ALERT red for 80 min"),
+        "{}",
+        stdout(&out)
+    );
+
+    fs::remove_file(fake.dir.path().join("jobs-4.json")).unwrap();
+    let out = fake.run(&["--send"]);
+    assert_eq!(out.status.code(), Some(2), "unreadable: {}", stdout(&out));
+    assert_eq!(fake.file("sent"), "");
+}
+
+/// As 011, for a mobile red: a rerun takes the run out of the stretch, and its
+/// commit's marks still count. A rerun of a run that passed the mobile jobs
+/// does not bring back the red before it.
+#[test]
+fn main_red_backstop_016_marks_on_a_rerun_mobile_red_still_count() {
+    tools_present();
+    let fake = Fake::new();
+    fake.runs(&[
+        run(4, "ddd", 50, 40, "success"),
+        run(3, "ccc", 200, 180, "failure"),
+        rerunning(2, "bbb", 300),
+        run(1, "aaa", 400, 350, "success"),
+    ])
+    .jobs(4, NO_MOBILE)
+    .jobs(3, MOBILE_RED)
+    .jobs(2, MOBILE_RED)
+    .jobs(1, MOBILE_GREEN);
+    assert_eq!(first_word(&fake.run(&[])), "ALERT", "no mark yet");
+
+    fake.statuses("bbb", &[("main-red/backstop", "success", 60, "sent")]);
+    assert_eq!(first_word(&fake.run(&["--send"])), "SENT");
+
+    fake.statuses("bbb", &[("main-red/owner", "pending", 10, "fixing")]);
+    assert_eq!(first_word(&fake.run(&["--send"])), "OWNED");
+    assert_eq!(fake.file("sent"), "");
+
+    fake.statuses("bbb", &[]).jobs(2, NO_MOBILE).statuses(
+        "bbb",
+        &[("main-red/backstop", "success", 60, "about another red")],
+    );
+    assert_eq!(
+        first_word(&fake.run(&[])),
+        "ALERT",
+        "the mark of a run without a mobile red is not the app's"
+    );
+
+    fake.runs(&[
+        run(4, "ddd", 50, 40, "success"),
+        rerunning(3, "ccc", 200),
+        run(2, "bbb", 300, 280, "failure"),
+    ])
+    .jobs(3, MOBILE_GREEN)
+    .jobs(2, MOBILE_RED);
+    assert_eq!(first_word(&fake.run(&[])), "GREEN");
+}
+
+/// `GITHUB_TOKEN` has 1,000 API calls an hour for every workflow of the
+/// repository, and this runs four times an hour. The worst case is a stretch
+/// longer than the window; the usual ones are far cheaper.
+#[test]
+fn main_red_backstop_017_a_check_stays_within_its_api_budget() {
+    tools_present();
+    let fake = Fake::new();
+    let calls = || {
+        let calls = fake.file("calls");
+        fs::remove_file(fake.dir.path().join("calls")).unwrap();
+        let mut urls: Vec<_> = calls.lines().collect();
+        let all = urls.len();
+        urls.sort_unstable();
+        urls.dedup();
+        (all, urls.len())
+    };
+    let mut runs: Vec<_> = (1..100)
+        .map(|i| {
+            fake.jobs(i, MOBILE_RED);
+            let ago = 2000 - i as i64 * 10;
+            run(i, &format!("s{i}"), ago, ago - 5, "failure")
+        })
+        .collect();
+    runs.push(run(100, "s100", 50, 40, "success"));
+    fake.runs(&runs).jobs(100, NO_MOBILE);
+
+    assert_eq!(first_word(&fake.run(&[])), "ALERT");
+    // The runs, the jobs of 50 of them, the marks of 49, and the names of the
+    // failed jobs, which reads the newest red a second time.
+    assert_eq!(calls(), (101, 100), "unowned");
+
+    // What the schedule runs: the same, and a mark on each of the 49 commits.
+    assert_eq!(fake.run(&["--send"]).status.code(), Some(0));
+    assert_eq!(fake.file("posts").lines().count(), 49);
+    assert_eq!(calls(), (150, 149), "unowned, and the message is sent");
+
+    fake.statuses("s99", &[("main-red/owner", "pending", 10, "fixing")]);
+    assert_eq!(first_word(&fake.run(&[])), "OWNED");
+    assert_eq!(calls(), (100, 100), "owned");
+
+    fake.jobs(100, MOBILE_GREEN);
+    assert_eq!(first_word(&fake.run(&[])), "GREEN");
+    assert_eq!(calls().0, 1 + 8 + 1, "fixed: one batch, then the fix");
+
+    fake.jobs(99, MOBILE_GREEN);
+    assert_eq!(first_word(&fake.run(&[])), "GREEN");
+    assert_eq!(calls().0, 1 + 8, "a pass in the newest red run settles it");
+}
+
 fn read(rel: &str) -> String {
     fs::read_to_string(repo_root().join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"))
 }
@@ -583,6 +783,14 @@ fn main_red_backstop_009_the_workflow_the_script_and_merge_pr_agree() {
     assert!(
         wf.contains("group: main-red-backstop") && wf.contains("cancel-in-progress: false"),
         "two backstop runs at once could both send"
+    );
+
+    // GitHub names a called workflow's jobs "<caller> / <job>", and the caller
+    // is its key as long as it has no `name:`.
+    assert!(
+        sh.contains(r#"startswith(\"mobile / \")"#)
+            && read(".github/workflows/ci.yml").contains("\n  mobile:\n    needs: changes\n"),
+        "the backstop no longer finds the mobile jobs by name"
     );
 
     let owner = assignment(&sh, "OWNER_CONTEXT");

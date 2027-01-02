@@ -15,7 +15,7 @@ Opening the pull request runs the Linux jobs, `build-windows` and `desktop-web-w
 | you want the Linux and Windows jobs before the pull request, and your gates ran `cargo test-fast` on macOS | `gh workflow run ci.yml --ref <branch> -f build_macos=false` |
 | you want everything before the pull request | `gh workflow run ci.yml --ref <branch>` |
 
-Not sweeping is an option too. A sweep gives the answer earlier. The jobs it adds to those of a pull request are `build-macos`, which `main` runs after the merge, and `build-windows-release` and `build-windows-desktop`, which only a dispatch runs. `cross-version` runs on each dispatch that keeps the Linux jobs; on a pull request it runs only when the change feeds the binary.
+Not sweeping is an option too. A sweep gives the answer earlier. The jobs it adds to those of a pull request are `build-macos`, which `main` runs after the merge, and `build-windows-release` and `build-windows-desktop`, which only a dispatch runs. `cross-version` runs on each dispatch that keeps the Linux jobs; on a pull request it runs only when the change feeds the binary. The [mobile app](mobile-app.md)'s jobs run on a pull request, on `main` and on a dispatch, but only when the pull request, the push or the branch changes something the app is built from.
 
 It is worth it when the change is likely to behave differently on macOS or Windows, or when the box is loaded and you would otherwise start a second broad local pass.
 
@@ -23,13 +23,13 @@ It is worth it when the change is likely to behave differently on macOS or Windo
 
 ### The inputs
 
-All three default to `true`, so a dispatch without `-f` runs every job.
+All three default to `true`, so a dispatch without `-f` runs every job, except the mobile app's on a branch that does not change the app.
 
 | input set to `false` | skips |
 | --- | --- |
-| `build_macos` | `build-macos`, the only macOS job |
+| `build_macos` | the macOS jobs: `build-macos`, `phone-confinement-macos`, and `mobile-ios` on a branch that changes the mobile app |
 | `build_windows` | the four Windows jobs: `build-windows`, `desktop-web-windows`, `build-windows-release` and `build-windows-desktop`. `windows-cross-check` is a Linux job |
-| `linux_jobs` | every Linux job except `changes`, so `cross-version` and `windows-cross-check` too |
+| `linux_jobs` | every Linux job except `changes`, so `cross-version`, `windows-cross-check`, `mobile-web` and `mobile-android` too |
 
 ## Dispatching and reading a run
 

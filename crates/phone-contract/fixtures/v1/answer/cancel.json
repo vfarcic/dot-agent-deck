@@ -1,0 +1,13 @@
+{
+  "id": 5,
+  "ok": {
+    "op": "send_prompt",
+    "delivery": {
+      "number": 7,
+      "state": "waiting",
+      "why": "agent_busy",
+      "text": "Run the tests again.",
+      "sent_at": 1798790000000
+    }
+  }
+}

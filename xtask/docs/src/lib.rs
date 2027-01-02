@@ -60,6 +60,9 @@ pub struct DocsConfig {
     /// (e.g. `src/tab.rs` unit/integration tests), so the generator
     /// walks `src/` in addition to `tests/`.
     pub src_dir: PathBuf,
+    /// The members under `crates/`, which keep their `#[spec]` tests with
+    /// their code (PRD #3113).
+    pub crates_dir: PathBuf,
     /// `.dot-agent-deck/recordings` — parent of every per-test
     /// subdirectory written by the generator (M4.3 flattened layout).
     pub recordings_root: PathBuf,
@@ -73,6 +76,7 @@ impl DocsConfig {
             catalog_path: workspace_root.join("tests/CATALOG.md"),
             tests_dir: workspace_root.join("tests"),
             src_dir: workspace_root.join("src"),
+            crates_dir: workspace_root.join("crates"),
             recordings_root: workspace_root.join(".dot-agent-deck").join("recordings"),
             workspace_root,
         }
@@ -122,6 +126,7 @@ pub fn generate_all(config: &DocsConfig) -> Result<Vec<GeneratedDoc>, String> {
     // PRD #83: library-crate `#[spec]` tests (e.g. `src/tab.rs`) are
     // discovered too.
     tests.extend(discover_tests(&config.src_dir)?);
+    tests.extend(discover_tests(&config.crates_dir)?);
     tests.sort_by(|a, b| a.spec_id.cmp(&b.spec_id));
     let mut out: Vec<GeneratedDoc> = Vec::with_capacity(tests.len());
     for t in &tests {

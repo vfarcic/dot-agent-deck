@@ -1,0 +1,13 @@
+{
+  "action": {
+    "kind": "other",
+    "tool": "WebFetch",
+    "fields": [
+      {
+        "name": "url",
+        "value": "https://example.com/"
+      }
+    ]
+  },
+  "digest": "f3518de2488d94f448fdf95ef1ae3d99a5ddc11577ae0eda887cd17bbd9a6eb7"
+}

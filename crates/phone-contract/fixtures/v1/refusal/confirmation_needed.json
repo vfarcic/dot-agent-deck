@@ -1,0 +1,9 @@
+{
+  "id": 5,
+  "error": {
+    "code": "confirmation_needed",
+    "detail": {
+      "purpose": "allow_once"
+    }
+  }
+}

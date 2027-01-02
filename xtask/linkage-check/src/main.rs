@@ -112,6 +112,10 @@ mod apt_debs_cache;
 mod apt_prefetch;
 #[cfg(all(test, unix))]
 mod build_gate;
+/// PRD #3113: which changes start the mobile app's CI jobs. Tests only, and Unix
+/// only, because the script needs `bash`.
+#[cfg(all(test, unix))]
+mod ci_changes;
 /// The capacity-only red classifier behind `rerun-unacquired.yml`,
 /// `scripts/ci-unacquired-runners.sh`, driven under `bash` against a fake
 /// `gh`. Tests only, and Unix only.
@@ -235,6 +239,10 @@ mod merge_overlap_check;
 /// repo-relative string out of a directory walk and print it next to
 /// forward-slashed literals.
 mod paths;
+/// PRD #3113: nothing but the tests of `crates/phone-net` switches on the
+/// feature that can leave out its sandbox. Tests only.
+#[cfg(test)]
+mod phone_test_controls;
 /// Issue #648: the toolchain pins duplicated between `devbox.json` and
 /// `.github/workflows/`. Tests only, and Unix only — the rule itself lives in
 /// `scripts/check-pin-lockstep.sh`, which CI's `devbox` job also runs directly.
@@ -1492,6 +1500,8 @@ fn list_rules() -> ExitCode {
 fn scan_sources(root: &Path, tests_dir: &Path) -> (Vec<SpecOccurrence>, ScannedFindings) {
     let mut test_files = collect_test_rs_files(tests_dir);
     test_files.extend(collect_test_rs_files(&root.join("src")));
+    // PRD #3113: the members under `crates/` keep their tests with their code.
+    test_files.extend(collect_test_rs_files(&root.join("crates")));
 
     let mut occurrences: Vec<SpecOccurrence> = Vec::new();
     let mut found = ScannedFindings::default();
@@ -1869,7 +1879,7 @@ fn scan_spec_occurrences(lines: &[&str], spec_re: &Regex) -> Vec<(String, usize)
     out
 }
 
-/// Collect every `#[spec]` test under `tests/` and `src/` using the
+/// Collect every `#[spec]` test under `tests/`, `src/` and `crates/` using the
 /// generator's syn walker, so linkage-check and rule 7 can never
 /// disagree about which functions exist (issue #406).
 fn discover_spec_tests(
@@ -1878,6 +1888,7 @@ fn discover_spec_tests(
     let mut tests = xtask_docs::discover_tests(&config.tests_dir)?;
     // PRD #83: `#[spec]` tests also live in the library crate.
     tests.extend(xtask_docs::discover_tests(&config.src_dir)?);
+    tests.extend(xtask_docs::discover_tests(&config.crates_dir)?);
     Ok(tests)
 }
 

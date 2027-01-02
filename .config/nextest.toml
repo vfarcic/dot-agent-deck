@@ -200,6 +200,12 @@ path = "junit.xml"
 filter = 'test(=probe_026_empty_settlement_and_read_only_epoch_control)'
 success-output = "immediate"
 
+# PRD #3113: which Landlock levels were tried depends on the kernel, so the log
+# of a green run has to say it.
+[[profile.default.overrides]]
+filter = 'test(=confine_009_what_each_landlock_level_refuses)'
+success-output = "immediate"
+
 # The same for `inbox/probe/046`, whose supported-export branch runs only on a
 # supported temp filesystem (GitHub Actions' lane 1, for one), so a passing run
 # shows which branch it passed.

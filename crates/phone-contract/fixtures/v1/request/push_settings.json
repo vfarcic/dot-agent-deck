@@ -1,0 +1,6 @@
+{
+  "id": 5,
+  "op": "push_settings",
+  "enabled": true,
+  "names": false
+}

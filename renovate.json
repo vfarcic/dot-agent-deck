@@ -257,6 +257,13 @@
       "description": "Issue #2790: the npm half of Tauri (`@tauri-apps/api`, `@tauri-apps/cli`, and any `@tauri-apps/*` package added later) is held for a person, as the crate half is by the rule above. Before the npm automerge rule existed this hold was implicit, because no npm update automerged. With that rule, the npm half would merge on its own, and it becomes eligible a day before the crates (three days against four), so it would reach `main` alone and `tauri build` would refuse the pair ('Found version mismatched Tauri packages'), which is #1358 the other way round. MUST STAY AFTER the npm automerge rule, which it overrides because later packageRules override earlier ones."
     },
     {
+      "matchPackageNames": ["iroh", "iroh-relay"],
+      "groupName": "iroh",
+      "automerge": false,
+      "labels": ["dependencies", "manual-review"],
+      "description": "PRD #3113: exact pins, moved together and by a person. The sandbox of crates/phone-net allows what iroh 1.7.0 was seen to need, so each version has to be shown to run inside it (the tests of crates/phone-net, on Linux and in CI's phone-confinement-macos). The deck also builds iroh's netwatch from a patched copy in vendor/netwatch: a release that asks for a newer one makes tests/vendored_crates.rs fail until the patch is applied to that version or dropped (vendor/netwatch/VENDORED.md)."
+    },
+    {
       "matchPackageNames": ["crossterm", "futures-util", "insta"],
       "automerge": false,
       "labels": ["dependencies", "manual-review"],
