@@ -2032,6 +2032,27 @@ fn queue_capacity(hub: &InboxHub, pane: &str, agent: &str, rx: u64) -> usize {
         .capacity()
 }
 
+/// Read `peer`'s lines until the queue [`fill_the_queue`] filled is empty, so the
+/// next line the engine sends has room. None of them may be a revoke.
+async fn read_the_queue_out(hub: &InboxHub, peer: &mut Peer, pane: &str, agent: &str, rx: u64) {
+    let tx = hub.lock().receipts.gens[&(pane.to_string(), agent.to_string())].links
+        [&crate::inbox_attempts::Rx(rx)]
+        .tx
+        .clone();
+    while tx.capacity() < tx.max_capacity() {
+        // Not `Peer::next`, which waits for a line after the keepalives.
+        let line = tokio::time::timeout(Duration::from_secs(5), peer.lines.next_line())
+            .await
+            .expect("the queued lines arrive")
+            .unwrap()
+            .expect("the stream is still open");
+        let revoke = serde_json::from_str::<InboxWaitReply>(&line)
+            .unwrap()
+            .revoke;
+        assert!(revoke.is_empty(), "a revoke was queued: {revoke:?}");
+    }
+}
+
 /// One attempt's stage and whether its evidence was returned.
 fn attempt_state(
     hub: &InboxHub,
@@ -2617,8 +2638,11 @@ async fn boundary_039_a_revoke_dropped_by_a_full_queue_is_sent_again() {
             .delivery(id.as_str())
             .unwrap()
             .revision;
-        let cancelled = Instant::now();
+        // The revoke is stamped between these two instants, and the test hands the
+        // clock its time, so a stalled machine cannot use up the ack-wait.
+        let before = Instant::now();
         let cancel = hub.inbox_action("p", "a", id.as_str(), revision, false, "desktop");
+        let after = Instant::now();
         assert_eq!(
             cancel.outcome,
             crate::daemon_protocol::InboxActionOutcome::Applied
@@ -2628,14 +2652,25 @@ async fn boundary_039_a_revoke_dropped_by_a_full_queue_is_sent_again() {
             0,
             "precondition: the queue was full when the revoke was sent, so it was dropped"
         );
-        hub.tick();
+        read_the_queue_out(&hub, &mut peer, "p", "a", rx).await;
+        let due = || {
+            hub.lock().receipts.gens[&("p".to_string(), "a".to_string())]
+                .model
+                .revoke_due_at()
+        };
+        let first_due = due();
+        hub.tick_receipts_with(|| before + ack_wait - Duration::from_millis(1));
+        assert_eq!(
+            due(),
+            first_due,
+            "the clock sent the revoke again before the ack-wait"
+        );
         let early = revokes_within(&mut peer, Duration::from_millis(250)).await;
         assert!(
-            early.is_empty() && cancelled.elapsed() < ack_wait,
+            early.is_empty(),
             "a revoke arrived before the ack-wait: {early:?}"
         );
-        tokio::time::sleep(ack_wait.saturating_sub(cancelled.elapsed())).await;
-        hub.tick();
+        hub.tick_receipts_with(|| after + ack_wait);
         let (a, e) = (attempt(&handed).a, attempt(&handed).e);
         let revoked = revokes_within(&mut peer, Duration::from_secs(2)).await;
         assert_eq!(
