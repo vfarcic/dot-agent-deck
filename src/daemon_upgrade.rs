@@ -210,11 +210,11 @@ impl UpgradeOutcome {
                     .unwrap_or_default();
                 match reason {
                     NotRestartedReason::KeptByUser { at_stake } => format!(
-                        "Installed {installed_version} on '{deck}'. The daemon was not restarted: you chose to keep it running with:\n{}{running} It switches to the new build the next time it restarts.",
+                        "Installed {installed_version} on '{deck}'. The daemon was not restarted: you chose to keep it running with:\n{}{running} Run `dot-agent-deck remote upgrade {deck}` again when that work is finished.",
                         describe_stop_set(at_stake)
                     ),
                     NotRestartedReason::NoOneToAsk { at_stake } => format!(
-                        "Installed {installed_version} on '{deck}'. The daemon was not restarted, because restarting it would stop the following and no one was at a terminal to confirm:\n{}{running} Run `dot-agent-deck remote upgrade {deck}` in a terminal to choose, or restart the daemon once that work is finished.",
+                        "Installed {installed_version} on '{deck}'. The daemon was not restarted, because restarting it would stop the following and no one was at a terminal to confirm:\n{}{running} Run `dot-agent-deck remote upgrade {deck}` in a terminal to choose, or again once that work is finished.",
                         describe_stop_set(at_stake)
                     ),
                     NotRestartedReason::StaleConfirmation { at_stake } => format!(
