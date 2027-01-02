@@ -314,9 +314,11 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
      it would only replace the pane the user has open and then close itself. */
   const openNotifiedAgent = useCallback((target: NotifiedAgent) => {
     const agents = fleetNow.current.find((deck) => deck.connection.deckId === target.deckId)?.agents ?? [];
-    if (viewAgent(agents, { kind: "agent", from: "overview", ...target })) openAgentView(railContext, { ...target, from: "overview" });
+    const there = viewAgent(agents, { kind: "agent", from: "overview", ...target }) !== undefined;
+    if (there) openAgentView(railContext, { ...target, from: "overview" });
+    return there;
   }, [railContext]);
-  useQuestionNotificationClicks(openNotifiedAgent);
+  useQuestionNotificationClicks(runtime.fleet, openNotifiedAgent);
   /**
    * Issue #2663 — Add a deck opens over whichever screen is up, as Settings
    * does, so finishing or cancelling it returns to that screen. The

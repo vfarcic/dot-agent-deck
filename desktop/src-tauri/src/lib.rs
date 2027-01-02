@@ -5337,6 +5337,7 @@ fn window_ends_document(event: &tauri::WindowEvent) -> bool {
 /// window and would stay there, over a document that never opened them, as the
 /// React cleanup that closes them does not run then.
 fn main_document_ended() {
+    question_notification::document_ended();
     agent_page::document_ended();
 }
 
@@ -5380,7 +5381,7 @@ pub fn run() {
         // read text through it (`capabilities/default.json`).
         .plugin(tauri_plugin_clipboard_manager::init())
         // Issue #2075: the one notification for a question left unanswered.
-        // The page may only post through it (`capabilities/default.json`).
+        // Only `question_notification.rs` uses it, so the page has no permission for it.
         .plugin(tauri_plugin_notification::init())
         // PRD #744: apply the stored zoom before the webview has run any of our
         // JavaScript, so a user at 150% does not watch the app paint at 100%
@@ -5494,6 +5495,8 @@ pub fn run() {
             desktop_list_directories,
             desktop_generate_config,
             desktop_agent_opened,
+            question_notification::desktop_question_notification_post,
+            question_notification::desktop_question_notification_early_click,
             get_brief,
             request_brief,
             fleet_view_control,
@@ -5544,6 +5547,7 @@ pub fn run() {
             tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
         ) {
             single_instance::release(app_handle);
+            question_notification::stop();
             let state = app_handle.state::<DesktopState>();
             // PRD #1487 M5: a restart question still open is answered Keep
             // current daemon — nothing is stopped by the app going away.

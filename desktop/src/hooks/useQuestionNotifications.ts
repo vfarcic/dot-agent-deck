@@ -10,7 +10,7 @@
  * timer, so a question that has been waiting quietly is noticed within one
  * tick of its N minutes without any daemon event to prompt it.
  */
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { DesktopSettingsDto } from "../lib/bridge";
 import { questionNotifyAfterMinutes } from "../lib/bridge";
 import { sanitizeText } from "../lib/displayText";
@@ -89,14 +89,26 @@ export function useQuestionNotifications(
 }
 
 /**
- * Issue #3099 — call `open` with the agent a clicked notification was about.
- * The crate has already brought the window forward.
+ * How long a click waits for its agent's deck, before opening the agent would
+ * only interrupt what the user went on to do.
  */
-export function useQuestionNotificationClicks(open: (agent: NotifiedAgent) => void): void {
+export const CLICK_WAIT_MS = 60_000;
+
+/**
+ * Issue #3099 — call `open` with the agent a clicked notification was about.
+ * The crate has already brought the window forward. `open` returns whether it
+ * found the agent.
+ *
+ * A click that started the app can come before any deck has answered, so one
+ * whose agent is not there yet waits until its deck is connected in `fleet`
+ * (issue #3111).
+ */
+export function useQuestionNotificationClicks(fleet: DeckFleet, open: (agent: NotifiedAgent) => boolean): void {
+  const [clicked, setClicked] = useState<NotifiedAgent>();
   useEffect(() => {
     let stopped = false;
     let stop: (() => void) | undefined;
-    onNotificationClick(open).then((unsubscribe) => {
+    onNotificationClick(setClicked).then((unsubscribe) => {
       if (stopped) unsubscribe();
       else stop = unsubscribe;
     }, () => undefined);
@@ -104,5 +116,17 @@ export function useQuestionNotificationClicks(open: (agent: NotifiedAgent) => vo
       stopped = true;
       stop?.();
     };
-  }, [open]);
+  }, []);
+
+  useEffect(() => {
+    if (!clicked) return;
+    const timer = window.setTimeout(() => setClicked(undefined), CLICK_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [clicked]);
+
+  useEffect(() => {
+    if (!clicked) return;
+    const connected = fleet.some((deck) => deck.connection.deckId === clicked.deckId && deck.connection.status === "connected");
+    if (open(clicked) || connected) setClicked(undefined);
+  }, [clicked, fleet, open]);
 }
