@@ -94,13 +94,12 @@
       #   * `src/`, and with it `assets/` and `pi-extension/src/`, which `src/`
       #     pulls in at compile time via `include_str!` (src/config_gen.rs:7,
       #     src/config_gen.rs:11, src/orchestrator_ext.rs:52-55);
-      #   * `examples/`, because the three `[[example]]` targets at
-      #     Cargo.toml:155-169 name explicit paths and cargo refuses to load a
-      #     manifest whose declared target file is absent;
-      #   * `xtask/`, whose three crates are workspace members and two of which
-      #     are path dev-dependencies (Cargo.toml:96, Cargo.toml:100), so their
-      #     manifests and lib targets must exist even though `-p dot-agent-deck`
-      #     never compiles them. crane needs them for a second reason: it
+      #   * `examples/`, because Cargo.toml's `[[example]]` targets name files
+      #     there;
+      #   * `xtask/`, whose crates are workspace members and some of them path
+      #     dev-dependencies of the root package, so their manifests and lib
+      #     targets must exist even though `-p dot-agent-deck` never compiles
+      #     them. crane needs them for a second reason: it
       #     resolves the workspace once to build `cargoArtifacts`, over a dummy
       #     source it synthesises from these same manifests.
       #   * `desktop/src-tauri/` (PRD #176), for exactly the same reason as
@@ -190,11 +189,10 @@
             # is cheaper to set now than to untangle later.
             strictDeps = true;
 
-            # The workspace is the root package plus xtask/docs,
-            # xtask/linkage-check and xtask/spec (Cargo.toml:1-7). Those are
-            # repo-maintenance tools, not shipped artifacts, so restrict both
-            # halves of the build to the root package rather than compiling
-            # three binaries nobody installs.
+            # The workspace's other members are the desktop app and its page
+            # crate, the repo-maintenance tools under xtask/ and the test
+            # harness. This package installs none of them, so restrict both
+            # halves of the build to the root package.
             cargoExtraArgs = "-p dot-agent-deck";
 
             # Issue #863: `.cargo/config.toml` points the Linux target's

@@ -16,7 +16,7 @@ Read this page to run an end-to-end (e2e) test, run one against a real agent, re
 | agent credential | none | yours |
 
 - Both aliases carry `--workspace`, so an unfiltered run also selects the fast tier's tests. Always pass a filter: the start of the test's function name, for example `lifecycle_001`. Tests in different areas can share a prefix, so read which tests ran and add more of the name if there are too many.
-- `cargo test-e2e-live` is a superset and not a live-only run. `e2e-live` without `e2e` compiles each e2e file to an empty crate.
+- `cargo test-e2e-live` is a superset and not a live-only run. `e2e-live` without `e2e` builds no e2e file, because `Cargo.toml` lists each with the features it needs.
 - The features decide the lane, not the alias. A raw `cargo nextest run --workspace --features e2e,e2e-live <filter>` selects the same tests. The aliases also set `OTEL_SDK_DISABLED=true`, so that in-process test daemons do not export to a telemetry endpoint your shell names; a raw run does not.
 - Find the tests covering a change in [`tests/CATALOG.md`](../../tests/CATALOG.md), through the `#[spec(...)]` annotations, or with `cargo xtask list-tests`.
 
@@ -125,6 +125,8 @@ The rule exists because reds were passed along. `codex_hooks_001` stayed red on 
 ## Writing an e2e test
 
 **Which lane.** A file that reaches no real agent opens with `#![cfg(feature = "e2e")]`, one that does opens with `#![cfg(all(feature = "e2e", feature = "e2e-live"))]`, and both can add a platform term such as `unix`. The question is whether the test **reaches a real agent**, not whether it reads a key: an agent CLI on a developer's machine is already logged in, so spawning it spends a credential. When a lane-1 test fails for want of a credential, its file belongs in lane 2; do not give CI a key.
+
+**A new `tests/e2e_*.rs` file needs a line in `Cargo.toml`.** The `test` list at the top names each file that needs a feature, with `required-features`, so `cargo test-fast` does not build an empty binary for it. The fast tier fails until the line is there and prints the line to add (`xtask/linkage-check/src/test_targets.rs`). Naming such a file without its feature, as in `cargo nextest run --test e2e_handshake`, is an error that says which feature is missing.
 
 **A real agent binary may run in lane 1 only when it has no model to reach, and the test checks that.** `tests/e2e_opencode_real_binary.rs` is the example. It starts OpenCode with no provider, no credential in its HOME or environment and a proxy that answers nothing, and asserts each. CI installs those binaries from `scripts/opencode-pins/`, and `DAD_E2E_REQUIRE_PINNED_OPENCODE=1` turns a missing one into a failure.
 

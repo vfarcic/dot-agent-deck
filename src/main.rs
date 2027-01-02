@@ -2217,10 +2217,9 @@ fn report_dispatch_with_launch(sent: dot_agent_deck::hook::Gated) -> ExitCode {
 ///
 /// Pure, and separate from the `Delegate` arm, so the contract below is pinned
 /// by unit tests in this file — the tier that actually gates a merge. The e2e
-/// assertions that cover it live in `tests/e2e_dispatcher_mode.rs`, which CI
-/// compiles to nothing (`#![cfg(feature = "e2e")]` + no `--features e2e` in any
-/// build job), so a refactor that made the rejection silent again would
-/// otherwise pass every gate (PR #466 review).
+/// assertions that cover it live in `tests/e2e_dispatcher_mode.rs`, which needs
+/// `e2e-live` and so runs in no CI job, so a refactor that made the rejection
+/// silent again would otherwise pass every gate (PR #466 review).
 ///
 /// Three outcomes, and the middle one is the whole point:
 ///
@@ -7127,9 +7126,8 @@ mod tests {
     // ---- PR #466 review: what `delegate` reports for a daemon reply --------
     //
     // The e2e assertions that cover this (`orchestration/dispatch/001`) live
-    // behind `#![cfg(feature = "e2e")]`, and no CI build job passes
-    // `--features e2e`, so they compile to nothing where it counts. These pin
-    // the same contract in the tier that gates a merge.
+    // in `tests/e2e_dispatcher_mode.rs`, which needs `e2e-live` and so runs in
+    // no CI job. These pin the same contract in the tier that gates a merge.
 
     use dot_agent_deck::event::{DELEGATE_RESPONSE_KIND, DelegateResponse, DeliveredPane};
 

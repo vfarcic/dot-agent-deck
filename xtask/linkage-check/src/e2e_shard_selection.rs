@@ -5,9 +5,9 @@
 //! ## What it is for
 //!
 //! Lane 1's shards (`scripts/e2e-shard.sh`, called by `ci.yml`'s `e2e` matrix) run the `--features e2e` nextest archive,
-//! which holds every test binary in the workspace. The library and the non-e2e
-//! integration tests in it already run in the fast tier (`cargo test-fast`, the
-//! `test` job/task), so the shards select only
+//! which holds every test binary in the workspace that needs no other feature.
+//! The library and the non-e2e integration tests in it already run in the fast
+//! tier (`cargo test-fast`, the `test` job/task), so the shards select only
 //!
 //! - the `tests/e2e_*.rs` binaries, by binary name, and
 //! - tests elsewhere in the root package whose path has a module named
@@ -58,7 +58,7 @@ pub const MODULE_PREFIX: &str = "e2e_only";
 /// Where the shard filter lives.
 pub const SHARD_SCRIPT: &str = "scripts/e2e-shard.sh";
 
-/// What one predicate can evaluate to with `feature = "e2e"` off.
+/// What one predicate can evaluate to with one feature off.
 #[derive(Clone, Copy)]
 struct Can {
     yes: bool,
@@ -70,7 +70,7 @@ const FREE: Can = Can {
     no: true,
 };
 
-fn can(meta: &syn::Meta) -> Can {
+fn can(meta: &syn::Meta, feature: &str) -> Can {
     use syn::punctuated::Punctuated;
     use syn::{Meta, Token};
     match meta {
@@ -79,11 +79,11 @@ fn can(meta: &syn::Meta) -> Can {
             no: false,
         },
         Meta::NameValue(nv) if nv.path.is_ident("feature") => {
-            let is_e2e = matches!(
+            let is_off = matches!(
                 &nv.value,
-                syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) if s.value() == "e2e"
+                syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(s), .. }) if s.value() == feature
             );
-            if is_e2e {
+            if is_off {
                 Can {
                     yes: false,
                     no: true,
@@ -97,7 +97,7 @@ fn can(meta: &syn::Meta) -> Can {
             else {
                 return FREE;
             };
-            let parts: Vec<Can> = terms.iter().map(can).collect();
+            let parts: Vec<Can> = terms.iter().map(|term| can(term, feature)).collect();
             if list.path.is_ident("all") {
                 Can {
                     yes: parts.iter().all(|c| c.yes),
@@ -123,6 +123,12 @@ fn can(meta: &syn::Meta) -> Can {
 
 /// Does any `#[cfg(..)]` / `#![cfg(..)]` in `attrs` require `feature = "e2e"`?
 fn requires_e2e(attrs: &[syn::Attribute]) -> bool {
+    requires_feature(attrs, "e2e")
+}
+
+/// Does any `#[cfg(..)]` / `#![cfg(..)]` in `attrs` require `feature`? Also
+/// what `test_targets` compares a target's `required-features` with.
+pub(crate) fn requires_feature(attrs: &[syn::Attribute], feature: &str) -> bool {
     attrs.iter().any(|attr| {
         if !attr.path().is_ident("cfg") {
             return false;
@@ -130,7 +136,8 @@ fn requires_e2e(attrs: &[syn::Attribute]) -> bool {
         let syn::Meta::List(list) = &attr.meta else {
             return false;
         };
-        list.parse_args::<syn::Meta>().is_ok_and(|m| !can(&m).yes)
+        list.parse_args::<syn::Meta>()
+            .is_ok_and(|m| !can(&m, feature).yes)
     })
 }
 
