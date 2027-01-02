@@ -9645,10 +9645,12 @@ start = true
                 .expect("spawn the older daemon");
             let daemon = Self { child, dir, socket };
             let deadline = Instant::now() + Duration::from_secs(20);
-            while !daemon.socket.exists() {
+            // Not `exists()`: the file appears at `bind(2)`, before the daemon
+            // listens, and the test's first connect would be refused.
+            while std::os::unix::net::UnixStream::connect(&daemon.socket).is_err() {
                 assert!(
                     Instant::now() < deadline,
-                    "the older daemon never bound {}",
+                    "the older daemon never took connections on {}",
                     daemon.socket.display()
                 );
                 std::thread::sleep(Duration::from_millis(50));
@@ -9711,11 +9713,9 @@ start = true
         );
         assert_eq!(connect_anyway_failure(&connected.connection), None);
         assert!(
-            connected
-                .connection
-                .error
-                .as_deref()
-                .is_some_and(|caveat| caveat.contains("Connected anyway for this session")),
+            connected.connection.error.as_deref().is_some_and(
+                |caveat| caveat.contains("You chose to connect anyway for this session")
+            ),
             "the mismatch stays on screen after connecting: {:?}",
             connected.connection.error
         );
