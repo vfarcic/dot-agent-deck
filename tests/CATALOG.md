@@ -11057,9 +11057,9 @@ This entry covers PRD #89 Phase 2b M2b.2: the saved-pane schema gains an `Option
 
 ##### remote/test/022 — A tunnel whose forwarded socket listens late is waited for.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_remote_test.rs`).
-- **Agent:** none; the Python ssh stand-in pauses between binding the forwarded socket and listening on it, and forwards to a sandbox daemon.
+- **Agent:** none; the Python ssh stand-in binds the forwarded socket, listens on it only after a connect was refused (after a moment where the system leaves no trace of that), and forwards to a sandbox daemon.
 - **Asserts:** `remote test` reports Reachable, exits 0, records the discovered socket and reaps the stand-in.
-- **Does not assert:** how long a real ssh takes between the two, or a socket that never listens (a unit test in `src/remote_tunnel.rs`).
+- **Does not assert:** how long a real ssh takes between the two, or a socket that never listens (unit tests in `src/remote_tunnel.rs`).
 - **Platform coverage:** mac+linux (needs Python 3).
 
 #### remote/proxy-stdio
