@@ -62,4 +62,5 @@ Renovate does not open a pull request for it: its `nix` manager is off by defaul
 - **Linking**: the official rustc for x86_64 Linux asks for its own bundled lld, which does not work for the desktop crate in a Nix shell. On x86_64 Linux, `scripts/link-gate.sh` removes the request ([which linker each environment uses](build-gate.md#which-linker-each-environment-uses)). A cargo project outside this repository does not go through that script.
 - **Each worktree rebuilds once** when its shell moves to another toolchain, because cargo's fingerprints include the compiler.
 - **A shell entered before the change keeps the old toolchain.** Leave every nested devbox shell and enter a new one.
+- **An image for a fresh machine**, such as an agent pod, should carry this toolchain too: [what it should carry](build-gate.md#what-an-image-for-agent-pods-should-carry).
 - **The root `flake.nix`** (`nix build`, `nix run`, the overlay, `nix develop`) still uses nixpkgs' rustc.
