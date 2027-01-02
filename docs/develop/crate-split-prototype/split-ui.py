@@ -587,7 +587,20 @@ def hidden_from_upper(core, app):
                 v = defs.get(q[:n])
                 if v and "pub" not in v and q[0] != "test_isolation": out.setdefault("::".join(q[:n]), f)
     return out
-def check():
+def debug_only(core, app):
+    """Core's `pub` items under `debug_assertions` without `test-support` that the
+    upper crate names: its tests then do not compile in the release profile."""
+    text = "\n".join(mask(read(f)) for f in app); out = []
+    for f in core:
+        s = read(f); m = mask(s)
+        for x in re.finditer(r"#\[", m):
+            e = match(m, x.end() - 1, "[", "]"); attr = s[x.start():e]
+            if "debug_assertions" not in attr or "not(debug_assertions)" in attr or "test-support" in attr or "cfg_attr" in attr: continue
+            d = re.compile(r"(?:\s*#\[[^\]]*\])*\s*pub(?:\([^)]*\))?\s+(?:(?:async|unsafe|const)\s+)*(?:fn|struct|enum|mod|static|const|type)\s+(\w+)").match(m, e)
+            if d and re.search(r"\b" + d[1] + r"\b", text): out.append((d[1], f"{f}:{m.count(chr(10), 0, x.start()) + 1}"))
+    return out
+
+def check(by_hand=True):
     bad = 0; files = src_files()
     app = [f for f in files if f.startswith("src/app/")]
     core = [f for f in files if f not in app and f not in ("src/main.rs", "src/build.rs") and not f.startswith("src/bin/")]
@@ -599,6 +612,7 @@ def check():
             if n: bad += 1
             if n and bad <= 40: print(f"CORE NAMES THE UPPER CRATE {f}:{m.count(chr(10), 0, x.start()) + 1}: {n}")
     for name, f in sorted(hidden_from_upper(core, app).items()): bad += 1; print(f"NOT PUB IN CORE {name}, which {f} names")
+    for name, at in debug_only(core, app): bad += by_hand; print(f"DEBUG BUILDS ONLY {at}: {name}, which the upper crate names")
     for f in core + app:
         for x in re.finditer(r"""include(?:_str|_bytes)?!\(\s*"([^"]+)\"""", read(f)):
             if not os.path.exists(os.path.join(os.path.dirname(f), x[1])) and "$" not in x[1] and mask(read(f))[x.start():x.start() + 3] == "inc": bad += 1; print(f"MISSING INCLUDE {f}: {x[1]}")
@@ -671,7 +685,7 @@ def main():
         r = subprocess.run(["git", "apply", args[args.index("--patch") + 1]], capture_output=True, text=True)
         if r.returncode: die("the hand-made patch does not apply:\n" + r.stderr)
         fmt()
-    bad, core, app = check()
+    bad, core, app = check(by_hand="--patch" in args)  # the part by hand opens the debug-only ones
     after = collections.Counter(tests_in(core + app))
     if before != after: print("TESTS DIFFER lost:", dict(before - after), "gained:", dict(after - before)); bad += 1
     print("tests in src before and after:", before.total(), after.total(), "| core", len(tests_in(core)), "upper", len(tests_in(app)))

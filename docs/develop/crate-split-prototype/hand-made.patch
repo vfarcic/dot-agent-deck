@@ -65,7 +65,7 @@ index 647f28bf5..25efc513c 100644
  Maintainer-facing references that are intentionally **not** published live under [`docs/develop/`](docs/develop/). They render as plain Markdown here on GitHub.
 diff --git a/docs/develop/crate-layout.md b/docs/develop/crate-layout.md
 new file mode 100644
-index 000000000..4250ff69d
+index 000000000..f078a6f5f
 --- /dev/null
 +++ b/docs/develop/crate-layout.md
 @@ -0,0 +1,9 @@
@@ -77,7 +77,7 @@ index 000000000..4250ff69d
 +- **Core must not name anything under `src/app/`.** Cargo refuses the cycle. What both sides need goes in core.
 +- **An item in core that the TUI uses is `pub`**, not `pub(crate)`.
 +- **Core's manifest directory is `src/`.** To reach a file of the repository at compile time, use `env!("DAD_REPO_ROOT")`, not `CARGO_MANIFEST_DIR`.
-+- **Core is built without `cfg(test)` for the upper crate's unit tests.** Test code they use from core is under `cfg(any(test, feature = "test-support"))`. The binary the integration tests run is built with that feature too, so it may add an item and must not change what existing code does. Code that behaves differently in a unit test asks `crate::unit_test_process::is_unit_test()`.
++- **Core is built without `cfg(test)` for the upper crate's unit tests.** Test code they use from core is under `cfg(any(test, feature = "test-support"))`. The binary the integration tests run is built with that feature too, so it may add an item and must not change what existing code does. Code that behaves differently in a unit test asks `crate::unit_test_process::is_unit_test()`. An item under `any(test, debug_assertions)` needs the feature as well, or the release-profile tests of the upper crate do not compile.
 diff --git a/docs/develop/cross-version-harness.md b/docs/develop/cross-version-harness.md
 index 6fdf8de6d..8aacf2085 100644
 --- a/docs/develop/cross-version-harness.md
@@ -297,6 +297,62 @@ index 050f39f0b..9b49c64bc 100644
          registry.close_agent_confirmed(&id).unwrap();
          registry.shutdown_all();
      }
+diff --git a/src/agent_registry.rs b/src/agent_registry.rs
+index e74c36d9b..87c5b30ed 100644
+--- a/src/agent_registry.rs
++++ b/src/agent_registry.rs
+@@ -3311,7 +3311,7 @@ pub fn installed_here(agent_type: &AgentType) -> bool {
+ /// variant — including the neutral [`AgentType::None`] — maps to an entry, so
+ /// callers never have to special-case the placeholder.
+ pub fn spec(agent_type: &AgentType) -> &'static AgentSpec {
+-    #[cfg(any(test, debug_assertions))]
++    #[cfg(any(test, debug_assertions, feature = "test-support"))]
+     if let Some(spec) = without_resume_for_test::spec(agent_type) {
+         return spec;
+     }
+@@ -3336,7 +3336,9 @@ fn shipped_spec(agent_type: &AgentType) -> &'static AgentSpec {
+ /// over, holds a task it was sent, and says why. Tests of that name an agent
+ /// here, for the calling thread with [`stand_in`](without_resume_for_test::stand_in)
+ /// or for a process they start with [`ENV`](without_resume_for_test::ENV).
+-#[cfg(any(test, debug_assertions))]
++/// `test-support` is for the upper crate's unit tests in a release build, where
++/// this crate has neither of the other two.
++#[cfg(any(test, debug_assertions, feature = "test-support"))]
+ #[doc(hidden)]
+ pub mod without_resume_for_test {
+     use super::{ALL, AgentSpec, AgentType};
+diff --git a/src/app/lib.rs b/src/app/lib.rs
+index a268ff302..108db3a2c 100644
+--- a/src/app/lib.rs
++++ b/src/app/lib.rs
+@@ -85,7 +85,9 @@ pub mod whats_new_cli;
+ pub mod wide_glyph_backend;
+ 
+ // Compiled into both crates: its constructor detaches this test process.
++// Its `write_script` has callers here on Unix alone.
+ #[cfg(test)]
++#[cfg_attr(not(unix), allow(dead_code))]
+ #[path = "../test_isolation.rs"]
+ mod test_isolation;
+ 
+@@ -97,3 +99,17 @@ ctor::declarative::ctor! {
+         dot_agent_deck_core::unit_test_process::mark();
+     }
+ }
++
++#[cfg(test)]
++mod core_in_unit_tests {
++    /// Core's guards that keep a unit test away from the machine's own files ask
++    /// this. Without the constructor above they would all be off, silently.
++    #[test]
++    fn core_answers_as_in_a_unit_test() {
++        assert!(dot_agent_deck_core::unit_test_process::is_unit_test());
++        assert_eq!(
++            dot_agent_deck_core::composer_probe::ring_keys::system_dir(|_| None),
++            std::path::Path::new("/nonexistent/dot-agent-deck/etc-codex"),
++        );
++    }
++}
 diff --git a/src/app/ui.rs b/src/app/ui.rs
 index 4734077fa..e394f2569 100644
 --- a/src/app/ui.rs
@@ -346,6 +402,24 @@ index 9731a0f08..97e6247fa 100644
          return None;
      }
      crate::launch_records::deck_is_elevated()
+diff --git a/src/composer_probe/ring_keys.rs b/src/composer_probe/ring_keys.rs
+index 779b3deaa..922e3a024 100644
+--- a/src/composer_probe/ring_keys.rs
++++ b/src/composer_probe/ring_keys.rs
+@@ -375,9 +375,11 @@ pub const SYSTEM_DIR_VAR: &str = "DOT_AGENT_DECK_E2E_CODEX_SYSTEM_DIR";
+ /// The directory Codex keeps its system files in, for a spawn whose variables
+ /// `env` gives. A build with debug assertions or the `e2e` feature, as the
+ /// tests run, takes [`SYSTEM_DIR_VAR`]'s, or one that isn't there: its answers
+-/// don't depend on the machine's own.
++/// don't depend on the machine's own. So does a unit test in a release build.
+ pub fn system_dir(env: impl Fn(&str) -> Option<OsString>) -> PathBuf {
+-    if cfg!(any(test, feature = "e2e", debug_assertions)) {
++    if cfg!(any(test, feature = "e2e", debug_assertions))
++        || crate::unit_test_process::is_unit_test()
++    {
+         return env(SYSTEM_DIR_VAR).map_or_else(
+             || "/nonexistent/dot-agent-deck/etc-codex".into(),
+             Into::into,
 diff --git a/src/config_write_guard.rs b/src/config_write_guard.rs
 index ee2174b04..890be1b8f 100644
 --- a/src/config_write_guard.rs
@@ -451,6 +525,94 @@ index 1484480a1..011e2ca35 100644
  }
  
  #[cfg(test)]
+diff --git a/src/hook_binary.rs b/src/hook_binary.rs
+index 53c1f97bd..e3a9ce59a 100644
+--- a/src/hook_binary.rs
++++ b/src/hook_binary.rs
+@@ -911,31 +911,23 @@ impl Takeover {
+         if let Some(pinned) = TAKEOVER_OVERRIDE.with(|o| o.borrow().clone()) {
+             return pinned;
+         }
+-        #[cfg(test)]
+-        {
+-            Self::ineligible()
++        if crate::unit_test_process::is_unit_test() {
++            return Self::ineligible();
+         }
+-        #[cfg(not(test))]
+-        {
+-            static PROCESS: OnceLock<Takeover> = OnceLock::new();
+-            PROCESS
+-                .get_or_init(|| {
+-                    let running = crate::platform::paths::running_binary_target();
+-                    match (process_resolution(), running) {
+-                        (Ok(resolved), Some(running))
+-                            if takeover_eligible(
+-                                resolved.arm,
+-                                Path::new(&resolved.path),
+-                                &running,
+-                            ) =>
+-                        {
+-                            Self::eligible(env!("DAD_VERSION"))
+-                        }
+-                        _ => Self::ineligible(),
++        static PROCESS: OnceLock<Takeover> = OnceLock::new();
++        PROCESS
++            .get_or_init(|| {
++                let running = crate::platform::paths::running_binary_target();
++                match (process_resolution(), running) {
++                    (Ok(resolved), Some(running))
++                        if takeover_eligible(resolved.arm, Path::new(&resolved.path), &running) =>
++                    {
++                        Self::eligible(env!("DAD_VERSION"))
+                     }
+-                })
+-                .clone()
+-        }
++                    _ => Self::ineligible(),
++                }
++            })
++            .clone()
+     }
+ 
+     /// Whether an automatic install by this copy replaces a deck entry pinned
+diff --git a/src/platform/fsperm/unix.rs b/src/platform/fsperm/unix.rs
+index cf038575a..7317d358a 100644
+--- a/src/platform/fsperm/unix.rs
++++ b/src/platform/fsperm/unix.rs
+@@ -425,8 +425,10 @@ pub(crate) fn with_socket_umask<T>(f: impl FnOnce() -> T) -> T {
+     }
+ 
+     let _guard = UMASK_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+-    #[cfg(all(test, target_os = "linux"))]
+-    confine_umask_to_this_thread();
++    #[cfg(all(any(test, feature = "test-support"), target_os = "linux"))]
++    if crate::unit_test_process::is_unit_test() {
++        confine_umask_to_this_thread();
++    }
+     // SAFETY: `umask(2)` is a thread-safe libc call that simply swaps a
+     // per-process value. `Restore` puts the previous mask back as soon as `f`
+     // is done, so other code (file creation elsewhere) is unaffected.
+@@ -434,8 +436,8 @@ pub(crate) fn with_socket_umask<T>(f: impl FnOnce() -> T) -> T {
+     f()
+ }
+ 
+-/// Test builds only: give the calling thread a umask of its own, so a
+-/// [`with_socket_umask`] flip on it is invisible to every other thread.
++/// Unit tests of either crate only: give the calling thread a umask of its own,
++/// so a [`with_socket_umask`] flip on it is invisible to every other thread.
+ ///
+ /// Plain `cargo test` runs a crate's tests as threads of ONE process, and the
+ /// `0o177` the flip sets is process-wide: any sibling test that created a
+@@ -460,7 +462,7 @@ pub(crate) fn with_socket_umask<T>(f: impl FnOnce() -> T) -> T {
+ /// is one process per daemon and has no sibling test to protect; other Unix
+ /// targets have no per-thread umask, so a plain `cargo test` there keeps the
+ /// window this closes on Linux.
+-#[cfg(all(test, target_os = "linux"))]
++#[cfg(all(any(test, feature = "test-support"), target_os = "linux"))]
+ pub(crate) fn confine_umask_to_this_thread() {
+     // SAFETY: `unshare(2)` with `CLONE_FS` only detaches this thread's
+     // filesystem attributes into a private copy; it takes no pointer and is
 diff --git a/src/project_trust.rs b/src/project_trust.rs
 index fcb579190..a99cbda64 100644
 --- a/src/project_trust.rs

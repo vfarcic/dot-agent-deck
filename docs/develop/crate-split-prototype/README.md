@@ -2,7 +2,7 @@
 
 **Drop the commit that adds this folder before the split is merged.** It is here so that the split of issue #3123 can be made again on a later `main`. Nothing else uses it.
 
-The branch has three commits: the mechanical part, which `split-ui.py` makes; the part by hand; and this folder.
+The branch has the mechanical part, which `split-ui.py` makes; the part by hand, in two commits; and this folder, in two commits.
 
 ## Make it again on a later `main`
 
@@ -12,7 +12,7 @@ Fetch `main`, check out this branch with a clean tree, and run from the reposito
 docs/develop/crate-split-prototype/redo.sh . origin/main
 ```
 
-It compiles nothing and takes about two minutes. It makes the branch `crate-split-<short sha>` on that commit, with the first two commits and without this folder.
+It compiles nothing and takes about two minutes. It makes the branch `crate-split-<short sha>` on that commit, with the mechanical part and the part by hand, and without this folder.
 
 - **It stops at a conflict in the part by hand** and names the files. Resolve them and run `git cherry-pick --continue`. `hand-made.patch` holds the same part as a file, for reading or for `git apply`.
 - **`split-ui.py` stops where `main` no longer has the shape it expects,** and says where.
@@ -27,4 +27,4 @@ cargo check --workspace --all-targets --features e2e,e2e-live --message-format=j
 docs/develop/crate-split-prototype/split-ui.py --widen target/check.json
 ```
 
-The new branch does not have this folder, so copy it out of the checkout first. Then run the gates, and compare the tests by name with those of `main`: none may be missing.
+The new branch does not have this folder, so copy it out of the checkout first. Then run the gates and `scripts/test-release-lib.sh`, and compare the tests by name with those of `main`: none may be missing.
