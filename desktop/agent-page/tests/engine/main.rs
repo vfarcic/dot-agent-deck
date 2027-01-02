@@ -35,7 +35,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 
-use lane::Lane;
+use lane::{Lane, Ran};
 use scenarios::{NO_CONTROL, Run, SCENARIOS, Scenario};
 
 const ASKED: &str = "DAD_PAGE_ENGINE_TESTS";
@@ -100,11 +100,13 @@ fn tests() -> Vec<Test> {
 }
 
 /// Runs each test in a process of its own, a few at once where they can be kept
-/// apart. How many failed.
+/// apart. How many failed, and how many were not run.
 ///
 /// The first lane alone takes the greedy ones, so that no two of them share the
 /// machine, and then helps with the others. A lone lane takes all in their order.
-fn run_apart(tests: &[Test]) -> usize {
+/// A lane where something could not be stopped takes no more, so a test can be left
+/// that no lane took.
+fn run_apart(tests: &[Test]) -> (usize, usize) {
     let count = lane::count().min(tests.len());
     let (first, others): (Vec<&Test>, Vec<&Test>) = tests
         .iter()
@@ -114,7 +116,7 @@ fn run_apart(tests: &[Test]) -> usize {
         &Mutex::new(others.into_iter()),
     );
     let failed = &AtomicUsize::new(0);
-    let lanes: Vec<Lane> = (0..count).map(Lane::new).collect();
+    let lanes: Vec<Lane> = (0..count).map(|_| Lane::new()).collect();
     std::thread::scope(|scope| {
         for (number, lane) in lanes.iter().enumerate() {
             scope.spawn(move || {
@@ -124,16 +126,27 @@ fn run_apart(tests: &[Test]) -> usize {
                 };
                 while let Some(test) = next() {
                     let started = Instant::now();
-                    let (verdict, printed) = lane.run(&test.name());
+                    let Ran {
+                        verdict,
+                        printed,
+                        stuck,
+                    } = lane.run(&test.name());
                     let took = started.elapsed().as_secs_f32();
                     // At once, so that no other lane's lines come between.
                     println!("{printed}test {} ... {verdict} ({took:.1}s)", test.name());
                     failed.fetch_add(usize::from(verdict != "ok"), Relaxed);
+                    if stuck {
+                        break;
+                    }
                 }
             });
         }
     });
-    failed.load(Relaxed)
+    let left = [first, others].map(|tests| tests.lock().unwrap().by_ref().collect::<Vec<_>>());
+    for test in left.iter().flatten() {
+        println!("test {} ... NOT RUN", test.name());
+    }
+    (failed.load(Relaxed), left.iter().map(Vec::len).sum())
 }
 
 fn main() -> ExitCode {
@@ -180,12 +193,15 @@ fn main() -> ExitCode {
             }
         };
     }
-    let failed = run_apart(&chosen);
+    let (failed, left) = run_apart(&chosen);
     if filter.is_none() {
         for (what, why) in NO_CONTROL {
             println!("not proven, {what}: {why}");
         }
     }
-    println!("{} run, {failed} failed", chosen.len());
-    ExitCode::from(u8::from(failed > 0))
+    println!("{} run, {failed} failed", chosen.len() - left);
+    if left > 0 {
+        println!("{left} not run");
+    }
+    ExitCode::from(u8::from(failed + left > 0))
 }

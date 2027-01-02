@@ -76,6 +76,7 @@ windows = { version = "0.62", features = [
 
 [dev-dependencies]
 agent-page = { path = ".", features = ["test-openings"] }
+tempfile = "3"
 
 # Makes the test's window. On Linux it is plain GTK.
 [target.'cfg(not(target_os = "linux"))'.dev-dependencies]
